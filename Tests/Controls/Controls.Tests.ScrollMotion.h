@@ -14,6 +14,7 @@ void TestScrollMotionAsksNothingAtRest();
 void TestScrollWheelNotchesAccumulator();
 void TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn();
 void TestScrollFlingOnAClockThatWentBackLandsWhereDrawn();
+void TestScrollLongHeldWheelTargetsTheExactSum();
 void TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn();
 void TestScrollFeelPressStopsARichTextEditorSpring();
 void TestScrollFeelSubclassChainingToPanelTickStillScrolls();

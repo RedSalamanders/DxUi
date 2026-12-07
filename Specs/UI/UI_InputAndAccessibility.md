@@ -1355,7 +1355,8 @@ reports the `double` offset.
   (`SPI_GETWHEELSCROLLLINES`, W1.2; one screen at a time scrolls the rows the viewport shows) times the line (a `Grid` or
   `Tree` row, 1/3 of a `ScrollPanel`'s scroll step, 16 DIP in a `RichTextEditor`), and a `SpringSpatial` motion
   (response 0.45 s, damping 0.78) carries the offset there. Notches in flight accumulate on the target; the spring keeps its
-  value and velocity continuous when retargeted, and a notch during a fling or a bounce continues from that motion's value
+  value and velocity continuous when retargeted, and the target is the exact sum of the notches however long the wheel is
+  held (each retarget re-anchors the spring at its current value; the target is kept in double), and a notch during a fling or a bounce continues from that motion's value
   and velocity. The wheel never overscrolls: the target is clamped to `[0, maximum]`, and at an edge the wheel is not
   handled, so an enclosing scroller may take it. A notch during a bounce starts its spring where the content is drawn,
   overscroll included: the picture moves continuously from there to the target (no jump to the edge), never further

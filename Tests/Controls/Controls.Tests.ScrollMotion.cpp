@@ -4,6 +4,7 @@
 #include "Controls/DxUi.ScrollMotion.h"
 #include "Support/Motion.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -393,4 +394,33 @@ void TestScrollFlingOnAClockThatWentBackLandsWhereDrawn()
                         motion.Value(Ms(1'500u)))
                 .c_str());
     std::cout << "PASS scroll fling on a clock that went back lands where drawn\n";
+}
+
+// W5.7 re-review L-e: a wheel held for a long time adds no rounding. 200,000 notches, one every millisecond, so the spring
+// never lands, on 1e9 DIP of content: the target is the exact sum of the notches, and the drawn value stays continuous.
+void TestScrollLongHeldWheelTargetsTheExactSum()
+{
+    ScrollAxisMotion motion;
+    motion.SetRange(1'000'000'000.0, 600.0);
+    const double start = 100'000'000.0;
+    motion.Snap(start);
+    constexpr double kNotch = 83.7; // no float holds it, nor most of its multiples
+    double expected         = start;
+    uint64_t at             = Ms(1'000u);
+    double worstJump        = 0.0;
+    for (int notch = 0; notch < 200'000; ++notch)
+    {
+        at += 1'000u;
+        const double before = motion.Value(at);
+        Require(motion.Wheel(kNotch, false, at, kAnimate), "each notch is taken");
+        worstJump = std::max(worstJump, std::fabs(motion.Value(at) - before));
+        expected += kNotch;
+    }
+    Require(motion.GetPhase() == Phase::Wheel && motion.IsMoving(), "the spring is still in flight after the last notch");
+    Require(std::fabs(motion.Target() - expected) <= 1e-3,
+            std::format("W5.7 re-review L-e: the target is the exact sum of 200,000 notches within 1e-3 DIP (off by {:.6f})", motion.Target() - expected).c_str());
+    Require(worstJump < 0.01, std::format("the drawn value is continuous through every retarget (worst jump {:.6f})", worstJump).c_str());
+    RunToRest(motion, at, at + Ms(10'000u));
+    Require(! motion.IsMoving() && motion.Value(at + Ms(10'000u)) == motion.Target(), "the spring lands exactly on that target");
+    std::cout << "PASS scroll long held wheel targets the exact sum\n";
 }

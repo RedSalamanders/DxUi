@@ -265,7 +265,10 @@ double ScrollAxisMotion::Value(uint64_t nowUs) const noexcept
         case Phase::Rest:
         case Phase::Pan: return _value;
         case Phase::Wheel:
-            // Inside the range, or between an overscroll the spring started from and the far bound (W5.7 re-review L-c).
+            // Inside the range, or between an overscroll the spring started from and the far bound (W5.7 re-review L-c); at
+            // its settle instant exactly its target.
+            if (nowUs >= _endUs)
+                return Target();
             return (std::clamp)(SpringValue(nowUs), (std::min)(0.0, _wheelStart), (std::max)(_maximum, _wheelStart));
         case Phase::Bounce: return SpringValue(nowUs);
         case Phase::Fling:
@@ -302,7 +305,7 @@ double ScrollAxisMotion::Target() const noexcept
     {
         case Phase::Rest:
         case Phase::Pan: return _value;
-        case Phase::Wheel: return Clamp(_anchor + static_cast<double>(_spring.Target()));
+        case Phase::Wheel: return Clamp(_wheelTarget);
         case Phase::Bounce: return _anchor + static_cast<double>(_spring.Target());
         case Phase::Fling: return _flingEndValue;
     }
@@ -363,6 +366,7 @@ bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs,
         if (next == target)
             return false;
         _anchor += next - target;
+        _wheelTarget = next;
         return true;
     }
     if (immediate || _phase == Phase::Pan)
@@ -393,8 +397,13 @@ bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs,
     }
     if (_phase == Phase::Wheel && nowUs < _endUs && nowUs >= _startUs)
     {
-        // A notch in flight: the spring keeps its value and velocity and goes to the new target.
-        _spring.RetargetUnlanded(static_cast<float>(next - _anchor), nowUs, policy, MotionToken::SpringSpatial);
+        // A notch in flight: the spring keeps its value and velocity and goes to the new target. It is re-anchored at the
+        // current value (W5.7 re-review L-e), so its float carries only the distance still to go and the target is kept in
+        // double: a wheel held for a long time adds no rounding, and the target stays the exact sum of the notches.
+        const MotionSample state = _spring.SampleUnlanded(nowUs);
+        _anchor += static_cast<double>(state.value);
+        _wheelTarget = next;
+        _spring.Launch(0.0f, state.velocity, static_cast<float>(next - _anchor), nowUs, policy, MotionToken::SpringSpatial);
         if (_spring.IsAtRest())
             Land(next);
         else
@@ -405,6 +414,7 @@ bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs,
     // drawn (a bounce's overscroll included: no jump to the edge).
     const double value = Value(nowUs);
     _wheelStart        = value;
+    _wheelTarget       = next;
     StartSpring(next, value, Velocity(nowUs), next, nowUs, policy, Phase::Wheel);
     return true;
 }

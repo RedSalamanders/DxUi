@@ -1905,6 +1905,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollWheelNotchesAccumulator);
     DXUI_RUN_TEST(TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn);
     DXUI_RUN_TEST(TestScrollFlingOnAClockThatWentBackLandsWhereDrawn);
+    DXUI_RUN_TEST(TestScrollLongHeldWheelTargetsTheExactSum);
     DXUI_RUN_TEST(TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn);
     DXUI_RUN_TEST(TestScrollFeelPressStopsARichTextEditorSpring);
     DXUI_RUN_TEST(TestScrollFeelSubclassChainingToPanelTickStillScrolls);
