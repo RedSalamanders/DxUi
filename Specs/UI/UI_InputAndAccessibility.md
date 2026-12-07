@@ -1023,8 +1023,10 @@ What a build reads per control is bounded by that control (performance plan `W8.
   clips with it, so the part of an open popup past that viewport is published clipped (open). A control with render
   effects (W5.3, [UI_ControlsAndLayout.md](UI_ControlsAndLayout.md#render-effects)) is a scope too: its transform (its
   matrix composed with the scope around it) and the box of its transformed clip cut by that scope's clip; a rectangle in a
-  scope with more than a translation resolves to the box of its transformed corners. A non-invertible transform shows
-  nothing; an opacity hides nothing. A frame of a moving transform or clip marks the control's geometry, so the next
+  scope with more than a translation resolves to the box of its transformed corners. A non-invertible transform or an
+  empty or inverted clip shows nothing (the clip is tested before it is transformed, whose box would make an inverted
+  rectangle a normal one); an opacity hides nothing. The effects are those of the frame on screen, as the paint samples
+  them. A frame of a moving transform or clip marks the control's geometry, so the next
   publication rebuilds the rectangles. A client's bounding rectangle,
   hit test and offscreen state resolve the rectangle through its scope when they are read; a scope scrolled or clipped out of
   view resolves to none, exactly as the build left such a rectangle out before. A scroll marks its panel's scroll (see the

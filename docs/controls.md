@@ -227,8 +227,9 @@ is taken at once; the other motions animate it, and land at once when the user a
 `GetRenderTransform` and `GetClip` return the value you set, even while it is still animating.
 
 A faded control is drawn as one group, so overlapping parts (a fill under a border and text) do not show through each
-other. At opacity 0 nothing is drawn, but the control can still be clicked; hide it with `SetVisible(false)` when it must
-not be. Clicks, hover and UI Automation follow the transform and the clip, and screen readers get the box around the
+other. At opacity 0 nothing of the control is drawn, but it can still be clicked; hide it with `SetVisible(false)` when
+it must not be. A `PopupLayer` inside a faded or clipped control is the exception: its content is drawn above everything,
+turned with the control but neither faded nor clipped by it. Clicks, hover and UI Automation follow the transform and the clip, and screen readers get the box around the
 turned control. Known limitation: the position a control receives in its pointer events, the caret and IME position of a
 text field, tooltips, `ComboBox` popups and context menus are not turned with it, so use transforms on text input and
 popup controls for presentation only. The [contract](../Specs/UI/UI_ControlsAndLayout.md#render-effects) has the details.

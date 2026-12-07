@@ -296,10 +296,15 @@ form-presentation pointer, which now lives beside it).
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is
   made for the clip's target once and kept until the target or the device's factory changes, never per frame; while a
-  clip moves, the mask's transform maps the target onto the rectangle in flight (its radii scale with it). The first
-  `SetClip` is taken at once (there is nothing to move from); `ClearClip` removes it at once.
-- Opacity 1 draws the subtree directly. Opacity 0 draws nothing of it (an empty clip is pushed and its `Paint` is not
-  called) and changes no hit testing: a transparent control is hit as an opaque one, as in WPF. Between them the subtree is
+  clip moves, the mask's transform maps the geometry onto the rectangle in flight (its radii scale with it). A dimension
+  the target collapses to zero takes its size from the clip when the geometry is made, so a clip closing to an empty one
+  narrows in flight. An empty or inverted clip (right not past left, or bottom not past top) draws nothing of the subtree
+  and makes no geometry. The first `SetClip` is taken at once (there is nothing to move from); `ClearClip` removes it at
+  once. `SetClip({left, top, right, bottom})` is the rectangle: the rounded-rectangle overload is a template constrained
+  to `D2D1_ROUNDED_RECT`, which a braced list cannot deduce.
+- Opacity 1 draws the subtree directly. Opacity 0 draws nothing of its paint pass, the root's included (an empty clip is
+  pushed and its `Paint` is not called), and changes no hit testing: a transparent control is hit as an opaque one, as in
+  WPF. Overlay content inside it is still drawn (below). Between them the subtree is
   drawn as a group: `PushLayer` with the opacity and no layer object (`PushLayer(parameters, nullptr)`), so Direct2D
   manages the intermediate and nothing is created per frame; the group composited at the opacity equals the subtree drawn
   at opacity 1 offscreen and composited once (no library control declares a single-primitive paint, so the opacity is
@@ -309,9 +314,17 @@ form-presentation pointer, which now lives beside it).
   nothing. The overlay pass (`PaintOverlay`, `HitTestOverlay`) follows the transform alone: overlay content is drawn under
   no clip and at full opacity, as it is under no viewport clip.
 - The painted extent of a control with effects is the box of its extent cut by the clip and transformed, empty at opacity
-  0 or under a non-invertible transform; a panel's subtree extent, the region a change adds and the culling of its
-  children follow it. A changed effect adds the subtree's extent under the effects shown on screen, then its extent under
-  the new ones; each frame of a moving effect adds the extent it was drawn with and the one it is drawn with now.
+  0, under an empty clip or under a non-invertible transform; a panel's subtree extent, the region a change adds and the
+  culling of its children follow it. A subtree that holds overlay content (a `PopupLayer`) has its extent transformed
+  only: no clip or opacity of the effects above it cuts it. A changed effect adds the subtree's extent under the effects
+  shown on screen, then its extent under the new ones; each frame of a moving effect adds the subtree's extent under the
+  effects of the frame on screen, then the routing of the new frame adds it under the new ones. Each extent is mapped to
+  the view through the effects of the ancestors as they are at that moment, so with nested moving effects the outer
+  control's frame adds its whole subtree at both: the region holds the pixels whatever order the two tick in.
+- Every reading of the effects (the paint, the region, the culling, hit testing, UI Automation and the unseen test below)
+  samples them at the instant of the frame on screen: their last tick, or the change that moved them. None reads the
+  clock again, which can move between the tick and the paint (an embedded preparation follows the application's clock,
+  a native frame painted outside a wake reads the time) and between two reads of one paint.
 - UI Automation reports transformed bounds: a control with effects is a scope of the published rectangles whose
   transform composes its matrix with its ancestors' and whose clip is the box of its transformed clip, so each rectangle
   of its subtree resolves to the box of its transformed corners (`ElementProviderFromPoint` tests that box). Opacity does
@@ -319,10 +332,13 @@ form-presentation pointer, which now lives beside it).
 - Effects advance at the host's tick sites (`RenderEffectsAccess::Tick`, both hosts' due-request walk and the panels' own
   walks): the control's `Tick` first, then one `AdvanceAnimatedRouting` of its three fields, routing `Paint | Hit` while
   the transform or clip moves and `Paint` for an opacity alone. A control without effects pays one null test. Their wakes
-  follow the unseen-motion schedule: a stated class folds the effects into its stated motion, so effects of a control
-  scrolled out of view are held and land at their settle time with one tick, and are where the clock puts them when shown
-  again; an opacity never makes a control unseen (a subtree fading in from 0 is not held), and neither does a
-  non-invertible transform that is moving.
+  follow the unseen-motion schedule: a stated class folds the effects into its stated motion, and the unseen test takes
+  its extent under its own and its ancestors' transforms and clips. While a transform or clip moves, the extent is the
+  box of where it is and where it goes (its target), so a control sliding in from off the view or a clip opening from
+  empty is not held from its first frame; at rest, only where it is, so the effects of a control at rest out of view
+  (scrolled out, or moved off the view) are held and land at their settle time with one tick, and are where the clock
+  puts them when shown again. An opacity never makes a control unseen (a subtree fading in from 0 is not held), and
+  neither does a non-invertible transform that is moving.
 - Not mapped (known gaps): pointer events are delivered in the target's untransformed coordinates (`PointerEvent` positions
   of a control under a transform are not mapped into its space, so a turned Slider or text field reads positions as if it
   were not turned); the caret and IME rectangles a text control reports to the text services, its tooltip anchor, a
