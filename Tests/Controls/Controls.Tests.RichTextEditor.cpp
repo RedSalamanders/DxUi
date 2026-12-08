@@ -2189,6 +2189,74 @@ void TestRichTextEditorNativeRectangularTablePaste()
     Require(editor->GetText().ends_with(L"Tail.\tordinary\r\n"), "ordinary tabbed paste outside a table retains its literal existing behavior");
     editor->SetOnTextChanged({});
 }
+void TestRichTextEditorGraphicalTableRange()
+{
+    AttachedHostWindow window;
+    Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 320, 500, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE,
+            "keep the wrapped row and padded row visible in the hidden test viewport");
+    auto root    = std::make_unique<RichTextEditor>();
+    auto* editor = root.get();
+    auto& host   = window.Host();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+    RichEditorClipboard clipboard;
+    const std::wstring original = L"| A | B | C |\r\n| --- | :---: | --- |\r\n"
+                                  L"| keep | One long wrapped description with several words and another phrase | |\r\n"
+                                  L"| last |\r\n\r\nTail.\r\n";
+    const std::wstring updated  = L"| A | B | C |\r\n| --- | :---: | --- |\r\n"
+                                  L"| keep | first | second|\r\n| last | third | fourth |\r\n\r\nTail.\r\n";
+    editor->SetText(original);
+    RenderEditor(window);
+    const auto doc = editor->GetAcknowledgedSemanticDocument(host);
+    Require(doc != nullptr, "prepare graphical table selection");
+    const auto elements = doc->Elements();
+    const auto table    = std::ranges::find(elements, SemanticRole::Table, &SemanticElement::role);
+    Require(table != elements.end(), "find rendered table");
+    const auto tableIndex = static_cast<std::size_t>(table - elements.begin());
+    const auto row1       = elements[table->firstChild].nextSibling;
+    const auto row2       = elements[row1].nextSibling;
+    const auto b1         = elements[elements[row1].firstChild].nextSibling;
+    const auto c2         = elements[elements[elements[row2].firstChild].nextSibling].nextSibling;
+    const auto cellCenter = [&](std::size_t cell)
+    {
+        const auto bounds = editor->GetSemanticElementBounds(host, cell);
+        Require(bounds.has_value(), "table cell has a full native frame");
+        return D2D1::Point2F((bounds->left + bounds->right) * .5f, (bounds->top + bounds->bottom) * .5f);
+    };
+    const auto start = cellCenter(c2), end = cellCenter(b1);
+    const RichTextTableCellRange rectangle{tableIndex, 1u, 2u, 1u, 2u};
+    Require(editor->OnMouseDown(host, start, false, 0u) && editor->OnMouseMove(host, end, MK_LBUTTON) && editor->OnMouseUp(host, end, false, 0u) &&
+                editor->GetTableCellRange() == rectangle,
+            "reverse pointer drag spans real, empty and generated cells across wrapped rows");
+    RenderEditor(window);
+    Require(editor->DebugGetState().preparedSelectionRectangles == 1u && editor->GetSelection().anchor == editor->GetSelection().caret,
+            "the cell rectangle prepares a visual selection independently of the text caret");
+    const auto paste = [&](std::wstring_view tsv)
+    {
+        clipboard.text.assign(tsv);
+        Require(editor->OnKeyDown(host, 'V', MK_CONTROL), "Ctrl+V routes through the graphical table range");
+    };
+    paste(L"one\ttwo");
+    Require(editor->GetText() == original && ! editor->CanUndo() && editor->GetTableCellRange() == rectangle,
+            "a size mismatch keeps the range, caret and source unchanged");
+    paste(L"first\tsecond\r\nthird\tfourth");
+    Require(editor->GetText() == updated && ! editor->GetTableCellRange() && editor->CanUndo(), "TSV fills all four cells and dismisses the range");
+    Require(editor->Undo() && editor->GetText() == original && ! editor->CanUndo() && editor->Redo() && editor->GetText() == updated,
+            "one undo and redo restore both exact table revisions including the padded row");
+    Require(editor->Undo(), "restore original table for keyboard selection");
+    RenderEditor(window);
+    const auto offset = original.find(L"One long");
+    editor->SetSelection({offset, offset});
+    Require(editor->OnKeyDown(host, VK_DOWN, MK_SHIFT) && editor->OnKeyDown(host, VK_RIGHT, MK_SHIFT) && editor->GetTableCellRange() == rectangle,
+            "Shift+Down and Shift+Right select by cell identity through generated cells sharing an ACP");
+    editor->SetZoom(1.25f);
+    RenderEditor(window);
+    Require(editor->GetTableCellRange() == rectangle && editor->DebugGetState().preparedSelectionRectangles == 1u,
+            "reflow preserves the logical range and repaints its new bounds");
+    Require(editor->OnKeyDown(host, VK_ESCAPE, 0u) && ! editor->GetTableCellRange() && editor->GetText() == original, "Escape clears the range with no edit");
+}
 void TestRichTextEditorNativeFileReferencePaste()
 {
     AttachedHostWindow window;
@@ -2838,6 +2906,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorNativeRetainedObjectSourceEditing);
     DXUI_RUN_TEST(TestRichTextEditorNativeImagePathPaste);
     DXUI_RUN_TEST(TestRichTextEditorNativeRectangularTablePaste);
+    DXUI_RUN_TEST(TestRichTextEditorGraphicalTableRange);
     DXUI_RUN_TEST(TestRichTextEditorNativeFileReferencePaste);
     DXUI_RUN_TEST(TestRichTextNativeImageDecoder);
     DXUI_RUN_TEST(TestRichTextEditorNativeImageResources);

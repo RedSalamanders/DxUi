@@ -4402,6 +4402,20 @@ std::size_t PreparedSemanticGeometry::SourceSiteForSyntaxNode(std::size_t node) 
             return i;
     return MarkdownNoNode;
 }
+std::optional<SemanticParagraph> PreparedSemanticGeometry::TableCellAtSite(std::size_t site) const
+{
+    const auto& state = Current();
+    if (site >= state.boxes.size())
+        return std::nullopt;
+    const auto& box = *state.boxes[site];
+    if (box.markerOnly || box.paragraph.table == MarkdownNoNode || state.document->Elements()[box.paragraph.element].role != SemanticRole::Cell)
+        return std::nullopt;
+    return box.paragraph;
+}
+std::size_t PreparedSemanticGeometry::SiteForSource(std::size_t source, std::size_t previousSite) const
+{
+    return Current().SourceBox(source, previousSite);
+}
 HRESULT PreparedSemanticGeometry::TryVisibleSourceRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
 {
     return VisibleSourceRangeOf(top, bottom, output, false);

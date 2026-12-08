@@ -1,0 +1,1 @@
+- Render a complete RichMarkdown line such as `$$x$$` as a native display equation. Preserve exact source for F2 editing and keep double-dollar prose, escaped delimiters, and code literal.

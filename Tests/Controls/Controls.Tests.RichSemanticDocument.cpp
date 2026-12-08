@@ -907,13 +907,22 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
                 std::ranges::any_of(rejectedDocument->Diagnostics(),
                                     [](const auto& diagnostic) { return diagnostic.kind == SemanticDiagnosticKind::UnsupportedMath; }),
             "unsupported fenced math retains its exact source and diagnostic");
-    for (const auto* displaySource : {L"$$\nx + 1\n$$\n", L"\\[\nx + 1\n\\]\n"})
+    for (const auto* displaySource : {L"$$\nx + 1\n$$\n", L"\\[\nx + 1\n\\]\n", L"$$x + 1$$"})
     {
         const auto displayDocument = RichSemanticDocumentTests::Build(displaySource, MarkdownProfile::RichMarkdown);
         Require(displayDocument->Syntax()->Source() == displaySource && displayDocument->Diagnostics().empty() &&
-                    std::ranges::count(displayDocument->Elements(), SemanticRole::Math, &SemanticElement::role) == 1,
-                "own-line paired display delimiters create one source-backed formula");
+                    std::ranges::count(displayDocument->Elements(), SemanticRole::Math, &SemanticElement::role) == 1 &&
+                    displayDocument->Map().Display().find(L'\ufffc') != std::wstring::npos,
+                "paired display delimiters create one source-backed native object");
     }
+    const std::wstring mixedMath = L"$$\\UnknownDxUiFixture{x}$$\n\n$$y$$\n";
+    const auto mixedDocument     = RichSemanticDocumentTests::Build(mixedMath, MarkdownProfile::RichMarkdown);
+    const auto mixedDisplay      = mixedDocument->Map().Display();
+    const auto nativeObject      = mixedDisplay.find(L'\ufffc');
+    Require(mixedDocument->Syntax()->Source() == mixedMath && mixedDisplay.find(L"$$\\UnknownDxUiFixture{x}$$") != std::wstring::npos &&
+                nativeObject != TextSequence::npos && mixedDisplay.find(L'\ufffc', nativeObject + 1u) == TextSequence::npos &&
+                mixedDocument->Diagnostics().size() == 1u && mixedDocument->Diagnostics().front().kind == SemanticDiagnosticKind::UnsupportedMath,
+            "an unsupported same-line display falls back locally while its neighbor renders natively");
     const auto inlineDisplay = RichSemanticDocumentTests::Build(L"Energy $$x$$ here\n", MarkdownProfile::RichMarkdown);
     Require(std::ranges::count(inlineDisplay->Elements(), SemanticRole::Math, &SemanticElement::role) == 0 &&
                 inlineDisplay->Map().Display().find(L"$$x$$") != std::wstring::npos,

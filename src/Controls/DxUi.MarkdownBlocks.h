@@ -314,13 +314,45 @@ class MarkdownBlocks
         }
         return count >= 3u && (marker == L'~' || cursor.Rest().find(L'`') == std::wstring_view::npos);
     }
-    bool DisplayMathFence(Cursor cursor) const
+    struct DisplayMathOpening
+    {
+        wchar_t marker{};
+        MarkdownRange sameLineBody;
+
+        explicit operator bool() const noexcept
+        {
+            return marker != L'\0';
+        }
+    };
+    DisplayMathOpening DisplayMathFence(Cursor cursor) const
     {
         if (_sourceProfile != MarkdownProfile::RichMarkdown || cursor.Indent() > 3u)
-            return false;
+            return {};
         cursor.Trim();
-        const auto rest = cursor.Rest();
-        return (rest.starts_with(L"$$") || rest.starts_with(L"\\[")) && std::ranges::all_of(rest.substr(2u), [](wchar_t c) { return c == L' ' || c == L'\t'; });
+        auto rest = cursor.Rest();
+        if (! rest.starts_with(L"$$") && ! rest.starts_with(L"\\["))
+            return {};
+        while (rest.size() > 2u && Space(rest.back()))
+            rest.remove_suffix(1u);
+        if (rest.size() == 2u)
+            return {rest.front() == L'$' ? L'$' : L'[', {}};
+        if (rest.size() < 5u || rest.front() != L'$' || rest[2u] == L'$' || ! rest.ends_with(L"$$"))
+            return {};
+
+        for (std::size_t offset = 2u; offset + 1u < rest.size(); ++offset)
+        {
+            if (rest[offset] == L'\\')
+            {
+                ++offset;
+                continue;
+            }
+            if (rest[offset] != L'$' || rest[offset + 1u] != L'$')
+                continue;
+            if (offset + 2u == rest.size() && ! std::ranges::all_of(rest.substr(2u, offset - 2u), Space))
+                return {L'$', {cursor.offset + 2u, cursor.offset + offset}};
+            return {};
+        }
+        return {};
     }
     static unsigned Setext(Cursor cursor)
     {
@@ -1383,18 +1415,25 @@ public:
         if (indent <= 3u)
         {
             const auto rest = trimmed.Rest();
-            if (DisplayMathFence(cursor))
+            if (const auto math = DisplayMathFence(cursor))
             {
                 CloseLeaf();
                 _leaf = Add(Kind::FencedCode, _open.back());
                 if (_leaf == MarkdownNoNode)
                     return;
                 auto& block       = _nodes[_leaf].block;
-                block.fenceMarker = rest[0u] == L'$' ? L'$' : L'[';
+                block.fenceMarker = math.marker;
                 block.fenceLength = 2u;
                 block.fenceIndent = indent;
                 block.closed      = false;
                 block.content     = {end, end};
+                if (math.sameLineBody.first != math.sameLineBody.last)
+                {
+                    block.closed  = true;
+                    block.content = math.sameLineBody;
+                    _nodes[_leaf].lines.push_back({math.sameLineBody, 0u});
+                    _leaf = MarkdownNoNode;
+                }
                 Extend();
                 return;
             }

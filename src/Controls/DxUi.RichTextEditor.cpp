@@ -69,6 +69,22 @@ bool IsMarkdownHeading(RichText::MarkdownBlockKind kind) noexcept
 {
     return kind == RichText::MarkdownBlockKind::AtxHeading || kind == RichText::MarkdownBlockKind::SetextHeading;
 }
+size_t TableCellElement(const RichText::SemanticDocument& document, size_t table, size_t row, size_t column)
+{
+    using namespace RichText;
+    const auto elements = document.Elements();
+    if (table >= elements.size() || elements[table].role != SemanticRole::Table || row >= elements[table].rows || column >= elements[table].columns)
+        return MarkdownNoNode;
+    auto currentRow = elements[table].firstChild;
+    for (size_t i = 0u; i < row && currentRow != MarkdownNoNode; ++i)
+        currentRow = elements[currentRow].nextSibling;
+    if (currentRow == MarkdownNoNode || elements[currentRow].role != SemanticRole::Row)
+        return MarkdownNoNode;
+    auto cell = elements[currentRow].firstChild;
+    for (size_t i = 0u; i < column && cell != MarkdownNoNode; ++i)
+        cell = elements[cell].nextSibling;
+    return cell != MarkdownNoNode && elements[cell].role == SemanticRole::Cell ? cell : MarkdownNoNode;
+}
 size_t MarkdownJoinBoundary(const RichText::SemanticDocument& document, const RichText::MarkdownNode& node, bool backwards)
 {
     auto edge = backwards ? node.block.content.first : node.block.content.last;
@@ -414,6 +430,7 @@ struct RichTextEditor::State
     std::optional<RichText::MarkdownRange> hoveredLink;
     std::optional<RichText::MarkdownRange> caretLink;
     std::shared_ptr<const std::function<void(const RichTextLinkActivation&)>> onLinkActivated;
+    std::shared_ptr<const std::function<void(RichText::Selection, float)>> onHeadingLinkNavigated;
     std::shared_ptr<const std::function<void(const RichTextImageActivation&)>> onImageActivated;
     std::weak_ptr<const RichText::SemanticDocument> keyboardNavigationDocument;
     size_t keyboardNavigationElement = RichText::MarkdownNoNode;
@@ -660,6 +677,7 @@ struct RichTextEditor::State
     std::shared_ptr<const std::function<void(float)>> onHorizontalScrollChanged;
     float horizontalScrollDip{}, publishedHorizontalScrollDip{};
     RichText::Selection publishedSelection{};
+    std::optional<RichTextTableCellRange> publishedTableSelection;
     bool publishedSelectionGesture      = false;
     uint64_t publishedSelectionRevision = 0u;
     uint64_t publishedSelectionBinding  = 0u;
@@ -721,6 +739,8 @@ struct RichTextEditor::State
     {
         std::shared_ptr<const RichText::MarkdownCommandPlan> taskPressPlan;
         D2D1_RECT_F taskPressRect{};
+        std::size_t tableAnchorNode = RichText::MarkdownNoNode;
+        std::uint64_t revision{};
     };
     struct SourceMovePressGesture
     {
@@ -784,6 +804,14 @@ struct RichTextEditor::State
     // Native visual affinity only. Several padded cells share a real source ACP;
     // this identity never enters Document selection, TSF text or undo records.
     size_t sourceCaretSite = RichText::MarkdownNoNode;
+    struct TableSelection
+    {
+        std::shared_ptr<const RichText::SemanticDocument> document;
+        RichTextTableCellRange range;
+        std::size_t anchorNode{}, activeNode{};
+        std::uint64_t selectionEpoch{};
+    };
+    std::optional<TableSelection> tableSelection;
     // Soft-wrap visual affinity of the caret in the ordinary layout. Like
     // sourceCaretSite it never enters Document selection, TSF text or undo
     // records. A command or hit chooses it before changing the selection;
@@ -1572,6 +1600,7 @@ RichText::SourceResult RichTextEditor::TrySetSelection(RichText::Selection selec
     const auto result = _state->document.TrySetSelection(selection);
     if (result != RichText::SourceResult::Success)
         return result;
+    ClearTableCellRange();
     _state->sourceCaretSite = RichText::MarkdownNoNode;
     _state->pendingUpstreamCaret.reset(); // A programmatic caret is Downstream.
     SelectionChanged();
@@ -1580,6 +1609,22 @@ RichText::SourceResult RichTextEditor::TrySetSelection(RichText::Selection selec
 RichText::Selection RichTextEditor::GetSelection() const noexcept
 {
     return _state->document.GetSelection();
+}
+std::optional<RichTextTableCellRange> RichTextEditor::GetTableCellRange() const noexcept
+{
+    const auto& selection = _state->tableSelection;
+    if (! selection || ! Editable() || _state->mode != RichText::ViewMode::Rich || _state->sourceEditing ||
+        selection->selectionEpoch != _state->document._selectionEpoch || GetSemanticDocument() != selection->document)
+        return std::nullopt;
+    return selection->range;
+}
+bool RichTextEditor::ClearTableCellRange() noexcept
+{
+    if (! _state->tableSelection)
+        return false;
+    _state->tableSelection.reset();
+    _state->overlaySelectionDirty = true;
+    return true;
 }
 std::optional<RichText::SourceLocation> RichTextEditor::GetSourceCaretLocation() const noexcept
 {
@@ -1597,6 +1642,7 @@ RichText::SourceResult RichTextEditor::TrySetViewMode(RichText::ViewMode mode)
         return RichText::SourceResult::InvalidSource;
     if (_state->mode == mode)
         return RichText::SourceResult::Success;
+    ClearTableCellRange();
     _state->autoFormatRun.reset();
     _state->smartTypingSite.reset();
     RetireSemanticAccessibility();
@@ -2477,10 +2523,11 @@ bool RichTextEditor::NavigateSemanticElement(ControlHost& host, const std::share
     }
     if (lifetime.expired() || GetHost() != &host || GetAcknowledgedSemanticDocument(host) != document)
         return false;
-    const auto& link = document->Elements()[element];
+    const auto& link       = document->Elements()[element];
+    const bool headingLink = ! target && link.role == RichText::SemanticRole::Link && ! link.wiki && link.destination.starts_with(L'#');
     if (! target && link.role == RichText::SemanticRole::Link)
     {
-        if (! link.wiki && link.destination.starts_with(L'#'))
+        if (headingLink)
             target = document->ResolveHeadingFragment(link.destination);
         else
         {
@@ -2506,14 +2553,41 @@ bool RichTextEditor::NavigateSemanticElement(ControlHost& host, const std::share
     }
     if (! target)
         return false;
+    const auto onHeadingLinkNavigated = headingLink ? _state->onHeadingLinkNavigated : nullptr;
+    const auto origin                 = GetSelection();
+    const float originScroll          = _state->scrollDip;
     if (! ScrollSourceRangeIntoView(host, target->first, target->last, true))
         return false;
     if (lifetime.expired() || GetHost() != &host || GetAcknowledgedSemanticDocument(host) != document)
         return false;
-    // Selection synchronization can re-enter or destroy the owner. Complete
-    // scrolling first and never access this control after SetSelection returns.
-    SetSelection({target->first, target->last});
+    const RichText::Selection destination{target->first, target->last};
+    SetSelection(destination);
+    // Selection synchronization can re-enter or replace the owner or its
+    // callbacks. Report the origin only when this jump still owns the result.
+    if (onHeadingLinkNavigated && ! lifetime.expired() && GetHost() == &host && GetSemanticDocument() == document && GetSelection() == destination &&
+        _state->onHeadingLinkNavigated == onHeadingLinkNavigated)
+    {
+        try
+        {
+            const Failure::Scope callbackFailureScope;
+            (*onHeadingLinkNavigated)(origin, originScroll);
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+        catch (const std::exception&)
+        {
+            Failure::FailUnexpected();
+        }
+    }
     return true;
+}
+void RichTextEditor::SetOnHeadingLinkNavigated(std::function<void(RichText::Selection, float)> callback)
+{
+    const Failure::Scope failureScope;
+    auto next = callback ? std::make_shared<const std::function<void(RichText::Selection, float)>>(std::move(callback)) : nullptr;
+    _state->onHeadingLinkNavigated.swap(next);
 }
 void RichTextEditor::SetOnLinkActivated(std::function<void(const RichTextLinkActivation&)> callback)
 {
@@ -3696,15 +3770,17 @@ bool RichTextEditor::IsSelectionGestureActive() const noexcept
 }
 void RichTextEditor::PublishSelectionChanged() noexcept
 {
-    const auto selection = GetSelection();
-    const bool gesture   = _state->IsPointerDragActive();
-    const auto revision  = Revision();
-    if (_state->publishedSelection == selection && _state->publishedSelectionGesture == gesture && _state->publishedSelectionRevision == revision &&
-        _state->publishedSelectionBinding == _state->bindingRevision)
+    const auto selection      = GetSelection();
+    const auto tableSelection = GetTableCellRange();
+    const bool gesture        = _state->IsPointerDragActive();
+    const auto revision       = Revision();
+    if (_state->publishedSelection == selection && _state->publishedTableSelection == tableSelection && _state->publishedSelectionGesture == gesture &&
+        _state->publishedSelectionRevision == revision && _state->publishedSelectionBinding == _state->bindingRevision)
         return;
     // Publish before invoking user code: nested selection changes must see their
     // actual predecessor, and self-replacement cannot invalidate this delegate.
     _state->publishedSelection         = selection;
+    _state->publishedTableSelection    = tableSelection;
     _state->publishedSelectionGesture  = gesture;
     _state->publishedSelectionRevision = revision;
     _state->publishedSelectionBinding  = _state->bindingRevision;
@@ -3749,6 +3825,7 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
         _state->decorationStatus = RichTextDecorationStatus::None;
     if (sourceChanged)
     {
+        ClearTableCellRange();
         if (_state->imageSource)
             _state->images.SuspendForEdit(Snapshot(), *_state->imageSource);
         else
@@ -3817,6 +3894,8 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
 }
 void RichTextEditor::SelectionChanged(bool synchronizeTextInput, bool preservePreferredCaretX, bool publishSelection, bool revealCaret)
 {
+    if (_state->tableSelection && _state->tableSelection->selectionEpoch != _state->document._selectionEpoch)
+        ClearTableCellRange();
     // Bind a caret affinity chosen for exactly this selection change; any other
     // change leaves the bound affinity stale, which reads as Downstream.
     if (const auto pending = std::exchange(_state->pendingUpstreamCaret, std::nullopt);
@@ -3978,6 +4057,20 @@ HRESULT RichTextEditor::PrepareOverlayGeometry(ControlHost& host)
         const auto selection = GetSelection();
         std::vector<D2D1_RECT_F> selected;
         RETURN_IF_FAILED(layout.TrySourceRange(selection.Start(), selection.End(), selected));
+        if (const auto range = GetTableCellRange(); range && layout.SemanticGeometry())
+        {
+            const auto& geometry = *layout.SemanticGeometry();
+            const auto& document = geometry.Document();
+            const auto first     = TableCellElement(document, range->table, range->firstRow, range->firstColumn);
+            const auto last      = TableCellElement(document, range->table, range->lastRow, range->lastColumn);
+            if (first != RichText::MarkdownNoNode && last != RichText::MarkdownNoNode)
+            {
+                const auto a = geometry.ElementBounds(first);
+                const auto b = geometry.ElementBounds(last);
+                if (a && b)
+                    selected.push_back(D2D1::RectF(std::min(a->left, b->left), a->top, std::max(a->right, b->right), b->bottom));
+            }
+        }
         wil::com_ptr<ID2D1PathGeometry> mask;
         wil::com_ptr<ID2D1Layer> layer = state.selectionLayer;
         const auto viewport            = TextViewport();
@@ -5851,7 +5944,7 @@ void RichTextEditor::Paint(ControlHost& host) const
             if (! reportLayoutDrawStatus(status))
                 return;
         }
-        if (! state.overlaySelectionDirty && caretBrush)
+        if (! state.overlaySelectionDirty && caretBrush && ! GetTableCellRange())
         {
             const auto underline = [&](std::span<const D2D1_RECT_F> ranges, float thickness)
             {
@@ -5959,8 +6052,81 @@ size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
     _state->ChooseCaretAffinity(hit.position, affinity, _state->document._selectionEpoch);
     return hit.position;
 }
+bool RichTextEditor::SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret)
+{
+    if (! Editable() || _state->sourceEditing || MarkdownCommandInputBlocked(&host, this))
+        return false;
+    const auto document  = GetAcknowledgedSemanticDocument(host);
+    const auto* geometry = document ? _state->layout.SemanticGeometry() : nullptr;
+    if (! geometry)
+        return false;
+    const auto anchor = geometry->TableCellAtSite(anchorSite);
+    const auto active = geometry->TableCellAtSite(activeSite);
+    if (! anchor || ! active || anchor->table != active->table || (anchor->element == active->element && ! GetTableCellRange()))
+        return false;
+    const auto caret =
+        active->emptyInsertion != RichText::MarkdownNoNode ? active->emptyInsertion : document->Syntax()->Nodes()[active->syntaxNode].block.content.first;
+    _state->document.SetSelection({caret, caret});
+    _state->sourceCaretSite = activeSite;
+    const RichTextTableCellRange range{anchor->table,
+                                       std::min(anchor->row, active->row),
+                                       std::max(anchor->row, active->row),
+                                       std::min(anchor->column, active->column),
+                                       std::max(anchor->column, active->column)};
+    _state->tableSelection = State::TableSelection{document, range, anchor->syntaxNode, active->syntaxNode, _state->document._selectionEpoch};
+    SelectionChanged(true, false, true, revealCaret);
+    return true;
+}
+bool RichTextEditor::ExtendTableCellRange(ControlHost& host, UINT key)
+{
+    const auto document  = GetAcknowledgedSemanticDocument(host);
+    const auto* geometry = document ? _state->layout.SemanticGeometry() : nullptr;
+    if (! geometry)
+        return false;
+    const auto selected   = GetTableCellRange();
+    const auto activeSite = selected ? geometry->SourceSiteForSyntaxNode(_state->tableSelection->activeNode)
+                                     : geometry->SiteForSource(GetSelection().caret, _state->sourceCaretSite);
+    const auto cell       = geometry->TableCellAtSite(activeSite);
+    if (! cell)
+        return false;
+    const auto anchorSite = selected ? geometry->SourceSiteForSyntaxNode(_state->tableSelection->anchorNode) : activeSite;
+    const bool across     = key == VK_LEFT || key == VK_RIGHT;
+    if (across && ! selected)
+    {
+        const auto next = geometry->StepSource(GetSelection().caret, activeSite, key == VK_RIGHT);
+        return SelectTableCellRange(host, anchorSite, geometry->SiteForSource(next.position, next.site), true);
+    }
+    const bool forward = across ? (key == VK_RIGHT) != IsRightToLeft() : key == VK_DOWN;
+    const auto index   = across ? cell->column : cell->row;
+    if (! forward && index == 0u)
+        return selected.has_value();
+    const auto next    = forward ? index + 1u : index - 1u;
+    const auto element = TableCellElement(*document, cell->table, across ? cell->row : next, across ? next : cell->column);
+    if (element == RichText::MarkdownNoNode)
+        return selected.has_value();
+    return SelectTableCellRange(host, anchorSite, geometry->SourceSiteForSyntaxNode(document->Elements()[element].syntaxNode), true);
+}
+bool RichTextEditor::ReplaceTableCellRange(std::wstring_view tsv)
+{
+    using namespace RichText;
+    const auto range = GetTableCellRange();
+    if (! range)
+        return false;
+    const auto document = _state->tableSelection->document;
+    const auto first    = TableCellElement(*document, range->table, range->firstRow, range->firstColumn);
+    if (first == MarkdownNoNode)
+        return false;
+    const RichText::Detail::MarkdownTablePasteExtent extent{range->lastRow - range->firstRow + 1u, range->lastColumn - range->firstColumn + 1u};
+    std::optional<MarkdownCommandPlan> plan;
+    if (RichText::Detail::TryBuildSelectedTablePaste(
+            Snapshot(), Revision(), document->Syntax(), GetSelection(), document->Elements()[first].syntaxNode, extent, tsv, plan) != SourceResult::Success ||
+        ! plan->IsApplicable())
+        return false;
+    return ApplyMarkdownCommand(plan.value()) != MarkdownCommandStatus::Unavailable;
+}
 void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool byWord)
 {
+    ClearTableCellRange();
     if (! LayoutIsCurrent(host))
     {
         // Logical commands remain usable during reflow. Semantic preparation
@@ -6163,6 +6329,60 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownHeading(ControlHost& hos
     }
     return std::nullopt;
 }
+std::optional<bool> RichTextEditor::ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards)
+{
+    using namespace RichText;
+    const auto syntax   = _state->preparedRichSyntax;
+    const auto document = _state->semantic.Published();
+    if (! syntax || syntax != _state->markdown.Published() || ! document || document->Syntax() != syntax || syntax->SourceRegion() ||
+        ! _state->preparedRichSource || ! _state->markdownProfile || syntax->Profile() != *_state->markdownProfile)
+        return std::nullopt;
+    const auto previous = *_state->preparedRichSource;
+    const auto source   = Snapshot();
+    const auto change   = source.ChangedRangeFrom(previous);
+    if (change.kind != SourceChangeKind::TrackedEdits || selection.caret != change.begin || change.currentEnd != change.begin ||
+        change.previousEnd - change.begin > 64u || ! IsHistoryWordElement(previous.Slice(change.begin, change.previousEnd)))
+        return std::nullopt;
+
+    const auto& map   = document->Map();
+    const auto erased = map.SourceRanges({map.ToDisplay(change.begin), map.ToDisplay(change.previousEnd)});
+    if (erased.size() != 1u || erased.front() != MarkdownRange{change.begin, change.previousEnd})
+        return std::nullopt;
+    const auto oldCaret      = backwards ? change.begin : change.previousEnd;
+    const auto [first, last] = RichText::Detail::SemanticEraseRange(map.Display(), map.ToDisplay(oldCaret), false, backwards);
+    auto ranges = map.SourceRanges({map.SnapDisplayBoundary(first, MappingAffinity::Leading), map.SnapDisplayBoundary(last, MappingAffinity::Trailing)});
+    if (ranges.empty())
+        return false;
+    const auto line          = previous.LocationAt(oldCaret);
+    const auto firstLocation = previous.LocationAt(ranges.front().first);
+    const auto lastLocation  = previous.LocationAt(ranges.back().last);
+    if (! line || ! firstLocation || ! lastLocation || firstLocation->line != line->line || lastLocation->line != line->line)
+        return std::nullopt;
+
+    // Reuse the last acknowledged inline ownership only for an exact tracked
+    // erasure of visible text. Plan both erasures together so a wrapper whose
+    // body becomes empty can be removed. Subtract the already applied edit.
+    ranges.push_back(erased.front());
+    std::optional<MarkdownCommandPlan> plan;
+    if (TryBuildMarkdownDeletion(previous, syntax->Revision(), syntax, {oldCaret, oldCaret}, ranges, plan) != SourceResult::Success || ! plan->IsApplicable())
+        return false;
+    const auto rebase = [&](std::size_t offset) { return offset <= change.begin ? offset : offset - (std::min)(offset, change.previousEnd) + change.begin; };
+    std::vector<SourceEdit> edits;
+    for (const auto& edit : plan->Edits())
+    {
+        const MarkdownRange range{rebase(edit.source.first), rebase(edit.source.last)};
+        if (range.first != range.last)
+            edits.push_back({range, {}});
+    }
+    using Operation = RichText::Detail::SourceWindowOperation;
+    const auto raw  = RichText::Detail::SourceWindowRange(source, selection.caret, backwards ? Operation::DeleteBackward : Operation::DeleteForward);
+    if (edits.size() == 1u && edits.front().source == MarkdownRange{raw.first, raw.last})
+        return std::nullopt;
+    if (MarkdownCommandInputBlocked(&host, this))
+        return false;
+    _state->typingRun.reset();
+    return ApplySourceEdits(source, Revision(), edits, plan->After());
+}
 bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool coalesceHistory)
 {
     if (! Editable())
@@ -6323,6 +6543,9 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
     {
         if (_state->markdownRendering || _state->mode == RichText::ViewMode::Source)
         {
+            if (! byWord && _state->markdownRendering && _state->mode == RichText::ViewMode::Rich)
+                if (const auto erased = ErasePendingMarkdownInline(host, selection, backwards))
+                    return erased.value();
             using Operation = RichText::Detail::SourceWindowOperation;
             const auto operation =
                 byWord ? (backwards ? Operation::PreviousWord : Operation::NextWord) : (backwards ? Operation::DeleteBackward : Operation::DeleteForward);
@@ -6380,6 +6603,7 @@ bool RichTextEditor::OnChar(ControlHost& host, wchar_t character, UINT modifiers
             _state->pendingLeadSurrogate = 0;
             return false;
         }
+        ClearTableCellRange();
         if (IsUtf16LeadSurrogate(character))
         {
             _state->pendingLeadSurrogate = character;
@@ -6856,6 +7080,15 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
         }
         if (ModifiersContainAlt(modifiers))
             return false;
+        if (! control && shift && (key == VK_LEFT || key == VK_RIGHT || key == VK_UP || key == VK_DOWN) && ExtendTableCellRange(host, key))
+            return true;
+        if (key == VK_ESCAPE && ClearTableCellRange())
+        {
+            const auto release = ReleaseUnchangedCaptureOnExit(host, *this);
+            _state->CancelPointerGesture();
+            SelectionChanged(false);
+            return true;
+        }
         if (control && ! shift && (key == VK_OEM_PLUS || key == VK_ADD || key == VK_OEM_MINUS || key == VK_SUBTRACT || key == L'0'))
         {
             const float next = key == L'0' ? 1.0f : std::clamp(GetZoom() * ((key == VK_OEM_PLUS || key == VK_ADD) ? 1.1f : 1.0f / 1.1f), .25f, 4.0f);
@@ -7148,6 +7381,16 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                     const auto selection      = GetSelection();
                     const auto focus          = host.GetFocusControl();
                     const auto selectionEpoch = _state->document._selectionEpoch, interaction = host.GetInteractionRevision();
+                    const auto tableRange = GetTableCellRange();
+                    if (tableRange)
+                    {
+                        const auto plain = host.ReadTextFromClipboard();
+                        if (plain && ! lifetime.expired() && GetHost() == &host && host.GetFocusControl() == focus && _state->bindingRevision == binding &&
+                            Revision() == revision && _state->document._selectionEpoch == selectionEpoch && host.GetInteractionRevision() == interaction &&
+                            GetTableCellRange() == tableRange)
+                            static_cast<void>(ReplaceTableCellRange(*plain));
+                        return true;
+                    }
                     if (shift)
                     {
                         const auto plain = host.ReadTextFromClipboard();
@@ -7389,6 +7632,20 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
             case VK_BACK:
             case VK_DELETE:
             {
+                if (const auto range = GetTableCellRange())
+                {
+                    std::wstring row(range->lastColumn - range->firstColumn, L'\t');
+                    if (row.empty())
+                        row = L"\"\"";
+                    std::wstring emptyCells = row;
+                    for (auto index = range->firstRow; index < range->lastRow; ++index)
+                    {
+                        emptyCells += L'\n';
+                        emptyCells += row;
+                    }
+                    static_cast<void>(ReplaceTableCellRange(emptyCells));
+                    return true;
+                }
                 const bool backwards = key == VK_BACK;
                 const auto selection = GetSelection();
                 bool merge           = false;
@@ -7645,7 +7902,11 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
                     }
                 }
 
-        const auto source = HitSource(host, point);
+        const auto* tableGeometry    = Editable() ? _state->layout.SemanticGeometry() : nullptr;
+        const auto previousTableSite = ! tableGeometry       ? RichText::MarkdownNoNode
+                                       : GetTableCellRange() ? tableGeometry->SourceSiteForSyntaxNode(_state->tableSelection->anchorNode)
+                                                             : tableGeometry->SiteForSource(GetSelection().caret, _state->sourceCaretSite);
+        const auto source            = HitSource(host, point);
         if (ModifiersContainCtrl(modifiers) && ! ModifiersContainShift(modifiers))
             if (const auto document = GetAcknowledgedSemanticDocument(host))
             {
@@ -7707,7 +7968,19 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
             host.CaptureMouse(this);
             return true;
         }
-        _state->pointerGesture.emplace<State::SelectionDragGesture>(State::SelectionDragGesture{std::move(taskPlan), taskRect});
+        const auto cell        = tableGeometry ? tableGeometry->TableCellAtSite(_state->sourceCaretSite) : std::nullopt;
+        const auto anchor      = tableGeometry ? tableGeometry->TableCellAtSite(previousTableSite) : std::nullopt;
+        const bool extendTable = ModifiersContainShift(modifiers) && cell && anchor && cell->table == anchor->table;
+        const auto tableAnchor = extendTable ? anchor : cell;
+        _state->pointerGesture.emplace<State::SelectionDragGesture>(
+            State::SelectionDragGesture{std::move(taskPlan), taskRect, tableAnchor ? tableAnchor->syntaxNode : RichText::MarkdownNoNode, Revision()});
+        if (extendTable)
+        {
+            host.CaptureMouse(this);
+            if (lifetime.expired() || GetHost() != &host || SelectTableCellRange(host, previousTableSite, _state->sourceCaretSite, false))
+                return true;
+        }
+        ClearTableCellRange();
         _state->document.SetSelection({ModifiersContainShift(modifiers) ? GetSelection().anchor : source, source});
         host.CaptureMouse(this);
         if (! lifetime.expired() && GetHost() == &host)
@@ -8235,6 +8508,14 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
         if (! LayoutIsCurrent(host))
             return true;
         const auto source = HitSource(host, point);
+        if (const auto* drag = std::get_if<State::SelectionDragGesture>(&_state->pointerGesture);
+            drag && drag->revision == Revision() && drag->tableAnchorNode != RichText::MarkdownNoNode)
+            if (const auto* geometry = _state->layout.SemanticGeometry())
+            {
+                const auto anchorSite = geometry->SourceSiteForSyntaxNode(drag->tableAnchorNode);
+                if (SelectTableCellRange(host, anchorSite, _state->sourceCaretSite, false) || GetTableCellRange())
+                    return true;
+            }
         _state->document.SetSelection({GetSelection().anchor, source});
         SelectionChanged();
         return true;

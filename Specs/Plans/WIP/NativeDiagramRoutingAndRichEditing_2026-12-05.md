@@ -166,11 +166,12 @@ the gallery check.
   For sequences, start with safe static `loop`, `alt`/`else` and `opt` regions and gate activation bars
   on lane and reading-order proof. Keep interaction directives, arbitrary CSS, executable extensions
   and the intentional rejection specimens covered. [Mermaid sequence syntax](https://mermaid.js.org/syntax/sequenceDiagram.html)
-- [ ] For math, strengthen delimiters, inline baselines, spacing, arrays and typed failure oracles.
-  Evaluate a complete-line same-line `$$...$$` envelope as a separate RichMarkdown compatibility slice
-  with currency, code, escaping and adjacent text controls. Document support boundaries for envelope
-  aliases and publication spans. Bare environments and numbered equations/references require a
-  document identity and navigation contract before implementation. [KaTeX notation reference](https://katex.org/docs/support_table.html)
+- [ ] Strengthen inline baselines, spacing, arrays and typed failure oracles. Bare environments and
+  numbered equations/references require a document identity and navigation contract before implementation.
+  [KaTeX notation reference](https://katex.org/docs/support_table.html)
+- [x] Recognize a complete logical line `$$...$$` in RichMarkdown. Fixtures cover exact source and body
+  spans, quotes, lists, table interruption, whitespace, code, escapes, ambiguous dollar runs, adjacent
+  prose, unsupported TeX, and reopening native source with F2.
 - [ ] Reproduce the Compose title Backspace trace using the same source, visible caret, affinity, input,
   source-region state and publication timing in a standalone editor. Fix shared boundary editing where
   reproduced. Cover ATX/Setext, quote/list nesting, empty title, literal hashes, grapheme-safe joins,
@@ -183,6 +184,9 @@ the gallery check.
   - [x] TestRichMarkdownEnterAfterHeading covers prepared empty headings, trailing
     ATX hashes, a quoted Setext title, native input, exact line endings, and Undo and Redo.
     RedTilde's hidden Compose and Split replay exposed the prepared empty-title Backspace case.
+  - [x] Two consecutive printable-text grapheme erasures across strong, code and link bodies use
+    the retained semantic ownership while new layout is pending. The structural erasure removes
+    the empty wrapper and keeps its own Undo step.
 - [ ] Extend existing heading lookup, table commands and menu or popup primitives only for demonstrated
   gaps. Test duplicate/Unicode/encoded heading fragments and stale target rejection. For tables, carry
   revision-local cell identities and affinity through wrap and padding; validate any new range, move or
@@ -193,6 +197,10 @@ the gallery check.
     edit. The planner preserves surrounding source and alignment, materializes only affected padded
     cells, and refuses malformed, ragged and out-of-bounds blocks. The native clipboard regression
     checks the normal shortcut, exact source, caret, Undo and Redo with private clipboard data.
+  - [x] Graphical table ranges use cell frames and revision-local identity. Native regressions drive
+    reverse drag, keyboard extension, a wrapped row, empty and padded cells, mismatched paste,
+    exact-size TSV replacement, Undo/Redo, reflow and Escape.
+  - [x] Successful local heading links report their origin for the application's return shortcut.
 
 ## Validation and adoption
 

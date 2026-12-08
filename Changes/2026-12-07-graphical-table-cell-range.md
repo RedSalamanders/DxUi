@@ -1,0 +1,1 @@
+- Select a rectangular table range with the pointer or keyboard, including wrapped, empty and padded cells. Apply matching TSV or clear the selected contents in one undoable edit.

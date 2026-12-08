@@ -1900,8 +1900,12 @@ profiles retain their existing grammar. Closed `math` and `latex` fenced blocks
 render as display-style native formulas with source-owned editing and UIA ranges;
 unclosed fences and unsupported formulas preserve exact source with a diagnostic.
 Paired `$$` or `\[` / `\]` delimiters on their own logical lines own display
-math across blank lines. Unclosed display source stays exact and has a diagnostic;
-double-dollar text embedded in a sentence is literal. Original source, delimiters, CRLF,
+math across blank lines. A complete line `$$x$$` also displays native math, including
+inside a quote or list. Spaces and tabs after the closing pair are allowed. The body
+must be nonblank and the first unescaped closing pair must end the expression's line.
+An incomplete multiline display keeps its source and has a diagnostic. In prose,
+`Energy $$x$$ here` stays literal, as do `\[x\]` on one line and dollar pairs in code.
+Original source, delimiters, CRLF,
 selection and history remain authoritative; one successful formula owns one atomic
 native display position and a `SemanticRole::Math` child named with its TeX notation.
 

@@ -151,6 +151,15 @@ void TestRichSemanticNativeObjectSharedContract()
             window.Host(), [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare shared native object contract"); });
     });
 }
+void TestRichSemanticInlineBoundaryErase()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::InlineBoundaryEraseContract(
+            window.Host(), [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare wrapped Markdown inline text"); });
+    });
+}
 #if DXUI_ENABLE_DIAGNOSTICS
 void TestRichSemanticNativeTitleTooltips()
 {
@@ -1260,6 +1269,7 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestRichSemanticNativeFallbackSyntaxOwnership);
     DXUI_RUN_TEST(TestRichSemanticScriptColorTargetCapability);
     DXUI_RUN_TEST(TestRichSemanticNativeObjectSharedContract);
+    DXUI_RUN_TEST(TestRichSemanticInlineBoundaryErase);
     DXUI_RUN_TEST(TestRichSemanticNativeMathCaretMetrics);
     DXUI_RUN_TEST(TestRichSemanticNativeMathAndBroaderDiagrams);
     DXUI_RUN_TEST(TestRichSemanticGeometryParagraphsTablesAndSourceRanges);
