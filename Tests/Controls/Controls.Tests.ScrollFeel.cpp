@@ -723,13 +723,13 @@ void TestScrollFeelPopupWheelLinesCarryTheirRemainder()
 
 namespace
 {
-// A flat tree of 500 computed items.
+// A flat tree of computed items, 500 unless a test changes the count.
 class FlatTreeModel final : public DxUi::ITreeModel
 {
 public:
     [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
     {
-        return 500u;
+        return count;
     }
     void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& outItem) const override
     {
@@ -738,10 +738,12 @@ public:
     }
     [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
     {
-        if (itemId == 0u || itemId > 500u)
+        if (itemId == 0u || itemId > count)
             return std::nullopt;
         return static_cast<size_t>(itemId - 1u);
     }
+
+    size_t count = 500u;
 };
 
 // A grid model of one column whose row count may change, counting every call the grid makes to it.
@@ -1053,6 +1055,62 @@ void TestScrollFeelPanelHiddenInABounceRestsInItsRange()
     Require(scene.InRange(),
             std::format("W5.7 re-review: a panel hidden in a bounce is drawn inside its range when shown (drawn {:.3f})", scene.Drawn()).c_str());
     Require(! asked && ! scene.Frame(), "and the host asks for no frame");
+}
+
+// W5.7 review of round four, L4: a wheel spring that started 100 DIP above the bottom of its range is never drawn past
+// that range once the content shrinks in the middle of it, in a ScrollPanel, a Grid and a Tree: the next frame is drawn
+// at or above the new bottom, and the spring settles inside the range.
+void TestScrollFeelWheelSpringStaysInsideARangeThatShrank()
+{
+    for (const ScrollerKind kind : {ScrollerKind::Panel, ScrollerKind::Grid, ScrollerKind::Tree})
+    {
+        CountingGridModel rows{49u}; // 1176 DIP of rows under a 168 DIP body: about 1000 to scroll
+        ScrollerScene scene(kind);
+        switch (kind)
+        {
+            case ScrollerKind::Panel:
+                static_cast<DxUi::ScrollPanel*>(scene.scroller)->SetContentHeight(1'200.0f);
+                static_cast<DxUi::ScrollPanel*>(scene.scroller)->SetScrollOffset(static_cast<float>(scene.Room().maximum - 100.0));
+                break;
+            case ScrollerKind::Grid:
+                static_cast<DxUi::Grid*>(scene.scroller)->SetModel(&rows);
+                static_cast<DxUi::Grid*>(scene.scroller)->DebugSetVerticalScrollOffset(scene.Room().maximum - 100.0);
+                break;
+            case ScrollerKind::Tree:
+                static_cast<DxUi::Tree*>(scene.scroller)->DebugSetVerticalScrollOffset(scene.Room().maximum - 100.0);
+                break;
+        }
+        const double before = scene.Room().maximum;
+        Require(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+        Require(scene.Frame(), std::format("{}: the spring runs", scene.Name()).c_str());
+        switch (kind)
+        {
+            case ScrollerKind::Panel: static_cast<DxUi::ScrollPanel*>(scene.scroller)->SetContentHeight(300.0f); break;
+            case ScrollerKind::Grid:
+                rows.rowCount = 11u;
+                static_cast<DxUi::Grid*>(scene.scroller)->NotifyDataChanged();
+                break;
+            case ScrollerKind::Tree:
+                scene.treeModel.count = 10u;
+                static_cast<DxUi::Tree*>(scene.scroller)->NotifyDataChanged();
+                break;
+        }
+        static_cast<void>(scene.Frame());
+        const double maximum = scene.Room().maximum;
+        Require(scene.Drawn() <= maximum + 1e-9 && maximum < before,
+                std::format("W5.7 review L4: {}: the frame after the content shrank is drawn inside the new range (drawn {:.3f}, bottom {:.3f}, was {:.3f})",
+                            scene.Name(),
+                            scene.Drawn(),
+                            maximum,
+                            before)
+                    .c_str());
+        bool asking = true;
+        for (int frame = 0; frame < 200 && asking; ++frame)
+            asking = scene.Frame();
+        Require(! asking && scene.InRange(), std::format("{}: and it settles inside the range (drawn {:.3f})", scene.Name(), scene.Drawn()).c_str());
+        if (kind == ScrollerKind::Grid)
+            static_cast<DxUi::Grid*>(scene.scroller)->SetModel(nullptr);
+    }
 }
 
 // W5.7 review of round four, L3: ending a Grid's gesture asks nothing of the application's model (it may be going away

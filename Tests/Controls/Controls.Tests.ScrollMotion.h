@@ -45,3 +45,4 @@ void TestScrollFeelEveryMousePressStopsAMovingList();
 void TestScrollFeelEveryKeyEndsAGridPan();
 void TestScrollFeelUnhandledKeyLeavesAListSpringAlone();
 void TestScrollFeelEndingAGestureAsksNoModel();
+void TestScrollFeelWheelSpringStaysInsideARangeThatShrank();

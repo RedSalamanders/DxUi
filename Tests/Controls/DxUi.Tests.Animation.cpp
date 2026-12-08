@@ -2166,6 +2166,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelEveryKeyEndsAGridPan);
     DXUI_RUN_TEST(TestScrollFeelUnhandledKeyLeavesAListSpringAlone);
     DXUI_RUN_TEST(TestScrollFeelEndingAGestureAsksNoModel);
+    DXUI_RUN_TEST(TestScrollFeelWheelSpringStaysInsideARangeThatShrank);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);
