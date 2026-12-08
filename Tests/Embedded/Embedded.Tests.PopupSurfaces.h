@@ -106,6 +106,9 @@ public:
     // W5.12: blur the view's own surface instead of a capture, and optionally draw a second surface (a second pane).
     bool liveBackdrop = false;
     std::optional<D2D1_RECT_F> secondRect;
+    // The material drawn when the blur cannot be made (the ComboBox list passes its theme's Solid material); none: the
+    // surface's own with an opaque base.
+    std::optional<DxUi::PopupMaterialStyle> solidMaterial;
     mutable DxUi::PopupSurfaceCache cache;
     mutable DxUi::PopupSurfaceCache secondCache;
 
@@ -139,10 +142,11 @@ public:
                 dc->PopAxisAlignedClip();
             }
         });
-        DxUi::PaintPopupMaterialSurface(host, cache, source, rect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget, liveBackdrop);
+        const DxUi::PopupMaterialStyle* const solid = solidMaterial ? &*solidMaterial : nullptr;
+        DxUi::PaintPopupMaterialSurface(host, cache, source, rect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget, liveBackdrop, solid);
         if (secondRect)
             DxUi::PaintPopupMaterialSurface(
-                host, secondCache, source, *secondRect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget, liveBackdrop);
+                host, secondCache, source, *secondRect, DxUi::kPopupRoundSmallCornerRadiusDip, material, shadowTarget, liveBackdrop, solid);
     }
 
 private:
@@ -1002,9 +1006,11 @@ public:
     }
     void Paint(DxUi::ControlHost& host) const override
     {
+        ++paints;
         inner.Paint(host);
     }
     PopupSurfaceProbe inner;
+    mutable size_t paints = 0u;
 };
 // A transient surface whose control declares its extent (its bounds): culled in region frames like a declared control.
 class DeclaredTransientProbe final : public DxUi::Control
@@ -1860,6 +1866,128 @@ __declspec(noinline) inline void TestSurfaceBackdropPaneUnderAnOpenAncestorsFill
     std::cout << "PASS surface backdrop: a pane under an open ancestor's fill equals a fresh view in whole and region frames\n";
 }
 
+// Review N3: a region frame that does not reach an open blurred surface (a caret blinking elsewhere) keeps the surface's
+// requested material: it remakes none of its gradients, brushes or shadow. An open Acrylic surface, region frames that
+// alternate between a marker far from it and a marker under it, several times: after the first cycle no popup resource is
+// made, and every frame equals a whole frame of the same state.
+__declspec(noinline) inline void TestSurfaceBackdropRegionFrameElsewhereRemakesNothing(GraphicsFixture& gpu)
+{
+    for (const UINT dpi : {96u, 144u})
+    {
+        struct View
+        {
+            View()                       = default;
+            ~View()                      = default;
+            View(const View&)            = delete;
+            View& operator=(const View&) = delete;
+            View(View&&)                 = delete;
+            View& operator=(View&&)      = delete;
+            DxUi::EmbeddedHost host;
+            ColorMarker* under = nullptr;
+            ColorMarker* elsewhere = nullptr;
+            DeclaredPopupSurfaceProbe* probe = nullptr;
+        };
+        const UINT widthPx  = static_cast<UINT>(MulDiv(900, static_cast<int>(dpi), 96));
+        const UINT heightPx = static_cast<UINT>(MulDiv(700, static_cast<int>(dpi), 96));
+        const auto make     = [&](View& v)
+        {
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "elsewhere graphics");
+            Hr(v.host.Attach(std::move(graphics), StoppedTestClock()), "elsewhere view");
+            const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+            v.host.Controls().SetTheme(theme);
+            auto root = std::make_unique<DxUi::Panel>();
+            v.under   = root->AddChild<ColorMarker>(); // painted before the surface, under it
+            v.under->SetBounds(D2D1::RectF(380.0f, 100.0f, 460.0f, 170.0f));
+            v.elsewhere = root->AddChild<ColorMarker>(); // far from the surface's read extent (a caret blinking elsewhere)
+            v.elsewhere->SetBounds(D2D1::RectF(780.0f, 600.0f, 860.0f, 660.0f));
+            auto* probe = root->AddChild<DeclaredPopupSurfaceProbe>();
+            probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 900.0f, 700.0f));
+            probe->inner.material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+            probe->inner.solidMaterial = DxUi::ResolveMenuPopupMaterialForTest(MakeTheme(DxUi::OverlayMaterial::Solid, true));
+            probe->inner.shadowTarget  = DxUi::PopupShadowTarget::OverContent; // as the ComboBox list (stripes at x < 320 DIP)
+            probe->inner.liveBackdrop = true;
+            probe->inner.rect         = D2D1::RectF(340.0f, 60.0f, 560.0f, 260.0f);
+            v.probe                   = probe;
+            v.host.Controls().SetRoot(std::move(root));
+        };
+        const auto frame = [&](View& v, bool whole, WorkCounters* work, uint64_t* creations)
+        {
+            if (whole)
+                v.host.Controls().Invalidate();
+            const uint64_t createdBefore = DxUi::PopupResourceCreations();
+            const WorkCounterScope scope;
+            Hr(v.host.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "elsewhere frame");
+            if (work)
+                *work = scope.Delta();
+            if (creations)
+                *creations += DxUi::PopupResourceCreations() - createdBefore;
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(v.host.DebugReadSurfaceForTest(surface), "elsewhere read");
+            return std::move(surface.bgraPixels);
+        };
+        View view, reference;
+        make(view);
+        make(reference);
+        static_cast<void>(frame(view, true, nullptr, nullptr));
+        static_cast<void>(frame(view, true, nullptr, nullptr));
+        uint64_t afterFirstCycle = 0u;
+        size_t partialElsewhere = 0u, partialUnder = 0u, blurredUnder = 0u, differing = 0u;
+        for (int cycle = 0; cycle < 4; ++cycle)
+            for (ColorMarker* View::* marker : {&View::elsewhere, &View::under})
+            {
+                (view.*marker)->Toggle(view.host.Controls());
+                (reference.*marker)->Toggle(reference.host.Controls());
+                WorkCounters work{};
+                uint64_t created                 = 0u;
+                const size_t paintsBefore        = view.probe->paints;
+                const std::vector<uint8_t> shown = frame(view, false, &work, &created);
+                if (cycle != 0)
+                    afterFirstCycle += created;
+                const bool partial = work.frame.paintRegionRects != 0u && work.frame.paintRegionFull == 0u;
+                std::cout << std::format("    {} DPI cycle {} {}: partial {}, surface painted {} time(s), {} popup resource(s) made\n",
+                                         dpi,
+                                         cycle,
+                                         marker == &View::elsewhere ? "elsewhere" : "under",
+                                         partial,
+                                         view.probe->paints - paintsBefore,
+                                         created);
+                if (marker == &View::elsewhere)
+                    partialElsewhere += partial ? 1u : 0u;
+                else
+                {
+                    partialUnder += partial ? 1u : 0u;
+                    blurredUnder += work.popups.backdropSurfaceBlurs != 0u ? 1u : 0u;
+                }
+                const PixelDifference difference = Difference(frame(reference, true, nullptr, nullptr), shown, widthPx);
+                if (difference.pixels != 0u)
+                {
+                    ++differing;
+                    std::cerr << std::format("  region frame {} cycle {}, {} DPI, against a whole frame: {}\n",
+                                             marker == &View::elsewhere ? "elsewhere" : "under the surface",
+                                             cycle,
+                                             dpi,
+                                             Describe(difference));
+                }
+            }
+        std::cout << std::format("  open Acrylic surface, region frames elsewhere and under it at {} DPI: {} and {} partial of 4 each, {} blurred; "
+                                 "{} popup resource(s) made after the first cycle; {} frame(s) differ from a whole frame\n",
+                                 dpi,
+                                 partialElsewhere,
+                                 partialUnder,
+                                 blurredUnder,
+                                 afterFirstCycle,
+                                 differing);
+        Check(partialElsewhere == 4u && partialUnder == 4u && blurredUnder == 4u,
+              "the markers' changes paint region frames, and those under the surface blur it");
+        Check(afterFirstCycle == 0u, "N3: a region frame that does not reach the surface remakes none of its resources");
+        Check(differing == 0u, "N3: every region frame equals a whole frame of the same state");
+        view.host.Detach();
+        reference.host.Detach();
+    }
+    std::cout << "PASS surface backdrop: region frames elsewhere keep the open surface's material and remake nothing\n";
+}
+
 // Review H3: when the blur cannot be made, the overlay is the SOLID surface for that paint, never a translucent fill over
 // sharp content. An open ComboBox list whose read extent is over the bound (a 2400 by 2160 pixel view) and one whose copy
 // fails (a test seam), and a transient surface whose copy fails, draw exactly the pixels of the Solid material.
@@ -2237,6 +2365,7 @@ inline void Run(GraphicsFixture& gpu)
     TestTransientSurfaceBlursViewSurface(gpu);
     TestSurfaceBackdropContentPaintedAfterACopy(gpu);
     TestSurfaceBackdropPaneUnderAnOpenAncestorsFill(gpu);
+    TestSurfaceBackdropRegionFrameElsewhereRemakesNothing(gpu);
     TestSurfaceBackdropUnavailableIsSolid(gpu);
     TestSurfaceBackdropInsideALayerIsSolid(gpu);
     TestSurfaceBackdropReleasedAfterRegionFrames(gpu);

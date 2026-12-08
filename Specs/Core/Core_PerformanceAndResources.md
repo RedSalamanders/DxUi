@@ -2024,7 +2024,12 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
 - Region frames: a pane's read extent is recorded as a clip-dependent drawing (W4.9), so a region rectangle that meets it
   grows to cover it, and a pane blurs only in a pass whose area encloses its extent; a region frame under a blurred surface
   therefore draws what the whole frame draws. A pane that reads the target before present is the case W4.9 names: a pass
-  that cannot enclose the extent repaints the whole frame.
+  that cannot enclose the extent repaints the whole frame. A pass that does not reach a pane's read extent at all (a region
+  rectangle elsewhere, a caret blinking beside an open list) repaints none of the pane's pixels: the pane keeps its
+  requested material and draws no blur there, and none of its retained objects (gradients, brushes, shadow) is remade. A
+  pass that meets the extent only in part (a rectangle the region was not grown for, the pane's first paint there) is a
+  failure for that pass: the pane is the `Solid` surface in it, and the frame then repaints whole (the cut of W4.9), so that
+  pass is painted over.
 - High Contrast draws the solid themed fill: no pyramid, no blur, the `Solid` pixels.
 - When a pane's blur cannot be made in a paint (its read extent over the bound, the copy refused or failed, a target that
   is not a readable bitmap, a device lost in the pass), the overlay is the `Solid` material for that paint: the

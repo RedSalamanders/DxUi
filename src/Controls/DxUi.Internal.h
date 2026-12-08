@@ -1869,13 +1869,33 @@ struct SurfaceBackdropCache
     [[nodiscard]] uint64_t ResidentBytes() const noexcept;
 };
 
-// One pane's place in the pyramid, worked out by SurfaceBackdropAccess::Prepare.
+// What SurfaceBackdropAccess::Prepare made of a pane in this paint pass.
+enum class SurfaceBackdropPaneState : uint8_t
+{
+    Unavailable, // the blur cannot be made in this paint (or the pane asks for none): the pane is the Solid surface (rule 4)
+    Ready,       // the pane's blur is in the cache's blurred scratch
+    // The pass does not reach the pane's read extent (a region rectangle elsewhere): its pixels are not repainted in this pass,
+    // so the pane keeps its requested material and draws no blur, and nothing of it is remade (review N3).
+    OutsidePass,
+};
+
+// One pane's place in the view, worked out by SurfaceBackdropAccess::Prepare.
 struct SurfaceBackdropPane
 {
     RECT panePx{};   // the pane's box in device pixels of the view
     RECT extentPx{}; // what its blur reads: the box and the blur's reach, on the factor's grid, clamped to the view
-    uint32_t factor = 1u;
-    bool ready      = false; // the pane's blur is in the cache's blurred scratch
+    uint32_t factor                = 1u;
+    SurfaceBackdropPaneState state = SurfaceBackdropPaneState::Unavailable;
+
+    [[nodiscard]] bool Ready() const noexcept
+    {
+        return state == SurfaceBackdropPaneState::Ready;
+    }
+    // The blur cannot be made: the pane draws the Solid surface for this paint.
+    [[nodiscard]] bool Unavailable() const noexcept
+    {
+        return state == SurfaceBackdropPaneState::Unavailable;
+    }
 };
 
 struct SurfaceBackdropAccess final

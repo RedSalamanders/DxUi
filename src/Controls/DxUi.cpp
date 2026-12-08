@@ -468,6 +468,11 @@ namespace
 
 constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF, 0x47, 0x6A, 0x2C, 0x0C, 0x46, 0xF3, 0x5B}};
 
+[[nodiscard]] bool BackdropMeets(const RECT& a, const RECT& b) noexcept
+{
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
 [[nodiscard]] bool BackdropEncloses(const RECT& outer, const RECT& inner) noexcept
 {
     return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;
@@ -820,15 +825,22 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
             return;
         cache->frameRequested = true;
     }
-    // A region rectangle reads only what it repainted: a pane whose extent it does not enclose draws no blur in it (it is either
-    // outside the rectangle, or the cut above makes the frame repaint whole).
+    // A region rectangle reads only what it repainted. One that does not meet the pane's read extent repaints none of the pane's
+    // pixels: the pane keeps its material and draws no blur (review N3). One that meets the extent only in part cut the
+    // clip-dependent drawing noted above, so the frame repaints whole after this pass (W4.9, the "cut" of the window and
+    // embedded hosts' region loops): in this pass, which the whole repaint covers, the pane is the Solid surface.
     if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, pane.extentPx))
+    {
+        if (! BackdropMeets(host._paintAreaPx, pane.extentPx))
+            pane.state = SurfaceBackdropPaneState::OutsidePass;
         return;
+    }
     // The pane copies its own read extent, at its own paint: never a copy made for another pane (review N1), whose content may
     // since have been drawn over by a control whose paint is still open.
     if (! BuildBackdropPyramid(*cache, dc, pane.extentPx, factor))
         return;
-    pane.ready = BlurBackdropPane(*cache, pane, sigmaLevel);
+    if (BlurBackdropPane(*cache, pane, sigmaLevel))
+        pane.state = SurfaceBackdropPaneState::Ready;
 }
 
 void SurfaceBackdropAccess::Draw(ControlHost& host,
@@ -840,7 +852,7 @@ void SurfaceBackdropAccess::Draw(ControlHost& host,
                                  float opacity) noexcept
 {
     SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
-    if (! pane.ready || ! cache || ! cache->blurred || ! (opacity > 0.0f))
+    if (! pane.Ready() || ! cache || ! cache->blurred || ! (opacity > 0.0f))
         return;
     if (! EnsurePopupClipGeometry(dc, clip, D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip)))
         return;
@@ -1194,7 +1206,8 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const bool wantsLive = ! backdrop && blurViewSurface && requestedBlurs && ! host.GetTheme().highContrast;
     if (wantsLive)
         SurfaceBackdropAccess::Prepare(host, *dc, rect, requestedMaterial.backdropBlurDip, livePane);
-    const bool fallsBackToSolid = wantsLive && ! livePane.ready;
+    // Outside this pass (a region rectangle elsewhere) the requested material stays, with no blur drawn (review N3).
+    const bool fallsBackToSolid = wantsLive && livePane.Unavailable();
     // A caller that names no Solid material gets its own with no backdrop and an opaque base fill.
     PopupMaterialStyle opaqueMaterial{};
     if (fallsBackToSolid && ! solidMaterial)
@@ -1466,7 +1479,7 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
     else
     {
         // W5.12: when the blur of the view cannot be made in this paint, the surface is the Solid material's.
-        const bool solid = liveBackdrop && ! livePane.ready;
+        const bool solid = liveBackdrop && livePane.Unavailable();
         switch (solid ? OverlayMaterial::Solid : theme.overlayMaterial)
         {
             case OverlayMaterial::Solid: break;
