@@ -444,12 +444,13 @@ void TestGridMultilineCellCutByTheViewportPaintsAShiftedCropOfItsWholeSelf()
             const auto visible = bed.grid->GetVisibleCellRect(row, 0u);
             if (! visible)
                 continue;
-            // The text of the cell, cut to what the scrolled viewport shows of it and to what the unscrolled one showed.
+            // The text of the cell, cut to what the scrolled viewport shows of it and to what the unscrolled one showed, both two DIPs
+            // in from the viewport's edges: the Grid's whole-pixel border (W5.13) is drawn last, over the cells' edge pixels, in both.
             const D2D1_RECT_F text = bed.grid->GetCellLayoutMetrics(bed.window.Host(), row, 0u).textRect;
-            const RECT region{static_cast<LONG>(std::ceil((std::max)({visible->left, text.left, viewport.left - horizontalDip}))),
-                              static_cast<LONG>(std::ceil((std::max)({visible->top, text.top, viewport.top - verticalDip}))),
-                              static_cast<LONG>(std::floor((std::min)({visible->right, text.right, viewport.right - horizontalDip}))),
-                              static_cast<LONG>(std::floor((std::min)({visible->bottom, text.bottom, viewport.bottom - verticalDip})))};
+            const RECT region{static_cast<LONG>(std::ceil((std::max)({visible->left, text.left, viewport.left, viewport.left - horizontalDip}))),
+                              static_cast<LONG>(std::ceil((std::max)({visible->top, text.top, viewport.top, viewport.top - verticalDip}))),
+                              static_cast<LONG>(std::floor((std::min)({visible->right, text.right, viewport.right, viewport.right - horizontalDip}))),
+                              static_cast<LONG>(std::floor((std::min)({visible->bottom, text.bottom, viewport.bottom, viewport.bottom - verticalDip})))};
             if (region.right <= region.left || region.bottom <= region.top)
                 continue;
             std::set<uint32_t> colors;
