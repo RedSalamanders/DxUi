@@ -6314,16 +6314,16 @@ void RichTextEditor::Paint(ControlHost& host) const
                                                            nullptr,
                                                            D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND);
             const CountedPaintLayer selectionLayer(host, *context, parameters, state.selectionLayer.get());
-            const HRESULT status             = state.layout.TryDraw(context,
-                                                                    selectedTextBrush,
-                                                                    selectedTextBrush,
-                                                                    origin,
-                                                                    state.scrollDip,
-                                                                    state.scrollDip + viewport.bottom - viewport.top,
-                                                                    selectedDiagramFill,
-                                                                    0.65f,
-                                                                    decorated ? &selectedLinks : nullptr,
-                                                                    subtleMarkdown ? selectedDiagramFill : nullptr);
+            const HRESULT status = state.layout.TryDraw(context,
+                                                        selectedTextBrush,
+                                                        selectedTextBrush,
+                                                        origin,
+                                                        state.scrollDip,
+                                                        state.scrollDip + viewport.bottom - viewport.top,
+                                                        selectedDiagramFill,
+                                                        0.65f,
+                                                        decorated ? &selectedLinks : nullptr,
+                                                        subtleMarkdown ? selectedDiagramFill : nullptr);
             if (! reportLayoutDrawStatus(status))
                 return;
         }

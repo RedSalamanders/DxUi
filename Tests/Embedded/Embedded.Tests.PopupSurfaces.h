@@ -134,7 +134,7 @@ public:
             dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), 0.6f),
                           nullptr);
         }
-        const auto restoreClip = wil::scope_exit([&]() noexcept
+        const auto restoreClip                      = wil::scope_exit([&]() noexcept
         {
             if (clipWithLayer)
             {
@@ -792,9 +792,9 @@ public:
     }
     bool hidden = false;
     mutable DxUi::TransientSurfaceBackdrop backdrop;
-    bool clipSurface    = false;
-    bool verifySurface  = false;
-    bool fillBackground = true; // false: the content under the surface is the controls painted before it (W5.12)
+    bool clipSurface        = false;
+    bool verifySurface      = false;
+    bool fillBackground     = true; // false: the content under the surface is the controls painted before it (W5.12)
     D2D1_RECT_F surfaceRect = D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f);
 };
 #pragma warning(pop)
@@ -1343,8 +1343,8 @@ __declspec(noinline) inline void TestSurfaceBackdropPanesCopyOnlyTheirOwnExtents
             return std::move(surface.bgraPixels);
         };
         WorkCounters both{}, firstAlone{}, secondAlone{};
-        const std::vector<uint8_t> pixels      = paint(kFirst, kSecond, both);
-        const std::vector<uint8_t> firstPixels = paint(kFirst, std::nullopt, firstAlone);
+        const std::vector<uint8_t> pixels       = paint(kFirst, kSecond, both);
+        const std::vector<uint8_t> firstPixels  = paint(kFirst, std::nullopt, firstAlone);
         const std::vector<uint8_t> secondPixels = paint(kSecond, std::nullopt, secondAlone);
         const auto devicePx                     = [dpi](const D2D1_RECT_F& rect)
         {
@@ -1353,7 +1353,7 @@ __declspec(noinline) inline void TestSurfaceBackdropPanesCopyOnlyTheirOwnExtents
                         MulDiv(static_cast<int>(rect.right), static_cast<int>(dpi), 96),
                         MulDiv(static_cast<int>(rect.bottom), static_cast<int>(dpi), 96)};
         };
-        const size_t firstDiffers = DifferenceInside(firstPixels, pixels, widthPx, devicePx(kFirst));
+        const size_t firstDiffers  = DifferenceInside(firstPixels, pixels, widthPx, devicePx(kFirst));
         const size_t secondDiffers = DifferenceInside(secondPixels, pixels, widthPx, devicePx(kSecond));
         const uint64_t ownSum      = firstAlone.popups.backdropPyramidPixels + secondAlone.popups.backdropPyramidPixels;
         std::cout << std::format("  two disjoint panes at {} DPI: {} build(s) of {} pixels (alone: {} and {}, sum {}), {} blur(s), {} bitmaps made; "
@@ -1883,8 +1883,8 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFrameElsewhereRemakesN
             View(View&&)                 = delete;
             View& operator=(View&&)      = delete;
             DxUi::EmbeddedHost host;
-            ColorMarker* under = nullptr;
-            ColorMarker* elsewhere = nullptr;
+            ColorMarker* under               = nullptr;
+            ColorMarker* elsewhere           = nullptr;
             DeclaredPopupSurfaceProbe* probe = nullptr;
         };
         const UINT widthPx  = static_cast<UINT>(MulDiv(900, static_cast<int>(dpi), 96));
@@ -1903,12 +1903,12 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFrameElsewhereRemakesN
             v.elsewhere->SetBounds(D2D1::RectF(780.0f, 600.0f, 860.0f, 660.0f));
             auto* probe = root->AddChild<DeclaredPopupSurfaceProbe>();
             probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 900.0f, 700.0f));
-            probe->inner.material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+            probe->inner.material      = DxUi::ResolveMenuPopupMaterialForTest(theme);
             probe->inner.solidMaterial = DxUi::ResolveMenuPopupMaterialForTest(MakeTheme(DxUi::OverlayMaterial::Solid, true));
             probe->inner.shadowTarget  = DxUi::PopupShadowTarget::OverContent; // as the ComboBox list (stripes at x < 320 DIP)
-            probe->inner.liveBackdrop = true;
-            probe->inner.rect         = D2D1::RectF(340.0f, 60.0f, 560.0f, 260.0f);
-            v.probe                   = probe;
+            probe->inner.liveBackdrop  = true;
+            probe->inner.rect          = D2D1::RectF(340.0f, 60.0f, 560.0f, 260.0f);
+            v.probe                    = probe;
             v.host.Controls().SetRoot(std::move(root));
         };
         const auto frame = [&](View& v, bool whole, WorkCounters* work, uint64_t* creations)
@@ -2157,7 +2157,7 @@ __declspec(noinline) inline void TestSurfaceBackdropInsidePageTransitionIsSolid(
 {
 #if DXUI_ENABLE_DIAGNOSTICS
     constexpr UINT kWidth = 420u, kHeight = 260u;
-    const auto makePage   = [](std::wstring_view text)
+    const auto makePage = [](std::wstring_view text)
     {
         auto page = std::make_unique<DxUi::Panel>();
         page->AddChild<DxUi::Label>(std::wstring(text))->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f));
@@ -2239,7 +2239,7 @@ __declspec(noinline) inline void TestSurfaceBackdropInsidePageTransitionIsSolid(
     View rest;
     open(rest, DxUi::OverlayMaterial::Acrylic, L"The incoming page, under its surface");
     rest.host.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
-    const std::vector<uint8_t> reference = frame(rest);
+    const std::vector<uint8_t> reference  = frame(rest);
     const PixelDifference afterDifference = Difference(reference, after, kWidth);
     std::cout << std::format("  first frame after the transition: {} blur(s); against the incoming page at rest: {}\n",
                              afterWork.popups.backdropSurfaceBlurs,

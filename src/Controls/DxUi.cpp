@@ -1269,7 +1269,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
     const bool materialBlurs             = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
     const bool liveBackdrop              = wantsLive && ! fallsBackToSolid;
-    const auto drawLiveBackdrop = [&](PopupBackdropState& clip) noexcept
+    const auto drawLiveBackdrop          = [&](PopupBackdropState& clip) noexcept
     { SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, rect, cornerRadiusDip, material.backdropOpacity); };
     const bool hasBackdrop = (backdrop && materialBlurs) || liveBackdrop;
     // Both paints reuse the pre-blended shadow under a blurred backdrop. Solid popups over content keep the live passes.

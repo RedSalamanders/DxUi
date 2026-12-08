@@ -426,9 +426,12 @@ struct PageTransitionAccess::Impl final
         dc.GetTransform(&world);
         const bool fades = opacity < 1.0f || Detail::LiveLayerAlways();
         if (fades)
-            SurfaceBackdropAccess::PushLayer(host, dc, D2D1::LayerParameters1(
-                             bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), opacity, nullptr, D2D1_LAYER_OPTIONS1_NONE),
-                         nullptr);
+            SurfaceBackdropAccess::PushLayer(
+                host,
+                dc,
+                D2D1::LayerParameters1(
+                    bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), opacity, nullptr, D2D1_LAYER_OPTIONS1_NONE),
+                nullptr);
         else
             dc.PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const auto restore = wil::scope_exit([&host, &dc, world, fades]() noexcept
@@ -538,9 +541,12 @@ struct PageTransitionAccess::Impl final
         dc.GetTransform(&world);
         const bool fades = fade < 1.0f;
         if (fades)
-            SurfaceBackdropAccess::PushLayer(host, dc, D2D1::LayerParameters1(
-                             bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), fade, nullptr, D2D1_LAYER_OPTIONS1_NONE),
-                         nullptr);
+            SurfaceBackdropAccess::PushLayer(
+                host,
+                dc,
+                D2D1::LayerParameters1(
+                    bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), fade, nullptr, D2D1_LAYER_OPTIONS1_NONE),
+                nullptr);
         else
             dc.PushAxisAlignedClip(bounds, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const auto restore            = wil::scope_exit([&host, &dc, world, fades]() noexcept

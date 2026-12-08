@@ -6952,10 +6952,10 @@ namespace
 ThroughputGraphBandPaintMetrics PaintThroughputGraphBandsFor(ControlHost* host,
                                                              ID2D1RenderTarget* target,
                                                              const D2D1_RECT_F& bounds,
-                                                          std::span<const ThroughputGraphSample> samples,
-                                                          double displayedLatestValue,
-                                                          double maximum,
-                                                          const ThroughputGraphBandPaintOptions& options) noexcept
+                                                             std::span<const ThroughputGraphSample> samples,
+                                                             double displayedLatestValue,
+                                                             double maximum,
+                                                             const ThroughputGraphBandPaintOptions& options) noexcept
 {
     ThroughputGraphBandPaintMetrics metrics{};
     metrics.sampleCount  = samples.size();
@@ -7384,18 +7384,18 @@ void ThroughputGraph::Paint(ControlHost& host) const
             D2D1_COLOR_F bandFillColor = palette.accent;
             bandFillColor.a            = palette.highContrast ? 0.32f : (palette.dark ? 0.22f : 0.18f);
             _lastBandPaintMetrics      = PaintThroughputGraphBandsFor(&host,
-                                                                   context,
-                                                                   bounds,
-                                                                   _samples,
-                                                                   displayedLatestValue,
-                                                                   maximum,
-                                                                   ThroughputGraphBandPaintOptions{
-                                                                       .baseFillColor  = bandFillColor,
-                                                                       .rainbowMode    = _rainbowMode,
-                                                                       .perStreamBands = _perStreamBands,
-                                                                       .highContrast   = palette.highContrast,
-                                                                       .dark           = palette.dark,
-                                                                   });
+                                                                      context,
+                                                                      bounds,
+                                                                      _samples,
+                                                                      displayedLatestValue,
+                                                                      maximum,
+                                                                      ThroughputGraphBandPaintOptions{
+                                                                          .baseFillColor  = bandFillColor,
+                                                                          .rainbowMode    = _rainbowMode,
+                                                                          .perStreamBands = _perStreamBands,
+                                                                          .highContrast   = palette.highContrast,
+                                                                          .dark           = palette.dark,
+                                                                      });
         }
 
         if (_samples.size() > 1u)
