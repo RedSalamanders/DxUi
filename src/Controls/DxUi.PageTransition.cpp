@@ -2,6 +2,7 @@
 
 #include "DxUi.AnimatedAssignment.h"
 #include "DxUi.Internal.h"
+#include "DxUi.ScrollMotion.h"
 #include "Support/CountedCreation.h"
 #include "Support/Diagnostics.h"
 #include "Support/Motion.h"
@@ -217,9 +218,85 @@ struct FrameSample
         if (! parent || ! dynamic_cast<const Panel*>(parent))
             return false;
         if (const auto* scroll = dynamic_cast<const ScrollPanel*>(parent))
-            offset.y -= scroll->GetScrollOffset();
+            offset.y -= ScrollFeelAccess::DrawnScrollOffset(*scroll); // F3: where it is drawn, a smooth scroll included
         if (RenderEffectsAccess::Has(*parent) && RenderEffectsAccess::Current(*parent).transformed)
             return false;
+    }
+    return true;
+}
+
+// F3: whether `control` is drawn whole and opaque inside `page`: inside every ScrollPanel viewport and clip effect of the
+// ancestors between it and the page, none of which has an opacity below 1, and under nothing its page paints after it. A
+// connected element flies only then; anything else
+// would draw it unclipped or opaque during the flight and pop at landing. One walk, at the transition's first painted frame.
+[[nodiscard]] bool FullyVisibleInPage(const ControlHost& host, const Control& control, const Control& page) noexcept
+{
+    const auto inside = [](const D2D1_RECT_F& rect, const D2D1_RECT_F& area) noexcept
+    { return rect.left >= area.left && rect.top >= area.top && rect.right <= area.right && rect.bottom <= area.bottom; };
+    // Inside the rounded rectangle: inside its rectangle, and each corner of `rect` inside the ellipse of the clip's corner
+    // it lies in (a convex shape holds a rectangle whose four corners it holds).
+    const auto insideRounded = [&inside](const D2D1_RECT_F& rect, const D2D1_ROUNDED_RECT& clip) noexcept
+    {
+        if (! inside(rect, clip.rect))
+            return false;
+        const float rx = clip.radiusX, ry = clip.radiusY;
+        if (! (rx > 0.0f && ry > 0.0f))
+            return true;
+        for (const float x : {rect.left, rect.right})
+            for (const float y : {rect.top, rect.bottom})
+            {
+                const float cx = x < clip.rect.left + rx ? clip.rect.left + rx : (x > clip.rect.right - rx ? clip.rect.right - rx : x);
+                const float cy = y < clip.rect.top + ry ? clip.rect.top + ry : (y > clip.rect.bottom - ry ? clip.rect.bottom - ry : y);
+                const float dx = (x - cx) / rx, dy = (y - cy) / ry;
+                if (dx * dx + dy * dy > 1.0f)
+                    return false;
+            }
+        return true;
+    };
+    D2D1_RECT_F rect = control.GetBounds();
+    for (const Control* node = &control; node != &page;)
+    {
+        const Control* const parent = ControlModelQueryAccess::LogicalParent(*node);
+        const auto* const panel     = dynamic_cast<const Panel*>(parent);
+        if (! panel)
+            return false;
+        // Point 11: nothing painted after it in its page covers it (the flying element is drawn above the whole page, so a
+        // later sibling over it would drop it under that sibling at landing). A sibling whose reach is unknown counts as over it.
+        bool after = false;
+        for (const std::unique_ptr<Control>& sibling : panel->GetChildren())
+        {
+            if (sibling.get() == node)
+            {
+                after = true;
+                continue;
+            }
+            if (! after || ! sibling || ! sibling->IsVisible())
+                continue;
+            D2D1_RECT_F reach{};
+            if (! PaintExtentAccess::Extent(host, *sibling, reach))
+                return false;
+            if (reach.left < rect.right && rect.left < reach.right && reach.top < rect.bottom && rect.top < reach.bottom)
+                return false;
+        }
+        if (parent == &page)
+            break;
+        if (const auto* scroll = dynamic_cast<const ScrollPanel*>(parent))
+        {
+            const float drawn = ScrollFeelAccess::DrawnScrollOffset(*scroll);
+            rect.top -= drawn;
+            rect.bottom -= drawn;
+            if (! inside(rect, scroll->GetBounds()))
+                return false;
+        }
+        if (RenderEffectsAccess::Has(*parent))
+        {
+            const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(*parent);
+            if (sample.opacity < 1.0f)
+                return false;
+            if (sample.clip && ! insideRounded(rect, sample.clipRect))
+                return false;
+        }
+        node = parent;
     }
     return true;
 }
@@ -818,7 +895,23 @@ struct PageTransitionAccess::Impl final
             rect = D2D1::RectF(bounds.left + parentOffset.x, bounds.top + parentOffset.y, bounds.right + parentOffset.x, bounds.bottom + parentOffset.y);
         };
         if (frame.outgoing == OutgoingDraw::Pending)
-            place(frame.source, frame.sourceLifetime, owner._outgoingPage.get(), frame.sourceParentOffset, frame.sourceRect);
+        {
+            // F3: the element flies only when both ends are drawn whole and opaque in their pages at the first painted frame;
+            // otherwise the page transition runs without it (and ends with the pages' own motion).
+            const Control* const outgoing = owner._outgoingPage.get();
+            const Control* const incoming = owner._currentPage.get();
+            const ControlHost* const host = owner.GetHost();
+            if (! host || ! frame.source || frame.sourceLifetime.expired() || ! outgoing || ! Detail::FullyVisibleInPage(*host, *frame.source, *outgoing) ||
+                ! frame.target || frame.targetLifetime.expired() || ! incoming || ! Detail::FullyVisibleInPage(*host, *frame.target, *incoming))
+            {
+                frame.hasFlight = false;
+                frame.source    = nullptr;
+                frame.target    = nullptr;
+                frame.endUs     = (std::max)({frame.startUs, frame.pageSettleUs, frame.carrySettleUs});
+                return;
+            }
+            place(frame.source, frame.sourceLifetime, outgoing, frame.sourceParentOffset, frame.sourceRect);
+        }
         place(frame.target, frame.targetLifetime, owner._currentPage.get(), frame.targetParentOffset, frame.targetRect);
     }
 
@@ -1029,6 +1122,7 @@ bool PageHost::AdvanceTransitionMotion(ControlHost& host, uint64_t nowTickMs) no
     const PageTransitionFrame& frame = state->current;
     const uint64_t nowUs             = Detail::AnimationClockUs(nowTickMs);
     state->lastTickUs                = nowUs;
+    _transition.hasConnectedAnimation = frame.hasFlight; // F3: the first painted frame may have refused the flight
     const uint64_t span              = frame.endUs - frame.startUs;
     const uint64_t elapsed           = nowUs > frame.startUs ? nowUs - frame.startUs : 0u;
     _transition.linearProgress       = span == 0u ? 1.0f : (std::min)(1.0f, static_cast<float>(static_cast<double>(elapsed) / static_cast<double>(span)));
@@ -1071,6 +1165,7 @@ PageHostDebugState PageHost::ResolveDebugState(const ThemePalette& /*theme*/, ui
     const ControlHost* const host               = GetHost();
     if (! _transition.active || ! transition || ! host)
         return state;
+    state.hasConnectedAnimation = transition->current.hasFlight; // F3: decided at the first painted frame
     const PageTransitionFrame& frame = transition->current;
     const uint64_t nowUs             = _transition.debugFrozen ? Impl::NowUs(*this, *host) : transition->lastTickUs;
     const Detail::FrameSample sample = Impl::Sample(frame, nowUs);

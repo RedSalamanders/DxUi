@@ -386,9 +386,16 @@ the flight ends where the target is drawn at rest.
   its opaque swap chain; the composition swap chain and the embedded host draw grayscale): Direct2D draws text inside a
   layer grayscale, so a page in transition was never drawn in ClearType, before W5.6 (each page under a layer in every
   frame) or after it (the fading page's layer). On such a host the reference of this rule is the transition's live path
-  at the same progress, the page painted under its layer, and the snapshot meets the rule against it. A source whose
-  ancestors below its page are not all `Panel`s, or that a transform above it turns or scales, does not fly: the
-  transition is a plain one, as when the key matches nothing.
+  at the same progress, the page painted under its layer, and the snapshot meets the rule against it.
+- **When the element flies.** The connected element flies only if, at the transition's first painted frame, both its
+  source and its target are drawn whole and opaque in their pages: their ancestors below the page are all `Panel`s, no
+  transform turns or scales them, each lies fully inside every clip between it and its page (a `ScrollPanel`'s viewport
+  at its drawn scroll offset, a clip effect), no ancestor between it and its page has an opacity below 1, and nothing
+  its page paints after it (a later sibling of it or of an ancestor, by its painted extent) overlaps it. So a row fully in
+  view in a scrolled list flies and starts exactly where it was drawn, a row cut by the viewport, under a faded panel
+  or under a later overlapping control does not. Otherwise the page transition runs without a connected element, as
+  when the key matches nothing; it ends with the pages' motion. The check is one walk at that frame and costs nothing per
+  frame.
 - **Incoming page.** Painted live under `PushLayer(parameters, nullptr)` (Direct2D's pooled layer) while its opacity is
   below 1, under an axis-aligned clip to the `PageHost`'s bounds once opaque. No layer resource is created in any frame
   and no layout runs during the transition. A page the transition paints live (an outgoing page that did not fit the

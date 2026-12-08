@@ -924,22 +924,23 @@ inline void TestSiblingOverlapAtLanding(GraphicsFixture& gpu)
     view.pages->SetPage(std::move(page), L"hero");
     view.pages->DebugFreezeTransitionProgress(1.0f);
     const std::vector<uint8_t> last = view.Pixels();
+    const bool flew                 = view.State().hasConnectedAnimation;
     view.pages->DebugUnfreezeTransitionProgress();
     view.Advance(16u);
     view.Advance(2000u);
     const std::vector<uint8_t> rest     = view.Pixels();
     const CoverageDifference difference = CompareCoverage(rest, last, view.width, view.height);
-    std::cout << "W5.6 sibling overlap: the last flight frame differs from the frame at rest in " << difference.pixels << " pixels, largest channel "
-              << difference.largestChannel;
+    std::cout << "W5.6 sibling overlap: flies " << flew << "; the last transition frame differs from the frame at rest in " << difference.pixels
+              << " pixels, largest channel " << difference.largestChannel;
     if (difference.pixels != 0u)
         std::cout << ", within (" << difference.minX << ", " << difference.minY << ") to (" << difference.maxX << ", " << difference.maxY << "); overlap ("
                   << overlap.left << ", " << overlap.top << ") to (" << overlap.right << ", " << overlap.bottom << ')';
     std::cout << '\n';
-    const auto px = [](uint32_t value) noexcept { return static_cast<float>(value); };
-    Check(difference.pixels == 0u || (px(difference.minX) + 1.0f >= std::floor(overlap.left) && px(difference.maxX) <= std::ceil(overlap.right) + 1.0f &&
-                                      px(difference.minY) + 1.0f >= std::floor(overlap.top) && px(difference.maxY) <= std::ceil(t.bottom) + 1.0f),
-          "W5.6 sibling overlap: what differs at landing lies inside the overlap of the target and its later sibling");
-    std::cout << "PASS W5.6 sibling overlap at landing: measured\n";
+    // Point 11: a target that a later sibling overlaps does not fly (it would be drawn above that sibling and drop under it at
+    // landing: 1290 pixels differed, largest channel 230, before this rule).
+    Check(! flew, "W5.6 sibling overlap: a target that a later sibling overlaps does not fly");
+    Check(difference.pixels == 0u, "W5.6 sibling overlap: the last transition frame equals the frame at rest");
+    std::cout << "PASS W5.6 sibling overlap: no flight, no pop at landing\n";
 }
 #endif
 

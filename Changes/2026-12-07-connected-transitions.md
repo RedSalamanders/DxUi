@@ -1,7 +1,9 @@
 - Draw `PageHost` page transitions from the pages' content instead of an accent rectangle (plan item W5.6): the outgoing
   page fades out from one snapshot taken at the transition's first frame, the incoming page fades and slides in live, and
   the control named by `SetPage`'s connected key flies from its old rectangle to its new one on `spring.spatial`, its old
-  picture cross-fading into its new live paint, so it is never shown twice. No layer resource is created in any transition
+  picture cross-fading into its new live paint, so it is never shown twice. It flies only when both ends are drawn whole
+  and opaque in their pages (not cut by a scrolled viewport or a clip, not under a faded panel, not under a later
+  overlapping control); otherwise the page transition runs without it. No layer resource is created in any transition
   frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first. A transition
   frame repaints the `PageHost`'s bounds only, no longer the whole view, and only its landing frame repaints the whole
   view. A `Tree` reuses its row record from paint to paint (a model that assigns into its
