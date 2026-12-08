@@ -415,9 +415,13 @@ the flight ends where the target is drawn at rest.
 - **Retarget.** `SetPage` during a transition that has painted starts from what is shown. At the next paint the
   interrupted transition as it shows then (its outgoing picture or live outgoing page, the interrupted incoming page, its
   connected element) is always rendered into one bitmap, the composite, which becomes the outgoing picture and keeps
-  moving with the interrupted incoming page's own motion: its position and velocity carry on, so nothing jumps or
-  disappears (the picture of the frame after equals the frame before within 2 levels per channel: the composite holds the
-  faded pages blended over transparent pixels in 8 bits and is blended again, so a translucent pixel rounds once more). The
+  moving with the interrupted incoming page's own motion: the interrupted incoming page's position and velocity carry on,
+  so nothing jumps or disappears. Everything else in the composite moves with it: the interrupted outgoing picture and a
+  connected element still in flight keep their place in it (no position step) but take that page's velocity, so a
+  flight stops flying at a retarget and travels and fades with the composite, whether or not the new page has a target
+  for the same key (a retarget starts no new flight). The picture of the frame after equals the frame before within 2
+  levels per channel (the composite holds the faded pages blended over transparent pixels in 8 bits and is blended
+  again, so a translucent pixel rounds once more). The
   interrupted transition's outgoing page is
   detached and destroyed once: at once when it was drawn from its snapshot, after the composite is made (at the next
   tick, outside paint) when it was painted live. When the full-size composite does not fit the budget, it is made at the
