@@ -2150,7 +2150,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelPanelTakesNoCaptureAfterThePressLetGo);
     DXUI_RUN_TEST(TestScrollFeelTapThatStopsAFlingReachesNoChild);
     DXUI_RUN_TEST(TestScrollFeelSubclassesKeepTheirDrag);
-    DXUI_RUN_TEST(TestScrollFeelTextFieldSubclassKeepsAHorizontalTouchDrag);
+    DXUI_RUN_TEST(TestScrollFeelPanelLeavesAHorizontalTouchDragToAField);
     DXUI_RUN_TEST(TestScrollFeelPanelReportsNoOverscroll);
     DXUI_RUN_TEST(TestScrollFeelAnchorsFollowTheDrawnOffset);
     DXUI_RUN_TEST(TestScrollFeelPanelDetachedInABounceRestsInItsRange);
@@ -2167,6 +2167,9 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelUnhandledKeyLeavesAListSpringAlone);
     DXUI_RUN_TEST(TestScrollFeelEndingAGestureAsksNoModel);
     DXUI_RUN_TEST(TestScrollFeelWheelSpringStaysInsideARangeThatShrank);
+    DXUI_RUN_TEST(TestScrollFeelTextFieldSubclassKeepsAVerticalPenDrag);
+    DXUI_RUN_TEST(TestScrollFeelScrollerMovedToAnotherHostMidPanEndsThePan);
+    DXUI_RUN_TEST(TestScrollFeelPageSwitchMidPanEndsThePan);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

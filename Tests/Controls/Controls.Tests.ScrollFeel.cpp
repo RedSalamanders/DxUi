@@ -359,9 +359,10 @@ void TestScrollFeelSubclassesKeepTheirDrag()
             "W5.7 review M6: a pen keeps its drag on a TextField subclass (it selects text)");
 }
 
-// W5.7 re-review, point 14 (a): the same through the controls. A TextField subclass inside a ScrollPanel that scrolls up and
-// down: a horizontal touch drag on it stays with the field (its moves and release, no capture lost, the panel still), while a
-// vertical one on the same field is the panel's pan (so the scene can take a drag at all).
+// W5.7 re-review, point 14 (a), through the controls. A ScrollPanel that scrolls up and down never pans sideways: a horizontal
+// touch drag on a field inside it stays with the field (its moves and release, no capture lost, the panel still), while a
+// vertical one on the same field is the panel's pan (so the scene can take a drag at all). This holds for any child: it does
+// not prove that a TextField subclass is recognised (TestScrollFeelTextFieldSubclassKeepsAVerticalPenDrag does).
 namespace
 {
 class CountingTextField final : public DxUi::TextField
@@ -389,7 +390,7 @@ public:
 };
 } // namespace
 
-void TestScrollFeelTextFieldSubclassKeepsAHorizontalTouchDrag()
+void TestScrollFeelPanelLeavesAHorizontalTouchDragToAField()
 {
     PanScene scene;
     auto* field = scene.scroll->AddChild<CountingTextField>();
@@ -415,6 +416,38 @@ void TestScrollFeelTextFieldSubclassKeepsAHorizontalTouchDrag()
                 .c_str());
     scene.TouchLift(fake, 10u);
     Require(field->ups == 1u, "and the field sees no release of it");
+}
+
+// W5.7 review of round four, L1: a vertical pen drag on a TextField SUBCLASS inside a ScrollPanel that scrolls up and down
+// stays with the field (a pen selects text, as the mouse does): the subclass is recognised as a TextField, the panel takes
+// no capture from it and does not scroll.
+void TestScrollFeelTextFieldSubclassKeepsAVerticalPenDrag()
+{
+    PanScene scene;
+    auto* field = scene.scroll->AddChild<CountingTextField>();
+    field->SetBounds(D2D1::RectF(10.0f, 120.0f, 210.0f, 150.0f));
+    field->SetText(L"A line of text wider than the field it is typed in, so a drag along it has somewhere to go");
+    FakePointers fake;
+    fake.SetTimeMs(1'000u);
+    fake.Pen(12u, POINT{60, 140}, kPenDown);
+    static_cast<void>(scene.Send(WM_POINTERDOWN, 12u));
+    DWORD at = 1'000u;
+    for (const LONG y : {130, 110, 90, 70})
+    {
+        at += 8u;
+        fake.SetTimeMs(at);
+        fake.Pen(12u, POINT{60, y}, kPenMove);
+        static_cast<void>(scene.Send(WM_POINTERUPDATE, 12u));
+    }
+    Require(field->captureLost == 0u && scene.scroll->GetScrollOffset() == 0.0f,
+            std::format("W5.7 review L1: a vertical pen drag on a TextField subclass stays with the field (capture lost {}, panel offset {:.3f})",
+                        field->captureLost,
+                        scene.scroll->GetScrollOffset())
+                .c_str());
+    Require(field->moves == 4u, std::format("the field sees every move of it (moves {})", field->moves).c_str());
+    fake.Pen(12u, POINT{60, 70}, kPenUp);
+    static_cast<void>(scene.Send(WM_POINTERUP, 12u));
+    Require(field->ups == 1u && field->captureLost == 0u, "and the field sees its release");
 }
 
 // W5.7 review M7: what the application reads of a ScrollPanel stays inside its range while the rubber band shows an
@@ -1026,6 +1059,111 @@ void TestScrollFeelScrollerLeavingMidPanEndsThePan()
             Require(! asking && scene.InRange(), std::format("{}: the spring lands", what).c_str());
         }
     }
+}
+
+namespace
+{
+// A touch contact pressed on the scroller at (60, 100) and pulled down 70 DIP, slowly (no fling), past the content's top.
+void PullPastTheTop(FakePointers& fake, DxUi::WindowHost& host, UINT32 id)
+{
+    const auto send = [&](UINT message)
+    {
+        bool handled = false;
+        static_cast<void>(host.HandleMessage(nullptr, message, MAKEWPARAM(static_cast<WORD>(id), 0u), 0, handled));
+    };
+    fake.SetTimeMs(10'000u);
+    fake.Touch(id, POINT{60, 100}, kTouchDown);
+    send(WM_POINTERDOWN);
+    fake.SetTimeMs(10'100u);
+    fake.Touch(id, POINT{60, 110}, kTouchMove);
+    send(WM_POINTERUPDATE);
+    fake.SetTimeMs(10'200u);
+    fake.Touch(id, POINT{60, 170}, kTouchMove);
+    send(WM_POINTERUPDATE);
+}
+} // namespace
+
+// W5.7 review of round four (section E): a Grid moved to another host in the middle of a pan that pulls it past its top
+// ends that pan at the move: in its new host it is drawn inside its range, holds no gesture, and neither host asks for a frame.
+void TestScrollFeelScrollerMovedToAnotherHostMidPanEndsThePan()
+{
+    ScrollerScene scene(ScrollerKind::Grid);
+    FakePointers fake;
+    PullPastTheTop(fake, scene.host, 15u);
+    Require(scene.Drawn() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller), "the pan pulls the grid past its top");
+    DxUi::WindowHost other;
+    auto theme          = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion = false;
+    other.SetTheme(theme);
+    other.DebugSetAnimationClockForTest(scene.tickMs);
+    const auto restore = wil::scope_exit([&] { other.DebugSetAnimationClockForTest(std::nullopt); });
+    other.SetRoot(static_cast<DxUi::Panel*>(scene.host.GetRoot())->TakeChild(0u));
+    scene.scroller->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller) && scene.InRange(),
+            std::format("W5.7 review: a Grid moved to another host mid-pan holds no gesture and rests inside its range (drawn {:.3f})", scene.Drawn()).c_str());
+    Require(! other.DebugAnimationTickForTest(scene.tickMs + 16u) && ! scene.Frame(), "and neither host asks for a frame");
+    Require(scene.InRange(), std::format("the new host's frame draws it inside its range (drawn {:.3f})", scene.Drawn()).c_str());
+}
+
+// W5.7 review of round four (section E): a PageHost switching pages (animated) in the middle of a pan on its Grid page: once
+// the switch is over the old page is gone and the host asks for no frame.
+void TestScrollFeelPageSwitchMidPanEndsThePan()
+{
+    DxUi::WindowHost host;
+    auto theme          = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion = false;
+    host.SetTheme(theme);
+    MultiRowGridModel model{200u};
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* pages = root->AddChild<DxUi::PageHost>();
+    pages->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    auto page  = std::make_unique<DxUi::Grid>();
+    auto* grid = page.get();
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(32.0f);
+    grid->SetModel(&model);
+    pages->SetPage(std::move(page));
+    host.SetRoot(std::move(root));
+    host.GetRoot()->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 240.0f));
+    uint64_t tickMs = 50'000u;
+    host.DebugSetAnimationClockForTest(tickMs);
+    const auto restore = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetPointerDevice(DxUi::PointerDevice::Mouse);
+    });
+    // The contact is handed to the grid page directly (as the Grid suite's touch tests do), pulled down 70 DIP slowly.
+    DxUi::PointerDetails contact;
+    contact.device = DxUi::PointerDevice::Touch;
+    contact.id     = 16u;
+    contact.timeUs = tickMs * 1'000u;
+    host.DebugSetPointerDetails(contact);
+    static_cast<void>(grid->OnMouseDown(host, D2D1::Point2F(60.0f, 100.0f), false, 0u));
+    host.CaptureMouse(grid);
+    for (const float y : {110.0f, 170.0f})
+    {
+        contact.timeUs += 100'000u;
+        host.DebugSetPointerDetails(contact);
+        static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(60.0f, y), 0u));
+    }
+    Require(grid->DebugGetVerticalScrollOffsetDip() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(grid),
+            std::format("the pan pulls the grid page past its top (drawn {:.3f})", grid->DebugGetVerticalScrollOffsetDip()).c_str());
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*grid);
+    // An animated switch keeps the outgoing page hosted until its transition ends (its pan is not ended at the switch; it
+    // leaves the host, and is destroyed, at the transition's end).
+    pages->SetPage(std::make_unique<DxUi::Panel>());
+    bool asking = true;
+    for (int frame = 0; frame < 300 && asking; ++frame)
+    {
+        tickMs += 16u;
+        host.DebugSetAnimationClockForTest(tickMs);
+        asking = host.DebugAnimationTickForTest(tickMs);
+    }
+    Require(! asking && lifetime.expired(),
+            std::format("W5.7 review: once the switch is over the old page is gone and the host asks for no frame (asking {}, alive {})",
+                        asking,
+                        ! lifetime.expired())
+                .c_str());
 }
 
 // W5.7 re-review (L7, not checked by the review): a ScrollPanel hidden while it bounces back from an overscroll rests inside

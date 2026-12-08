@@ -3056,6 +3056,21 @@ void TestGroupedGridFlingFrameWalksNoGroup()
     Require(GridOffsetDip(*grid) > atLift + 100.0, "the grid flings on over the measured frames");
     Require(walks == 0u, std::format("W5.7 review L9: a fling frame walks no group ({} walks over {} frames)", walks, kFrames).c_str());
 
+    // W5.7 review of round four, L2: deep in the list (near group 5,000 of 10,000) the body walk still starts at the first group
+    // in view, found by its binary search, not at group 0: the same bound holds there.
+    grid->DebugSetVerticalScrollOffset(468'000.0);
+    static_cast<void>(grid->Tick(host, tickMs + 16u));
+    {
+        const DxUi::Detail::WorkCounterScope deepWork;
+        static_cast<void>(grid->GetVisibleWorkMetrics());
+        const uint64_t deepVisited = deepWork.Delta().lists.gridGroupsVisited;
+        Require(GridOffsetDip(*grid) > 400'000.0 && deepVisited <= 13u,
+                std::format("W5.7 review L2: deep in the list (offset {:.1f}) the body walk visits the groups in view (most {} of 10,000 groups)",
+                            GridOffsetDip(*grid),
+                            deepVisited)
+                    .c_str());
+    }
+
     // What the extent depends on still reaches it: collapsing every group shortens it at once.
     model.SetGroups({{.stableId = 1u, .title = L"All", .startRowIndex = 0u, .rowCount = 30'000u, .collapsed = true}});
     grid->NotifyDataChanged();
