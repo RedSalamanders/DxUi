@@ -17,4 +17,5 @@
   content is then shown at a reduced resolution. A size, DPI, flow direction or device change during a transition lands it at once
   on the incoming page, also between a retarget and its next paint, and hiding the `PageHost` lands it and releases its
   snapshots. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
-  receive input again only then.
+  receive input again only then; until then a pointer inside the `PageHost` reaches nothing, neither the pages nor what
+  lies beneath it.

@@ -2167,9 +2167,11 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
         return nullptr;
     }
 
+    // Point 8: in transition a pointer inside the PageHost reaches nothing: the PageHost itself is the hit result, and it
+    // ignores the input (nothing beneath receives it either).
     if (_transition.active)
     {
-        return nullptr;
+        return this;
     }
 
     Control* const page = _currentPage.get();
@@ -2182,7 +2184,7 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
             return nullptr;
         if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
         {
-            return _transition.active ? nullptr : this;
+            return this;
         }
         if (hit && IsControlInTree(page, hit) && IsControlEffectivelyInteractive(page, hit))
         {
@@ -2203,7 +2205,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
 
     if (_transition.active)
     {
-        return nullptr;
+        return this; // point 8: the PageHost itself, which ignores the input
     }
 
     const Control* const page = _currentPage.get();
@@ -2216,7 +2218,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
             return nullptr;
         if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
         {
-            return _transition.active ? nullptr : this;
+            return this;
         }
         if (hit && IsControlInTree(page, hit) && IsControlEffectivelyInteractive(page, hit))
         {
