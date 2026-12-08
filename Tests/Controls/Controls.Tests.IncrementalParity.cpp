@@ -661,6 +661,7 @@ void TestNativePointerPositionsUnderEffects()
     run("D7 touch tap on a translated Button in a scrolled panel", ScrolledTranslatedButtonTaps(port));
     run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
     run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
+    run("D10 translated ComboBox popup clicks", TranslatedComboBoxPopupClicks(port));
     // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
     auto* probe = port.Root().AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));

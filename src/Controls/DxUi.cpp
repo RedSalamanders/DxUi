@@ -4189,7 +4189,12 @@ bool Control::DismissOverlayOnPointerDown(ControlHost& host, D2D1_POINT_2F point
     for (size_t childIndex = GetLogicalChildCount(); childIndex > 0u; --childIndex)
     {
         Control* const child = GetLogicalChild(childIndex - 1u);
-        if (child && child->DismissOverlayOnPointerDown(host, point))
+        // W5.3: each child is asked in its own coordinates (a ScrollPanel passes its content point); a child behind a singular
+        // transform shows nothing and is not asked. A logical child parented elsewhere is asked with the point as it is.
+        const std::optional<D2D1_POINT_2F> local = ! child                  ? std::nullopt
+                                                   : child->_parent == this ? RenderEffectsAccess::PointFor(child, point, this)
+                                                                            : std::optional<D2D1_POINT_2F>(point);
+        if (local && child->DismissOverlayOnPointerDown(host, *local))
         {
             return true;
         }

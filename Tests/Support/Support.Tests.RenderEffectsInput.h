@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -477,5 +478,30 @@ template <typename Port> Outcome ScrolledSingularProbeLosesTheCapture(Port& port
                                std::to_string(probe->losses);
     port.Root().ClearChildren();
     return {passed, detail};
+}
+
+// D10: a container hands the press to its children to ask whether it dismisses an open overlay
+// (Control::DismissOverlayOnPointerDown, which the native host runs before each press). A ComboBox translated by (140, 0)
+// (laid out 20 - 160 x 20 - 52, drawn 160 - 300) opened by a click where it is drawn keeps its popup open for a click on its
+// third item where that is drawn, and selects it.
+template <typename Port> Outcome TranslatedComboBoxPopupClicks(Port& port)
+{
+    auto* combo = port.Root().template AddChild<DxUi::ComboBox>();
+    combo->SetBounds(D2D1::RectF(20.0f, 20.0f, 160.0f, 52.0f));
+    combo->SetItems({{L"a", L"Alpha"}, {L"b", L"Beta"}, {L"c", L"Gamma"}});
+    combo->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    port.Settle();
+    Click(port, 230.0f, 36.0f);
+    port.Settle();
+    const bool opened      = combo->DebugIsPopupOpen();
+    const D2D1_RECT_F item = combo->DebugGetPopupItemRect(2u, &port.Host());
+    const float x          = (item.left + item.right) * 0.5f + 140.0f;
+    const float y          = (item.top + item.bottom) * 0.5f;
+    Click(port, x, y);
+    const std::optional<size_t> selected = combo->GetSelectedIndex();
+    port.Root().ClearChildren();
+    return {opened && selected && *selected == 2u,
+            std::string(opened ? "opened" : "NOT opened") + ", click at " + Describe(D2D1::Point2F(x, y)) + " selected " +
+                (selected ? std::to_string(*selected) : std::string("none"))};
 }
 } // namespace RenderEffectsInputTest

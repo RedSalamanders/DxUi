@@ -982,6 +982,7 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
     run("D7 touch tap on a translated Button in a scrolled panel", ScrolledTranslatedButtonTaps(port));
     run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
     run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
+    run("D10 translated ComboBox popup clicks", TranslatedComboBoxPopupClicks(port));
     // C1: a tooltip shows at the pointer in host coordinates: a Button scaled 2 and translated by (180, 0) places it as an
     // untransformed Button shown at the same place does, under the same resting pointer. D8: so does that Button in a
     // ScrollPanel scrolled by 50, laid out 50 DIP lower.
