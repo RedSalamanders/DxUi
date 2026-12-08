@@ -2,6 +2,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls/DxUi.AnimatedAssignment.h"
+#include "Controls/DxUi.RetainedCaches.h"
 #include "GraphicsFixture.h"
 #include "Support.Tests.EmbeddedClock.h"
 #include "Support/Motion.h"
@@ -1397,6 +1398,59 @@ void TestAnimatedBrushesInOnePaintAndTheirOverflow()
     Require(probe->brushes[kLimit] != probe->brushes[kLimit - 1u], "the fallback is none of the transition brushes");
     Require(fallbacks == BrushProbe::kColors - kLimit, "each fallback is counted");
     std::cout << "PASS several animated brushes in one paint, and their overflow\n";
+}
+
+// The transition-brush pool a motion grew returns to its first kTransitionBrushLimit (private: 64) brushes after a few frames
+// that drew no transition color, whatever their kind (W5.4 review A, L-A5): a view that repaints only regions after the
+// motion ends does not keep the grown pool.
+void TestTransitionBrushPoolShrinksAfterRegionFrames()
+{
+    constexpr size_t kRestPool = 64u;
+    SwatchView scene(false);
+    BrushProbe* probe = scene.root->AddChild<BrushProbe>();
+    probe->SetBounds(D2D1::RectF(44.0f, 0.0f, 100.0f, 40.0f));
+    // A library control away from the probe: its invalidation repaints a region of the view, not the probe.
+    DxUi::Label* region = scene.root->AddChild<DxUi::Label>();
+    region->SetText(L"a");
+    region->SetBounds(D2D1::RectF(0.0f, 50.0f, 40.0f, 70.0f));
+    RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the brush probe");
+    scene.Frame(16u);
+    for (size_t index = 0u; index < BrushProbe::kColors; ++index)
+    {
+        const float t = static_cast<float>(index) / static_cast<float>(BrushProbe::kColors);
+        static_cast<void>(DxUi::Detail::AssignAnimated(*probe, probe->colors[index], D2D1::ColorF(t, 1.0f - t, 0.5f, 1.0f), MotionToken::SpringControl));
+    }
+    scene.Frame(16u);
+    RequireSucceeded(scene.view.Prepare(120u, 80u), "paint the moving colors");
+    const auto poolSize = [&scene]()
+    {
+        std::vector<DxUi::RetainedCacheCount> counts;
+        DxUi::RetainedCacheAccess::Count(scene.view.Controls(), counts);
+        for (const DxUi::RetainedCacheCount& count : counts)
+            if (count.name == "ControlHost._brushCache")
+                return count.entries - scene.view.Controls().DebugGetBrushCacheSize();
+        Require(false, "the registry has the brush row");
+        return size_t{0u};
+    };
+    const size_t grown = poolSize();
+    Require(grown > kRestPool, "the moving colors grew the pool past its rest size");
+    // The motion ends where the probe is not repainted; only the region repaints from now on.
+    for (AnimatedColor& color : probe->colors)
+        color.Land();
+    const size_t paints = probe->paints;
+    size_t pool         = grown;
+    size_t frames       = 0u;
+    for (; frames < 16u && pool > kRestPool; ++frames)
+    {
+        region->SetText(frames % 2u == 0u ? L"b" : L"a");
+        RequireSucceeded(scene.view.Prepare(120u, 80u), "repaint the region");
+        pool = poolSize();
+    }
+    // The probe may still paint, clipped to the region: its landed colors are keyed and take no transition brush.
+    std::cout << "  transition-brush pool: " << grown << " after the motion, " << pool << " after " << frames << " region frames (probe painted "
+              << (probe->paints - paints) << " times)\n";
+    Require(pool == kRestPool, "frames that drew no transition color return the pool to its rest size, region frames included");
+    std::cout << "PASS the transition-brush pool shrinks after region frames\n";
 }
 
 namespace

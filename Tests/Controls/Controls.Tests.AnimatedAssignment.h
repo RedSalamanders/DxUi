@@ -23,6 +23,7 @@ void TestAnimatedColorOkLabHasNoDarkFringe();
 void TestAnimatedFieldsSolveNoSettleBoundPerFrame();
 void TestAnimatedAssignmentStatedClassTagsItsWakes();
 void TestAnimatedBrushesInOnePaintAndTheirOverflow();
+void TestTransitionBrushPoolShrinksAfterRegionFrames();
 void TestNotedColorsPastTheScopeLimit();
 void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting();
 void TestAnimatedFloatEntersLoopsAndStepsInFlight();

@@ -2031,8 +2031,10 @@ private:
     static inline thread_local TransitionBrushScope* t_innermost = nullptr;
     const ControlHost* _host                                     = nullptr;
     TransitionBrushScope* _outer                                 = nullptr;
-    std::array<uint32_t, kNotedColorLimit> _keys{};
-    std::array<D2D1_COLOR_F, kNotedColorLimit> _colors{};
+    // Left uninitialised (W5.4 review A, L-A5): a scope opens on every paint of a control that may move, and only the first
+    // _count entries are ever read.
+    std::array<uint32_t, kNotedColorLimit> _keys;
+    std::array<D2D1_COLOR_F, kNotedColorLimit> _colors;
     uint8_t _count   = 0u;
     bool _noted      = false;
     bool _overflowed = false;

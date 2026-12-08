@@ -2189,6 +2189,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestAnimatedFieldsSolveNoSettleBoundPerFrame);
     DXUI_RUN_TEST(TestAnimatedAssignmentStatedClassTagsItsWakes);
     DXUI_RUN_TEST(TestAnimatedBrushesInOnePaintAndTheirOverflow);
+    DXUI_RUN_TEST(TestTransitionBrushPoolShrinksAfterRegionFrames);
     DXUI_RUN_TEST(TestNotedColorsPastTheScopeLimit);
     DXUI_RUN_TEST(TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting);
     DXUI_RUN_TEST(TestAnimatedFloatEntersLoopsAndStepsInFlight);

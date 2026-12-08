@@ -9026,12 +9026,15 @@ private:
     // Brushes for the colors of a transition in progress (TransitionBrushScope, DxUi.Internal.h): the n-th such request of a
     // frame takes the n-th brush and sets its color, so none is given two colors within one frame. The pool grows to a frame's
     // need, at most kTransitionBrushPoolLimit (W5.4: about 140 Button-family controls moving in one frame), returns to
-    // kTransitionBrushLimit after a whole frame that drew none, and is released with the keyed brushes.
+    // kTransitionBrushLimit after kTransitionBrushIdleFrames frames in a row, whole or regional, that drew none, and is
+    // released with the keyed brushes.
     static constexpr size_t kTransitionBrushLimit                              = 64;
     static constexpr size_t kTransitionBrushPoolLimit                          = 1024;
+    static constexpr uint32_t kTransitionBrushIdleFrames                       = 8u;
     mutable std::vector<wil::com_ptr<ID2D1SolidColorBrush>> _transitionBrushes = std::vector<wil::com_ptr<ID2D1SolidColorBrush>>(0u);
     mutable size_t _transitionBrushesUsed                                      = 0u;
     mutable uint32_t _transitionBrushScopes                                    = 0u;
+    uint32_t _framesWithoutTransitionBrush                                     = 0u;
     // The host's frame: one per TrimCaches call (a native render pass or an embedded preparation that paints). Format and
     // brush entries record the frame that last used them.
     uint64_t _paintFrame = 1u;

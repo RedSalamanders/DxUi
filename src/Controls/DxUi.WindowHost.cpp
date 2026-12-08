@@ -7725,9 +7725,11 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
 
 void ControlHost::TrimCaches(bool fullFrame) noexcept
 {
-    // A whole frame that drew no transition color returns the pool to its first kTransitionBrushLimit brushes (W5.4): a
-    // motion of many controls keeps its pool for its whole run, and frees what it grew once it has ended.
-    if (fullFrame && _transitionBrushesUsed == 0u && _transitionBrushes.size() > kTransitionBrushLimit)
+    // kTransitionBrushIdleFrames frames in a row that drew no transition color return the pool to its first
+    // kTransitionBrushLimit brushes (W5.4): a motion of many controls keeps its pool for its whole run (each of its frames
+    // draws), and frees what it grew once it has ended, also when only regions repaint after it (review A, L-A5).
+    _framesWithoutTransitionBrush = _transitionBrushesUsed != 0u ? 0u : std::min(_framesWithoutTransitionBrush + 1u, kTransitionBrushIdleFrames);
+    if (_framesWithoutTransitionBrush == kTransitionBrushIdleFrames && _transitionBrushes.size() > kTransitionBrushLimit)
         _transitionBrushes.resize(kTransitionBrushLimit);
     _transitionBrushesUsed      = 0u;
     const bool brushesOverBound = _brushCache.size() > kSolidBrushCacheLimit;
