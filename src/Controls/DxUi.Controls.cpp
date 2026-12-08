@@ -2052,7 +2052,8 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         }
     }
-    // W5.6: an outgoing page drawn from its snapshot is not ticked.
+    // W5.6: an outgoing page drawn from its snapshot is not walked (a control in it that requested frames is still ticked
+    // through the host's schedule until the page is detached at landing).
     if (walkPages && outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing) &&
         outgoing->IsVisible() && ! PageTransitionAccess::OutgoingFromSnapshot(*this))
     {

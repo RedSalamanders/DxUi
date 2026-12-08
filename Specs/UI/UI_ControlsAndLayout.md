@@ -372,7 +372,10 @@ the flight ends where the target is drawn at rest.
   device context of the `PageHost`'s own (made at that frame from the frame's device and released with the snapshots, so
   no clip or layer of the frame applies, and no device is held at rest).
   From then on the outgoing page is drawn from its bitmap with `DrawBitmap` opacity (nearest neighbour while its pixels
-  fall one to one on device pixels, linear while it is between pixels): it is not painted and not ticked again. The page
+  fall one to one on device pixels, linear while it is between pixels): it is not painted again. Its ticks go on: the
+  `PageHost` no longer walks it, but a control in it that asked the host for frames (a spinner, a caret, its own
+  transition) is still ticked through the host's frame schedule until the page is detached at landing, and what it
+  changes is not shown; no existing call stops a subtree's requests without detaching it. The page
   object is kept, and detached and destroyed once, at the end as before. The snapshots are released when the transition
   ends, when the `PageHost` leaves its host and when the device they were made on is lost or replaced.
 - **The first frame equals the live one.** At progress 0 the picture drawn from the snapshots equals, on WARP, the live
