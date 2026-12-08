@@ -1924,6 +1924,63 @@ void TestPointerContactsMouseLeaveForgetsAHeldMousePress()
     RequireNextTouchIsPrimary(scene, fake, 4u, "W5.8 review 5 M-b: the mouse leaving the window without a capture forgets its held press");
 }
 
+// Review 6, L1: a press whose handler loses the mouse holds nothing afterwards. A right press whose handler deactivates the
+// window (as a modal dialog or a menu opened on the press does) leaves the next touch primary; so does a middle press whose
+// handler deactivates the host, or ends a menu loop: the clear inside the handler sticks.
+void TestPointerContactsPressHandlerThatLosesTheMouseHoldsNothing()
+{
+    {
+        WindowProbeScene scene;
+        const HWND hwnd = scene.window.Hwnd();
+        auto& host      = scene.window.Host();
+        FakePointers fake;
+        scene.lowerLog.onDown = [&](DxUi::ControlHost&) { static_cast<void>(SendMessageW(hwnd, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0)); };
+        const LPARAM lowerPx  = MAKELPARAM(std::lround(host.DipsToPixels(30.0f)), std::lround(host.DipsToPixels(100.0f)));
+        static_cast<void>(SendMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, lowerPx));
+        scene.lowerLog.onDown = nullptr;
+        Require(scene.lowerLog.rightDown == 1u, "the mouse's right press reaches the lower control, whose handler deactivates the window");
+        fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchDown);
+        static_cast<void>(scene.Send(WM_POINTERDOWN, 1u));
+        Require(host.GetCapturedControl() == scene.upper, "W5.8 review 6 L1: after a right press whose handler lost the mouse, the next touch is primary");
+        fake.Touch(1u, scene.Screen(30.0f, 20.0f), kTouchUp);
+        static_cast<void>(scene.Send(WM_POINTERUP, 1u));
+    }
+    {
+        ProbeScene scene;
+        FakePointers fake;
+        scene.lowerLog.onMiddleDown = [&](DxUi::ControlHost&) { static_cast<void>(scene.SendOther(WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0)); };
+        Require(scene.SendOther(WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 160)), "a middle press whose handler deactivates the host");
+        scene.lowerLog.onMiddleDown = nullptr;
+        RequireNextTouchIsPrimary(scene, fake, 2u, "W5.8 review 6 L1: a deactivation inside the press's handler forgets the press");
+    }
+    {
+        ProbeScene scene;
+        FakePointers fake;
+        scene.lowerLog.onMiddleDown = [&](DxUi::ControlHost&) { DxUi::EndMenuLoopMouseHold(nullptr); };
+        Require(scene.SendOther(WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 160)), "a middle press whose handler ran a menu loop");
+        scene.lowerLog.onMiddleDown = nullptr;
+        RequireNextTouchIsPrimary(scene, fake, 3u, "W5.8 review 6 L1: a menu loop that ends forgets the delivering host's held mouse press");
+    }
+}
+
+// Review 6, L1: a press that holds nothing puts back the value the flag had: a middle press a control handled stays held
+// through a right press no control handles, so the next touch is secondary (a middle press takes no capture, so only the
+// held flag makes the touch secondary).
+void TestPointerContactsUnhandledPressKeepsAnEarlierHeldButton()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    Require(scene.SendOther(WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 160)), "the mouse's middle press reaches the lower control");
+    static_cast<void>(scene.SendOther(WM_RBUTTONDOWN, MK_MBUTTON | MK_RBUTTON, MAKELPARAM(220, 300)));
+    Require(scene.host.GetCapturedControl() == nullptr, "a right press on an empty part of the window takes no capture");
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the upper control");
+    Require(scene.host.GetCapturedControl() == nullptr, "W5.8 review 6 L1: an unhandled press keeps an earlier held button: the touch is secondary");
+    fake.Touch(1u, POINT{50, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the finger lifts");
+    static_cast<void>(scene.SendOther(WM_MBUTTONUP, 0u, MAKELPARAM(60, 160)));
+}
+
 // Review 5, L-g: a mouse move with no button held ends the rest of a consumed mouse press and is then judged as any other
 // mouse move: while a contact is pressed as primary it is consumed too.
 void TestPointerContactsButtonlessMoveAfterAConsumedPressStaysConsumed()

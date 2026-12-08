@@ -6303,6 +6303,7 @@ void RunMenuModalLoop(MenuController& controller)
             L"menu.loop-release-capture", L"captured={:#x} owner={:#x}", TraceHwndValue(captured), TraceHwndValue(controller.ownerHwnd));
         ReleaseCapture();
     }
+    EndMenuLoopMouseHold(controller.ownerHwnd); // W5.8 review 6: the popup's capture took a held mouse press's release
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup loop-end owner={:#x} result={} capture={:#x}",
                     reinterpret_cast<uintptr_t>(controller.ownerHwnd),
                     controller.result.value_or(-1),

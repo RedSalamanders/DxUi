@@ -871,6 +871,16 @@ std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t poin
     return secondButton;
 }
 
+void EndMenuLoopMouseHold(HWND ownerHwnd) noexcept
+{
+    // As MenuLoopOpeningContact: the delivering host (an embedded one has no button state to clear the flag later), only when
+    // nothing is being delivered the owner window's host.
+    const Detail::ContactDelivery* const delivery = Detail::ContactDelivery::Current();
+    ControlHost* const host                       = delivery ? delivery->Host() : ownerHwnd ? FindThreadWindowHost(ownerHwnd) : nullptr;
+    if (host)
+        PointerContactAccess::ForgetMouseHeld(*host);
+}
+
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept
 {
     ControlHost* const host = FindThreadWindowHost(hwnd);
@@ -5923,13 +5933,15 @@ try
                 return 0;
             }
             const auto local = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
-            handled          = target && local && target->OnMouseMiddleDown(*this, *local, static_cast<UINT>(wp));
+            // W5.8 reviews 5 and 6: a handled mouse press holds the mouse, marked before its handler so a clear inside it sticks.
+            const bool marks                        = target && local;
+            const std::weak_ptr<int> targetLifetime = marks ? target->GetLifetimeToken() : std::weak_ptr<int>{};
+            const bool heldBefore                   = marks && PointerContactAccess::MarkMouseHeld(*this);
+            handled                                 = marks && target->OnMouseMiddleDown(*this, *local, static_cast<UINT>(wp));
+            if (marks && hostCall.IsAlive() && (! handled || targetLifetime.expired()))
+                PointerContactAccess::RestoreMouseHeld(*this, heldBefore);
             if (handled)
-            {
-                if (hostCall.IsAlive())
-                    PointerContactAccess::MarkMouseHeld(*this); // W5.8 review 5: a handled mouse press holds the mouse
                 return 0;
-            }
             break;
         }
         case WM_MBUTTONUP:
@@ -6010,11 +6022,20 @@ try
             const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
             const uint64_t focusBeforeDispatch      = _focusRequestRevision;
             const auto local                        = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
-            const bool controlHandled               = target && local &&
-                                                      (tripleClick   ? target->OnMouseTripleClick(*this, *local, rightButton, static_cast<UINT>(wp))
-                                                       : doubleClick ? target->OnMouseDoubleClick(*this, *local, rightButton, static_cast<UINT>(wp))
-                                                                     : target->OnMouseDown(*this, *local, rightButton, static_cast<UINT>(wp)));
-            Control* liveControl                    = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
+            // W5.8 reviews 5 and 6: a handled mouse press holds the mouse (never a contact's frame), marked before its handler so
+            // a clear inside it (a deactivation, the end of a menu loop it ran) sticks; a press that holds nothing restores it.
+            const bool marksMouse      = ! contactFrame && target && local;
+            const bool mouseHeldBefore = marksMouse && PointerContactAccess::MarkMouseHeld(*this);
+            const auto unmarkMouse     = [&]() noexcept
+            {
+                if (marksMouse)
+                    PointerContactAccess::RestoreMouseHeld(*this, mouseHeldBefore);
+            };
+            const bool controlHandled = target && local &&
+                                        (tripleClick   ? target->OnMouseTripleClick(*this, *local, rightButton, static_cast<UINT>(wp))
+                                         : doubleClick ? target->OnMouseDoubleClick(*this, *local, rightButton, static_cast<UINT>(wp))
+                                                       : target->OnMouseDown(*this, *local, rightButton, static_cast<UINT>(wp)));
+            Control* liveControl      = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
             if (IsContextMenuDiagnosticsEnabled())
             {
                 const POINT messagePointPx{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -6049,10 +6070,13 @@ try
                                            DescribeWindowHostTraceControl(_hoveredControl),
                                            DescribeWindowHostTraceControl(_capturedControl));
             }
+            if (! controlHandled || ! liveControl)
+                unmarkMouse();
             if (controlHandled && liveControl)
             {
                 if (IsTooltipInspectionActive())
                 {
+                    unmarkMouse();
                     ClearPendingPointerDoubleClick();
                     return 0;
                 }
@@ -6075,14 +6099,17 @@ try
                 liveControl = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
                 if (! liveControl)
                 {
+                    unmarkMouse();
                     ClearPendingPointerDoubleClick();
                     return 0;
                 }
-                if (! contactFrame)
-                    PointerContactAccess::MarkMouseHeld(*this); // W5.8 review 5: a handled mouse press holds the mouse
                 if (PressStillOwnsPointer(*this, rightButton))
                 {
                     CaptureMouse(liveControl);
+                }
+                else
+                {
+                    unmarkMouse();
                 }
                 if (tripleClick || (doubleClick && rightButton))
                 {

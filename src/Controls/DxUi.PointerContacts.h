@@ -234,9 +234,25 @@ struct PointerContactAccess
     // deactivation, its own loss of capture, the mouse's leave without a capture), a contact pressed meanwhile is secondary, as
     // when the mouse holds the capture, so the mouse's release still reaches its control (a middle press takes no capture). A
     // press on empty space, a refused press and a consumed press hold nothing.
-    static void MarkMouseHeld(ControlHost& host) noexcept
+    // The press is marked before its control's handler runs (W5.8 review 6), so a clear inside the handler (a deactivation, the
+    // end of a menu loop it ran) sticks; the value it had is returned for RestoreMouseHeld.
+    [[nodiscard]] static bool MarkMouseHeld(ControlHost& host) noexcept
     {
-        host._mouseHeld = true;
+        const bool before = host._mouseHeld;
+        host._mouseHeld   = true;
+        return before;
+    }
+    // A press marked held that holds nothing after all (not handled, its control gone, or it no longer owns the pointer) puts
+    // back the value `before` it had, so an earlier held button stays held; a clear inside the handler wins.
+    static void RestoreMouseHeld(ControlHost& host, bool before) noexcept
+    {
+        if (host._mouseHeld)
+            host._mouseHeld = before;
+    }
+    // A DxUi menu's modal loop that ends forgets a held mouse press: the popup's capture took its release (W5.8 review 6).
+    static void ForgetMouseHeld(ControlHost& host) noexcept
+    {
+        host._mouseHeld = false;
     }
     // Whether an embedded host's mouse Cancel (no contact named) is consumed: while a contact is pressed as primary the host's
     // capture is that contact's gesture, which the mouse never ends. Either way the Cancel ends a mouse press that was

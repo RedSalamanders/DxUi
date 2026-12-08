@@ -35,6 +35,8 @@ struct ContactLog
     UINT moveModifiers = 0u; // and the latest move
     // Runs inside the press's callback, after it is recorded (a nested message loop, a cancel, a removal).
     std::function<void(DxUi::ControlHost& host)> onDown;
+    // The same for a middle press.
+    std::function<void(DxUi::ControlHost& host)> onMiddleDown;
 };
 
 // Existing identity traits delete these implicit operations. Owner: DxUi maintainers; review: 2027-01-31.
@@ -88,6 +90,8 @@ public:
     {
         ++_log->middleDown;
         Note(host, point);
+        if (_log->onMiddleDown)
+            _log->onMiddleDown(host);
         return true;
     }
 

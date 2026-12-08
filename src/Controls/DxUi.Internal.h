@@ -2344,6 +2344,10 @@ std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexc
 // owner window's) learns it silently (no control sees it). Returns whether it pressed the secondary button, or nothing when
 // that host no longer tracks it as pressed.
 std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t pointerId) noexcept;
+// W5.8 review 6: a DxUi menu's modal loop ended; the popup's capture took the release of a mouse press held when it began.
+// The host delivering now (the one whose handler ran the loop, whatever it delivers), else the owner window's host on this
+// thread, forgets its held mouse press.
+void EndMenuLoopMouseHold(HWND ownerHwnd) noexcept;
 #if DXUI_ENABLE_DIAGNOSTICS
 // Tests only (W5.8): queues `message` and posts the replay message (WndMsg::MenuLoopDebugReplay) to `message.hwnd`. A DxUi
 // menu's modal loop that retrieves a replay message handles the oldest queued message instead, as if it had retrieved it:

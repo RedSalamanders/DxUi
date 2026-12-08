@@ -505,6 +505,37 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedUnhandledMousePressL
     Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the finger lifts");
 }
 
+// Review 6, L1: a middle press whose handler ran a DxUi menu loop holds nothing afterwards (the popup's capture took its
+// release; the embedded host has no button state to learn it later): the loop's end clears the delivering host's flag, and
+// the clear sticks because the press was marked before its handler.
+__declspec(noinline) inline void TestPointerContactsEmbeddedMenuLoopInAPressHandlerForgetsThePress(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    scene.lowerLog.onMiddleDown   = [&](DxUi::ControlHost&) { DxUi::EndMenuLoopMouseHold(nullptr); };
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleDown, 40.0f, 150.0f, MK_MBUTTON}));
+    scene.lowerLog.onMiddleDown = nullptr;
+    Check(scene.lowerLog.middleDown == 1u, "the mouse's middle press reaches the lower control, whose handler runs a menu loop");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    Check(host.GetCapturedControl() == scene.upper, "W5.8 review 6 L1: after a menu loop ran in the press's handler, the next touch is primary");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the finger lifts");
+}
+
+// Review 6, L1: a press that holds nothing puts back the value the flag had: a handled middle press stays held through a
+// press no control handles, so the next touch is secondary.
+__declspec(noinline) inline void TestPointerContactsEmbeddedUnhandledPressKeepsAnEarlierHeldButton(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleDown, 40.0f, 150.0f, MK_MBUTTON}));
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 260.0f, 10.0f, MK_LBUTTON | MK_MBUTTON}));
+    Check(host.GetCapturedControl() == nullptr, "a press on an empty part of the view takes no capture");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    Check(host.GetCapturedControl() == nullptr, "W5.8 review 6 L1: an unhandled press keeps an earlier held button: the touch is secondary");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the finger lifts");
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::MiddleUp, 40.0f, 150.0f}));
+}
+
 // Review 5, M-a: a DxUi menu opened from inside a touch press's handler on an embedded view (whose application window no DxUi
 // host serves) names that contact as its opening contact; its lift, which the menu loop takes, is told to the host silently,
 // after which the host tracks no contact and holds no capture, and the application's later Up for it reaches no control.
@@ -551,6 +582,8 @@ inline void Run(GraphicsFixture& gpu)
     TestPointerContactsEmbeddedMousePressInsideAContactsHandlerTakesCapture(gpu);
     TestPointerContactsEmbeddedContactDuringAHeldMousePressIsSecondary(gpu);
     TestPointerContactsEmbeddedUnhandledMousePressLeavesTheNextContactPrimary(gpu);
+    TestPointerContactsEmbeddedMenuLoopInAPressHandlerForgetsThePress(gpu);
+    TestPointerContactsEmbeddedUnhandledPressKeepsAnEarlierHeldButton(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);

@@ -41,5 +41,7 @@ void TestPointerContactsUnhandledMousePressLeavesTheNextContactPrimary();
 void TestPointerContactsDeactivationForgetsAHeldMousePress();
 void TestPointerContactsOwnCaptureLossForgetsAHeldMousePress();
 void TestPointerContactsMouseLeaveForgetsAHeldMousePress();
+void TestPointerContactsPressHandlerThatLosesTheMouseHoldsNothing();
+void TestPointerContactsUnhandledPressKeepsAnEarlierHeldButton();
 void TestPointerContactsButtonlessMoveAfterAConsumedPressStaysConsumed();
 void TestPointerContactsMouseAloneAllocatesNoContactTable();

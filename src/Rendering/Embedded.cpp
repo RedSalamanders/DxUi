@@ -1875,9 +1875,13 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 // A middle press the gesture's control accepts joins its primary gesture, which then lasts until both
                 // buttons are up. A declined press leaves the gesture to its primary release.
                 const bool inGesture = captureButtons != 0u;
-                const bool handled   = target->OnMouseMiddleDown(_host, *local, event.modifiers);
-                if (handled && _state)
-                    PointerContactAccess::MarkMouseHeld(_host); // W5.8 review 5: a handled mouse press holds the mouse
+                // W5.8 reviews 5 and 6: a handled mouse press holds the mouse, marked before its handler so a clear inside it
+                // sticks; a press not handled, or whose control is gone, restores it.
+                const auto lifetime   = target->GetLifetimeToken();
+                const bool heldBefore = PointerContactAccess::MarkMouseHeld(_host);
+                const bool handled    = target->OnMouseMiddleDown(_host, *local, event.modifiers);
+                if (! handled || lifetime.expired())
+                    PointerContactAccess::RestoreMouseHeld(_host, heldBefore);
                 if (inGesture && handled && _state && _host._capturedControl)
                     _state->captureButtons |= kCaptureMiddleButton;
                 return handled;
@@ -1901,16 +1905,20 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 const bool sameClickSequence = _host.ShouldTreatPointerDownAsDoubleClick(target, point);
                 const bool tripleClick       = sameClickSequence && _host._pendingPointerDoubleClick.doubleClick;
                 const bool doubleClick       = sameClickSequence && ! tripleClick;
-                const bool handled           = tripleClick   ? target->OnMouseTripleClick(_host, *local, secondButton, modifiers)
-                                               : doubleClick ? target->OnMouseDoubleClick(_host, *local, secondButton, modifiers)
-                                                             : target->OnMouseDown(_host, *local, secondButton, modifiers);
-                Control* const live          = (! lifetime.expired() && target->GetHost() == &_host) ? target : nullptr;
+                // W5.8 reviews 5 and 6: a handled mouse press holds the mouse (never a contact's), marked before its handler so
+                // a clear inside it sticks; a press that holds nothing restores it.
+                const bool mouseHeldBefore = ! contactEvent && PointerContactAccess::MarkMouseHeld(_host);
+                const bool handled         = tripleClick   ? target->OnMouseTripleClick(_host, *local, secondButton, modifiers)
+                                             : doubleClick ? target->OnMouseDoubleClick(_host, *local, secondButton, modifiers)
+                                                           : target->OnMouseDown(_host, *local, secondButton, modifiers);
+                Control* const live        = (! lifetime.expired() && target->GetHost() == &_host) ? target : nullptr;
                 // Like the native host, capture a handled press after the callback; the callback may remove its control.
                 const std::optional<bool> contactPressed = PointerContactAccess::DispatchedContactPressed(_host);
-                if (handled && live && ! _host.IsTooltipInspectionActive() && (! contactPressed || *contactPressed))
+                const bool holds                         = handled && live && ! _host.IsTooltipInspectionActive() && (! contactPressed || *contactPressed);
+                if (! holds && ! contactEvent)
+                    PointerContactAccess::RestoreMouseHeld(_host, mouseHeldBefore);
+                if (holds)
                 {
-                    if (! contactEvent)
-                        PointerContactAccess::MarkMouseHeld(_host); // W5.8 review 5: a handled mouse press holds the mouse
                     _host.CaptureMouse(live);
                     if (_state && _host._capturedControl)
                         _state->captureButtons |= kCapturePrimaryButton;

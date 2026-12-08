@@ -2954,6 +2954,75 @@ void TestContextMenuChildHostOpeningContactsLiftReachesNoWindow()
             "W5.8 review 5 M-a: after the loop the child host holds no capture and tracks no contact");
 }
 
+// W5.8 review 6 L1: a mouse right press whose handler opens a context menu holds nothing after the loop (the popup's
+// capture took its release and the dismissing click): a touch pressed on the host afterwards is primary. Needs the
+// interactive desktop.
+void TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing()
+{
+    using namespace DxUi;
+    using namespace PointerContactsTest;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for a mouse press that ran the menu loop");
+        return;
+    }
+    auto& host = ownerWindow.Host();
+    ContactLog log;
+    auto root         = std::make_unique<Panel>();
+    auto* const probe = root->AddChild<ContactProbe>(log);
+    probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 260.0f));
+    host.SetRoot(std::move(root));
+    ownerWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Held One", .enabled = true, .commandId = 4221},
+        {.text = L"Held Two", .enabled = true, .commandId = 4222},
+    };
+    const POINT pressPoint = host.DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
+    std::optional<int> result;
+    std::string driverFailure;
+    log.onDown = [&](ControlHost&)
+    {
+        log.onDown = nullptr;
+        std::thread driver([&]
+        {
+            const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+            const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+            const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Held One");
+            if (! popupHwnd)
+            {
+                driverFailure = "the right press's handler opens the context menu";
+                return;
+            }
+            const LPARAM outside = MAKELPARAM(static_cast<WORD>(-2), static_cast<WORD>(-2));
+            PostMessageW(popupHwnd, WM_RBUTTONUP, 0, outside); // the press's own release, which the popup's capture takes
+            PostMessageW(popupHwnd, WM_LBUTTONDOWN, MK_LBUTTON, outside);
+            PostMessageW(popupHwnd, WM_LBUTTONUP, 0, outside);
+            if (! WaitForWindowDestroyed(popupHwnd))
+                driverFailure = "the release and a click outside the menu close it";
+        });
+        result = ContextMenu::Show(ownerWindow.Hwnd(), pressPoint, items, host.GetTheme());
+        driver.join();
+    };
+    POINT client = pressPoint;
+    static_cast<void>(ScreenToClient(ownerWindow.Hwnd(), &client));
+    static_cast<void>(SendMessageW(ownerWindow.Hwnd(), WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(client.x, client.y)));
+    ownerWindow.PumpMessages();
+
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(log.rightDown == 1u && ! result.has_value(), "the right press opened the menu, which closed without a command");
+    FakePointers fake;
+    fake.Touch(7u, pressPoint, kTouchDown);
+    static_cast<void>(DeliverPointerMessageForTest(
+        ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(7u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+    Require(host.GetCapturedControl() == probe, "W5.8 review 6 L1: after the menu loop the mouse press holds nothing: the next touch is primary");
+    fake.Touch(7u, pressPoint, kTouchUp);
+    static_cast<void>(DeliverPointerMessageForTest(
+        ownerWindow.Hwnd(), WM_POINTERUP, MAKEWPARAM(7u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+}
+
 void TestSplitButtonContextMenuSentMouseMessagesHoverAndInvokeImmediately()
 {
     using namespace DxUi;
@@ -13523,6 +13592,7 @@ void RunMenuTests()
     runTest("TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease", TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease);
     runTest("TestContextMenuEmbeddedOpeningContactsLiftReachesNoWindow", TestContextMenuEmbeddedOpeningContactsLiftReachesNoWindow);
     runTest("TestContextMenuChildHostOpeningContactsLiftReachesNoWindow", TestContextMenuChildHostOpeningContactsLiftReachesNoWindow);
+    runTest("TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing", TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.

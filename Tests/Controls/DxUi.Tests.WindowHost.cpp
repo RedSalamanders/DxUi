@@ -8429,6 +8429,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerContactsDeactivationForgetsAHeldMousePress);
     DXUI_RUN_TEST(TestPointerContactsOwnCaptureLossForgetsAHeldMousePress);
     DXUI_RUN_TEST(TestPointerContactsMouseLeaveForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsPressHandlerThatLosesTheMouseHoldsNothing);
+    DXUI_RUN_TEST(TestPointerContactsUnhandledPressKeepsAnEarlierHeldButton);
     DXUI_RUN_TEST(TestPointerContactsButtonlessMoveAfterAConsumedPressStaysConsumed);
     DXUI_RUN_TEST(TestPointerContactsMouseAloneAllocatesNoContactTable);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
