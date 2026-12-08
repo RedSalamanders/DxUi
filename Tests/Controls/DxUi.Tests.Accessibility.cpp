@@ -12250,6 +12250,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityClientGateHeldElementQueryReadsCurrentState);
     DXUI_RUN_TEST(TestAccessibilityClientGateResubscribedClientMissesNothing);
     DXUI_RUN_TEST(TestAccessibilityClientGateFx6EmbeddedEveryFrameBuildsNothing);
+    DXUI_RUN_TEST(MeasureAccessibilityCostUnderAMovingEffect);
     DXUI_RUN_TEST(TestAccessibilityClientGateQueriedStateIsTheBaselineOfLaterEvents);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedQueriedStateIsTheBaselineOfLaterEvents);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedQueryBeforePrepareReadsCurrentValue);
