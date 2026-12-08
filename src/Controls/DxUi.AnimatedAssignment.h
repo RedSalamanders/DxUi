@@ -612,8 +612,8 @@ enum class BeforeFirstPaint : uint8_t
 //   the host for the field's next wake (RequestWake; nothing under reduced motion, where it has landed). A motion that
 //   started on a clock ahead of the host's (a control moved to a host whose clock is behind) lands first. Without a host, and
 //   on a control not yet painted on its host (W5.4, PaintExtentAccess::kPainted: a state set up before the first frame), the
-//   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Routing can run the application's code, which may destroy the control:
-//   the wake is asked only while it lives.
+//   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Routing can run the application's
+//   code, which may destroy the control: the wake is asked only while it lives.
 template <typename Field, typename Target>
 bool AssignAnimated(Control& control,
                     Field& field,

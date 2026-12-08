@@ -675,37 +675,33 @@ void Splitter::Paint(ControlHost& host) const
             look.fill = theme.accent;
         else if (hovered)
             look.fill = BlendColor(theme.border, theme.accent, 0.5f);
-        look.grip                = dragging ? theme.selectionText : (IsEnabled() ? theme.subduedText : theme.disabledText);
-        const bool handleShown   = ! subtle || hovered || dragging || (focused && keyboardFocus);
-        look.line                = Detail::ShownColor(theme.border, subtle && ! handleShown);
-        look.fill                = Detail::ShownColor(look.fill, handleShown);
-        look.grip                = Detail::ShownColor(look.grip, handleShown);
+        look.grip              = dragging ? theme.selectionText : (IsEnabled() ? theme.subduedText : theme.disabledText);
+        const bool handleShown = ! subtle || hovered || dragging || (focused && keyboardFocus);
+        look.line              = Detail::ShownColor(theme.border, subtle && ! handleShown);
+        look.fill              = Detail::ShownColor(look.fill, handleShown);
+        look.grip              = Detail::ShownColor(look.grip, handleShown);
         return look;
     };
     // Each field's progress mixes the bar resolved at its two ends, each color in the space of its ends at rest (W5.4).
     // In High Contrast the focus ring does not fade: it is drawn at its target.
-    const float hover        = MotionProgress(host, MotionField::Hover);
-    const float press        = MotionProgress(host, MotionField::Press);
-    const float focus        = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
-    const bool hoverRest     = MotionRestProgress(MotionField::Hover) > 0.0f;
-    const bool pressRest     = MotionRestProgress(MotionField::Press) > 0.0f;
-    const bool focusRest     = MotionRestProgress(MotionField::Focus) > 0.0f;
-    const auto atFocusEnd    = [&](bool focused)
+    const float hover     = MotionProgress(host, MotionField::Hover);
+    const float press     = MotionProgress(host, MotionField::Press);
+    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
+    const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
+    const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
+    const auto atFocusEnd = [&](bool focused)
     {
-        return Detail::ResolveMixed([&](bool hovered, bool dragging) noexcept { return resolve(hovered, dragging, focused); },
-                                    [&](bool hovered, bool dragging) noexcept { return resolve(hovered, dragging, focusRest); },
-                                    MixSplitterLook,
-                                    hover,
-                                    MotionRestProgress(MotionField::Hover),
-                                    press);
+        return Detail::ResolveMixed(
+            [&](bool hovered, bool dragging) noexcept { return resolve(hovered, dragging, focused); }, [&](bool hovered, bool dragging) noexcept {
+            return resolve(hovered, dragging, focusRest);
+        }, MixSplitterLook, hover, MotionRestProgress(MotionField::Hover), press);
     };
-    const SplitterLook look = focus <= 0.0f   ? atFocusEnd(false)
-                              : focus >= 1.0f ? atFocusEnd(true)
-                                              : MixSplitterLook(atFocusEnd(false),
-                                                                atFocusEnd(true),
-                                                                focus,
-                                                                resolve(hoverRest, pressRest, false),
-                                                                resolve(hoverRest, pressRest, true));
+    const SplitterLook look =
+        focus <= 0.0f ? atFocusEnd(false)
+        : focus >= 1.0f
+            ? atFocusEnd(true)
+            : MixSplitterLook(atFocusEnd(false), atFocusEnd(true), focus, resolve(hoverRest, pressRest, false), resolve(hoverRest, pressRest, true));
     if (look.line.a > 0.0f)
     {
         if (_orientation == SplitterOrientation::Horizontal)

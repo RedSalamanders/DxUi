@@ -7,3 +7,7 @@
   motion starts and freezes paint at a chosen progress for tests and captures, replacing the per-control progress probes
   (their public Debug readers remain). In-between colours drawn inside a transition no longer add an entry to the host's
   brush cache.
+  - Splitter: hover, drag and the focus ring move on spring.micro; a subtle separator's handle fades in.
+  - NumericStepper: the step buttons' hover and press move on the Button family's spring.micro fields.
+  - ColorSwatch: hover, press and the focus border and ring move on spring.micro.
+  - ColorPicker: the focus ring fades on spring.micro.

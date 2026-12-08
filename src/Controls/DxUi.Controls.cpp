@@ -12329,20 +12329,16 @@ void ColorSwatch::Paint(ControlHost& host) const
     const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
     const auto atFocusEnd = [&](bool focused)
     {
-        return Detail::ResolveMixed([&](bool hovered, bool pressed) noexcept { return resolve(hovered, pressed, focused); },
-                                    [&](bool hovered, bool pressed) noexcept { return resolve(hovered, pressed, focusRest); },
-                                    MixColorSwatchStyleFromRest,
-                                    hover,
-                                    MotionRestProgress(MotionField::Hover),
-                                    press);
+        return Detail::ResolveMixed(
+            [&](bool hovered, bool pressed) noexcept { return resolve(hovered, pressed, focused); }, [&](bool hovered, bool pressed) noexcept {
+            return resolve(hovered, pressed, focusRest);
+        }, MixColorSwatchStyleFromRest, hover, MotionRestProgress(MotionField::Hover), press);
     };
-    const ColorSwatchVisualStyle style = focus <= 0.0f   ? atFocusEnd(false)
-                                         : focus >= 1.0f ? atFocusEnd(true)
-                                                         : MixColorSwatchStyleFromRest(atFocusEnd(false),
-                                                                                       atFocusEnd(true),
-                                                                                       focus,
-                                                                                       resolve(hoverRest, pressRest, false),
-                                                                                       resolve(hoverRest, pressRest, true));
+    const ColorSwatchVisualStyle style =
+        focus <= 0.0f   ? atFocusEnd(false)
+        : focus >= 1.0f ? atFocusEnd(true)
+                        : MixColorSwatchStyleFromRest(
+                              atFocusEnd(false), atFocusEnd(true), focus, resolve(hoverRest, pressRest, false), resolve(hoverRest, pressRest, true));
     DrawRoundedRect(host, bounds, style.fill, style.border, 4.0f);
 
     const D2D1_RECT_F innerRect = InflateRect(bounds, -4.0f, -4.0f);
