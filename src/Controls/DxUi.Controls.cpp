@@ -2386,7 +2386,9 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
 
 void PageHost::OnBoundsChanged() noexcept
 {
-    // W5.6: a size change makes the snapshots wrong: the transition lands at once.
+    // W5.6: a size change makes the snapshots wrong: the transition lands at once. A move does too (review J): the snapshots'
+    // rectangles, the connected rectangles and the pictures' sub-pixel phase are in the coordinates the PageHost is drawn in
+    // (its parent's), not relative to the PageHost, so they would be drawn at its old place.
     RequestTransitionLanding();
     SyncChildBounds();
 }
