@@ -11234,7 +11234,11 @@ WindowHostCursorKind ControlHost::ResolveCursorKindForPoint(D2D1_POINT_2F pointD
     {
         target = HitTestControl(pointDip);
     }
-    return target ? target->ResolveCursorKind(*this, pointDip) : WindowHostCursorKind::Default;
+    if (! target)
+        return WindowHostCursorKind::Default;
+    // W5.3: in the target's own coordinates, as its pointer events; a point that cannot be mapped gives the default cursor.
+    const std::optional<D2D1_POINT_2F> local = RenderEffectsAccess::PointFor(target, pointDip);
+    return local ? target->ResolveCursorKind(*this, *local) : WindowHostCursorKind::Default;
 }
 
 HCURSOR ControlHost::ResolveCursorHandle(WindowHostCursorKind cursorKind) const noexcept

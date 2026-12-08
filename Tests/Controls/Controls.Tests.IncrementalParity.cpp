@@ -691,6 +691,33 @@ void TestNativePointerPositionsUnderEffects()
     Require(touched, "W5.3 H1 native: a touch contact's press and captured release are in the probe's own coordinates");
 }
 
+// W5.3 part E (2): the cursor of a translated control is resolved where the control is drawn, in its own coordinates. A
+// TextField laid out 20 - 160 x 20 - 52 and translated by (140, 0) (drawn 160 - 300) and a Splitter laid out 0 - 300 x 100 - 200
+// whose divider is at own x 100 - 106, translated the same way (divider drawn at 240 - 246).
+void TestNativeCursorUnderEffects()
+{
+    WindowHost host;
+    auto root      = std::make_unique<Panel>();
+    auto* field    = root->AddChild<TextField>();
+    auto* splitter = root->AddChild<Splitter>();
+    field->SetBounds(D2D1::RectF(20.0f, 20.0f, 160.0f, 52.0f));
+    field->SetText(L"text");
+    splitter->SetBounds(D2D1::RectF(0.0f, 100.0f, 300.0f, 200.0f));
+    splitter->SetPosition(100.0f);
+    host.SetRoot(std::move(root));
+    static_cast<Panel*>(host.GetRoot())->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+    field->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    splitter->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    const WindowHostCursorKind drawnText  = host.DebugResolveCursorKindForPoint(D2D1::Point2F(180.0f, 36.0f));
+    const WindowHostCursorKind laidText   = host.DebugResolveCursorKindForPoint(D2D1::Point2F(40.0f, 36.0f));
+    const WindowHostCursorKind drawnSplit = host.DebugResolveCursorKindForPoint(D2D1::Point2F(243.0f, 150.0f));
+    std::cout << "  W5.3 E2 cursor: text drawn " << static_cast<int>(drawnText) << ", text laid out " << static_cast<int>(laidText) << ", divider drawn "
+              << static_cast<int>(drawnSplit) << "\n";
+    Require(drawnText == WindowHostCursorKind::IBeam, "W5.3 E2: a translated TextField gives the text cursor over its drawn box");
+    Require(laidText == WindowHostCursorKind::Default, "W5.3 E2: and the default cursor over its laid-out box");
+    Require(drawnSplit == WindowHostCursorKind::HorizontalResize, "W5.3 E2: a translated Splitter gives its resize cursor over its drawn divider");
+}
+
 void TestNativeTargetSwitchInsideAnEffectLayer()
 {
     NativeParityScene scene;
@@ -1016,5 +1043,6 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
+    DXUI_RUN_TEST(TestNativeCursorUnderEffects);
     DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }
