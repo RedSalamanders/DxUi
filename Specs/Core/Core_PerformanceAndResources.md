@@ -2062,13 +2062,17 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   a portrait one never makes their square). So the row's resident bytes stay below 7/3 of 16 MiB
   (`kMaxResidentBytes`, about 37.3 MiB). A pane whose extent alone exceeds the copy's bound, or whose blur at its factor
   would exceed `kMaxPaneBytes` (only at a factor of 1, a deviation under 4 device pixels, over an extent above 8 MiB), draws
-  no blur (it is the `Solid` surface). The scratch only grows while panes are drawn; it is released at the start of
-  the first frame, whole or regional, after a frame in which no pane asked for it (so a region frame that does not repaint
-  an open overlay releases it, and the overlay's next paint makes it again), when a native host is hidden or minimised, at
-  device loss and surface release, and by the registry. The frame verifier's reference paint (test programs) keeps nothing:
-  it makes no cache, records no read extent and reads with the cache the frame left.
-- Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame
-  makes no bitmap, effect or context.
+  no blur (it is the `Solid` surface). The scratch only grows while panes are drawn. The cache keeps the read extents of
+  the panes that asked for it and that no pass has painted over since (at most four rectangles; past four, the last is
+  their union): a pass whose area encloses an extent removes it, and a pane still there asks again in that pass. The
+  scratch is released at the end of a frame that leaves no such extent (the frame that closes the last overlay, without
+  another frame), kept through region frames that do not reach an overlay's extent (a culled overlay still shows its blur,
+  and its next paint makes no bitmap, effect or context), and released when a native host is hidden or minimised, at
+  device loss and surface release, and by the registry. The frame verifier's reference paint (test programs) uses a cache
+  of its own, made for that paint and released at its end: the frame's cache is neither read nor written, so the resident
+  bytes and the frame's picture do not depend on whether the verifier runs.
+- Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame,
+  and a frame that repaints an overlay culled by region frames elsewhere, makes no bitmap, effect or context.
 
 ### Page transition snapshots
 

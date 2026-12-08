@@ -10206,7 +10206,6 @@ try
             if (_initialRootChildBatchFrame == &initialBatchFrame)
                 _initialRootChildBatchFrame = nullptr;
         });
-        SurfaceBackdropAccess::BeginFrame(*this); // W5.12: released after a frame that drew no blurred pane
         // Direct2D's whole-target and clipped clears can round a fractional channel differently. Use the same
         // representable BGRA8 color for both. Composition clears to transparent black.
         const D2D1_COLOR_F clearColor =
@@ -10321,6 +10320,7 @@ try
             pixelsPainted += static_cast<uint64_t>(_widthPx) * _heightPx;
         }
         Detail::Work().frame.pixelsPainted += pixelsPainted;
+        SurfaceBackdropAccess::EndFrame(*this); // W5.12: released once no blurred pane is left on the surface
 
         endDrawGuard.release();
         const HRESULT actualEndDrawResult = Detail::EndDrawNative(_d2dContext.get());

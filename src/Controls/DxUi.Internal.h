@@ -1871,7 +1871,13 @@ struct SurfaceBackdropCache
     wil::com_ptr<ID2D1Bitmap1> blurred; // one pane's blur at the smallest level, reused pane after pane
     wil::com_ptr<ID2D1Effect> crop;
     wil::com_ptr<ID2D1Effect> blur;
-    bool frameRequested = false; // a pane asked for the backdrop in this frame (else the next frame releases the cache)
+    // Reviews N6 and N7: the read extents of the panes that asked for the scratch and whose pixels no pass has painted over
+    // since (a pane culled by region frames elsewhere still shows its blur). A pass whose area encloses an extent removes it
+    // (the pane, if still there, asks again in that pass); at the end of a frame with none left the cache is released. Over
+    // kMaxShownExtents, the last one is the union of the rest.
+    static constexpr size_t kMaxShownExtents = 4u;
+    std::array<RECT, kMaxShownExtents> shownPx{};
+    size_t shownCount = 0u;
 
     [[nodiscard]] size_t Entries() const noexcept;
     [[nodiscard]] uint64_t ResidentBytes() const noexcept;
@@ -1920,12 +1926,12 @@ struct SurfaceBackdropAccess final
                      const D2D1_RECT_F& rect,
                      float cornerRadiusDip,
                      float opacity) noexcept;
-    // A frame starts, whole or regional (before its first pass; never in a verifier's reference paint): after a frame in which no
-    // pane asked for the backdrop, the cache is released (review L1).
-    static void BeginFrame(ControlHost& host) noexcept;
+    // A frame's passes are painted, whole or regional (before the verifier's reference paint): when no pane that asked for the
+    // backdrop is left unpainted-over, the cache is released (reviews L1, N6 and N7).
+    static void EndFrame(ControlHost& host) noexcept;
     // A paint pass starts (PaintExtentAccess::SetClip, the verifier's reference paints included): the device context's target
     // now is the surface this pass paints; a pane on any other target (a page snapshot, an off-screen bitmap) is the Solid
-    // surface (review N2).
+    // surface (review N2). Outside the verifier, the shown extents the pass's area encloses are removed.
     static void BeginPass(ControlHost& host) noexcept;
     // Every layer the library pushes while controls paint goes through these (review N2), so a pane inside one is the Solid
     // surface: the layer's content reaches the target only when it closes. A layer pushed by application code is not seen.

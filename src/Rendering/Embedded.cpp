@@ -1272,7 +1272,6 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         dc->BeginDraw();
         auto finish = wil::scope_exit([&] { (void)Detail::EndDrawNative(dc); });
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        SurfaceBackdropAccess::BeginFrame(_host); // W5.12: released after a frame that drew no blurred pane
         Control* const paintRoot    = _host._root.get();
         const auto rootLifetime     = paintRoot ? GetControlLifetimeToken(*paintRoot) : std::weak_ptr<int>{};
         const auto treeStillCurrent = [&]() noexcept
@@ -1358,6 +1357,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             pixelsPainted += uint64_t(width) * height;
             ++Detail::Work().frame.paintRegionFull;
         }
+        SurfaceBackdropAccess::EndFrame(_host); // W5.12: released once no blurred pane is left on the surface
         finish.release();
         tracedResult = Detail::EndDrawNative(dc);
         RETURN_IF_FAILED(tracedResult);

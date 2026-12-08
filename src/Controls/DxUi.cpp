@@ -756,6 +756,24 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     ++Detail::Work().popups.backdropSurfaceBlurs;
     return true;
 }
+
+// A pane asked for the scratch over `extentPx` (reviews N6 and N7): kept among the shown extents until a pass paints over it.
+void NoteShownExtent(SurfaceBackdropCache& cache, const RECT& extentPx) noexcept
+{
+    for (size_t index = 0u; index < cache.shownCount; ++index)
+        if (BackdropEncloses(cache.shownPx[index], extentPx))
+            return;
+    if (cache.shownCount < SurfaceBackdropCache::kMaxShownExtents)
+    {
+        cache.shownPx[cache.shownCount++] = extentPx;
+        return;
+    }
+    RECT& last = cache.shownPx[SurfaceBackdropCache::kMaxShownExtents - 1u];
+    last       = RECT{(std::min)(last.left, extentPx.left),
+                      (std::min)(last.top, extentPx.top),
+                      (std::max)(last.right, extentPx.right),
+                      (std::max)(last.bottom, extentPx.bottom)};
+}
 } // namespace
 
 void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_RECT_F& rect, float blurDip, SurfaceBackdropPane& pane) noexcept
@@ -819,7 +837,7 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     SurfaceBackdropCache* const cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
     if (! cache)
         return;
-    cache->frameRequested = true;
+    NoteShownExtent(*cache, pane.extentPx);
     // A region rectangle reads only what it repainted. One that does not meet the pane's read extent repaints none of the pane's
     // pixels: the pane keeps its material and draws no blur (review N3). One that meets the extent only in part cut the
     // clip-dependent drawing noted above, so the frame repaints whole after this pass (W4.9, the "cut" of the window and
@@ -879,18 +897,15 @@ void SurfaceBackdropAccess::Draw(ControlHost& host,
     static_cast<void>(dc.Flush());
 }
 
-void SurfaceBackdropAccess::BeginFrame(ControlHost& host) noexcept
+void SurfaceBackdropAccess::EndFrame(ControlHost& host) noexcept
 {
     SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
     if (! cache || Detail::g_paintVerificationActive)
         return;
-    if (! cache->frameRequested)
-    {
-        // The last frame, whole or regional, drew no blurred pane: nothing shows a backdrop any more (review L1).
+    // Every pane that asked was painted over by a pass of this frame or an earlier one without asking again: nothing shows a
+    // backdrop any more (reviews L1 and N6). A pane culled by region frames elsewhere keeps the scratch (review N7).
+    if (cache->shownCount == 0u)
         host._surfaceBackdropCache.reset();
-        return;
-    }
-    cache->frameRequested = false;
 }
 
 void SurfaceBackdropAccess::Release(ControlHost& host) noexcept
@@ -907,6 +922,16 @@ void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
         dc->GetTarget(target.put());
         host._surfaceBackdropPassTarget = target.get();
     }
+    // The pass paints over every shown extent its area encloses; a pane still there asks again in it (reviews N6 and N7). The
+    // verifier's reference paints work on a cache of their own and change nothing here.
+    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
+    if (! cache || Detail::g_paintVerificationActive)
+        return;
+    size_t kept = 0u;
+    for (size_t index = 0u; index < cache->shownCount; ++index)
+        if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, cache->shownPx[index]))
+            cache->shownPx[kept++] = cache->shownPx[index];
+    cache->shownCount = kept;
 }
 
 void SurfaceBackdropAccess::PushLayer(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_LAYER_PARAMETERS1& parameters, ID2D1Layer* layer) noexcept
