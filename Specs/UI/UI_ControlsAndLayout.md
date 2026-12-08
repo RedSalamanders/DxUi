@@ -488,13 +488,12 @@ the flight ends where the target is drawn at rest.
   leaving its host repaints the whole view (`Control::PropagateHost`, the tree-change rule of "Painted extent"). At rest
   the `PageHost` reaches as far as its page does, as a panel reaches as far as its children. A pointer inside a `PageHost`
   in transition reaches nothing: the `PageHost` itself is the hit result and ignores the input, so neither its pages nor
-  what lies beneath it receive a click, a wheel turn or a hover. A pointer capture held by a control of the outgoing page,
-  and a popup, tooltip or context menu that such a control owns, are not released or closed at `SetPage`: the path that
-  releases them is the page's removal from the host (`Control::PropagateHost`), which runs at landing, when the outgoing
-  page is detached; releasing them earlier needs the host's capture and popup owners, not the `PageHost`'s own code.
-  Keyboard focus inside the outgoing page is not moved, at `SetPage` or at landing: during the transition keys still
-  reach the focused control (what they change is not shown, the page is drawn from its snapshot), and at landing that
-  control leaves the host with its page, as in any removal of a subtree. The
+  what lies beneath it receive a click, a wheel turn or a hover. The outgoing page's input ends at `SetPage`, before
+  anything is snapshotted, as it ends when a page is taken out of a panel: a mouse capture or a touch or pen contact held
+  by a control inside it is cancelled (`OnCaptureLost`, once) and no move, release or wheel turn reaches that control
+  afterwards; keyboard focus inside it is cleared, so no key reaches it (a `ComboBox` closes its list when it loses the
+  focus). Only its pixels stay until landing. A focus the application sets after `SetPage` (into the incoming page) is
+  its own. A hovered control of the outgoing page loses its hover at the next pointer move, which hits the `PageHost`. The
   transition lasts until its last motion lands: with a connected element, hit testing returns to the page when the flight
   lands (`spring.spatial` outlasts the 250 ms page curve), not when the page curve does, so a click never reaches the target
   while it is still drawn away from its laid-out place. UI Automation

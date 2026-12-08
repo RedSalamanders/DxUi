@@ -1978,6 +1978,26 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         return;
     }
 
+    // Review 4: the page that goes out ends its input now, before anything is snapshotted, as a page taken out of a Panel
+    // does (Panel::TakeChild): the capture or a touch or pen contact held inside it is cancelled and a focus inside it is
+    // cleared (a ComboBox closes its list when it loses the focus). Only its pixels stay until landing. A focus the
+    // application moves into the incoming page after SetPage is left alone.
+    if (Control* const leaving = replaceIncoming ? nullptr : _currentPage.get())
+    {
+        const auto unchanged = [&]() noexcept { return ! ownerLifetime.expired() && GetHost() == host && rolesUnchanged(); };
+        if (Control* const captured = host->_capturedControl; captured && IsControlInTree(leaving, captured))
+            host->CancelCapturedControlInteraction();
+        if (! unchanged())
+            return;
+        ControlCaptureAccess::CancelContactCapturesIn(*host, *leaving);
+        if (! unchanged())
+            return;
+        if (Control* const focused = host->GetFocusControl(); focused && IsControlInTree(leaving, focused))
+            host->SetFocusControl(nullptr);
+        if (! unchanged())
+            return;
+    }
+
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing
     // W5.6: what the page at rest drew (its reach included) is repainted; from now on the PageHost draws inside its bounds
     // alone, so every cached extent of the host is stale.

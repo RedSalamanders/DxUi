@@ -955,6 +955,102 @@ inline void TestSiblingOverlapAtLanding(GraphicsFixture& gpu)
     Check(difference.pixels == 0u, "W5.6 sibling overlap: the last transition frame equals the frame at rest");
     std::cout << "PASS W5.6 sibling overlap: no flight, no pop at landing\n";
 }
+
+// Review 4: at SetPage the outgoing page's input ends as a removed page's does; only its pixels stay until landing. A button of
+// page 0 that has the focus is not activated by keys sent before landing; a control of page 0 that holds the capture receives
+// its cancel once, at SetPage, and no move, release or wheel after it.
+inline void TestOutgoingInputEndsAtSetPage(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    {
+        PageView view(gpu, bounds);
+        auto* const next = dynamic_cast<DxUi::Button*>(view.firstPage->GetChildren()[2].get());
+        Check(next != nullptr, "W5.6 input end: page 0 has its Continue button");
+        size_t clicks = 0u;
+        next->SetOnClick([&clicks] { ++clicks; });
+        view.view.Controls().SetFocusControl(next, false);
+        Check(view.view.Controls().GetFocusControl() == next, "W5.6 input end: the Continue button has the focus");
+        view.Change(1u, true);
+        Check(view.pages->HasActiveTransition(), "W5.6 input end: the transition runs");
+        Check(view.view.Controls().GetFocusControl() == nullptr, "W5.6 input end: SetPage clears a focus inside the outgoing page");
+        for (const UINT key : {static_cast<UINT>(VK_RETURN), static_cast<UINT>(VK_SPACE)})
+        {
+            static_cast<void>(view.view.DispatchKey(key, true));
+            static_cast<void>(view.view.DispatchKey(key, false));
+            view.Advance(16u);
+        }
+        Check(view.pages->HasActiveTransition(), "W5.6 input end: the keys came before landing");
+        Check(clicks == 0u, "W5.6 input end: a key sent before landing does not activate a button of the outgoing page");
+        Check(view.view.Controls().GetFocusControl() != next, "W5.6 input end: the focus left the outgoing page at SetPage");
+    }
+    {
+        class Grabber final : public DxUi::Control
+        {
+        public:
+            Grabber()                          = default;
+            Grabber(const Grabber&)            = delete;
+            Grabber& operator=(const Grabber&) = delete;
+            Grabber(Grabber&&)                 = delete;
+            Grabber& operator=(Grabber&&)      = delete;
+            ~Grabber() override                = default;
+            void Paint(DxUi::ControlHost& /*host*/) const override
+            {
+            }
+            bool OnMouseDown(DxUi::ControlHost& host, D2D1_POINT_2F /*point*/, bool /*rightButton*/, UINT /*modifiers*/) override
+            {
+                host.CaptureMouse(this);
+                return true;
+            }
+            bool OnMouseMove(DxUi::ControlHost& /*host*/, D2D1_POINT_2F /*point*/, UINT /*modifiers*/) override
+            {
+                afterCancel += cancels > 0u ? 1u : 0u;
+                return true;
+            }
+            bool OnMouseUp(DxUi::ControlHost& /*host*/, D2D1_POINT_2F /*point*/, bool /*rightButton*/, UINT /*modifiers*/) override
+            {
+                afterCancel += cancels > 0u ? 1u : 0u;
+                return true;
+            }
+            bool OnMouseWheel(DxUi::ControlHost& /*host*/, D2D1_POINT_2F /*point*/, float /*wheelDelta*/, UINT /*modifiers*/) override
+            {
+                afterCancel += cancels > 0u ? 1u : 0u;
+                return true;
+            }
+            void OnCaptureLost(DxUi::ControlHost& /*host*/) override
+            {
+                ++cancels;
+            }
+            size_t cancels     = 0u;
+            size_t afterCancel = 0u;
+        };
+        PageView view(gpu, bounds);
+        auto* const grabber = view.firstPage->AddChild<Grabber>();
+        grabber->SetBounds(D2D1::RectF(200.0f, 130.0f, 290.0f, 170.0f));
+        view.Frame();
+        const auto pointer = [&view](DxUi::PointerAction action, float x, float y)
+        {
+            DxUi::PointerEvent event{};
+            event.action     = action;
+            event.xPixels    = x;
+            event.yPixels    = y;
+            event.wheelDelta = action == DxUi::PointerAction::Wheel ? -120.0f : 0.0f;
+            static_cast<void>(view.view.DispatchPointer(event));
+        };
+        pointer(DxUi::PointerAction::Move, 240.0f, 150.0f);
+        pointer(DxUi::PointerAction::Down, 240.0f, 150.0f);
+        Check(view.view.Controls().GetCapturedControl() == grabber, "W5.6 input end: the control of page 0 holds the capture");
+        view.Change(1u, true);
+        Check(grabber->cancels == 1u, "W5.6 input end: the capture holder of the outgoing page receives its cancel at SetPage");
+        pointer(DxUi::PointerAction::Move, 250.0f, 140.0f);
+        pointer(DxUi::PointerAction::Wheel, 250.0f, 140.0f);
+        pointer(DxUi::PointerAction::Up, 250.0f, 140.0f);
+        view.Advance(16u);
+        Check(view.pages->HasActiveTransition(), "W5.6 input end: the pointer came before landing");
+        Check(grabber->cancels == 1u, "W5.6 input end: the cancel comes once");
+        Check(grabber->afterCancel == 0u, "W5.6 input end: no move, wheel or release reaches the outgoing page after its cancel");
+    }
+    std::cout << "PASS W5.6 input end: the outgoing page's focus and capture end at SetPage\n";
+}
 #endif
 
 inline void RunAll(GraphicsFixture& gpu)
@@ -991,6 +1087,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestTransitionHitsThePageHost", [&] { TestTransitionHitsThePageHost(gpu); });
     run("TestConnectedAndLiveSlidesAllocateNothing", [&] { TestConnectedAndLiveSlidesAllocateNothing(gpu); });
     run("TestSiblingOverlapAtLanding", [&] { TestSiblingOverlapAtLanding(gpu); });
+    run("TestOutgoingInputEndsAtSetPage", [&] { TestOutgoingInputEndsAtSetPage(gpu); });
 #endif
 }
 } // namespace PageTransitionTests

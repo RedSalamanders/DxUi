@@ -21,4 +21,6 @@
   on the incoming page, also between a retarget and its next paint, and hiding the `PageHost` lands it and releases its
   snapshots. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
   receive input again only then; until then a pointer inside the `PageHost` reaches nothing, neither the pages nor what
-  lies beneath it.
+  lies beneath it. At `SetPage` the outgoing page's input ends as a removed page's does: a capture or touch or pen
+  contact held inside it is cancelled and a focus inside it is cleared, so no key, move, release or wheel turn reaches it
+  while its picture leaves.
