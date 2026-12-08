@@ -235,8 +235,7 @@ inline void TestTreePaintRecordStartsAtDefaults()
     view.Controls().SetRoot({});
 }
 
-// FX11: every expand and collapse at every rate copies no row record; a collapse keeps the six removed rows' records and an
-// expand none, both under the viewport's rows.
+// FX11: every expand and collapse at every rate copies no row record and, since W5.5, keeps none.
 inline void TestFx11TreeTransitionsCopyNoRecords()
 {
     namespace Fx11 = PerformanceFixtures::Fx11;
@@ -257,8 +256,8 @@ inline void TestFx11TreeTransitionsCopyNoRecords()
             {
                 ++transitionsMeasured;
                 Check(work.lists.treeExpansionRecordCopies == 0u, "an FX11 expand or collapse copies no row record");
-                Check(work.lists.treeExpansionRecords == (collapse ? Fx11::MotionTreeModel::kChildren : 0u),
-                      "an FX11 collapse keeps only its removed rows' records and an expand none");
+                // W5.5: neither keeps a row record (a collapse's removed rows are one picture).
+                Check(work.lists.treeExpansionRecords == 0u, "an FX11 expand or collapse keeps no row record");
                 Check(work.lists.treeExpansionRecords <= viewportRows, "FX11 records stay within the viewport's rows");
             }
         }

@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.LayoutTransition.h"
 #include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PointerContacts.h"
 #include "Controls/DxUi.RetainedCaches.h"
@@ -2751,6 +2752,13 @@ struct RetainedResourceAccess final
             const uint64_t bytes = PageTransitionAccess::SnapshotBytes(*pageHost);
             stats.pageSnapshotBytes += bytes;
             stats.retainedBitmaps += PageTransitionAccess::SnapshotCount(*pageHost);
+            stats.retainedBitmapBytes += bytes;
+        }
+        else if (const auto* tree = dynamic_cast<const Tree*>(&control)) // W5.5: a collapse's ghost, the same snapshot
+        {
+            const uint64_t bytes = TreeTransitionAccess::GhostBytes(*tree);
+            stats.pageSnapshotBytes += bytes;
+            stats.retainedBitmaps += bytes != 0u ? 1u : 0u;
             stats.retainedBitmapBytes += bytes;
         }
         for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)

@@ -1,0 +1,249 @@
+#pragma once
+// Layout transitions (performance and motion plan W5.5; Specs/UI/UI_ControlsAndLayout.md, "Layout transitions"). Library-
+// internal: nothing here is public API. One before/after recorder that every adopter of a layout glide shares: the items it
+// shows move from where they were drawn to where the new layout puts them on spring.spatial, items that appear fade and scale
+// in, items that leave are reported as ghosts that fade out. No layout runs during the glide: an adopter lays out once, at
+// the change, and paints each frame from its final layout and the recorder's offsets.
+//
+// Two forms, which one recorder holds together:
+// - Items: the adopter records {stable id, layout rectangle} for the items it shows before the change (RecordBefore) and after
+//   it (RecordAfter), then commits. One translation motion pair per moved item (not per group of items that moved alike: a
+//   panel's children rarely share one delta, and a second change mid-glide must continue each item from its own place and
+//   velocity). A panel's children are this form.
+// - Bands: an adopter whose items after an index all moved by one known amount (the Tree: every row below a toggled row)
+//   says so as one rule instead of one entry per row (ChangeBands). A band offsets every item from its `from` index on along
+//   the adopter's main axis; the items [from, key) are the band's revealed range (inserted items that slide out from under
+//   the item before `from`), and a band whose kind is Ghost has a picture of the removed items drawn above `key`. Items that
+//   were outside the viewport before and enter it during the glide glide with their band, since the rule covers every index.
+//
+// Rules every caller relies on:
+// - Memory: the item buffers are proportional to the items the adopter records (the items it shows), never to its model; they
+//   are reused, so a second change of the same size allocates nothing. Bands are a fixed array of kMaxBands inline.
+// - Cost: RecordBefore is O(log m) in the moving items m; CommitChange is O(n log n) in the recorded items; ItemVisual is
+//   O(log m); ChangeBands, SampleBands and BandOffsetAt are O(kMaxBands). Nothing samples a settle solve per frame (one solve
+//   per started motion, at the change), and no call after CommitChange or ChangeBands allocates.
+// - Retarget: a change mid-glide starts every motion from the item's current visual place and velocity: the place does not
+//   jump and the velocity is continuous (a spring is continued, never restarted from rest). Two bands that offset the same
+//   items from the same key are merged into one whose motion is their sum (the sum of two springs of one token is that spring
+//   from the summed state).
+// - Reduced motion: the motion contract has one level on this base ("remove", ThemePalette::reducedMotion): every change lands
+//   at once and nothing asks for a frame. W5.14 adds "reduce" (a cross-fade only); this recorder has no spatial motion to keep
+//   there and will land its offsets and keep only the fades.
+// - Time is the host's animation clock in microseconds; every call is made on the owning thread.
+#include "Support/Motion.h"
+
+#include <DxUi/FrameRuntime.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace DxUi::Detail
+{
+struct LayoutRect
+{
+    float left   = 0.0f;
+    float top    = 0.0f;
+    float right  = 0.0f;
+    float bottom = 0.0f;
+};
+
+// Where an item is drawn now, relative to its layout rectangle: a translation, an opacity and a scale about its center, and
+// the translation's velocity (DIPs per second).
+struct LayoutItemVisual
+{
+    float dx        = 0.0f;
+    float dy        = 0.0f;
+    float opacity   = 1.0f;
+    float scale     = 1.0f;
+    float velocityX = 0.0f;
+    float velocityY = 0.0f;
+};
+
+struct LayoutTransitionOptions
+{
+    // The delay between consecutive animated items in the after order (an item that is already moving is never delayed: its
+    // velocity carries on). 0: no stagger. The design-system stagger is GetMotionSpec(token).staggerUs.
+    uint32_t staggerUs = 0u;
+    // The scale an appearing item grows from, and a ghost shrinks to.
+    float appearScaleFrom = 0.92f;
+};
+
+// An item that left at the last change: its visual rectangle then (the adopter's coordinates) and its fade toward 0.
+struct LayoutGhost
+{
+    uint64_t id = 0u;
+    LayoutRect rect{};
+    MotionValue fade{1.0f, MotionToken::CurveFade};
+};
+
+enum class LayoutBandKind : uint8_t
+{
+    Plain,  // moved items only
+    Reveal, // the items [from, key) were inserted: they slide out from under item from - 1 and fade in
+    Ghost,  // items were removed before `key`: the adopter draws their picture above `key`, fading out
+};
+
+// One band's state at an instant: every item at index >= from is offset by `offset` along the main axis.
+struct LayoutBandSample
+{
+    uint64_t from         = 0u;
+    uint64_t key          = 0u;
+    float offset          = 0.0f;
+    float velocity        = 0.0f;
+    float extent          = 0.0f; // the main-axis extent of the inserted or removed items
+    float fraction        = 1.0f; // Reveal: how far the revealed items are shown (their opacity); Ghost: the ghost's opacity
+    LayoutBandKind kind   = LayoutBandKind::Plain;
+};
+
+// A structural change of an adopter's indexed items: `inserted` items at `at`, or `removed` items [at, at + removed), whose
+// main-axis extent is `extent`. The items after the change moved by +extent (inserted) or -extent (removed).
+struct LayoutBandChange
+{
+    uint64_t at       = 0u;
+    uint64_t inserted = 0u;
+    uint64_t removed  = 0u;
+    float extent      = 0.0f;
+    bool ghost        = false; // a removal whose items the adopter will draw from a picture
+};
+
+class LayoutTransitionRecorder final
+{
+public:
+    static constexpr size_t kMaxBands = 4u;
+
+    LayoutTransitionRecorder() noexcept = default;
+    LayoutTransitionRecorder(const LayoutTransitionRecorder&)            = delete;
+    LayoutTransitionRecorder& operator=(const LayoutTransitionRecorder&) = delete;
+
+    // ---- Items -----------------------------------------------------------------------------------------------------------
+    // Starts a change at nowUs: the before and after buffers are emptied (their storage stays).
+    void BeginChange(uint64_t nowUs) noexcept;
+    // An item the adopter shows now, at `layout` (its layout rectangle before the change): the recorder adds the offset it
+    // has at the change's instant, so the item continues from where it is drawn, with its velocity.
+    void RecordBefore(uint64_t id, const LayoutRect& layout) noexcept;
+    // An item the adopter shows after the change, at its new layout rectangle, in the adopter's order (the stagger order).
+    void RecordAfter(uint64_t id, const LayoutRect& layout) noexcept;
+    // Starts the motions: a moved item glides from its before place to its layout, an item only after appears, an item only
+    // before becomes a ghost. Under reduced motion every item lands at once and no ghost is kept.
+    void CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options = {}) noexcept;
+    // Where item `id` is drawn at nowUs relative to its layout rectangle; at rest for an item that does not move.
+    [[nodiscard]] LayoutItemVisual ItemVisual(uint64_t id, uint64_t nowUs) const noexcept;
+    [[nodiscard]] std::span<const LayoutGhost> Ghosts() const noexcept
+    {
+        return _ghosts;
+    }
+    // A ghost at nowUs: its opacity and scale (its translation is 0: its rectangle is where it was drawn).
+    [[nodiscard]] LayoutItemVisual GhostVisual(const LayoutGhost& ghost, uint64_t nowUs) const noexcept;
+    [[nodiscard]] size_t MovingItemCount() const noexcept
+    {
+        return _moving.size();
+    }
+
+    // ---- Bands -----------------------------------------------------------------------------------------------------------
+    // A structural change: existing bands' indices move through it, any Ghost band loses its picture (one picture at a time:
+    // the newest), and a band from the change on starts at the items' visual offset, merged with a band of the same key.
+    // Under reduced motion every band lands. Returns whether a band moves after it.
+    bool ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    // The bands at nowUs, ordered by `from`; returns how many.
+    size_t SampleBands(uint64_t nowUs, std::span<LayoutBandSample, kMaxBands> out) const noexcept;
+    // The main-axis offset of the item at `index` at nowUs: the sum of the offsets of the bands from at or before it.
+    [[nodiscard]] float BandOffsetAt(uint64_t index, uint64_t nowUs) const noexcept;
+    [[nodiscard]] size_t BandCount() const noexcept
+    {
+        return _bandCount;
+    }
+    // Whether a Ghost band (one whose picture the adopter draws) remains.
+    [[nodiscard]] bool HasGhostBand() const noexcept;
+
+    // ---- Shared ----------------------------------------------------------------------------------------------------------
+    [[nodiscard]] bool IsAtRest() const noexcept
+    {
+        return _moving.empty() && _ghosts.empty() && _bandCount == 0u;
+    }
+    // The instant the last motion lands; 0 at rest.
+    [[nodiscard]] uint64_t SettleUs() const noexcept
+    {
+        return IsAtRest() ? 0u : _settleUs;
+    }
+    // The next frame while anything moves; nothing at rest.
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
+    // Lands everything once nowUs reaches the settle instant (or at once under reduced motion); returns whether it still moves.
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
+    // At rest at once; the buffers keep their storage.
+    void Land() noexcept;
+    // Frees the buffers' storage too (the adopter leaves its host or is destroyed).
+    void Release() noexcept;
+    // Bytes held on the heap: the capacity of the item buffers.
+    [[nodiscard]] size_t HeapBytes() const noexcept;
+
+private:
+    struct Before
+    {
+        uint64_t id = 0u;
+        LayoutRect visual{};
+        float velocityX = 0.0f;
+        float velocityY = 0.0f;
+        MotionValue appear{1.0f, MotionToken::CurveFade};
+        bool matched = false;
+    };
+    struct After
+    {
+        uint64_t id = 0u;
+        LayoutRect layout{};
+    };
+    struct Moving
+    {
+        uint64_t id = 0u;
+        MotionValue x{0.0f, MotionToken::SpringSpatial};
+        MotionValue y{0.0f, MotionToken::SpringSpatial};
+        MotionValue appear{1.0f, MotionToken::CurveFade};
+    };
+    struct Band
+    {
+        uint64_t from = 0u;
+        uint64_t key  = 0u;
+        float extent  = 0.0f;
+        LayoutBandKind kind = LayoutBandKind::Plain;
+        MotionValue offset{0.0f, MotionToken::SpringSpatial};
+        uint64_t settleUs = 0u; // solved once, when the band starts
+    };
+
+    [[nodiscard]] const Moving* FindMoving(uint64_t id) const noexcept;
+    [[nodiscard]] const LayoutGhost* FindGhost(uint64_t id) const noexcept;
+    void NoteSettle(const MotionValue& motion) noexcept;
+    void RemoveBand(size_t index) noexcept;
+
+    std::vector<Before> _before;
+    std::vector<After> _after;
+    std::vector<Moving> _moving;       // sorted by id
+    std::vector<Moving> _nextMoving;   // CommitChange builds here, then swaps
+    std::vector<LayoutGhost> _ghosts;  // sorted by id
+    std::vector<LayoutGhost> _nextGhosts;
+    std::array<Band, kMaxBands> _bands{};
+    size_t _bandCount  = 0u;
+    uint64_t _changeUs     = 0u;
+    uint64_t _itemSettleUs = 0u;
+    uint64_t _bandSettleUs = 0u;
+    uint64_t _settleUs     = 0u; // the later of the two
+    float _appearScaleFrom = 0.92f;
+};
+} // namespace DxUi::Detail
+
+namespace DxUi
+{
+class Tree;
+// The Tree's glide as tests and statistics read it (src/Controls/DxUi.Tree.cpp).
+struct TreeTransitionAccess final
+{
+    // The bytes the glide holds: its block (recorder and bands inline) and the recorder's item buffers; 0 at rest. Not the ghost.
+    [[nodiscard]] static size_t HeldBytes(const Tree& tree) noexcept;
+    // The pixel bytes of the collapse's ghost; 0 without one.
+    [[nodiscard]] static uint64_t GhostBytes(const Tree& tree) noexcept;
+    // Row `index`'s offset and velocity along the vertical axis at nowUs (DIPs, DIPs per second); 0 at rest.
+    [[nodiscard]] static Detail::MotionSample RowMotion(const Tree& tree, uint64_t index, uint64_t nowUs) noexcept;
+    [[nodiscard]] static size_t BandCount(const Tree& tree) noexcept;
+};
+} // namespace DxUi

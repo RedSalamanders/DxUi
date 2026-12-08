@@ -25,20 +25,6 @@ namespace Detail
 {
 using Detail::MotionToken;
 
-// A bitmap and the rectangle of PageHost coordinates its pixels cover (at the screen's sub-pixel phase when it was made).
-struct PageSnapshot
-{
-    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
-    D2D1_RECT_F rectDip{};
-    [[nodiscard]] uint64_t Bytes() const noexcept
-    {
-        if (! bitmap)
-            return 0u;
-        const D2D1_SIZE_U size = bitmap->GetPixelSize();
-        return static_cast<uint64_t>(size.width) * size.height * 4u;
-    }
-};
-
 // How the outgoing page of a frame is drawn: not decided before the transition's first painted frame, then from its snapshot
 // or (it did not fit the budget, its text is ClearType, its transform is not a translation, a bitmap could not be made) live.
 enum class OutgoingDraw : uint8_t
@@ -372,7 +358,7 @@ struct PageTransitionAccess::Impl final
         const Control* previous                        = nullptr;
     };
 
-    using SnapshotPaint = void (*)(const PageHost& owner, ControlHost& host, const void* context);
+    using PageSnapshotPaint = void (*)(const PageHost& owner, ControlHost& host, const void* context);
 
     [[nodiscard]] static Detail::FrameSample Sample(const PageTransitionFrame& frame, uint64_t nowUs) noexcept
     {
@@ -459,9 +445,12 @@ struct PageTransitionAccess::Impl final
             page.Paint(host);
     }
 
-    // A snapshot drawn at `destDip` (PageHost coordinates) with DrawBitmap opacity under the bounds' clip: nearest neighbour
-    // while its pixels fall on whole device pixels one to one (the exact picture), linear while it is between pixels or scaled.
+    // A snapshot drawn at `destDip` (PageHost coordinates) under the bounds' clip (PageTransitionAccess::DrawSnapshot).
     static void DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& bounds) noexcept
+    {
+        PageTransitionAccess::DrawSnapshot(dc, bitmap, destDip, opacity, bounds);
+    }
+    static void DrawSnapshotBody(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& bounds) noexcept
     {
         if (opacity <= 0.0f)
             return;
@@ -663,7 +652,7 @@ struct PageTransitionAccess::Impl final
                                            PageTransitionState& state,
                                            const D2D1_RECT_F& rectDip,
                                            uint64_t heldBytes,
-                                           SnapshotPaint paint,
+                                           PageSnapshotPaint paint,
                                            const void* context,
                                            PageSnapshot& out,
                                            bool clipToRect,
@@ -671,12 +660,51 @@ struct PageTransitionAccess::Impl final
     {
         D2D1_MATRIX_3X2_F world{};
         dc.GetTransform(&world);
+        struct Forward final
+        {
+            const PageHost* owner = nullptr;
+            PageSnapshotPaint paint = nullptr;
+            const void* context     = nullptr;
+        };
+        const Forward forward{&owner, paint, context};
+        return PageTransitionAccess::RenderSnapshot(
+            owner,
+            host,
+            dc,
+            world,
+            state.context,
+            rectDip,
+            heldBytes,
+            Detail::SnapshotBudget(),
+            [](ControlHost& paintHost, const void* packed)
+            {
+                const auto& unpacked = *static_cast<const Forward*>(packed);
+                unpacked.paint(*unpacked.owner, paintHost, unpacked.context);
+            },
+            &forward,
+            out,
+            clipToRect,
+            reduceToFit);
+    }
+    static bool RenderSnapshotBody(const Control& owner,
+                                   ControlHost& host,
+                                   ID2D1DeviceContext& dc,
+                                   const D2D1_MATRIX_3X2_F& world,
+                                   wil::com_ptr_nothrow<ID2D1DeviceContext>& snapshotContextSlot,
+                                   const D2D1_RECT_F& rectDip,
+                                   uint64_t heldBytes,
+                                   uint64_t budget,
+                                   PageTransitionAccess::SnapshotPaint paint,
+                                   const void* context,
+                                   PageSnapshot& out,
+                                   bool clipToRect,
+                                   bool reduceToFit)
+    {
         if (! Detail::IsTranslation(world))
             return false;
         float dpiX = 96.0f;
         float dpiY = 96.0f;
         dc.GetDpi(&dpiX, &dpiY);
-        const uint64_t budget = Detail::SnapshotBudget();
         if (heldBytes >= budget)
             return false;
         float scale = 1.0f;
@@ -715,20 +743,20 @@ struct PageTransitionAccess::Impl final
         dc.GetDevice(device.put());
         if (! device)
             return false;
-        if (state.context)
+        if (snapshotContextSlot)
         {
             wil::com_ptr_nothrow<ID2D1Device> own;
-            state.context->GetDevice(own.put());
+            snapshotContextSlot->GetDevice(own.put());
             if (own.get() != device.get())
-                state.context.reset();
+                snapshotContextSlot.reset();
         }
-        if (! state.context && FAILED(CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, state.context.put())))
+        if (! snapshotContextSlot && FAILED(CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, snapshotContextSlot.put())))
         {
-            state.context.reset();
+            snapshotContextSlot.reset();
             return false;
         }
-        // Held here: a paint below may retire the PageHost and its state.
-        wil::com_ptr_nothrow<ID2D1DeviceContext> snapshotContext = state.context;
+        // Held here: a paint below may retire the owner and the slot.
+        wil::com_ptr_nothrow<ID2D1DeviceContext> snapshotContext = snapshotContextSlot;
         const D2D1_BITMAP_PROPERTIES1 properties =
             D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
         wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
@@ -768,13 +796,13 @@ struct PageTransitionAccess::Impl final
             target.PushAxisAlignedClip(rectDip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             clipPushed = true;
         }
-        const std::weak_ptr<int> ownerLifetime = owner.GetLifetimeToken();
+        const std::weak_ptr<int> ownerLifetime = AssignAccess::Lifetime(owner);
         {
             wil::com_ptr_nothrow<ID2D1DeviceContext> swapped = snapshotContext;
             bool clipBounded                                 = false;
             PageHost::SwapHostPaintContext(host, swapped, clipBounded);
             const auto swapBack = wil::scope_exit([&]() noexcept { PageHost::SwapHostPaintContext(host, swapped, clipBounded); });
-            paint(owner, host, context);
+            paint(host, context);
         }
         endDraw.reset();
         if (FAILED(drawn) || ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host))
@@ -992,6 +1020,28 @@ struct PageTransitionAccess::Impl final
 };
 
 using Impl = PageTransitionAccess::Impl;
+
+bool PageTransitionAccess::RenderSnapshot(const Control& owner,
+                                          ControlHost& host,
+                                          ID2D1DeviceContext& dc,
+                                          const D2D1_MATRIX_3X2_F& world,
+                                          wil::com_ptr_nothrow<ID2D1DeviceContext>& context,
+                                          const D2D1_RECT_F& rectDip,
+                                          uint64_t heldBytes,
+                                          uint64_t budget,
+                                          SnapshotPaint paint,
+                                          const void* paintContext,
+                                          PageSnapshot& out,
+                                          bool clipToRect,
+                                          bool reduceToFit)
+{
+    return Impl::RenderSnapshotBody(owner, host, dc, world, context, rectDip, heldBytes, budget, paint, paintContext, out, clipToRect, reduceToFit);
+}
+
+void PageTransitionAccess::DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept
+{
+    Impl::DrawSnapshotBody(dc, bitmap, destDip, opacity, clip);
+}
 
 uint64_t PageTransitionAccess::SnapshotBytes(const PageHost& pageHost) noexcept
 {

@@ -462,8 +462,8 @@ inline void TestTreeToggleWithoutPublicationDropsTheIdIndex()
     tree->SetModel(nullptr);
 }
 
-// A collapse keeps whole records only for the rows it removes, read in place (no copy), equal to the rows the model had;
-// an expansion keeps none. Both happen under the host's animation, at any row count up to the 4,096-row capacity.
+// W5.5: an animated collapse or expansion keeps no row record and reads only the toggled item (before and after the change),
+// whatever the row count: the rows glide on the shared recorder's band rule, and a collapse's removed rows are one picture.
 inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
 {
     using namespace DxUi;
@@ -492,31 +492,28 @@ inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
     Require(tree->RequestExpandedState(0u, false), "the first folder collapses");
     const Detail::WorkCounters collapse = collapseScope.Delta();
     Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the collapse animates");
-    const std::span<const TreeItemData> records = tree->DebugGetExpansionRecords();
-    Require(records.size() == 8u && collapse.lists.treeExpansionRecords == 8u, "the collapse keeps its eight removed rows and nothing else");
+    // W5.5: a collapse keeps no row record (its removed rows are one picture, made only once the tree has painted).
+    Require(tree->DebugGetExpansionRecords().empty() && collapse.lists.treeExpansionRecords == 0u, "the collapse keeps no row record");
     Require(collapse.lists.treeExpansionRecordCopies == 0u, "no record is copied");
-    for (size_t index = 0u; index < records.size(); ++index)
-        Require(records[index].id == folderRows[index].id && records[index].text == folderRows[index].text && records[index].depth == folderRows[index].depth &&
-                    records[index].parentId == folderRows[index].parentId,
-                "each record is the model's row before the collapse");
-    // A second toggle before the first finishes replaces the records.
+    Require(folderRows.size() == 8u, "the folder had eight rows");
+    // A second toggle before the first finishes glides on from where the rows are.
     const Detail::WorkCounterScope expandScope;
     Require(tree->RequestExpandedState(0u, true), "the folder expands again before the collapse ends");
     const Detail::WorkCounters expand = expandScope.Delta();
     Require(tree->DebugGetExpansionRecords().empty() && expand.lists.treeExpansionRecords == 0u && expand.lists.treeExpansionRecordCopies == 0u,
             "an expansion keeps no record");
-    // The rows read after an animated toggle become the index of a default-lookup model: finding the toggled item reads no row.
+    Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the expansion glides");
+    // An animated toggle reads no row before or after it beyond the item and the lookup of the item after the change.
     {
-        const ScopedTreeIdLookup lookup(Tree::DebugIdLookup::Index);
+        const ScopedTreeIdLookup lookup(Tree::DebugIdLookup::Model);
         const Detail::WorkCounterScope scope;
         Require(tree->RequestExpandedState(0u, false), "the folder collapses again");
         const Detail::WorkCounters work = scope.Delta();
-        Require(work.lists.treeIdIndexBuilds == 0u && work.lists.treeModelLookups == 0u, "the toggled item is found in the adopted rows");
-        Require(work.lists.treeItemReads == 27u + 1u + 19u + 1u,
-                "an animated collapse reads the 27 rows before, the item, the 19 rows after and the item again, and nothing else");
+        Require(work.lists.treeIdIndexBuilds == 0u, "no id index is built for the glide");
+        Require(work.lists.treeItemReads == 1u + 1u, "an animated collapse reads the item before and after the change, and no other row");
     }
     tree->SetModel(nullptr);
-    Require(tree->DebugGetExpansionRecords().empty(), "SetModel releases the records");
+    Require(tree->DebugGetExpansionRecords().empty() && ! tree->DebugGetExpansionAnimationItemId(), "SetModel ends the glide");
 }
 
 inline void RunTreeLookupTests()

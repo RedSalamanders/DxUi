@@ -6030,6 +6030,16 @@ struct TreeAppearance final
     bool operator==(const TreeAppearance&) const noexcept = default;
 };
 
+namespace Detail
+{
+// W5.5: a Tree's expand and collapse glide, held only while it moves (src/Controls/DxUi.Tree.cpp).
+struct TreeLayoutTransition;
+struct TreeLayoutTransitionDeleter final
+{
+    void operator()(TreeLayoutTransition* transition) const noexcept;
+};
+} // namespace Detail
+
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -6151,10 +6161,12 @@ public:
         return _debugExpansionCaptureCount;
     }
     // The rows' slide and an item's chevron at a time of the host's animation clock; at rest, the slide reads 1 and the
-    // chevron its item's state.
+    // chevron its item's state. Since W5.5 the slide is how far the newest glide's rows have travelled (1 - |offset| / extent,
+    // clamped: a spring's overshoot reads 1).
     [[nodiscard]] float DebugGetExpansionProgress(uint64_t nowTickMs) const noexcept;
     [[nodiscard]] float DebugGetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
-    // The whole row records the running expansion or collapse keeps (a collapse's removed rows); empty at rest.
+    // The whole row records the running expansion or collapse keeps: always empty since W5.5, which copies no row record (a
+    // collapse's removed rows are drawn from one picture made before the model changes). Kept for source compatibility.
     [[nodiscard]] std::span<const TreeItemData> DebugGetExpansionRecords() const noexcept;
     // How every tree on any thread resolves an item id for a model that keeps ITreeModel's default lookup
     // (Specs/UI/UI_ControlsAndLayout.md, "Tree item lookup and model notifications"). Index (the default) answers from the
@@ -6315,19 +6327,11 @@ private:
     void StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExpanded) noexcept;
     [[nodiscard]] std::optional<size_t> FindNextTypeaheadMatch(std::wstring_view prefix) const noexcept;
     [[nodiscard]] float GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
-    // One side of an expansion or collapse: the ids of the visible rows in order, the first row of the toggled item and, for a
-    // collapse, the whole records of that item's descendants, each read from the model into its record.
-    struct ExpansionRows final
-    {
-        ExpansionRows() : ids(0u), descendants(0u)
-        {
-        }
-        std::vector<uint64_t> ids;
-        std::vector<TreeItemData> descendants;
-        std::optional<size_t> itemRow;
-    };
-    [[nodiscard]] bool CaptureExpansionRows(uint64_t itemId, bool keepDescendants, ExpansionRows& rows) const;
-    void BeginTreeExpansionAnimation(uint64_t itemId, bool toExpanded, ExpansionRows& before, const ExpansionRows& after) noexcept;
+    // W5.5: the rows' glide after an expand or collapse of the item at `row` (Specs/UI/UI_ControlsAndLayout.md, "Layout
+    // transitions"): the rows below move by the rows the change inserted or removed, on the shared recorder's band rule. A
+    // collapse's ghost is one picture of its visible removed rows, made before the model changes (MakeCollapseGhost).
+    [[nodiscard]] bool MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth);
+    void BeginTreeExpansionAnimation(ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter) noexcept;
     void ClearTreeExpansionAnimation() noexcept;
     [[nodiscard]] bool HasActiveTreeExpansionAnimation() const noexcept;
     [[nodiscard]] float GetTreeExpansionProgress(uint64_t nowTickMs) const noexcept;
@@ -6394,8 +6398,7 @@ private:
     float _dragThumbOffsetDip = 0.0f;
     std::wstring _typeaheadBuffer;
     uint64_t _lastTypeaheadTickMs                               = 0u;
-    static constexpr uint64_t _treeExpanderAnimationDurationMs  = 240u;
-    static constexpr uint64_t _treeExpansionAnimationDurationMs = 320u;
+    static constexpr uint64_t _treeExpanderAnimationDurationMs = 240u;
     struct ExpanderAnimationState final
     {
         uint64_t itemId      = 0u;
@@ -6406,26 +6409,13 @@ private:
         uint64_t startTickMs = 0u;
         bool active          = false;
     };
-    // Built in place (emplace, then swap of its record vector) and never copied or moved.
-    struct TreeExpansionAnimationState final
-    {
-        TreeExpansionAnimationState() : removedItems(0u), beforeIndex(0u), afterIndex(0u)
-        {
-        }
-        TreeExpansionAnimationState(const TreeExpansionAnimationState&)            = delete;
-        TreeExpansionAnimationState& operator=(const TreeExpansionAnimationState&) = delete;
-        uint64_t itemId                                                            = 0u;
-        bool toExpanded                                                            = false;
-        bool active                                                                = false;
-        uint64_t startTickMs                                                       = 0u;
-        // A collapse's removed rows: the toggled item's descendants before it, whole records. Every other row is an id.
-        std::vector<TreeItemData> removedItems;
-        size_t afterCount = 0u;
-        std::vector<std::pair<uint64_t, size_t>> beforeIndex, afterIndex;
-        std::optional<size_t> beforeParent, afterParent;
-    };
     std::vector<ExpanderAnimationState> _expanderAnimations{};
-    std::optional<TreeExpansionAnimationState> _treeExpansionAnimation;
+    // W5.5: the rows' glide (recorder, toggled item, collapse ghost), held only while it moves; null at rest.
+    std::unique_ptr<Detail::TreeLayoutTransition, Detail::TreeLayoutTransitionDeleter> _layoutTransition;
+    // The translation of the world transform the Tree was last painted under (a collapse's ghost is rendered at the change,
+    // outside paint, at that place); unset before the first paint or under a transform that is not a translation.
+    mutable std::optional<D2D1_POINT_2F> _lastPaintTranslation;
+    friend struct TreeTransitionAccess;
     // Unseen motion inside the Tree (W3.4): whether the last paint drew a row whose chevron still turns. A chevron of a row
     // collapsed away or scrolled out of the Tree's viewport asks for no frames; the paint that shows it again asks for them.
     mutable bool _paintedTurningChevron = false;

@@ -4,6 +4,7 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FrameSchedule.h"
 #include "Controls.Tests.HostControlRegressions.h"
+#include "Controls.Tests.LayoutTransition.h"
 #include "Controls.Tests.MotionValue.h"
 #include "Controls.Tests.ScrollMotion.h"
 #include "Controls.Tests.UnseenMotion.h"
@@ -2126,6 +2127,14 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionRestartRetargetUnlandedAndSampleUnlanded);
     DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
     DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
+    DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);
+     DXUI_RUN_TEST(TestLayoutTransitionInsertedItemFadesAndScalesIn);
+     DXUI_RUN_TEST(TestLayoutTransitionRemovedItemBecomesAGhost);
+     DXUI_RUN_TEST(TestLayoutTransitionRetargetKeepsPlaceAndVelocity);
+     DXUI_RUN_TEST(TestLayoutTransitionStaggerDelaysLaterItems);
+     DXUI_RUN_TEST(TestLayoutTransitionReducedMotionLandsAtOnce);
+     DXUI_RUN_TEST(TestLayoutTransitionBuffersAreReused);
+     DXUI_RUN_TEST(TestLayoutTransitionBandsMoveAndMergeContinuously);
     DXUI_RUN_TEST(TestScrollWheelNotchesAccumulateAndRetargetWithContinuousVelocity);
     DXUI_RUN_TEST(TestScrollFractionalWheelDeltasMoveByTheirSum);
     DXUI_RUN_TEST(TestScrollReleaseVelocityIsTheLeastSquaresSlope);

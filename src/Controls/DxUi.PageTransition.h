@@ -33,6 +33,21 @@ inline thread_local const Control* g_pageTransitionExcluded = nullptr;
     return g_pageTransitionExcluded == &control;
 }
 
+// A bitmap and the rectangle of its owner's coordinates its pixels cover (at the screen's sub-pixel phase when it was made).
+// W5.5: the Tree's collapse ghost is the same picture (PageTransitionAccess::RenderSnapshot).
+struct PageSnapshot
+{
+    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+    D2D1_RECT_F rectDip{};
+    [[nodiscard]] uint64_t Bytes() const noexcept
+    {
+        if (! bitmap)
+            return 0u;
+        const D2D1_SIZE_U size = bitmap->GetPixelSize();
+        return static_cast<uint64_t>(size.width) * size.height * 4u;
+    }
+};
+
 // The mode a transition that starts now on `host` takes.
 [[nodiscard]] PageTransitionMode ResolvePageTransitionMode(const ControlHost& host) noexcept;
 
@@ -56,6 +71,30 @@ struct PageTransitionAccess final
     [[nodiscard]] static bool HoldsContext(const PageHost& pageHost) noexcept;
     // Whether the transition's outgoing page is drawn from its snapshot (it is then neither painted nor ticked).
     [[nodiscard]] static bool OutgoingFromSnapshot(const PageHost& pageHost) noexcept;
+    // The one snapshot mechanism (W5.6; W5.5 shares it): renders `paint` into a new bitmap that covers `rectDip` (the owner's
+    // coordinates under `world`, which must be a translation) at `dc`'s device scale and sub-pixel phase, on `context` (made
+    // from `dc`'s device when absent or of another device), premultiplied over transparent, with `dc`'s render modes (ClearType
+    // drawn grayscale). False, and nothing made, when it cannot be drawn: a transform that is not a translation, more bytes than
+    // `budget` leaves beside `heldBytes` (unless `reduceToFit`), a context or bitmap that cannot be made, or a paint that retired
+    // the owner. The bytes made are counted in WorkCounters memory.pageSnapshotBytes. `dc` need not be drawing: its device,
+    // DPI and modes are read, never its transform.
+    using SnapshotPaint = void (*)(ControlHost& host, const void* context);
+    [[nodiscard]] static bool RenderSnapshot(const Control& owner,
+                                             ControlHost& host,
+                                             ID2D1DeviceContext& dc,
+                                             const D2D1_MATRIX_3X2_F& world,
+                                             wil::com_ptr_nothrow<ID2D1DeviceContext>& context,
+                                             const D2D1_RECT_F& rectDip,
+                                             uint64_t heldBytes,
+                                             uint64_t budget,
+                                             SnapshotPaint paint,
+                                             const void* paintContext,
+                                             Detail::PageSnapshot& out,
+                                             bool clipToRect,
+                                             bool reduceToFit = false);
+    // A snapshot drawn at `destDip` with DrawBitmap opacity under `clip`: nearest neighbour while its pixels fall on whole device
+    // pixels one to one (the exact picture), linear while it is between pixels or scaled.
+    static void DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept;
     // The implementation (DxUi.PageTransition.cpp): a member of the friend, so it reads the PageHost's pages and state.
     struct Impl;
 };
