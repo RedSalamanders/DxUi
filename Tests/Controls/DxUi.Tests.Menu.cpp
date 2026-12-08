@@ -2706,10 +2706,11 @@ void TestContextMenuContactEndReachesAForeignWindow()
             "W5.8 review 4 M3: the contact's lift and leave reach the foreign window's procedure while the menu runs");
 }
 
-// W5.8 review 4, L3: only the lift of the contact whose press opened the menu may use up the menu's "ignore the initial left
-// release": another finger that was down before the menu opened and lifts first ends its own gesture only, is not routed as a
-// release, and leaves the opening finger's lift over a row ignored. W5.8 review 5 L-d: that lift is over the centre of the
-// first row, and the menu is still open after both lifts. Needs the interactive desktop.
+// W5.8 review 4, L3: another finger that was down before the menu opened and lifts first ends its own gesture only and is not
+// routed as a release; the opening finger's lift over the centre of the first row then invokes nothing, and the menu is still
+// open after both lifts (W5.8 review 5 L-d). W5.8 review 6 L2: the first finger presses an empty part of the window (no
+// capture, so the menu's capture resets no contact) and the caller asks for no ignored release, so only the opening
+// finger's own handling can keep its lift from invoking the row. Needs the interactive desktop.
 void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
 {
     using namespace DxUi;
@@ -2724,11 +2725,8 @@ void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
     }
     auto& host = ownerWindow.Host();
     ContactLog upperLog;
-    ContactLog lowerLog;
     auto root = std::make_unique<Panel>();
     root->AddChild<ContactProbe>(upperLog)->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 120.0f));
-    auto* const lower = root->AddChild<ContactProbe>(lowerLog);
-    lower->SetBounds(D2D1::RectF(0.0f, 130.0f, 420.0f, 260.0f));
     host.SetRoot(std::move(root));
     ownerWindow.PumpMessages();
     const std::vector<MenuFlyoutItem> items{
@@ -2746,7 +2744,9 @@ void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
     const auto clearReplay = wil::scope_exit([]() noexcept { DebugClearMenuLoopMessagesForTest(); });
     fake.Touch(2u, lowerPoint, kTouchDown);
     deliver(WM_POINTERDOWN, 2u, lowerPoint);
-    Require(host.GetCapturedControl() == lower, "a first finger holds the lower control as the primary contact");
+    // W5.8 review 6 L2: an empty part of the window, so the first finger is primary without the host's capture and the
+    // menu's capture resets no contact.
+    Require(host.GetCapturedControl() == nullptr, "a first finger presses an empty part of the window as the primary contact, with no capture");
     std::optional<int> result;
     std::string driverFailure;
     upperLog.onDown = [&](ControlHost&)
@@ -2786,9 +2786,8 @@ void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
             if (IsWindow(popupHwnd) == FALSE)
                 driverFailure = "W5.8 review 5 L-d: after both lifts the menu is still open (the opening finger's lift over the row was ignored)";
         });
-        ContextMenuSessionCallbacks callbacks{};
-        callbacks.ignoreInitialLeftButtonUp = true;
-        result                              = ContextMenu::Show(ownerWindow.Hwnd(), upperPoint, items, host.GetTheme(), callbacks);
+        // No ignored release is asked for: only the opening finger can make its lift ignored.
+        result = ContextMenu::Show(ownerWindow.Hwnd(), upperPoint, items, host.GetTheme());
         driver.join();
     };
     fake.Touch(1u, upperPoint, kTouchDown);
@@ -2797,9 +2796,9 @@ void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
 
     Require(driverFailure.empty(), driverFailure.c_str());
     Require(upperLog.down == 1u, "the second finger's press reached the upper control and opened the menu");
-    Require(! result.has_value(), "W5.8 review 4 L3: the opening finger's lift over a row is the ignored initial release, whichever finger lifted first");
-    Require(lowerLog.up == 0u && lowerLog.captureLost == 1u && PointerContactAccess::TrackedContacts(host) == 0u,
-            "W5.8 review 4 L3: the first finger's lift ended its own gesture only, as a capture loss");
+    Require(! result.has_value(), "W5.8 review 4 L3: the opening finger's lift over a row invokes nothing, though the other finger lifted first");
+    Require(upperLog.up == 0u && PointerContactAccess::TrackedContacts(host) == 0u,
+            "W5.8 review 4 L3: both lifts reached no control and each ended its own contact");
 }
 
 // W5.8 review 5 M-a: an embedded view in a plain application window, whose touch press handler opens a context menu on that
@@ -2880,8 +2879,11 @@ void TestContextMenuEmbeddedOpeningContactsLiftReachesNoWindow()
 }
 
 // W5.8 review 5 M-a: the same for a native host in a child window whose menu's owner is its top-level parent: the opening
-// finger's lift on the child leaves the menu open, reaches no control and not the parent's procedure, and after the loop the
-// host holds no capture and tracks no contact. Needs the interactive desktop.
+// finger's lift on the child leaves the menu open and reaches no control, and after the loop the host holds no capture and
+// tracks no contact. W5.8 review 6 L2: it is the initial release (it uses up the ignored release the caller asked for, so a
+// later release over a row invokes it); without the opening contact named it would leave that flag set. Whether the parent's
+// procedure saw it is not asserted: the message names the child, so it could never reach the parent. Needs the interactive
+// desktop.
 void TestContextMenuChildHostOpeningContactsLiftReachesNoWindow()
 {
     using namespace DxUi;
@@ -2922,7 +2924,10 @@ void TestContextMenuChildHostOpeningContactsLiftReachesNoWindow()
             const DismissMenusIfDriverFails dismissOnFailure(parent.hwnd, driverFailure);
             const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(parent.hwnd); });
             const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(parent.hwnd, L"Child One");
-            if (! popupHwnd)
+            ContextMenuPopupDebugState popupState{};
+            D2D1_RECT_F rowDip{};
+            if (! popupHwnd || ! DebugGetContextMenuPopupState(popupHwnd, popupState) || popupState.dpi == 0u ||
+                ! WaitForContextMenuPopupItemRect(popupHwnd, 0u, rowDip))
             {
                 driverFailure = "the child host's press handler opens the context menu";
                 return;
@@ -2935,9 +2940,22 @@ void TestContextMenuChildHostOpeningContactsLiftReachesNoWindow()
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             if (IsWindow(popupHwnd) == FALSE)
+            {
                 driverFailure = "W5.8 review 5 M-a: the menu stays open at the opening finger's lift";
+                return;
+            }
+            // W5.8 review 6 L2: the opening finger's lift was the initial release and used up the ignored release the caller
+            // asked for, so a captured release with no press over the first row's centre now invokes that row.
+            const float scale    = static_cast<float>(popupState.dpi) / 96.0f;
+            const LPARAM overRow = MAKELPARAM(static_cast<WORD>(std::lround(((rowDip.left + rowDip.right) * 0.5f) * scale)),
+                                              static_cast<WORD>(std::lround(((rowDip.top + rowDip.bottom) * 0.5f) * scale)));
+            PostMessageW(popupHwnd, WM_LBUTTONUP, 0, overRow);
+            if (! WaitForWindowDestroyed(popupHwnd))
+                driverFailure = "W5.8 review 6 L2: a release over the first row after the opening lift closes the menu";
         });
-        result = ContextMenu::Show(parent.hwnd, pressPoint, items, host.GetTheme());
+        ContextMenuSessionCallbacks callbacks{};
+        callbacks.ignoreInitialLeftButtonUp = true;
+        result                              = ContextMenu::Show(parent.hwnd, pressPoint, items, host.GetTheme(), callbacks);
         driver.join();
     };
     fake.Touch(1u, pressPoint, kTouchDown);
@@ -2947,9 +2965,8 @@ void TestContextMenuChildHostOpeningContactsLiftReachesNoWindow()
 
     Require(driverFailure.empty(), driverFailure.c_str());
     Require(log.down == 1u, "the finger's press reached the child host's control and opened the menu");
-    Require(! result.has_value(), "the menu closes without a command");
+    Require(result == 4211, "W5.8 review 6 L2: the opening finger's lift used up the ignored initial release: the later release invoked the row");
     Require(log.up == 0u, "W5.8 review 5 M-a: the opening finger's lift reaches no control");
-    Require(parent.ups.load() == 0u, "W5.8 review 5 M-a: the opening finger's lift is not delivered to the owner window's procedure");
     Require(host.GetCapturedControl() == nullptr && PointerContactAccess::TrackedContacts(host) == 0u,
             "W5.8 review 5 M-a: after the loop the child host holds no capture and tracks no contact");
 }
