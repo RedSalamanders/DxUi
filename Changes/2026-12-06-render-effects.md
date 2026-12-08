@@ -10,5 +10,6 @@
   tooltips, the caret and IME rectangles, the text extents of the TSF and embedded text services and the embedded text
   hit test,
   `ComboBox` popups and `MenuBar` menu anchors. The caret, IME and text-service rectangles of a control inside a scrolled
-  `ScrollPanel` now follow its scroll offset as well. Known gap: positions a `ScrollPanel` forwards to its children are
-  not yet mapped through their effects.
+  `ScrollPanel` now follow its scroll offset as well.
+  A `ScrollPanel` hands its children pointer positions in their own coordinates, and an open `ComboBox` that is
+  transformed keeps its popup open for a click on the popup where it is drawn.
