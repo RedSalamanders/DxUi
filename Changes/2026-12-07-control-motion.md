@@ -1,8 +1,8 @@
 - Move the controls' state changes onto the motion core (plan item W5.4, first slice): each moves under a shared design
   token (spring.micro for hover, focus and press, spring.control for values and state, spring.spatial for a selection's
   position), retargets in flight from the value and velocity it shows, asks for no frame at rest and lands at once under
-  reduced motion, before the control's first paint through the library's paint walk, and while it or an ancestor is
-  hidden or it is disabled. The motion lives in a block allocated on a control's first animated change and freed by its
+  reduced motion, before the control's first paint through the library's paint walk, and while it is hidden or
+  disabled. The motion lives in a block allocated on a control's first animated change and freed by its
   next tick at rest, so a Button, Toggle, Checkbox or RadioButton is 80 bytes smaller at rest. A shared motion probe
   counts every control's motion starts and landings and freezes paint at a chosen progress for tests and captures,
   replacing the per-control progress probes (their public Debug readers remain and now say what they return).
