@@ -819,7 +819,7 @@ public:
         return static_cast<size_t>(rowId);
     }
 
-    size_t rowCount = 0u;
+    size_t rowCount      = 0u;
     mutable size_t calls = 0u;
 };
 
@@ -1160,9 +1160,8 @@ void TestScrollFeelPageSwitchMidPanEndsThePan()
         asking = host.DebugAnimationTickForTest(tickMs);
     }
     Require(! asking && lifetime.expired(),
-            std::format("W5.7 review: once the switch is over the old page is gone and the host asks for no frame (asking {}, alive {})",
-                        asking,
-                        ! lifetime.expired())
+            std::format(
+                "W5.7 review: once the switch is over the old page is gone and the host asks for no frame (asking {}, alive {})", asking, ! lifetime.expired())
                 .c_str());
 }
 
@@ -1214,9 +1213,7 @@ void TestScrollFeelWheelSpringStaysInsideARangeThatShrank()
                 static_cast<DxUi::Grid*>(scene.scroller)->SetModel(&rows);
                 static_cast<DxUi::Grid*>(scene.scroller)->DebugSetVerticalScrollOffset(scene.Room().maximum - 100.0);
                 break;
-            case ScrollerKind::Tree:
-                static_cast<DxUi::Tree*>(scene.scroller)->DebugSetVerticalScrollOffset(scene.Room().maximum - 100.0);
-                break;
+            case ScrollerKind::Tree: static_cast<DxUi::Tree*>(scene.scroller)->DebugSetVerticalScrollOffset(scene.Room().maximum - 100.0); break;
         }
         const double before = scene.Room().maximum;
         Require(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
@@ -1289,7 +1286,8 @@ void TestScrollFeelEndingAGestureAsksNoModel()
         const size_t calls = model.calls - callsBefore;
         const double drawn = scene.Drawn();
         Require(calls == 0u, std::format("W5.7 review L3: {}: ending the gesture made no model call ({} calls)", what, calls).c_str());
-        Require(drawn >= 0.0 && drawn <= scene.Room().maximum, std::format("W5.7 review L3: {}: the content rests inside its range (drawn {:.3f})", what, drawn).c_str());
+        Require(drawn >= 0.0 && drawn <= scene.Room().maximum,
+                std::format("W5.7 review L3: {}: the content rests inside its range (drawn {:.3f})", what, drawn).c_str());
         Require(! scene.Frame(), std::format("W5.7 review L3: {}: no schedule request is left", what).c_str());
         if (taken)
             taken.reset();
@@ -1558,12 +1556,13 @@ void TestScrollFeelUnhandledKeyLeavesAListSpringAlone()
         static_cast<void>(scene.scroller->OnKeyDown(scene.host, 'Q', 0u));
         for (int frame = 0; frame < 200 && asking; ++frame)
             asking = scene.Frame();
-        Require(! asking && scene.Drawn() == target,
-                std::format("W5.7 review M1: {}: Ctrl repeating and a letter leave the wheel spring alone: it lands on its target (drawn {:.3f}, target {:.3f})",
-                            scene.Name(),
-                            scene.Drawn(),
-                            target)
-                    .c_str());
+        Require(
+            ! asking && scene.Drawn() == target,
+            std::format("W5.7 review M1: {}: Ctrl repeating and a letter leave the wheel spring alone: it lands on its target (drawn {:.3f}, target {:.3f})",
+                        scene.Name(),
+                        scene.Drawn(),
+                        target)
+                .c_str());
 
         // A handled key during a spring stops it: the view rests where the key put it.
         ScrollerScene handled(kind);
