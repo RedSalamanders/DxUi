@@ -133,6 +133,33 @@ private:
 // within one viewport of the top of `index`.
 [[nodiscard]] uint64_t ListPageTarget(const ListExtents& list, uint64_t index, double viewportExtent, bool forward) noexcept;
 
+// Item boundaries: the tops TopOf(j) for j in [0, Count()], the last one being the end, Total(). A position kept as a whole item
+// (the ComboBox popup's scroll index) or a resting offset snapped to an item (the Grid) is one of them. Each boundary names the
+// last index that has that top: a zero-extent item shares its top with the next one, so the boundary names the item that shows
+// there, and the end of a list whose last items have extent 0 is Count(). Every function here is O(log E) and allocates nothing.
+enum class ListSnap : uint8_t
+{
+    AtOrBefore, // the last boundary at or before the offset
+    Nearest,    // the nearer of the two around the offset; a tie goes to the later one, as std::lround rounds an index
+    AtOrAfter,  // the first boundary at or after the offset
+};
+struct ListBoundary
+{
+    uint64_t index = 0u;  // in [0, Count()]
+    double top     = 0.0; // TopOf(index), bit for bit
+};
+// An offset snapped to a boundary by the rule. An offset on a boundary stays; one before the list (0 or less, or not a number)
+// snaps to the first boundary, one at or past the end to the end, under every rule. An empty list answers {0, 0}.
+[[nodiscard]] ListBoundary SnapListOffset(const ListExtents& list, double offset, ListSnap rule) noexcept;
+// The scrollable extent (ListScrollableExtent with no padding) moved forward to the next item top, so that a viewport at the
+// largest offset starts at the top of an item and shows whole items from there (the space past the last item stays empty).
+// The end is no item top: when the raw extent lies inside the last item (a viewport shorter than it) it stays as it is. 0 when
+// nothing scrolls. (The Grid's AlignVerticalScrollExtentToVisibleItemBoundary.)
+[[nodiscard]] double ListAlignedScrollableExtent(const ListExtents& list, double viewportExtent) noexcept;
+// A resting offset: clamped to the aligned extent, an offset at or past the raw scrollable extent rests at the aligned extent,
+// any other snaps to the boundary at or before it. (The Grid's NormalizeVerticalScrollOffset.)
+[[nodiscard]] double ListRestingOffset(const ListExtents& list, double offset, double viewportExtent) noexcept;
+
 // Scroll anchoring: the first item that intersects a viewport at an offset, and the offset inside it.
 struct ListAnchor
 {

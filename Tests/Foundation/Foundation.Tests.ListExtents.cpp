@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 #if defined(_DEBUG)
@@ -449,6 +450,310 @@ void TestHelpers()
     Expect(MoveListIndexThroughInsert(5u, 5u, 2u) == 7u && MoveListIndexThroughInsert(4u, 5u, 2u) == 4u, "indices around an insertion");
 }
 
+// (f) Boundaries: SnapListOffset, ListAlignedScrollableExtent and ListRestingOffset against references that keep one top per
+// item. A boundary is a top tops[j], j in [0, count]; it names the last index with that top.
+struct ReferenceBoundary
+{
+    size_t index = 0u;
+    double top   = 0.0;
+};
+
+[[nodiscard]] ReferenceBoundary ReferenceLastWithTop(const std::vector<double>& tops, double top)
+{
+    const auto found = std::upper_bound(tops.begin(), tops.end(), top);
+    const size_t at  = static_cast<size_t>(found - tops.begin()) - 1u;
+    return ReferenceBoundary{at, tops[at]};
+}
+
+[[nodiscard]] ReferenceBoundary ReferenceSnap(const std::vector<double>& tops, double offset, DxUi::Detail::ListSnap rule)
+{
+    const size_t count = tops.size() - 1u;
+    if (count == 0u)
+        return {};
+    if (std::isnan(offset) || offset <= 0.0)
+        return ReferenceLastWithTop(tops, 0.0);
+    if (offset >= tops[count])
+        return ReferenceLastWithTop(tops, tops[count]);
+    const ReferenceBoundary before = ReferenceLastWithTop(tops, offset);                  // the largest top at or before the offset
+    const double nextTop           = *std::lower_bound(tops.begin(), tops.end(), offset); // the smallest top at or after it
+    const ReferenceBoundary after  = ReferenceLastWithTop(tops, nextTop);
+    switch (rule)
+    {
+        case DxUi::Detail::ListSnap::AtOrBefore: return before;
+        case DxUi::Detail::ListSnap::AtOrAfter: return after;
+        case DxUi::Detail::ListSnap::Nearest:
+        default: return (offset - before.top) < (after.top - offset) ? before : after;
+    }
+}
+
+// The Grid's AlignVerticalScrollExtentToVisibleItemBoundary: the smallest item top (below the count) at or after the raw
+// extent, or the raw extent when there is none.
+[[nodiscard]] double ReferenceAligned(const std::vector<double>& tops, double viewport)
+{
+    const size_t count = tops.size() - 1u;
+    const double raw   = (std::max)(0.0, tops[count] - (std::max)(0.0, viewport));
+    if (raw <= 0.0)
+        return 0.0;
+    const auto found = std::lower_bound(tops.begin(), tops.begin() + static_cast<ptrdiff_t>(count), raw);
+    return found == tops.begin() + static_cast<ptrdiff_t>(count) ? raw : *found;
+}
+
+// The Grid's NormalizeVerticalScrollOffset.
+[[nodiscard]] double ReferenceResting(const std::vector<double>& tops, double offset, double viewport)
+{
+    const size_t count   = tops.size() - 1u;
+    const double raw     = (std::max)(0.0, tops[count] - (std::max)(0.0, viewport));
+    const double aligned = ReferenceAligned(tops, viewport);
+    const double clamped = (aligned > 0.0 && ! std::isnan(offset)) ? (std::clamp)(offset, 0.0, aligned) : 0.0;
+    if (clamped <= 0.0)
+        return 0.0;
+    if (clamped >= aligned || clamped >= raw)
+        return aligned;
+    return (std::min)(aligned, ReferenceLastWithTop(tops, clamped).top);
+}
+
+void CompareBoundaries(const ListExtents& list, const std::vector<double>& tops, const std::vector<double>& offsets, const std::vector<double>& viewports)
+{
+    using DxUi::Detail::ListSnap;
+    for (const double offset : offsets)
+    {
+        for (const ListSnap rule : {ListSnap::AtOrBefore, ListSnap::Nearest, ListSnap::AtOrAfter})
+        {
+            const auto snapped  = DxUi::Detail::SnapListOffset(list, offset, rule);
+            const auto expected = ReferenceSnap(tops, offset, rule);
+            Expect(snapped.index == expected.index && snapped.top == expected.top, "SnapListOffset equals the reference", expected.index);
+            Expect(snapped.top == list.TopOf(snapped.index), "a boundary's top is TopOf its index", snapped.index);
+        }
+    }
+    for (const double viewport : viewports)
+    {
+        Expect(DxUi::Detail::ListAlignedScrollableExtent(list, viewport) == ReferenceAligned(tops, viewport), "the aligned extent equals the reference");
+        for (const double offset : offsets)
+            Expect(DxUi::Detail::ListRestingOffset(list, offset, viewport) == ReferenceResting(tops, offset, viewport),
+                   "the resting offset equals the reference");
+    }
+}
+
+void TestBoundaries()
+{
+    using DxUi::Detail::ListSnap;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    std::mt19937_64 random(0xb0d1u);
+    std::uniform_int_distribution<int> extentSteps(0, 64 * 64); // multiples of 1/64: every sum is exact
+
+    // Random small lists, mixed extents with zeros, every top and the offsets around it.
+    for (int round = 0; round < 8; ++round)
+    {
+        const size_t count  = std::uniform_int_distribution<size_t>(0u, 600u)(random);
+        const double extent = round == 7 ? 0.0 : 1.0 + (extentSteps(random) / 64.0);
+        ListExtents list(count, extent);
+        std::vector<double> tops(count + 1u, 0.0);
+        for (size_t item = 0u; item < count; ++item)
+        {
+            double own = extent;
+            if ((item % 11u) == 3u)
+                own = 0.0;
+            else if ((item % 7u) == 5u)
+                own = extentSteps(random) / 64.0;
+            list.SetExtent(item, own);
+            tops[item + 1u] = tops[item] + own;
+        }
+        std::vector<double> offsets{-1.0, -0.0, 0.0, nan, inf, tops[count], tops[count] + 1.0};
+        for (const double top : tops)
+        {
+            offsets.push_back(top);
+            offsets.push_back(top + (1.0 / 128.0));
+            offsets.push_back(top - (1.0 / 128.0));
+        }
+        for (size_t item = 0u; item < count; ++item)
+            offsets.push_back((tops[item] + tops[item + 1u]) / 2.0); // a tie between two boundaries
+        std::uniform_real_distribution<double> anywhere(-5.0, tops[count] + 5.0);
+        for (int sample = 0; sample < 64; ++sample)
+            offsets.push_back(anywhere(random));
+        std::vector<double> viewports{-1.0, 0.0, 1.0 / 128.0, extent / 2.0, extent, 3.5 * extent, tops[count], tops[count] + 10.0};
+        for (int sample = 0; sample < 8; ++sample)
+            viewports.push_back(anywhere(random));
+        CompareBoundaries(list, tops, offsets, viewports);
+    }
+
+    // A million items with one top per item: uniform (tops by the uniform rule, one multiplication) and mixed (accumulated,
+    // exact in multiples of 1/64), with zero-extent exceptions and a tall last item.
+    {
+        constexpr size_t count = 1'000'000u;
+        std::vector<size_t> samples;
+        for (size_t index = 0u; index < 300u; ++index)
+        {
+            samples.push_back(index);
+            samples.push_back(count - 1u - index);
+        }
+        std::uniform_int_distribution<size_t> anyIndex(0u, count - 1u);
+        for (int sample = 0; sample < 3000; ++sample)
+            samples.push_back(anyIndex(random));
+        for (const double extent : {28.0, 22.96, 22.984375})
+        {
+            for (const bool mixed : {false, true})
+            {
+                if (mixed && extent == 22.96)
+                    continue; // accumulated sums of 22.96 are not exact; the uniform rule covers it
+                ListExtents list(count, extent);
+                std::vector<double> tops(count + 1u, 0.0);
+                for (size_t item = 0u; item < count; ++item)
+                {
+                    double own = extent;
+                    if (mixed && (item % 37u) == 5u)
+                        own = (item % 3u) == 0u ? 0.0 : ((item % 2u) ? 44.5 : 9.0);
+                    if (mixed && item + 1u == count)
+                        own = 100.25;
+                    if (own != extent)
+                        list.SetExtent(item, own); // appended in index order: O(1) each
+                    tops[item + 1u] = mixed ? tops[item] + own : static_cast<double>(item + 1u) * extent;
+                }
+                std::vector<double> offsets{-3.0, 0.0, tops[count], tops[count] + 3.0};
+                for (const size_t index : samples)
+                {
+                    const double top  = tops[index];
+                    const double next = tops[index + 1u];
+                    offsets.push_back(top);
+                    offsets.push_back(top + ((next - top) / 4.0));
+                    offsets.push_back((top + next) / 2.0);
+                    offsets.push_back(std::nextafter(next, -inf));
+                }
+                const std::vector<double> viewports{0.0, extent * 8.0, (extent * 8.0) + 3.0, 280.5, tops[count] + 1.0};
+                CompareBoundaries(list, tops, offsets, viewports);
+            }
+        }
+    }
+
+    // A billion items: one top per item does not fit in memory, so the reference top is the sum the definition gives,
+    // index * extent plus what each exception before it adds (exact in multiples of 1/64).
+    {
+        constexpr uint64_t count = 1'000'000'000u;
+        for (const double extent : {28.0, 20.5})
+        {
+            ListExtents list(count, extent);
+            std::vector<std::pair<uint64_t, double>> exceptions;
+            for (uint64_t index = 3u; index < count - 100u; index = index * 7u + 11u)
+                exceptions.emplace_back(index, (index % 3u) == 0u ? 0.0 : 44.5);
+            for (const auto& [index, own] : exceptions)
+                list.SetExtent(index, own);
+            const auto referenceExtent = [&](uint64_t index)
+            {
+                for (const auto& [at, own] : exceptions)
+                    if (at == index)
+                        return own;
+                return index < count ? extent : 0.0;
+            };
+            const auto referenceTop = [&](uint64_t index)
+            {
+                double top = static_cast<double>(index) * extent;
+                for (const auto& [at, own] : exceptions)
+                    if (at < index)
+                        top += own - extent;
+                return top;
+            };
+            std::vector<uint64_t> samples{0u, 1u, 2u, 3u, 4u, count - 2u, count - 1u};
+            for (const auto& [at, own] : exceptions)
+            {
+                samples.push_back(at);
+                samples.push_back(at + 1u);
+                if (at > 0u)
+                    samples.push_back(at - 1u);
+            }
+            std::uniform_int_distribution<uint64_t> anywhere(0u, count - 1u);
+            for (int sample = 0; sample < 2000; ++sample)
+                samples.push_back(anywhere(random));
+            for (const uint64_t index : samples)
+            {
+                const double own = referenceExtent(index);
+                if (own <= 0.0)
+                    continue;
+                const double top = referenceTop(index);
+                uint64_t next    = index + 1u;
+                while (next < count && referenceExtent(next) <= 0.0)
+                    ++next; // the boundary names the last index with that top
+                const double nextTop = referenceTop(next);
+                for (const double fraction : {0.0, 0.25, 0.5, 0.75})
+                {
+                    const double offset = top + (own * fraction);
+                    const auto before   = DxUi::Detail::SnapListOffset(list, offset, ListSnap::AtOrBefore);
+                    const auto after    = DxUi::Detail::SnapListOffset(list, offset, ListSnap::AtOrAfter);
+                    const auto nearest  = DxUi::Detail::SnapListOffset(list, offset, ListSnap::Nearest);
+                    Expect(before.index == index && before.top == top, "a billion items: at or before", index);
+                    Expect(fraction == 0.0 ? (after.index == index && after.top == top) : (after.index == next && after.top == nextTop),
+                           "a billion items: at or after",
+                           index);
+                    Expect(nearest.index == (fraction < 0.5 ? index : next), "a billion items: nearest, a tie goes to the later", index);
+                }
+            }
+            // The aligned extent and the resting offset near the end, where the last items are uniform: a viewport of k items
+            // and a fraction leaves the raw extent inside item count - k - 1, so the aligned extent is the top of count - k.
+            const double total = referenceTop(count);
+            Expect(list.Total() == total, "a billion items: the total", count);
+            for (const uint64_t rows : {uint64_t{1u}, uint64_t{8u}, uint64_t{30u}})
+            {
+                const double whole = static_cast<double>(rows) * extent;
+                Expect(DxUi::Detail::ListAlignedScrollableExtent(list, whole) == total - whole, "a billion items: an aligned extent on a boundary stays");
+                const double aligned = DxUi::Detail::ListAlignedScrollableExtent(list, whole + 3.0);
+                Expect(aligned == referenceTop(count - rows), "a billion items: the aligned extent", rows);
+                Expect(DxUi::Detail::ListRestingOffset(list, total, whole + 3.0) == aligned, "a billion items: the end rests at the aligned extent");
+                Expect(DxUi::Detail::ListRestingOffset(list, referenceTop(count / 2u) + 1.0, whole + 3.0) == referenceTop(count / 2u),
+                       "a billion items: a resting offset snaps at or before");
+            }
+        }
+    }
+
+    // Edges: an empty list, a list whose items all have extent 0, a viewport taller than the list, a viewport shorter than
+    // the last item.
+    {
+        const ListExtents empty;
+        Expect(DxUi::Detail::SnapListOffset(empty, 10.0, ListSnap::Nearest).index == 0u && DxUi::Detail::ListAlignedScrollableExtent(empty, 10.0) == 0.0 &&
+                   DxUi::Detail::ListRestingOffset(empty, 10.0, 10.0) == 0.0,
+               "an empty list");
+        const ListExtents flat(1000u, 0.0);
+        const auto flatSnap = DxUi::Detail::SnapListOffset(flat, 5.0, ListSnap::AtOrBefore);
+        Expect(flatSnap.index == 1000u && flatSnap.top == 0.0 && DxUi::Detail::SnapListOffset(flat, -5.0, ListSnap::AtOrAfter).index == 1000u,
+               "a list of zero-extent items has one boundary, the end");
+        const ListExtents rows(10u, 30.0);
+        Expect(DxUi::Detail::ListAlignedScrollableExtent(rows, 500.0) == 0.0 && DxUi::Detail::ListRestingOffset(rows, 40.0, 500.0) == 0.0,
+               "a viewport taller than the list scrolls nothing");
+        Expect(DxUi::Detail::ListAlignedScrollableExtent(rows, 10.0) == 290.0 && DxUi::Detail::ListRestingOffset(rows, 285.0, 10.0) == 270.0,
+               "a viewport shorter than the last item keeps the raw extent");
+        Expect(DxUi::Detail::SnapListOffset(rows, -1.0, ListSnap::AtOrAfter).top == 0.0 &&
+                   DxUi::Detail::SnapListOffset(rows, 400.0, ListSnap::AtOrBefore).index == 10u,
+               "an offset before the list snaps to the first boundary, one past the end to the end");
+        Expect(DxUi::Detail::SnapListOffset(rows, 45.0, ListSnap::Nearest).index == 2u &&
+                   DxUi::Detail::SnapListOffset(rows, 44.0, ListSnap::Nearest).index == 1u,
+               "a tie goes to the later boundary");
+    }
+
+    // Cost: with a million exceptions a snap is two item searches and three tops.
+    {
+        ListExtents list(1'000'000'000u, 22.96);
+        for (uint64_t index = 0u; index < 1'000'000'000u; index += 1000u)
+            list.SetExtent(index, 30.0 + static_cast<double>(index % 7u));
+        std::uniform_int_distribution<uint64_t> anywhere(0u, list.Count() - 1u);
+        uint64_t worstSnap    = 0u;
+        uint64_t worstAligned = 0u;
+        for (int sample = 0; sample < 500; ++sample)
+        {
+            const double offset = list.TopOf(anywhere(random)) + 5.0;
+            DxUi::Detail::WorkCounterScope work;
+            const auto snapped = DxUi::Detail::SnapListOffset(list, offset, ListSnap::Nearest);
+            worstSnap          = (std::max)(worstSnap, work.Delta().lists.listExtentsSteps);
+            work.Restart();
+            const double resting = DxUi::Detail::ListRestingOffset(list, offset, 600.0 + static_cast<double>(sample));
+            worstAligned         = (std::max)(worstAligned, work.Delta().lists.listExtentsSteps);
+            Expect(snapped.top <= offset + 30.0 && resting <= list.Total(), "a snap near the offset", snapped.index);
+        }
+        Expect(worstSnap <= (2u * 40u) + (3u * 21u), "a snap takes two searches and three tops", worstSnap);
+        Expect(worstAligned <= 3u * ((2u * 40u) + (3u * 21u)), "a resting offset takes a bounded number of steps", worstAligned);
+        std::printf("List boundaries cost with 10^6 exceptions: SnapListOffset %llu, ListRestingOffset %llu steps at most.\n",
+                    static_cast<unsigned long long>(worstSnap),
+                    static_cast<unsigned long long>(worstAligned));
+    }
+}
+
 #if defined(_DEBUG)
 int g_allocations = 0;
 int CountAllocations(int type, void*, size_t, int, long, const unsigned char*, int) noexcept
@@ -533,6 +838,7 @@ bool TestListExtents()
     TestAgainstReference();
     TestExactness();
     TestHelpers();
+    TestBoundaries();
     TestMemory();
     TestCost();
     return g_passed;

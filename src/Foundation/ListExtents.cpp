@@ -399,6 +399,63 @@ uint64_t ListPageTarget(const ListExtents& list, uint64_t index, double viewport
     return index < step ? 0u : index - step;
 }
 
+namespace
+{
+// The last boundary at or before an offset that is not before the list (0 or more, a number).
+[[nodiscard]] ListBoundary LastBoundaryAtOrBefore(const ListExtents& list, double offset) noexcept
+{
+    const double total = list.Total();
+    if (offset >= total)
+        return ListBoundary{list.Count(), total};
+    const uint64_t index = list.ItemAt(offset).index; // item 0's top 0 is at or before the offset, so an item passes
+    return ListBoundary{index, list.TopOf(index)};
+}
+} // namespace
+
+ListBoundary SnapListOffset(const ListExtents& list, double offset, ListSnap rule) noexcept
+{
+    if (list.Count() == 0u)
+        return {};
+    if (std::isnan(offset) || offset <= 0.0)
+        return LastBoundaryAtOrBefore(list, 0.0);
+    const ListBoundary before = LastBoundaryAtOrBefore(list, offset);
+    if (before.top == offset || before.index >= list.Count())
+        return before;
+    // The next top lies past the offset (before.index is the last item whose top does not); the items that share it are
+    // zero-extent ones, so the boundary there is the last index at or before that top.
+    const ListBoundary after = LastBoundaryAtOrBefore(list, list.TopOf(before.index + 1u));
+    switch (rule)
+    {
+        case ListSnap::AtOrBefore: return before;
+        case ListSnap::AtOrAfter: return after;
+        case ListSnap::Nearest:
+        default: return (offset - before.top) < (after.top - offset) ? before : after;
+    }
+}
+
+double ListAlignedScrollableExtent(const ListExtents& list, double viewportExtent) noexcept
+{
+    const double raw = ListScrollableExtent(list, viewportExtent);
+    if (! (raw > 0.0))
+        return 0.0;
+    const ListBoundary before = LastBoundaryAtOrBefore(list, raw);
+    if (before.top == raw || before.index + 1u >= list.Count())
+        return raw;
+    return list.TopOf(before.index + 1u);
+}
+
+double ListRestingOffset(const ListExtents& list, double offset, double viewportExtent) noexcept
+{
+    const double raw     = ListScrollableExtent(list, viewportExtent);
+    const double aligned = ListAlignedScrollableExtent(list, viewportExtent);
+    const double clamped = ClampListOffset(offset, aligned);
+    if (clamped <= 0.0)
+        return 0.0;
+    if (clamped >= aligned || clamped >= raw)
+        return aligned;
+    return ClampListOffset(SnapListOffset(list, clamped, ListSnap::AtOrBefore).top, aligned);
+}
+
 ListAnchor CaptureListAnchor(const ListExtents& list, double offset) noexcept
 {
     const ListExtents::Hit hit = list.ItemAt(offset);
