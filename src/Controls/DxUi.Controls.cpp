@@ -1996,6 +1996,18 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
             host->SetFocusControl(nullptr);
         if (! unchanged())
             return;
+        // Review 3, finding 2: a callback above may have put the focus or the capture back inside the page (a focus-lost
+        // handler that focuses its control again). SetPage cannot refuse as Panel::TakeChild does: it ends them once more,
+        // with their notifications (the control was told it had them again). What a callback restores after that is
+        // dropped by the next message's prune, the page being no logical child by then.
+        if (Control* const captured = host->_capturedControl; captured && IsControlInTree(leaving, captured))
+            host->CancelCapturedControlInteraction();
+        if (! unchanged())
+            return;
+        if (Control* const focused = host->GetFocusControl(); focused && IsControlInTree(leaving, focused))
+            host->SetFocusControl(nullptr);
+        if (! unchanged())
+            return;
     }
 
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing

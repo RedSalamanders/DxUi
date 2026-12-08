@@ -1105,6 +1105,60 @@ inline void TestPanelChildOverElementDoesNotFly(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 panel child over the element: no flight, no pop at landing\n";
 }
 
+// Review 3, finding 2: a control of the outgoing page whose focus-lost handler focuses it again (a validator) does not keep
+// the focus through SetPage: SetPage clears it once more. The second clear notifies too, so the control, told it had the
+// focus again, is told it lost it again (two focus-lost, balanced with its two focus-gained).
+inline void TestRefocusAtSetPageIsClearedAgain(GraphicsFixture& gpu)
+{
+    class Refocuser final : public DxUi::Control
+    {
+    public:
+        Refocuser()
+        {
+            SetFocusable(true);
+        }
+        Refocuser(const Refocuser&)            = delete;
+        Refocuser& operator=(const Refocuser&) = delete;
+        Refocuser(Refocuser&&)                 = delete;
+        Refocuser& operator=(Refocuser&&)      = delete;
+        ~Refocuser() override                  = default;
+        void Paint(DxUi::ControlHost& /*host*/) const override
+        {
+        }
+        void OnFocusChanged(DxUi::ControlHost& host, bool focused) override
+        {
+            DxUi::Control::OnFocusChanged(host, focused);
+            if (focused)
+            {
+                ++gained;
+                return;
+            }
+            ++lost;
+            if (refocus)
+            {
+                refocus = false;
+                host.SetFocusControl(this, false);
+            }
+        }
+        bool refocus  = true;
+        size_t gained = 0u;
+        size_t lost   = 0u;
+    };
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    PageView view(gpu, bounds);
+    auto* const field = view.firstPage->AddChild<Refocuser>();
+    field->SetBounds(D2D1::RectF(200.0f, 130.0f, 290.0f, 170.0f));
+    view.Frame();
+    view.view.Controls().SetFocusControl(field, false);
+    Check(view.view.Controls().GetFocusControl() == field && field->gained == 1u, "W5.6 refocus: the control of page 0 has the focus");
+    view.Change(1u, true);
+    Check(view.pages->HasActiveTransition(), "W5.6 refocus: the transition runs");
+    Check(! field->refocus, "W5.6 refocus: the focus-lost handler focused its control again");
+    Check(view.view.Controls().GetFocusControl() == nullptr, "W5.6 refocus: SetPage clears a focus its callback put back in the outgoing page");
+    Check(field->lost == 2u && field->gained == 2u, "W5.6 refocus: the control is told of each loss (two focus-lost for two focus-gained)");
+    std::cout << "PASS W5.6 refocus: a focus restored by a focus-lost handler is cleared again at SetPage\n";
+}
+
 // Review 6: the page root's own effects count: a target in a page root at opacity 0.5 would fly opaque and pop at landing.
 inline void TestFadedPageRootDoesNotFly(GraphicsFixture& gpu)
 {
@@ -1254,6 +1308,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestFlightFromAStackWithNoGap", [&] { TestFlightFromAStackWithNoGap(gpu); });
     run("TestFadedPageRootDoesNotFly", [&] { TestFadedPageRootDoesNotFly(gpu); });
     run("TestPanelChildOverElementDoesNotFly", [&] { TestPanelChildOverElementDoesNotFly(gpu); });
+    run("TestRefocusAtSetPageIsClearedAgain", [&] { TestRefocusAtSetPageIsClearedAgain(gpu); });
 #endif
 }
 } // namespace PageTransitionTests
