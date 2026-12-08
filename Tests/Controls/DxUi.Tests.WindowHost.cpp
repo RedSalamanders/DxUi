@@ -345,6 +345,10 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
 {
     using namespace DxUi;
     AttachedHostWindow window;
+    // W5.4 (review A, L-A6): a caption button's hover wash fades on spring.micro. The test's clock is stepped past it before
+    // each capture, so a capture shows the hover settled.
+    window.Host().DebugSetAnimationClockForTest(10'000u);
+    const auto releaseClock = wil::scope_exit([&window]() noexcept { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
     auto root   = std::make_unique<Panel>();
     auto* field = root->AddChild<TextField>(L"retained editor");
     field->SetBounds(D2D1::RectF(0, 64, 220, 108));
@@ -369,6 +373,7 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
         static_cast<void>(
             window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, static_cast<WPARAM>(MAKELONG(dpi, dpi)), reinterpret_cast<LPARAM>(&suggested), handled));
         WindowHostBitmapCapture idle;
+        window.Host().DebugSetAnimationClockForTest(window.Host().GetAnimationTickMs() + 1'000u); // the last leave settled
         Require(! window.Host().DebugCaptureBitmap(idle) && idle.bgraPixels.empty(), "ordinary capture still refuses an invisible native host");
         Require(window.Host().DebugCaptureBitmap(idle, true), "explicit hidden capture stages a completed frame without showing the host");
         const auto sample = [&](const WindowHostBitmapCapture& frame, std::size_t button)
@@ -387,6 +392,7 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
             handled                = true;
             static_cast<void>(window.Host().HandleMessage(window.Hwnd(), WM_NCMOUSEMOVE, hits[i], coordinates, handled));
             Require(! handled && buttons[i]->IsHovered(), "nonclient caption hover converts at each DPI and preserves default Snap processing");
+            window.Host().DebugSetAnimationClockForTest(window.Host().GetAnimationTickMs() + 1'000u); // the hover settled
             WindowHostBitmapCapture hovered, repeated;
             Require(window.Host().DebugCaptureBitmap(hovered, true) && window.Host().DebugCaptureBitmap(repeated, true),
                     "consecutive hidden captures stage the current hover frame before presentation");
