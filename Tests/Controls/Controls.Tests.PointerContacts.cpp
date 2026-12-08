@@ -1799,6 +1799,82 @@ void TestPointerContactsContactDuringAHeldMousePressIsSecondary()
     Require(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "the finger's own press and lift reach its control");
 }
 
+namespace
+{
+// A finger presses the upper control, moves in it and lifts: it must be primary (the host's capture, and its move hovers).
+void RequireNextTouchIsPrimary(ProbeScene& scene, FakePointers& fake, UINT32 id, const char* message)
+{
+    fake.Touch(id, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, id), "a finger presses the upper control");
+    Require(scene.host.GetCapturedControl() == scene.upper, message);
+    fake.Touch(id, POINT{52, 50}, kTouchMove);
+    Require(scene.Send(WM_POINTERUPDATE, id), "and moves in it");
+    Require(scene.upperLog.hoverEnter == 1u, "the primary contact's move hovers its control");
+    fake.Touch(id, POINT{52, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, id), "the finger lifts");
+}
+} // namespace
+
+// Review 5, M-b: only a mouse press a control handled holds the mouse. One on an empty part of the window (its release may
+// never reach the host: no capture) leaves the next touch primary.
+void TestPointerContactsUnhandledMousePressLeavesTheNextContactPrimary()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    static_cast<void>(scene.SendOther(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(220, 300)));
+    Require(scene.host.GetCapturedControl() == nullptr, "a mouse press on an empty part of the window takes no capture");
+    RequireNextTouchIsPrimary(scene, fake, 1u, "W5.8 review 5 M-b: a mouse press no control handled leaves the next touch primary");
+}
+
+// Review 5, M-b: a deactivation forgets a held mouse press even when the host has no contact table.
+void TestPointerContactsDeactivationForgetsAHeldMousePress()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    Require(scene.SendOther(WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 160)), "the mouse's middle press reaches the lower control");
+    static_cast<void>(scene.SendOther(WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0));
+    Require(! DxUi::PointerContactAccess::HasContactTable(scene.host), "the host has no contact table at its deactivation");
+    RequireNextTouchIsPrimary(scene, fake, 2u, "W5.8 review 5 M-b: a deactivation forgets the held mouse press, with no contact table");
+}
+
+// Review 5, M-b: the host's own loss of capture (no window gaining it) forgets a held mouse press.
+void TestPointerContactsOwnCaptureLossForgetsAHeldMousePress()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    Require(scene.SendOther(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 160)), "the mouse presses the lower control");
+    Require(scene.host.GetCapturedControl() == scene.lower, "and takes the capture");
+    static_cast<void>(scene.SendOther(WM_CAPTURECHANGED, 0u, 0));
+    RequireNextTouchIsPrimary(scene, fake, 3u, "W5.8 review 5 M-b: the host's own loss of capture forgets the held mouse press");
+}
+
+// Review 5, M-b: the mouse leaving the window while the host holds no capture forgets a held mouse press (a middle press).
+void TestPointerContactsMouseLeaveForgetsAHeldMousePress()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    Require(scene.SendOther(WM_MBUTTONDOWN, MK_MBUTTON, MAKELPARAM(60, 160)), "the mouse's middle press reaches the lower control");
+    static_cast<void>(scene.SendOther(WM_MOUSELEAVE));
+    RequireNextTouchIsPrimary(scene, fake, 4u, "W5.8 review 5 M-b: the mouse leaving the window without a capture forgets its held press");
+}
+
+// Review 5, L-g: a mouse move with no button held ends the rest of a consumed mouse press and is then judged as any other
+// mouse move: while a contact is pressed as primary it is consumed too.
+void TestPointerContactsButtonlessMoveAfterAConsumedPressStaysConsumed()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the upper control");
+    static_cast<void>(scene.SendOther(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(60, 40)));
+    const size_t moves = scene.upperLog.move;
+    static_cast<void>(scene.SendOther(WM_MOUSEMOVE, 0u, MAKELPARAM(70, 40)));
+    Require(scene.upperLog.move == moves, "W5.8 review 5 L-g: a buttonless mouse move after a consumed press never reaches the finger's control");
+    Require(scene.host.GetCapturedControl() == scene.upper, "the finger keeps its capture");
+    fake.Touch(1u, POINT{50, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the finger lifts");
+}
+
 // A host that never sees a touch or pen contact allocates no contact table: a mouse press and release alone leave none.
 void TestPointerContactsMouseAloneAllocatesNoContactTable()
 {

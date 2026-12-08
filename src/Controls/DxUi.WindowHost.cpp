@@ -5815,6 +5815,9 @@ try
         case WM_MOUSELEAVE:
         {
             handled = msg == WM_MOUSELEAVE;
+            // W5.8 review 5: the mouse left without the host holding its capture, so a held press's release never comes here.
+            if (msg == WM_MOUSELEAVE && ! _capturedControl)
+                _mouseHeld = false;
             if (HandleTooltipInspectionPointer(msg, D2D1::Point2F()))
                 return 0;
             Control* const originalRoot     = _root.get();
@@ -5866,7 +5869,11 @@ try
             const auto local = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
             handled          = target && local && target->OnMouseMiddleDown(*this, *local, static_cast<UINT>(wp));
             if (handled)
+            {
+                if (hostCall.IsAlive())
+                    PointerContactAccess::MarkMouseHeld(*this); // W5.8 review 5: a handled mouse press holds the mouse
                 return 0;
+            }
             break;
         }
         case WM_MBUTTONUP:
@@ -6015,6 +6022,8 @@ try
                     ClearPendingPointerDoubleClick();
                     return 0;
                 }
+                if (! contactFrame)
+                    PointerContactAccess::MarkMouseHeld(*this); // W5.8 review 5: a handled mouse press holds the mouse
                 if (PressStillOwnsPointer(*this, rightButton))
                 {
                     CaptureMouse(liveControl);
@@ -6393,6 +6402,8 @@ try
             CancelCapturedControlInteraction();
             if (const HWND gaining = reinterpret_cast<HWND>(lp); gaining && gaining != hwnd && hostCall.IsAlive() && _hwnd == hwnd)
                 ResetPointerContacts(true, told);
+            else if (! gaining && hostCall.IsAlive())
+                _mouseHeld = false; // W5.8 review 5: the release of a held mouse press may never come here
             if (! hostCall.IsAlive() || _hwnd != hwnd)
                 return 0;
             // The capture-lost callback runs application code, which may remove or replace the hovered control. Resolve
@@ -11915,6 +11926,7 @@ void ControlHost::ResetPointerContacts(bool notify, const Control* alreadyTold) 
 
 void ControlHost::EndEveryPointerContact() noexcept
 {
+    _mouseHeld = false; // a deactivation forgets a held mouse press too, with or without contacts (W5.8 review 5)
     if (! _pointerContacts || _pointerContacts->count == 0u)
         return;
     const NativeHostCall hostCall(*this);

@@ -1866,6 +1866,8 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 // buttons are up. A declined press leaves the gesture to its primary release.
                 const bool inGesture = captureButtons != 0u;
                 const bool handled   = target->OnMouseMiddleDown(_host, *local, event.modifiers);
+                if (handled && _state)
+                    PointerContactAccess::MarkMouseHeld(_host); // W5.8 review 5: a handled mouse press holds the mouse
                 if (inGesture && handled && _state && _host._capturedControl)
                     _state->captureButtons |= kCaptureMiddleButton;
                 return handled;
@@ -1897,6 +1899,8 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 const std::optional<bool> contactPressed = PointerContactAccess::DispatchedContactPressed(_host);
                 if (handled && live && ! _host.IsTooltipInspectionActive() && (! contactPressed || *contactPressed))
                 {
+                    if (! contactEvent)
+                        PointerContactAccess::MarkMouseHeld(_host); // W5.8 review 5: a handled mouse press holds the mouse
                     _host.CaptureMouse(live);
                     if (_state && _host._capturedControl)
                         _state->captureButtons |= kCapturePrimaryButton;

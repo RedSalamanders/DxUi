@@ -1255,12 +1255,15 @@ began there before the menu opened ends there too; a press there still dismisses
   message because a contact is pressed as primary, a window host asks Windows whether that contact still exists, and
   ends one Windows no longer reports as a capture loss (the mouse message is then handled as usual).
 - **Roles, decided at each press.** A contact that presses while no other contact is pressed as primary, no mouse
-  press holds the host's capture and no mouse button pressed in the host is still down (a middle press takes no capture)
+  press holds the host's capture and no mouse press a control handled is still held (a middle press takes no capture)
   is the primary contact: its messages become the mouse messages promotion would have made (press, move, release at its
   point), with its details, and use the host's own capture, hover, focus, overlay dismissal, click counting and the
-  mouse's control callbacks. Any other press is secondary, so a held mouse press's release still reaches its control. A
-  mouse button counts as down until a mouse release leaves no button down (a window host: any mouse message with no
-  button down), a mouse `Cancel` (embedded) or a reset; the host keeps that state itself, so a host that never sees a contact allocates no contact table. A pen that lifts keeps
+  mouse's control callbacks. Any other press is secondary, so a held mouse press's release still reaches its control. Only
+  a mouse press a control handled is held: one on empty space, a refused press and a consumed press hold nothing. It is
+  held until a mouse release leaves no button down (a window host: also a client `WM_MOUSEMOVE` with no button down),
+  a mouse `Cancel` (embedded) or a reset; a window host also forgets it at its deactivation (`WM_ACTIVATE` inactive,
+  `WM_ACTIVATEAPP`), at its own loss of capture (`WM_CAPTURECHANGED` with no window gaining it) and at `WM_MOUSELEAVE`
+  while it holds no capture. The host keeps that state itself, so a host that never sees a contact allocates no contact table. A pen that lifts keeps
   hovering, as any hovering pen, even when its press was refused; its next press is decided afresh. A hovering pen gives
   the host's hover only while no primary contact is pressed and no capture is held. A contact does not move the cursor, so the host arms no mouse-leave tracking for it.
 - **Button and keys.** A contact's button is decided at its press: the pen's barrel button makes it the secondary
@@ -1338,7 +1341,8 @@ contact's `Up` or `Cancel`: a contact whose end never arrives stays tracked, and
 consumed and makes every later press secondary. What recovers the host is a `Down` for the same id (the old contact ends
 as a capture loss and the press starts anew), that id's `Cancel` or `Leave`, `Detach`, and every reset of the host's
 pointer state (hiding the view, a new size, DPI or surface, a tree or interaction change that a preparation must
-acknowledge).
+acknowledge). A mouse `Down` (or `MiddleDown`) a control handled must likewise be ended by its `Up` (`MiddleUp`) or a
+`Cancel`: the embedded host sees no button state in a move, so until then a touch or pen pressed meanwhile is secondary.
 Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
 `pointerContactMessages` the pointer messages it handled as contacts.
 

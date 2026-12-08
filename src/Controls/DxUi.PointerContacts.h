@@ -202,23 +202,23 @@ struct PointerContactAccess
     // Whether a mouse event (never a contact's own) is consumed before it reaches any control: while a contact is pressed as
     // primary the gesture is that contact's (the mouse's moves, presses and releases are consumed; the wheel is not asked),
     // and the rest of a mouse press that was consumed stays consumed until all its buttons are up (`buttonsHeld` carries
-    // the MK_ buttons still down after the event). The host records whether a mouse press is still held (a contact pressed
-    // meanwhile is secondary, as when the mouse holds the capture, so the mouse's release still reaches its control; a middle
-    // press takes no capture) without allocating the contact table.
+    // the MK_ buttons still down after the event). A move or release with no button held ends a held mouse press (the host
+    // marks a press held only once a control handled it, MarkMouseHeld) without allocating the contact table.
     [[nodiscard]] static bool ConsumeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
     {
-        host._mouseHeld   = input == MouseInput::Down || (host._mouseHeld && (buttonsHeld & Detail::kMouseButtonKeys) != 0u);
+        if (input != MouseInput::Down && (buttonsHeld & Detail::kMouseButtonKeys) == 0u)
+            host._mouseHeld = false;
         auto* const table = host._pointerContacts.get();
         if (! table)
             return false;
         if (table->mouseConsumed)
         {
-            if (input != MouseInput::Down && (buttonsHeld & Detail::kMouseButtonKeys) == 0u)
-            {
-                table->mouseConsumed = false;
-                return input == MouseInput::Up; // a move with no button held: its release was lost, the mouse is free again
-            }
-            return true;
+            if (input == MouseInput::Down || (buttonsHeld & Detail::kMouseButtonKeys) != 0u)
+                return true;
+            table->mouseConsumed = false;
+            if (input == MouseInput::Up)
+                return true; // the consumed press's own release
+            // A move with no button held: its release was lost, the mouse is free again, and this move is judged as any other.
         }
         if (! table->PressedPrimary())
             return false;
@@ -230,6 +230,14 @@ struct PointerContactAccess
     // whether that contact still exists, and one whose end never reached the host is ended as a capture loss first (one
     // query per consumed mouse message, only while a primary contact is pressed). Defined in DxUi.WindowHost.cpp.
     [[nodiscard]] static bool ConsumeNativeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept;
+    // A mouse press a control handled (W5.8 review 5): until its buttons are up, or the host forgets it (a reset, a
+    // deactivation, its own loss of capture, the mouse's leave without a capture), a contact pressed meanwhile is secondary, as
+    // when the mouse holds the capture, so the mouse's release still reaches its control (a middle press takes no capture). A
+    // press on empty space, a refused press and a consumed press hold nothing.
+    static void MarkMouseHeld(ControlHost& host) noexcept
+    {
+        host._mouseHeld = true;
+    }
     // Whether an embedded host's mouse Cancel (no contact named) is consumed: while a contact is pressed as primary the host's
     // capture is that contact's gesture, which the mouse never ends. Either way the Cancel ends a mouse press that was
     // consumed (its release may never come), so the mouse is free again.

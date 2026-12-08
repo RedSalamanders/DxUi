@@ -8417,6 +8417,11 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerContactsRefusedPenHoversAgainAfterItsLift);
     DXUI_RUN_TEST(TestPointerContactsDeadPrimaryContactFreesTheMouse);
     DXUI_RUN_TEST(TestPointerContactsContactDuringAHeldMousePressIsSecondary);
+    DXUI_RUN_TEST(TestPointerContactsUnhandledMousePressLeavesTheNextContactPrimary);
+    DXUI_RUN_TEST(TestPointerContactsDeactivationForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsOwnCaptureLossForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsMouseLeaveForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsButtonlessMoveAfterAConsumedPressStaysConsumed);
     DXUI_RUN_TEST(TestPointerContactsMouseAloneAllocatesNoContactTable);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
     DXUI_RUN_TEST(TestDxUiTypographyMapsFontRolesToSegoeUiVariableFamilies);

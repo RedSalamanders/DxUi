@@ -492,6 +492,19 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedContactDuringAHeldMo
     Check(scene.upperLog.down == 1u && scene.upperLog.up == 1u, "the finger's own press and lift reach its control");
 }
 
+// Review 5, M-b: only a mouse press a control handled holds the mouse: one on an empty part of the view, whose Up never comes,
+// leaves the next touch primary (the host's capture).
+__declspec(noinline) inline void TestPointerContactsEmbeddedUnhandledMousePressLeavesTheNextContactPrimary(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    const DxUi::ControlHost& host = scene.view.Controls();
+    static_cast<void>(scene.view.DispatchPointer({DxUi::PointerAction::Down, 260.0f, 10.0f, MK_LBUTTON}));
+    Check(host.GetCapturedControl() == nullptr, "a mouse press on an empty part of the view takes no capture");
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    Check(host.GetCapturedControl() == scene.upper, "W5.8 review 5 M-b: a mouse press no control handled leaves the next touch primary");
+    Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the finger lifts");
+}
+
 // A host that never sees a touch or pen contact allocates no contact table: a mouse press and release alone leave none.
 __declspec(noinline) inline void TestPointerContactsEmbeddedMouseAloneAllocatesNoContactTable(GraphicsFixture& gpu)
 {
@@ -511,6 +524,7 @@ inline void Run(GraphicsFixture& gpu)
     TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(gpu);
     TestPointerContactsEmbeddedMousePressInsideAContactsHandlerTakesCapture(gpu);
     TestPointerContactsEmbeddedContactDuringAHeldMousePressIsSecondary(gpu);
+    TestPointerContactsEmbeddedUnhandledMousePressLeavesTheNextContactPrimary(gpu);
     TestPointerContactsEmbeddedPressThatLiftedInANestedLoopTakesNoCapture(gpu);
     TestPointerContactsEmbeddedMouseNeverDrivesAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedPenWithoutADownNeverHovers(gpu);
