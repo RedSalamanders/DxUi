@@ -505,6 +505,11 @@ void TestNativeHairlinesAreWholeDevicePixels()
 {
     CrispGeometry::RunCrispHairlines<NativeParityScene>(MakeNativeScene, "native");
 }
+// W5.13: an animated pure translation moves its subtree by whole device pixels vertically on the window host.
+void TestNativeTranslationSnapsY()
+{
+    CrispGeometry::RunSnappedTranslation<NativeParityScene>(MakeNativeScene, "native");
+}
 
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
 void TestNativeRootAtOpacityZeroPaintsNothing()
@@ -1123,6 +1128,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativePageTransitionFirstFrameOnClearTypeHost);
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
     DXUI_RUN_TEST(TestNativeHairlinesAreWholeDevicePixels);
+    DXUI_RUN_TEST(TestNativeTranslationSnapsY);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);

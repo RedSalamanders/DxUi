@@ -268,4 +268,58 @@ template <typename Scene, typename MakeScene> void RunCrispHairlines(MakeScene m
             "W5.13: {} hairline crossing(s) on the {} host are not exactly max(1, round(scale)) device pixels of one colour", failures.size(), host));
     std::cout << "PASS W5.13 " << host << " hairlines are whole device pixels at 100, 125, 150 and 175% in Light and High Contrast\n";
 }
+// W5.13 part 2: a CardPanel holding a Label slides in by an animated pure translation (SpringSpatial, from a fractional
+// offset). In every frame the translation the paint uses (RenderEffectsAccess::Current, which paint, hit testing and the
+// mapping helpers all read) has its Y on whole device pixels, and MapRectOut agrees with it; once the motion rests the
+// translation is the exact target (identity), X within 1/64 device pixel. Returns the failures.
+template <typename Scene, typename MakeScene> void RunSnappedTranslation(MakeScene make, std::string_view host)
+{
+    std::vector<std::string> failures;
+    size_t fractionalFrames = 0u;
+    for (const UINT dpi : kDpis)
+    {
+        std::unique_ptr<Scene> scene = make();
+        if constexpr (requires { scene->ShowWithoutActivation(); })
+            scene->ShowWithoutActivation();
+        scene->SetDpi(dpi);
+        DxUi::ThemePalette theme = CrispTheme(false);
+        theme.reducedMotion      = false;
+        scene->Host().SetTheme(theme);
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* card = root->AddChild<DxUi::CardPanel>();
+        card->SetBounds(D2D1::RectF(40.0f, 40.0f, 240.0f, 120.0f));
+        card->AddChild<DxUi::Label>(L"Sliding text")->SetBounds(D2D1::RectF(52.0f, 60.0f, 230.0f, 84.0f));
+        scene->slots[0] = root.get();
+        scene->slots[1] = card;
+        scene->SetRoot(std::move(root));
+        card->SetRenderTransform(D2D1::Matrix3x2F::Translation(13.7f, 37.3f));
+        static_cast<void>(scene->Capture(false));
+        card->SetRenderTransform(D2D1::Matrix3x2F::Identity(), DxUi::PropertyMotion::SpringSpatial);
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        for (int frame = 0; frame < 150; ++frame)
+        {
+            scene->Advance(16u);
+            static_cast<void>(scene->Capture(false));
+            const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*card);
+            const float yPx                                = sample.matrix._32 * scale;
+            const float xPx                                = sample.matrix._31 * scale;
+            if (std::fabs(xPx - std::round(xPx)) > 1.0f / 64.0f)
+                ++fractionalFrames;
+            if (std::fabs(yPx - std::round(yPx)) > 1.0e-3f)
+                failures.push_back(std::format("{} dpi frame {}: the drawn Y translation is {} px", dpi, frame, yPx));
+            const D2D1_RECT_F mapped = DxUi::RenderEffectsAccess::MapRectOut(*card, card->GetBounds());
+            if (std::fabs(mapped.top - (card->GetBounds().top + sample.matrix._32)) > 1.0e-4f)
+                failures.push_back(std::format("{} dpi frame {}: MapRectOut top {} disagrees with the drawn translation", dpi, frame, mapped.top));
+        }
+        const DxUi::RenderEffectsAccess::Sample rest = DxUi::RenderEffectsAccess::Current(*card);
+        if (std::fabs(rest.matrix._31 * scale) > 1.0f / 64.0f || rest.matrix._32 != 0.0f)
+            failures.push_back(std::format("{} dpi at rest: the translation is ({}, {}) DIP, not the identity", dpi, rest.matrix._31, rest.matrix._32));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format("W5.13: a translated subtree is drawn {} time(s) with its Y between device pixels on the {} host", failures.size(), host));
+    std::cout << "PASS W5.13 " << host << " translated subtrees move by whole device pixels vertically (" << fractionalFrames
+              << " frames with X between pixels, as allowed)\n";
+}
 } // namespace CrispGeometry

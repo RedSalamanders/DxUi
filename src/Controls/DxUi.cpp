@@ -3882,11 +3882,18 @@ RenderEffectsAccess::Sample RenderEffectsAccess::SampleAt(const Control& control
     if (! Has(control))
         return {};
     const Control::RenderEffects& effects = *control._sideState->effects;
-    return MakeEffectsSample(control._bounds,
-                             effects.transform.SampleAt(nowUs),
-                             effects.opacity.Motion().SampleAt(nowUs).value,
-                             effects.hasClip,
-                             effects.hasClip ? effects.clip.SampleAt(nowUs) : std::array<float, 6u>{});
+    Sample sample                         = MakeEffectsSample(control._bounds,
+                                                              effects.transform.SampleAt(nowUs),
+                                                              effects.opacity.Motion().SampleAt(nowUs).value,
+                                                              effects.hasClip,
+                                                              effects.hasClip ? effects.clip.SampleAt(nowUs) : std::array<float, 6u>{});
+    // W5.13: a pure translation (no scale, rotation or skew) moves the subtree, its box and its text together, by whole device
+    // pixels vertically, so text never shimmers against its box; X is used as given (exact at rest, where the motion lands on
+    // its target). Paint, the painted extent, hit testing and the mapping helpers all read this sample.
+    const D2D1_MATRIX_3X2_F& m = sample.matrix;
+    if (sample.transformed && control._host && m._11 == 1.0f && m._12 == 0.0f && m._21 == 0.0f && m._22 == 1.0f)
+        sample.matrix._32 = SnapDipToPixel(*control._host, m._32);
+    return sample;
 }
 
 RenderEffectsAccess::Sample RenderEffectsAccess::Current(const Control& control) noexcept

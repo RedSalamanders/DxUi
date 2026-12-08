@@ -7,3 +7,6 @@
   the `TabControl` content border and header divider, the split `Button` and `ComboBox` dividers, the `Grid` outline,
   header line and column and row separators, the theme preview swatches, the color picker field and hue strip, and menu
   separators. The `Grid` paints inside its pixel-snapped bounds, with its outline drawn last.
+- A render transform that is a pure translation now moves its subtree by whole device pixels vertically in every frame,
+  so text no longer shimmers against its box while it slides; horizontal motion is unchanged and lands exactly on its
+  target. Scale, rotation and skew are drawn as before. Hit testing and UI Automation follow the drawn position.

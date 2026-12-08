@@ -12,8 +12,15 @@ inline void TestEmbeddedHairlinesAreWholeDevicePixels(GraphicsFixture& gpu)
     CrispGeometry::RunCrispHairlines<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
 }
 
+inline void TestEmbeddedTranslationSnapsY(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispGeometry::RunSnappedTranslation<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestEmbeddedHairlinesAreWholeDevicePixels(gpu);
+    TestEmbeddedTranslationSnapsY(gpu);
 }
 } // namespace CrispGeometryTests

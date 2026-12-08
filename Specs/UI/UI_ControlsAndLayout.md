@@ -360,6 +360,12 @@ form-presentation pointer, which now lives beside it).
   at (p - c) M + c, c the centre, M the matrix, before the transforms of the control's ancestors. Layout is not affected:
   bounds, measurement and arrangement are the untransformed ones, and so are the coordinates a control's own `Paint`, `HitTest`
   and pointer handlers see.
+- A pure translation (no scale, rotation or skew; those are exempt) is drawn with its Y on whole device pixels in every
+  frame, animated or at rest, so a subtree's box and its text move together without shimmer; X is used as given and is
+  the exact target once the motion rests (W5.13). Every pure translation is snapped, with or without text below it (marking
+  the subtrees that draw text would cost retained state or a walk): a slow vertical slide of a shape steps a whole device
+  pixel at a time. Paint, the painted extent, hit testing, UI Automation and the mapping helpers read the same snapped
+  sample.
 - The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is
