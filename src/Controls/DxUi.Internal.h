@@ -1834,17 +1834,18 @@ void PaintPopupBackdropLayer(ControlHost& host,
                              bool createLayer) noexcept;
 
 // W5.12 (Specs/Core/Core_PerformanceAndResources.md, "Overlay backdrops"): an in-window or embedded overlay blurs the view's own
-// surface, as it is in the paint pass that draws the overlay, never a picture kept from its open. Once per pass the surface under
-// the panes is copied and downsampled (the pyramid, shared by later panes only while nothing was painted inside their read
-// extents since the copy); each pane then
-// blurs the smallest level over its own read extent, cropped to it, into a scratch bitmap and draws that scaled up inside its
-// rounded clip. Everything is made on a context of the cache's own, so the paint clip, layers and transform of the frame touch
-// none of it, and a pane draws only in a pass whose area encloses its read extent, so a region frame draws what a whole frame
-// draws (the extent is recorded as a clip-dependent drawing: a region rectangle that meets it grows to it, W4.9).
+// surface, as it is in the paint pass that draws the overlay, never a picture kept from its open. Each pane, at its own paint,
+// copies its own read extent of the surface and downsamples it (the pyramid), blurs the smallest level, cropped to the extent,
+// into a scratch bitmap and draws that scaled up inside its rounded clip. No pane reuses a copy made for another pane (review N1:
+// controls draw on the device context directly, so what was drawn between two panes is not known), so the work of a frame is
+// bounded by the panes' own areas. Everything is made on a context of the cache's own, so the paint clip, layers and transform
+// of the frame touch none of it, and a pane draws only in a pass whose area encloses its read extent, so a region frame draws
+// what a whole frame draws (the extent is recorded as a clip-dependent drawing: a region rectangle that meets it grows to it,
+// W4.9). The scratch bitmaps are retained and shared: one pane uses them at a time.
 struct SurfaceBackdropCache
 {
-    // Bound of the copy of the view (ControlHost::_surfaceBackdropCache): beyond it a pane copies only its own read extent, and
-    // a pane whose extent alone exceeds it draws no blur. Every scratch bitmap has its own bound, enforced where it is made
+    // Bound of a pane's copy (ControlHost::_surfaceBackdropCache): a pane whose read extent exceeds it draws no blur. Every
+    // scratch bitmap has its own bound, enforced where it is made
     // (EnsureBackdropScratch refuses a larger one and never grows past it): the copy kMaxCopyBytes, level k (half, quarter,
     // eighth) kMaxCopyBytes / 4^(k+1) (together under a third), the blur's input and its result kMaxPaneBytes each. So the row's
     // resident bytes stay under kMaxResidentBytes, 7/3 of kMaxCopyBytes (review M3).
@@ -1852,35 +1853,17 @@ struct SurfaceBackdropCache
     static constexpr uint64_t kMaxPaneBytes     = kMaxCopyBytes / 2u;
     static constexpr uint64_t kMaxResidentBytes = kMaxCopyBytes * 7u / 3u;
     static constexpr uint32_t kMaxLevels        = 3u; // a factor of at most 8
-    static constexpr size_t kPanes              = 4u; // read extents remembered per pass (more merge into the last)
 
     wil::com_ptr<ID2D1Device> device;                 // every object below was made on it
     const ID2D1DeviceContext* frameContext = nullptr; // the frame's context the copy was read for (identity only)
     wil::com_ptr<ID2D1DeviceContext> context;         // the cache's own context, drawing only into the scratch bitmaps
-    wil::com_ptr<ID2D1Bitmap1> copy;                  // the view's pixels of `builtPx`, at the target's format
+    wil::com_ptr<ID2D1Bitmap1> copy;                  // the view's pixels of one pane's read extent, at the target's format
     std::array<wil::com_ptr<ID2D1Bitmap1>, kMaxLevels> levels;
-    wil::com_ptr<ID2D1Bitmap1> input;   // one pane's extent of the smallest level, copied to its origin: the blur's input
+    wil::com_ptr<ID2D1Bitmap1> input;   // the pane's extent at the smallest level, copied to its origin: the blur's input
     wil::com_ptr<ID2D1Bitmap1> blurred; // one pane's blur at the smallest level, reused pane after pane
     wil::com_ptr<ID2D1Effect> crop;
     wil::com_ptr<ID2D1Effect> blur;
-    DXGI_FORMAT copyFormat    = DXGI_FORMAT_UNKNOWN;
-    D2D1_ALPHA_MODE copyAlpha = D2D1_ALPHA_MODE_UNKNOWN;
-    RECT builtPx{};                       // the view's pixels the pyramid holds (valid while `built`)
-    uint32_t builtFactor = 0u;            // its smallest level's factor
-    bool built           = false;         // built in this pass
-    bool frameRequested  = false;         // a pane asked for the backdrop in this frame (else the next frame releases the cache)
-    std::array<RECT, kPanes> requested{}; // read extents requested in this pass
-    uint8_t requestedCount = 0u;
-    std::array<RECT, kPanes> previous{}; // and in the previous pass: the next pass copies their union at its first pane
-    uint8_t previousCount = 0u;
-    // The view's size and scale the requested (and the previous) extents were recorded under: history from another size or
-    // scale is dropped (review M2).
-    UINT32 requestedWidthPx = 0u, requestedHeightPx = 0u, previousWidthPx = 0u, previousHeightPx = 0u;
-    float requestedScale = 0.0f, previousScale = 0.0f;
-    // One bounding box of everything painted since the pyramid was built (the panes' own drawing, shadow included, and the
-    // extents of the controls painted after it): a later pane whose read extent meets it builds again.
-    RECT paintedPx{};
-    bool painted = false;
+    bool frameRequested = false; // a pane asked for the backdrop in this frame (else the next frame releases the cache)
 
     [[nodiscard]] size_t Entries() const noexcept;
     [[nodiscard]] uint64_t ResidentBytes() const noexcept;
@@ -1898,28 +1881,20 @@ struct SurfaceBackdropPane
 struct SurfaceBackdropAccess final
 {
     // Works out `pane` for `rect` (world space under the current transform) blurred with `blurDip`, records its read extent as a
-    // clip-dependent drawing and, when the pass may read it, builds or reuses the pyramid and blurs the pane. Called before the
-    // pane draws anything (its shadow included).
+    // clip-dependent drawing and, when the pass may read it, copies that extent, builds its pyramid and blurs the pane. Called
+    // before the pane draws anything (its shadow included).
     static void Prepare(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_RECT_F& rect, float blurDip, SurfaceBackdropPane& pane) noexcept;
-    // Draws a prepared pane's blur inside the rounded `rect` at `opacity`; nothing when it is not ready. `drawReachDip`: how far
-    // the pane's own drawing (its shadow) reaches beyond `rect`; a later pane whose extent meets it builds the pyramid again.
+    // Draws a prepared pane's blur inside the rounded `rect` at `opacity`; nothing when it is not ready.
     static void Draw(ControlHost& host,
                      ID2D1DeviceContext& dc,
                      PopupBackdropState& clip,
                      const SurfaceBackdropPane& pane,
                      const D2D1_RECT_F& rect,
                      float cornerRadiusDip,
-                     float opacity,
-                     float drawReachDip) noexcept;
-    // A control finished painting (PaintingScope, its own extent) or drawing its overlay content (OverlayScope, `control` null:
-    // the whole view, overlay content has no declared extent) while a pyramid of this pass exists: a later pane whose read
-    // extent meets what was painted builds again. Nothing when no pyramid exists (a pass without panes pays one test).
-    static void NotePainted(ControlHost& host, const Control* control) noexcept;
+                     float opacity) noexcept;
     // A frame starts, whole or regional (before its first pass; never in a verifier's reference paint): after a frame in which no
     // pane asked for the backdrop, the cache is released (review L1).
     static void BeginFrame(ControlHost& host) noexcept;
-    // A paint pass starts (PaintExtentAccess::SetClip): the pyramid of the last pass is stale.
-    static void BeginPass(ControlHost& host) noexcept;
     static void Release(ControlHost& host) noexcept;
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
     [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;

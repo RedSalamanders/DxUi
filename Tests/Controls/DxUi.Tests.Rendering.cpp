@@ -1385,7 +1385,7 @@ struct NativeBackdropWindow final
         window.Host().SetTheme(theme);
     }
     // Takes the DPI and size without pumping messages, so the next capture is the first frame painted at them (ConfigureHostPlace
-    // pumps, and the frame that pump paints would record fresh history before the capture).
+    // pumps and paints a frame of its own first).
     void MoveWithoutPainting(UINT dpi, D2D1_SIZE_F sizeDip)
     {
         RECT outer{};
@@ -1457,11 +1457,10 @@ void TestNativeSurfaceBackdropEdgePaddingReplicatesTheEdge()
     Require(largest <= 1, "L3: the blur beside the window's right edge shows no fringe from the padding");
 }
 
-// Review M1 and M2 on the native host, where the backdrop cache outlives a resize and a DPI change: a window with an open
-// blurred surface made smaller, then larger, then moved to another DPI, paints the first frame at its new size and DPI, and the
-// later ones, exactly as a fresh window of that size and DPI does. Mica, a pane well inside the window: Mica's factor is 4 at
-// 48 DPI and 8 from 55 DPI on, and the extent recorded at 48 DPI starts 4 pixels off the 8-pixel grid (M1). The stale extent of
-// the larger window reaches past the smaller one (M2); the native target clips such a copy, so M2 alone moves no pixel here.
+// The native host, where the backdrop scratch outlives a resize and a DPI change: a window with an open blurred surface made
+// smaller, then larger, then moved to another DPI, paints the first frame at its new size and DPI, and the later ones, exactly
+// as a fresh window of that size and DPI does. Mica, a pane well inside the window: Mica's factor is 4 at 48 DPI and 8 from
+// 55 DPI on.
 void TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow()
 {
     const D2D1_RECT_F surfaceDip = D2D1::RectF(304.0f, 200.0f, 600.0f, 320.0f);
@@ -1471,7 +1470,7 @@ void TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow()
     { return std::make_unique<NativeBackdropWindow>(dpi, sizeDip, true, true, DxUi::OverlayMaterial::Mica, labelDip, surfaceDip, probeDip); };
     const auto host = open(48u, D2D1::SizeF(900.0f, 500.0f));
     static_cast<void>(host->Capture("first frame"));
-    static_cast<void>(host->Capture("second frame (history recorded)"));
+    static_cast<void>(host->Capture("second frame"));
     struct Place
     {
         const char* name;
@@ -1493,7 +1492,7 @@ void TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow()
         const DxUi::WindowHostBitmapCapture reference = fresh->Capture("fresh window frame");
         const size_t first = CountDifferingPixels(reference, moved), later = CountDifferingPixels(reference, steady);
         std::printf("  native surface backdrop %s: %zu pixel(s) differ from a fresh window in the first frame, %zu in the third\n", place.name, first, later);
-        Require(first == 0u && later == 0u, "M1/M2: after a resize or DPI change the blurred surface paints as in a fresh window");
+        Require(first == 0u && later == 0u, "W5.12: after a resize or DPI change the blurred surface paints as in a fresh window");
     }
 }
 

@@ -16,7 +16,7 @@
 // - TestPopupBackdropFollowsContent (W5.12): content changed behind an open ComboBox list shows through its blur in the same
 //   frame: the frame equals the frame of a view that opened the list over the changed content; nothing is captured.
 // - The W5.12 tests at the end (TestSurfaceBackdrop...): the blur of the view's own surface under region frames, across two
-//   disjoint panes (one pyramid), under High Contrast, under a W5.3 transform, its retained scratch and its bound.
+//   disjoint panes (each copies its own extent), under High Contrast, under a W5.3 transform, its retained scratch and its bound.
 // - TestTransientSurfaceBackdropRetained: PaintTransientSurface keeps its clip and blurred capture.
 // - TestFx2PopupSurfaceGate: FX2's steady popup frames under Solid and Acrylic.
 // - TestPopupBlurRegionFramesEqualWholeFrames: Mica and Acrylic at 100 % and 150 %, a region frame over a blurred popup equals
@@ -647,9 +647,8 @@ __declspec(noinline) inline void TestOpenComboBoxDpiChangeCapturesNothing(Graphi
           "W5.12: the DPI change reads no screen; the list blurs the view's surface again");
     std::cout << "PASS open ComboBox DPI change: no capture, " << work.popups.backdropSurfaceBlurs << " surface blur(s)\n";
 
-    // Review M1 and M2: the history the passes keep (the extents earlier frames requested) is never this frame's when the view
-    // changed. An open list goes from 144 to 192 DPI (Mica: factor 4 then 8) and then to a smaller view; each frame equals the
-    // frame of a fresh view opened at that DPI and size.
+    // After a change of the view: an open list goes from 144 to 192 DPI (Mica: factor 4 then 8) and then to a smaller view; each
+    // frame equals the frame of a fresh view opened at that DPI and size.
     for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::Acrylic})
     {
         const auto prepare = [](ComboView& v, UINT dpi, UINT widthDip, UINT heightDip, WorkCounters* counters = nullptr)
@@ -693,9 +692,8 @@ __declspec(noinline) inline void TestOpenComboBoxDpiChangeCapturesNothing(Graphi
             Check(changedWork.popups.backdropSurfaceBlurs == 1u, "M1/M2: the list still blurs the surface after the change");
             Check(difference.pixels == 0u, "M1/M2: the frame after a DPI or size change equals a fresh view at that DPI and size");
         }
-        // The embedded host releases the cache with its surface on a size or DPI change, so the history above is already
-        // gone there. A W5.3 scale that crosses a factor threshold keeps the view and its history: the history recorded under
-        // the old factor must not set the new pyramid's origin (review M1).
+        // A W5.3 scale that crosses a factor threshold keeps the view and its retained scratch: the frame after it equals a
+        // fresh view.
         ComboView scaled(gpu.device.get(), material, 96u);
         scaled.combo->SetBounds(field);
         static_cast<void>(prepare(scaled, 96u, 560u, 520u));
@@ -705,7 +703,7 @@ __declspec(noinline) inline void TestOpenComboBoxDpiChangeCapturesNothing(Graphi
         {
             const D2D1_MATRIX_3X2_F transform = D2D1::Matrix3x2F::Scale(scale, scale);
             scaled.combo->SetRenderTransform(transform);
-            // The first frame after the change: its history was recorded under the previous factor.
+            // The first frame after the change.
             const std::vector<uint8_t> changed = prepare(scaled, 96u, 560u, 520u);
             ComboView fresh(gpu.device.get(), material, 96u);
             fresh.combo->SetBounds(field);
@@ -780,7 +778,7 @@ public:
             DxUi::Detail::g_paintVerificationActive = true;
         const auto restoreVerification = wil::scope_exit([previousVerification]() noexcept { DxUi::Detail::g_paintVerificationActive = previousVerification; });
         if (! hidden)
-            DxUi::PaintTransientSurface(host, D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f), DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
+            DxUi::PaintTransientSurface(host, surfaceRect, DxUi::TransientSurfaceOptions{.backdrop = &backdrop});
     }
     // Stops (or resumes) drawing the surface; only the probe's own bounds are invalidated.
     void SetHidden(bool value) noexcept
@@ -793,6 +791,7 @@ public:
     bool clipSurface    = false;
     bool verifySurface  = false;
     bool fillBackground = true; // false: the content under the surface is the controls painted before it (W5.12)
+    D2D1_RECT_F surfaceRect = D2D1::RectF(40.0f, 30.0f, 280.0f, 150.0f);
 };
 #pragma warning(pop)
 
@@ -1007,6 +1006,20 @@ public:
     }
     PopupSurfaceProbe inner;
 };
+// A transient surface whose control declares its extent (its bounds): culled in region frames like a declared control.
+class DeclaredTransientProbe final : public DxUi::Control
+{
+public:
+    DeclaredTransientProbe() noexcept
+    {
+        DeclarePaintOverhang();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        inner.Paint(host);
+    }
+    TransientProbe inner;
+};
 #pragma warning(pop)
 
 // Draws the popup surface at (40,32)-(280,232) over striped content and compares a repaint of the marker's region with
@@ -1196,10 +1209,10 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFramesEqualWholeFrames
                 if (work.popups.backdropSurfaceBlurs != 0u)
                     ++grown;
             }
-    // Review F: content that changes BEHIND a pane, in a region frame, with a second pane in the history. A color marker painted
+    // Review F: content that changes BEHIND a pane, in a region frame, with a second pane elsewhere. A color marker painted
     // before the panes toggles under the first pane; its region grows to that pane's read extent (and stays a region), so the
-    // region frame copies that extent only, where the whole frame copies the union with the second pane's: the frame must be
-    // partial and blurred, show the change, and equal the whole frame of the same state.
+    // region frame blurs the first pane alone, where the whole frame blurs both: the frame must be partial and blurred, show the
+    // change, and equal the whole frame of the same state.
     size_t partialAndBlurred = 0u;
     for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::Acrylic})
         for (const UINT dpi : {96u, 144u})
@@ -1237,7 +1250,7 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFramesEqualWholeFrames
             view.Controls().Invalidate();
             static_cast<void>(frame(nullptr));
             view.Controls().Invalidate();
-            const std::vector<uint8_t> untoggled = frame(nullptr); // a whole frame: the history holds both panes' extents
+            const std::vector<uint8_t> untoggled = frame(nullptr); // a whole frame of both panes
             marker->Toggle(view.Controls());
             WorkCounters work{};
             const std::vector<uint8_t> region = frame(&work);
@@ -1272,7 +1285,7 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFramesEqualWholeFrames
     Check(regions != 0u && grown != 0u && partialAndBlurred != 0u,
           "W5.12: the cases include region frames, frames that blur the surface, and frames that are both");
     std::cout << std::format("PASS surface backdrop region frames equal whole frames (12 cases: {} partial region frames, {} with a blur; 4 changes "
-                             "behind a pane with a second pane in the history: {} partial and blurred); verifier {} frames, {} mismatches\n",
+                             "behind a pane with a second pane elsewhere: {} partial and blurred); verifier {} frames, {} mismatches\n",
                              regions,
                              grown,
                              partialAndBlurred,
@@ -1280,17 +1293,25 @@ __declspec(noinline) inline void TestSurfaceBackdropRegionFramesEqualWholeFrames
                              after.mismatches - before.mismatches);
 }
 
-// The plan's gate: at most one pyramid build per frame across disjoint panes. Two panes, the second outside what the first
-// drew and its shadow: one build, two blurs. A pane over an earlier pane must read what that pane drew: recorded, not gated.
-__declspec(noinline) inline void TestSurfaceBackdropDisjointPanesBuildOnePyramid(GraphicsFixture& gpu)
+// Review N1 (the conductor's decision, replacing the plan's "at most one pyramid build per frame across disjoint panes"): a pane
+// copies its own read extent and nothing more, so the work of a frame is bounded by the panes' own areas. Two disjoint panes:
+// the pixels copied from the target in a frame are those the two panes copy alone in fresh views (at most the sum of their read
+// extents), and each pane's pixels equal those of the same pane alone in a fresh view. A steady frame makes no bitmap, effect
+// or context.
+__declspec(noinline) inline void TestSurfaceBackdropPanesCopyOnlyTheirOwnExtents(GraphicsFixture& gpu)
 {
-    for (const bool overlapping : {false, true})
-        for (const UINT dpi : {96u, 144u})
+    constexpr D2D1_RECT_F kFirst = {40.0f, 32.0f, 280.0f, 232.0f}, kSecond = {480.0f, 400.0f, 700.0f, 600.0f};
+    for (const UINT dpi : {96u, 144u})
+    {
+        const UINT widthPx  = static_cast<UINT>(MulDiv(900, static_cast<int>(dpi), 96));
+        const UINT heightPx = static_cast<UINT>(MulDiv(700, static_cast<int>(dpi), 96));
+        // A view of `first` (and `second`, when given); its third whole frame, the pixels it copied and the work it did.
+        const auto paint = [&](D2D1_RECT_F first, std::optional<D2D1_RECT_F> second, WorkCounters& work)
         {
             DxUi::EmbeddedHost view;
             std::shared_ptr<DxUi::GraphicsDevice> graphics;
-            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "two panes graphics");
-            Hr(view.Attach(std::move(graphics), StoppedTestClock()), "two panes view");
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "own extents graphics");
+            Hr(view.Attach(std::move(graphics), StoppedTestClock()), "own extents view");
             const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
             view.Controls().SetTheme(theme);
             auto root   = std::make_unique<DxUi::Panel>();
@@ -1298,46 +1319,58 @@ __declspec(noinline) inline void TestSurfaceBackdropDisjointPanesBuildOnePyramid
             probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 900.0f, 700.0f));
             probe->material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
             probe->liveBackdrop = true;
-            // Acrylic's 40 DIP deviation reads about 136 DIP around a pane: the disjoint pane's read extent stays clear of the first.
-            probe->secondRect = overlapping ? D2D1::RectF(200.0f, 150.0f, 440.0f, 350.0f) : D2D1::RectF(480.0f, 400.0f, 700.0f, 600.0f);
+            probe->rect         = first;
+            probe->secondRect   = second; // Acrylic reads about 136 DIP around a pane: the two read extents stay disjoint
             view.Controls().SetRoot(std::move(root));
-            const UINT widthPx  = static_cast<UINT>(MulDiv(900, static_cast<int>(dpi), 96));
-            const UINT heightPx = static_cast<UINT>(MulDiv(700, static_cast<int>(dpi), 96));
-            WorkCounterScope firstScope;
-            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes first frame");
-            const uint64_t firstBuilds = firstScope.Delta().popups.backdropPyramidBuilds;
-            // Review M3 (developer's decision): without history the first frame copies each pane's own extent, never the whole
-            // view, so two disjoint panes build twice in it; from the next frame on they share one build. That second frame copies
-            // the union of both extents, larger than either copy of the first, so its scratch is made once more; the third frame
-            // is the steady one.
-            if (! overlapping)
-                Check(firstBuilds == 2u, "M3: the first frame of two disjoint panes copies each pane's own extent (two builds)");
-            view.Controls().Invalidate();
-            WorkCounterScope secondScope;
-            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes second frame");
-            if (! overlapping)
-                Check(secondScope.Delta().popups.backdropPyramidBuilds == 1u, "W5.12 gate: from the second frame disjoint panes share one build");
+            for (int index = 0; index < 2; ++index)
+            {
+                view.Controls().Invalidate();
+                Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "own extents warm frame");
+            }
             view.Controls().Invalidate();
             const WorkCounterScope scope;
-            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "two panes frame");
-            const WorkCounters work = scope.Delta();
-            std::cout << std::format("  two {} panes at {} DPI: {} pyramid build(s) of {} pixels, {} blur(s), {} bitmaps made\n",
-                                     overlapping ? "overlapping" : "disjoint",
-                                     dpi,
-                                     work.popups.backdropPyramidBuilds,
-                                     work.popups.backdropPyramidPixels,
-                                     work.popups.backdropSurfaceBlurs,
-                                     work.resources.bitmap.created);
-            Check(work.popups.backdropSurfaceBlurs == 2u && work.popups.backdropCaptures == 0u, "W5.12: both panes blur the surface; nothing is captured");
-            if (! overlapping)
-                Check(work.popups.backdropPyramidBuilds == 1u, "W5.12 gate: disjoint panes share one pyramid build per frame");
-            else
-                Check(work.popups.backdropPyramidBuilds == 2u, "W5.12: a pane over an earlier pane builds again to read what it drew");
-            Check(work.resources.bitmap.created == 0u && work.resources.effect.created == 0u && work.resources.deviceContext.created == 0u,
-                  "W5.12: a steady frame reuses the retained scratch, effects and context");
+            Hr(view.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "own extents frame");
+            work = scope.Delta();
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(view.DebugReadSurfaceForTest(surface), "own extents read");
             view.Detach();
-        }
-    std::cout << "PASS surface backdrop: disjoint panes build one pyramid per frame; overlapping panes build again (recorded)\n";
+            return std::move(surface.bgraPixels);
+        };
+        WorkCounters both{}, firstAlone{}, secondAlone{};
+        const std::vector<uint8_t> pixels      = paint(kFirst, kSecond, both);
+        const std::vector<uint8_t> firstPixels = paint(kFirst, std::nullopt, firstAlone);
+        const std::vector<uint8_t> secondPixels = paint(kSecond, std::nullopt, secondAlone);
+        const auto devicePx                     = [dpi](const D2D1_RECT_F& rect)
+        {
+            return RECT{MulDiv(static_cast<int>(rect.left), static_cast<int>(dpi), 96),
+                        MulDiv(static_cast<int>(rect.top), static_cast<int>(dpi), 96),
+                        MulDiv(static_cast<int>(rect.right), static_cast<int>(dpi), 96),
+                        MulDiv(static_cast<int>(rect.bottom), static_cast<int>(dpi), 96)};
+        };
+        const size_t firstDiffers = DifferenceInside(firstPixels, pixels, widthPx, devicePx(kFirst));
+        const size_t secondDiffers = DifferenceInside(secondPixels, pixels, widthPx, devicePx(kSecond));
+        const uint64_t ownSum      = firstAlone.popups.backdropPyramidPixels + secondAlone.popups.backdropPyramidPixels;
+        std::cout << std::format("  two disjoint panes at {} DPI: {} build(s) of {} pixels (alone: {} and {}, sum {}), {} blur(s), {} bitmaps made; "
+                                 "against each pane alone: {} and {} pixel(s) differ\n",
+                                 dpi,
+                                 both.popups.backdropPyramidBuilds,
+                                 both.popups.backdropPyramidPixels,
+                                 firstAlone.popups.backdropPyramidPixels,
+                                 secondAlone.popups.backdropPyramidPixels,
+                                 ownSum,
+                                 both.popups.backdropSurfaceBlurs,
+                                 both.resources.bitmap.created,
+                                 firstDiffers,
+                                 secondDiffers);
+        Check(both.popups.backdropSurfaceBlurs == 2u && both.popups.backdropPyramidBuilds == 2u && both.popups.backdropCaptures == 0u,
+              "N1: each pane copies and blurs its own extent; nothing is captured");
+        Check(firstAlone.popups.backdropPyramidBuilds == 1u && secondAlone.popups.backdropPyramidBuilds == 1u, "a pane alone builds once");
+        Check(both.popups.backdropPyramidPixels <= ownSum, "N1: a frame copies at most the sum of its panes' own read extents");
+        Check(firstDiffers == 0u && secondDiffers == 0u, "N1: each pane equals the same pane alone in a fresh view");
+        Check(both.resources.bitmap.created == 0u && both.resources.effect.created == 0u && both.resources.deviceContext.created == 0u,
+              "W5.12: a steady frame reuses the retained scratch, effects and context");
+    }
+    std::cout << "PASS surface backdrop: panes copy only their own extents, and each equals itself alone\n";
 }
 
 // High Contrast: the solid themed fill, no blur, no pyramid.
@@ -1583,7 +1616,7 @@ __declspec(noinline) inline void TestTransientSurfaceBlursViewSurface(GraphicsFi
     std::cout << "PASS transient surface without a capture blurs the view's surface and follows its content\n";
 }
 
-// Review H1: a pane reuses a copy only when nothing was painted inside its read extent since the copy was taken. A transient
+// Review H1: a pane reads what was painted before it, after an earlier pane's copy (each pane copies its own extent). A transient
 // surface paints first in the tree (its pane copies the surface), a label is painted after it, and the open ComboBox list over
 // that label (the overlay pass) must show the label blurred: its pixels equal those of the same view without the transient
 // surface, and a region frame (the label's text changed) equals the whole frame of the same state.
@@ -1653,8 +1686,7 @@ __declspec(noinline) inline void TestSurfaceBackdropContentPaintedAfterACopy(Gra
         // Right of and below the transient surface, its shadow and its blur's drawing: the label and the list.
         const RECT listArea{
             MulDiv(450, static_cast<int>(dpi), 96), MulDiv(290, static_cast<int>(dpi), 96), static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
-        // A second whole frame: the passes now hold history (the list's extent from the frame before), so the transient
-        // surface's copy encloses the list's read extent, the case where a copy could be reused.
+        // A second whole frame (before review N1 the transient surface's copy then enclosed the list's read extent).
         static_cast<void>(frame(with, true));
         static_cast<void>(frame(without, true));
         WorkCounters work{};
@@ -1727,6 +1759,105 @@ __declspec(noinline) inline void TestSurfaceBackdropContentPaintedAfterACopy(Gra
         view.Detach();
     }
     std::cout << "PASS surface backdrop: content painted after a copy reaches a later pane; region frame equals whole frame\n";
+}
+
+// Review N1: what a control draws while its paint is still open (a CardPanel's fill, drawn before its children) is drawn
+// between two panes too. Transient surface A in one subtree, transient surface B inside a CardPanel whose fill lies under B,
+// disjoint read extents, equal factors: two whole frames, then a region frame (a marker inside the card toggles) that encloses
+// only B's extent. Every frame equals a fresh view's whole frame of the same state.
+__declspec(noinline) inline void TestSurfaceBackdropPaneUnderAnOpenAncestorsFill(GraphicsFixture& gpu)
+{
+    constexpr UINT kViewWidthDip = 900u, kViewHeightDip = 700u;
+    for (const UINT dpi : {96u, 144u})
+    {
+        struct View
+        {
+            View()                       = default;
+            ~View()                      = default;
+            View(const View&)            = delete;
+            View& operator=(const View&) = delete;
+            View(View&&)                 = delete;
+            View& operator=(View&&)      = delete;
+            DxUi::EmbeddedHost host;
+            ColorMarker* marker = nullptr;
+        };
+        const UINT widthPx  = static_cast<UINT>(MulDiv(static_cast<int>(kViewWidthDip), static_cast<int>(dpi), 96));
+        const UINT heightPx = static_cast<UINT>(MulDiv(static_cast<int>(kViewHeightDip), static_cast<int>(dpi), 96));
+        const auto make     = [&](View& v, bool toggled)
+        {
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "open-ancestor graphics");
+            Hr(v.host.Attach(std::move(graphics), StoppedTestClock()), "open-ancestor view");
+            v.host.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+            auto root = std::make_unique<DxUi::Panel>();
+            root->AddChild<DxUi::Label>(L"Content under the first surface")->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f));
+            // Declared, so the end of A's paint notes A's own extent only (an undeclared control notes the whole view).
+            auto* const a = root->AddChild<DeclaredTransientProbe>(); // its surface lies at (40,30)-(280,150)
+            a->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+            a->inner.fillBackground = false;
+            auto* card              = root->AddChild<DxUi::CardPanel>();
+            card->SetBounds(D2D1::RectF(440.0f, 330.0f, 900.0f, 700.0f)); // its fill lies under B and its read extent
+            auto* const b = card->AddChild<DeclaredTransientProbe>();
+            b->SetBounds(D2D1::RectF(440.0f, 330.0f, 900.0f, 700.0f));
+            b->inner.fillBackground = false;
+            b->inner.surfaceRect    = D2D1::RectF(600.0f, 460.0f, 820.0f, 620.0f); // its read extent stays clear of A's
+            v.marker                = card->AddChild<ColorMarker>();               // inside B's read extent, outside A's
+            v.marker->SetBounds(D2D1::RectF(470.0f, 640.0f, 530.0f, 690.0f));
+            v.host.Controls().SetRoot(std::move(root));
+            if (toggled)
+                v.marker->Toggle(v.host.Controls());
+        };
+        const auto frame = [&](View& v, bool whole, WorkCounters* work = nullptr)
+        {
+            if (whole)
+                v.host.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(v.host.Prepare(widthPx, heightPx, static_cast<float>(dpi)), "open-ancestor frame");
+            if (work)
+                *work = scope.Delta();
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(v.host.DebugReadSurfaceForTest(surface), "open-ancestor read");
+            return std::move(surface.bgraPixels);
+        };
+        const auto fresh = [&](bool toggled)
+        {
+            View v;
+            make(v, toggled);
+            std::vector<uint8_t> pixels = frame(v, true);
+            v.host.Detach();
+            return pixels;
+        };
+        const std::vector<uint8_t> freshUntoggled = fresh(false), freshToggled = fresh(true);
+        View view;
+        make(view, false);
+        for (int index = 0; index < 2; ++index)
+        {
+            WorkCounters work{};
+            const PixelDifference difference = Difference(freshUntoggled, frame(view, true, &work), widthPx);
+            std::cout << std::format("  pane under an open ancestor's fill, {} DPI, whole frame {}: {} blur(s), {} build(s); against a fresh view: {}\n",
+                                     dpi,
+                                     index + 1,
+                                     work.popups.backdropSurfaceBlurs,
+                                     work.popups.backdropPyramidBuilds,
+                                     Describe(difference));
+            Check(work.popups.backdropSurfaceBlurs == 2u, "both panes blur the surface");
+            Check(difference.pixels == 0u, "N1: a pane under an open ancestor's fill equals a fresh whole frame");
+        }
+        view.marker->Toggle(view.host.Controls());
+        WorkCounters regionWork{};
+        const PixelDifference difference = Difference(freshToggled, frame(view, false, &regionWork), widthPx);
+        std::cout << std::format("  pane under an open ancestor's fill, {} DPI, region frame ({} rect(s), full {}, {} blur(s)); against a fresh view: {}\n",
+                                 dpi,
+                                 regionWork.frame.paintRegionRects,
+                                 regionWork.frame.paintRegionFull,
+                                 regionWork.popups.backdropSurfaceBlurs,
+                                 Describe(difference));
+        Check(regionWork.frame.paintRegionRects != 0u && regionWork.frame.paintRegionFull == 0u && regionWork.popups.backdropSurfaceBlurs == 1u,
+              "the marker's change paints a region frame that blurs B alone");
+        Check(difference.pixels == 0u, "N1: the region frame equals a fresh whole frame");
+        view.host.Detach();
+    }
+    std::cout << "PASS surface backdrop: a pane under an open ancestor's fill equals a fresh view in whole and region frames\n";
 }
 
 // Review H3: when the blur cannot be made, the overlay is the SOLID surface for that paint, never a translucent fill over
@@ -2099,12 +2230,13 @@ inline void Run(GraphicsFixture& gpu)
     TestSolidShadowRegionFramesEqualWholeFrames(gpu);
     TestPerPaintBlurRegionEvidence(gpu);
     TestSurfaceBackdropRegionFramesEqualWholeFrames(gpu);
-    TestSurfaceBackdropDisjointPanesBuildOnePyramid(gpu);
+    TestSurfaceBackdropPanesCopyOnlyTheirOwnExtents(gpu);
     TestSurfaceBackdropHighContrast(gpu);
     TestSurfaceBackdropUnderTransform(gpu);
     TestSurfaceBackdropScratchBound(gpu);
     TestTransientSurfaceBlursViewSurface(gpu);
     TestSurfaceBackdropContentPaintedAfterACopy(gpu);
+    TestSurfaceBackdropPaneUnderAnOpenAncestorsFill(gpu);
     TestSurfaceBackdropUnavailableIsSolid(gpu);
     TestSurfaceBackdropInsideALayerIsSolid(gpu);
     TestSurfaceBackdropReleasedAfterRegionFrames(gpu);

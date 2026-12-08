@@ -2010,24 +2010,17 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   fill), never its translucent fill over the raw desktop. `ContextMenuPopupDebugState` reports `usesSystemBackdrop`.
 - In-window and embedded overlays (the `ComboBox` list, a `PaintTransientSurface` whose backdrop holds no capture) blur the
   view's own surface as it stands in the paint pass that draws the overlay, never a picture kept from the open, so content
-  that changes behind an overlay shows through it in the frame that shows the change. Once per pass the pixels under the
-  panes are copied from the target and halved into a pyramid of at most three levels (a factor of at most 8, chosen so the
-  blur's deviation at the smallest level stays at least two pixels); each pane then blurs the smallest level over its own
-  read extent (its box and the blur's reach, on the factor's grid), cropped to it with a hard border, and draws the result
-  scaled up inside its rounded clip at the material's backdrop opacity. Disjoint panes share the pyramid: the first pane of
-  a pass copies the union of its extent and the extents the previous pass requested, within the bound; with no previous
-  pass it copies its own extent only (a small pane never holds a copy of the whole view), so disjoint panes in the first
-  pass that draws them build one pyramid each. A pane reuses a copy only if nothing was painted inside its read extent since the
-  copy was taken: while a copy exists in a pass, one bounding box of everything painted after it is kept (the extents of
-  the controls whose paint ends after it, the whole view for overlay content and for a control without a bounded declared
-  extent, and the earlier panes' own drawing, shadow included); a pane whose read extent meets that box, or lies outside
-  what was copied, builds again. A pass that requests no backdrop keeps no box. So "at most one pyramid build per frame
-  across disjoint panes" holds for panes with nothing painted between them inside their read extents. It also does not
-  hold, and each pane builds its own pyramid, for panes whose blur factors differ (a pane never uses another pane's larger
-  factor: its picture depends on its own factor alone), for panes whose joined copy would exceed the bound, and for panes
-  in separate region rectangles of a window-host frame (each rectangle is a pass of its own). Everything
-  is drawn on a Direct2D context of the cache's own into scratch bitmaps, so the frame's paint clip, layers and transform
-  touch none of it.
+  that changes behind an overlay shows through it in the frame that shows the change. Each pane, at its own paint, copies
+  its own read extent (its box and the blur's reach, on the factor's grid, clamped to the view) from the target and halves
+  it into a pyramid of at most three levels (a factor of at most 8, chosen so the blur's deviation at the smallest level
+  stays at least two pixels), blurs the smallest level cropped to the extent with a hard border, and draws the result scaled
+  up inside its rounded clip at the material's backdrop opacity. A pane copies its own read extent and nothing more, so the
+  work of a frame is bounded by the panes' own areas; no copy is joined with another pane's or an earlier frame's extent,
+  and no pane reuses a pyramid made for another pane (controls draw on the device context directly, so what was drawn
+  between two panes, a panel's fill drawn before its children for example, is not known). So the picture of a pane depends
+  only on the content under its read extent and on its own blur factor. Everything is drawn on a Direct2D context of the
+  cache's own into scratch bitmaps, retained and shared by the panes (one pane uses them at a time), so the frame's paint
+  clip, layers and transform touch none of it.
 - Region frames: a pane's read extent is recorded as a clip-dependent drawing (W4.9), so a region rectangle that meets it
   grows to cover it, and a pane blurs only in a pass whose area encloses its extent; a region frame under a blurred surface
   therefore draws what the whole frame draws. A pane that reads the target before present is the case W4.9 names: a pass
@@ -2056,7 +2049,7 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   a portrait one never makes their square). So the row's resident bytes stay below 7/3 of 16 MiB
   (`kMaxResidentBytes`, about 37.3 MiB). A pane whose extent alone exceeds the copy's bound, or whose blur at its factor
   would exceed `kMaxPaneBytes` (only at a factor of 1, a deviation under 4 device pixels, over an extent above 8 MiB), draws
-  no blur (it is the `Solid` surface); beyond the copy's bound a pane copies only its own extent. The scratch only grows while panes are drawn; it is released at the start of
+  no blur (it is the `Solid` surface). The scratch only grows while panes are drawn; it is released at the start of
   the first frame, whole or regional, after a frame in which no pane asked for it (so a region frame that does not repaint
   an open overlay releases it, and the overlay's next paint makes it again), when a native host is hidden or minimised, at
   device loss and surface release, and by the registry. The frame verifier's reference paint (test programs) keeps nothing:

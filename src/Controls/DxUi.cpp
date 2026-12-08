@@ -468,19 +468,9 @@ namespace
 
 constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF, 0x47, 0x6A, 0x2C, 0x0C, 0x46, 0xF3, 0x5B}};
 
-[[nodiscard]] bool BackdropMeets(const RECT& a, const RECT& b) noexcept
-{
-    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-}
-
 [[nodiscard]] bool BackdropEncloses(const RECT& outer, const RECT& inner) noexcept
 {
     return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;
-}
-
-[[nodiscard]] RECT BackdropUnion(const RECT& a, const RECT& b) noexcept
-{
-    return RECT{(std::min)(a.left, b.left), (std::min)(a.top, b.top), (std::max)(a.right, b.right), (std::max)(a.bottom, b.bottom)};
 }
 
 // Scratch bitmaps have power-of-two sides: the GPU samples a bitmap through coordinates divided by its size, and only a
@@ -501,25 +491,6 @@ constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF
 [[nodiscard]] LONG CeilDiv(LONG value, LONG divisor) noexcept
 {
     return (value + divisor - 1) / divisor;
-}
-
-// Joins `rect` to the bounding box of what was painted since the pyramid was built.
-void NoteBackdropPainted(SurfaceBackdropCache& cache, const RECT& rect) noexcept
-{
-    cache.paintedPx = cache.painted ? BackdropUnion(cache.paintedPx, rect) : rect;
-    cache.painted   = true;
-}
-
-// Remembers `rect` in a fixed list; past its capacity it joins the last entry.
-void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects, uint8_t& count, const RECT& rect) noexcept
-{
-    for (size_t index = 0u; index < count; ++index)
-        if (BackdropEncloses(rects[index], rect))
-            return;
-    if (count < rects.size())
-        rects[count++] = rect;
-    else
-        rects[count - 1u] = BackdropUnion(rects[count - 1u], rect);
 }
 
 // A scratch bitmap of the cache's (96 DPI, so a DIP is a pixel) at least `width` by `height`, with power-of-two sides (see
@@ -584,7 +555,7 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
     }
     else
     {
-        // Another device or context: everything made on the old one goes; what the passes requested stays.
+        // Another device or context: everything made on the old one goes.
         SurfaceBackdropCache& stale = *owner;
         stale.context.reset();
         stale.copy.reset();
@@ -594,7 +565,6 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
         stale.blurred.reset();
         stale.crop.reset();
         stale.blur.reset();
-        stale.built = false;
     }
     SurfaceBackdropCache& cache = *owner;
     cache.device                = std::move(device);
@@ -609,10 +579,10 @@ void RememberBackdropRect(std::array<RECT, SurfaceBackdropCache::kPanes>& rects,
 
 thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackdropCopyFailureForTest
 
-// Copies `regionPx` of the frame's target and downsamples it `levelCount` times by half into the cache's levels.
+// Copies `regionPx` (one pane's read extent) of the frame's target to the origin of the copy and downsamples it `levelCount`
+// times by half into the cache's levels.
 [[nodiscard]] bool BuildBackdropPyramid(SurfaceBackdropCache& cache, ID2D1DeviceContext& dc, const RECT& regionPx, uint32_t factor) noexcept
 {
-    cache.built = false;
     if (t_surfaceBackdropCopyFails) [[unlikely]]
         return false;
     wil::com_ptr<ID2D1Image> targetImage;
@@ -665,8 +635,6 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     auto& popups = Detail::Work().popups;
     ++popups.backdropPyramidBuilds;
     popups.backdropPyramidPixels += uint64_t(copiedWidth) * copiedHeight;
-    cache.copyFormat = targetFormat.format;
-    cache.copyAlpha  = targetFormat.alphaMode;
 
     // Each level halves the one above it: at exactly half scale, linear filtering averages each 2x2 block, and the region starts
     // on the factor's grid, so a level pixel depends on its block alone, whatever else the region holds.
@@ -709,14 +677,11 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
         if (FAILED(hr))
             return false;
     }
-    cache.builtPx     = regionPx;
-    cache.builtFactor = factor;
-    cache.built       = true;
-    cache.painted     = false;
     return true;
 }
 
-// Blurs the pyramid's smallest level over `pane`'s read extent, cropped to it, into the cache's blurred scratch.
+// Blurs the pyramid's smallest level (the pane's read extent, at the origin of the level) cropped to the extent, into the cache's
+// blurred scratch.
 [[nodiscard]] bool BlurBackdropPane(SurfaceBackdropCache& cache, const SurfaceBackdropPane& pane, float sigmaLevel) noexcept
 {
     ID2D1DeviceContext& context = *cache.context;
@@ -724,14 +689,14 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     ID2D1Bitmap1* const level   = factor > 1 ? cache.levels[size_t(std::countr_zero(uint32_t(factor))) - 1u].get() : cache.copy.get();
     if (! level)
         return false;
-    const LONG left = (pane.extentPx.left - cache.builtPx.left) / factor, top = (pane.extentPx.top - cache.builtPx.top) / factor;
-    const LONG right        = CeilDiv(pane.extentPx.right - cache.builtPx.left, factor);
-    const LONG bottom       = CeilDiv(pane.extentPx.bottom - cache.builtPx.top, factor);
-    const UINT32 inputWidth = UINT32(right - left), inputHeight = UINT32(bottom - top);
-    // The blur reads the extent's level pixels copied exactly (CopyFromBitmap) to the origin of a scratch of their own, so its
-    // input bytes, size and coordinates depend on the extent alone: Direct2D's Gaussian read the level at an offset and from a
-    // bitmap size that depended on what the pyramid had copied, and two whole frames that copied different regions differed
-    // by a level of alpha (the parity script "combo-popup-acrylic").
+    const LONG right        = CeilDiv(pane.extentPx.right - pane.extentPx.left, factor);
+    const LONG bottom       = CeilDiv(pane.extentPx.bottom - pane.extentPx.top, factor);
+    const UINT32 inputWidth = UINT32(right), inputHeight = UINT32(bottom);
+    // The blur reads the extent's level pixels copied exactly (CopyFromBitmap) to the origin of a scratch of its own, `input`,
+    // with a hard-border crop at the extent's size: what else `input` holds (it is grow-only, so its size depends on earlier
+    // panes) is never read. Its size stays a power of two on each side (BackdropSide), which keeps Direct2D's sampling of it
+    // exact whatever that size is (the parity script "combo-popup-acrylic" differed by a level of alpha when the Gaussian read
+    // the level at an offset from a bitmap whose size depended on what the pyramid had copied).
     const D2D1_PIXEL_FORMAT levelFormat = level->GetPixelFormat();
     ID2D1Bitmap1* const input           = EnsureBackdropScratch(context,
                                                                 cache.input,
@@ -744,7 +709,7 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     if (! input)
         return false;
     const D2D1_POINT_2U inputOrigin = D2D1::Point2U(0u, 0u);
-    const D2D1_RECT_U levelSource   = D2D1::RectU(UINT32(left), UINT32(top), UINT32(right), UINT32(bottom));
+    const D2D1_RECT_U levelSource   = D2D1::RectU(0u, 0u, inputWidth, inputHeight);
     if (FAILED(input->CopyFromBitmap(&inputOrigin, level, &levelSource)))
         return false;
     ID2D1Bitmap1* const blurred = EnsureBackdropScratch(context,
@@ -853,49 +818,16 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
         cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
         if (! cache)
             return;
-        RememberBackdropRect(cache->requested, cache->requestedCount, pane.extentPx);
-        cache->requestedWidthPx  = host._widthPx;
-        cache->requestedHeightPx = host._heightPx;
-        cache->requestedScale    = scale;
-        cache->frameRequested    = true;
-        // History recorded at another size or scale is not this view's (review M2).
-        if (cache->previousWidthPx != host._widthPx || cache->previousHeightPx != host._heightPx || cache->previousScale != scale)
-            cache->previousCount = 0u;
+        cache->frameRequested = true;
     }
     // A region rectangle reads only what it repainted: a pane whose extent it does not enclose draws no blur in it (it is either
     // outside the rectangle, or the cut above makes the frame repaint whole).
     if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, pane.extentPx))
         return;
-    // A copy is reused only when nothing was painted inside the read extent since it was taken.
-    const bool overDrawn = cache->built && cache->painted && BackdropMeets(cache->paintedPx, pane.extentPx);
-    if (! cache->built || overDrawn || cache->builtFactor != factor || ! BackdropEncloses(cache->builtPx, pane.extentPx))
-    {
-        // The first pane of a pass copies, with its own extent, those the previous pass requested that this pass may read too,
-        // so disjoint panes share one pyramid. Without history (the first pass that draws panes) it copies its own extent only
-        // (review M3: a small pane never holds a copy of the whole view); disjoint panes of that pass build one each.
-        RECT region = pane.extentPx;
-        if (! overDrawn)
-        {
-            for (size_t index = 0u; index < cache->previousCount; ++index)
-            {
-                // Inside the view and on the current factor's grid (it may have been recorded under another factor; review M1).
-                const RECT& recorded = cache->previous[index];
-                const RECT other{(std::max)(floorTo(recorded.left), 0L),
-                                 (std::max)(floorTo(recorded.top), 0L),
-                                 (std::min)(ceilTo(recorded.right), width),
-                                 (std::min)(ceilTo(recorded.bottom), height)};
-                if (other.right <= other.left || other.bottom <= other.top)
-                    continue;
-                if (host._paintAreaBounded && ! BackdropEncloses(host._paintAreaPx, other))
-                    continue;
-                const RECT joined = BackdropUnion(region, other);
-                if (BackdropBytes(joined) <= SurfaceBackdropCache::kMaxCopyBytes)
-                    region = joined;
-            }
-        }
-        if (! BuildBackdropPyramid(*cache, dc, region, factor))
-            return;
-    }
+    // The pane copies its own read extent, at its own paint: never a copy made for another pane (review N1), whose content may
+    // since have been drawn over by a control whose paint is still open.
+    if (! BuildBackdropPyramid(*cache, dc, pane.extentPx, factor))
+        return;
     pane.ready = BlurBackdropPane(*cache, pane, sigmaLevel);
 }
 
@@ -905,8 +837,7 @@ void SurfaceBackdropAccess::Draw(ControlHost& host,
                                  const SurfaceBackdropPane& pane,
                                  const D2D1_RECT_F& rect,
                                  float cornerRadiusDip,
-                                 float opacity,
-                                 float drawReachDip) noexcept
+                                 float opacity) noexcept
 {
     SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
     if (! pane.ready || ! cache || ! cache->blurred || ! (opacity > 0.0f))
@@ -938,55 +869,6 @@ void SurfaceBackdropAccess::Draw(ControlHost& host,
     dc.PopLayer();
     // The scratch is drawn before the next pane's blur writes it again.
     static_cast<void>(dc.Flush());
-    // Where this pane drew (its surface, shadow included): a later pane whose extent meets it reads a pyramid built after it.
-    const LONG reachPx = LONG(std::ceil((std::max)(drawReachDip, 0.0f) / toDip));
-    NoteBackdropPainted(*cache, RECT{pane.panePx.left - reachPx, pane.panePx.top - reachPx, pane.panePx.right + reachPx, pane.panePx.bottom + reachPx});
-}
-
-void SurfaceBackdropAccess::NotePainted(ControlHost& host, const Control* control) noexcept
-{
-    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
-    if (! cache || ! cache->built) [[likely]]
-        return;
-    RECT painted{0, 0, LONG(host._widthPx), LONG(host._heightPx)};
-    D2D1_RECT_F extent{};
-    ID2D1DeviceContext* const dc = host.GetDeviceContext();
-    if (control && dc && PaintExtentAccess::OwnExtent(host, *control, extent))
-    {
-        D2D1_MATRIX_3X2_F transform{};
-        dc->GetTransform(&transform);
-        const D2D1_RECT_F box = TransformBox(transform, extent);
-        const float scale     = PaintExtentAccess::PixelScale(host);
-        if (IsFiniteExtent(box))
-        {
-            if (IsEmptyExtent(box))
-                return;
-            // One pixel more on each side: antialiased edges reach the pixel beside the box.
-            painted = RECT{LONG(std::floor(box.left * scale)) - 1,
-                           LONG(std::floor(box.top * scale)) - 1,
-                           LONG(std::ceil(box.right * scale)) + 1,
-                           LONG(std::ceil(box.bottom * scale)) + 1};
-        }
-    }
-    NoteBackdropPainted(*cache, painted);
-}
-
-void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
-{
-    SurfaceBackdropCache* const cache = host._surfaceBackdropCache.get();
-    if (! cache)
-        return;
-    cache->built   = false;
-    cache->painted = false;
-    // The frame verifier's reference paints (test programs only) keep the passes' history as the frame left it.
-    if (Detail::g_paintVerificationActive)
-        return;
-    cache->previous         = cache->requested;
-    cache->previousCount    = cache->requestedCount;
-    cache->previousWidthPx  = cache->requestedWidthPx;
-    cache->previousHeightPx = cache->requestedHeightPx;
-    cache->previousScale    = cache->requestedScale;
-    cache->requestedCount   = 0u;
 }
 
 void SurfaceBackdropAccess::BeginFrame(ControlHost& host) noexcept
@@ -1331,10 +1213,8 @@ void PaintPopupMaterialSurface(ControlHost& host,
     const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
     const bool materialBlurs             = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
     const bool liveBackdrop              = wantsLive && ! fallsBackToSolid;
-    // How far the shadow reaches beyond the surface: a later pane over it reads the surface again.
-    const float shadowReachDip  = material.shadowSpreadDip * 3.0f + material.shadowYOffsetDip;
     const auto drawLiveBackdrop = [&](PopupBackdropState& clip) noexcept
-    { SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, rect, cornerRadiusDip, material.backdropOpacity, shadowReachDip); };
+    { SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, rect, cornerRadiusDip, material.backdropOpacity); };
     const bool hasBackdrop = (backdrop && materialBlurs) || liveBackdrop;
     // Both paints reuse the pre-blended shadow under a blurred backdrop. Solid popups over content keep the live passes.
     const PopupShadowTarget preparedShadowTarget = hasBackdrop ? PopupShadowTarget::OverClearedSurface : shadowTarget;
@@ -1569,7 +1449,7 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
         PopupBackdropState clip{};
         clip.clipGeometry = std::move(backdrop.cachedClipGeometry);
         clip.clipShape    = backdrop.cachedClipShape;
-        SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, surfaceRect, radius, backdropOpacity, options.drawShadow ? 8.0f : 0.0f);
+        SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, surfaceRect, radius, backdropOpacity);
         backdrop.cachedClipGeometry = std::move(clip.clipGeometry);
         backdrop.cachedClipShape    = clip.clipShape;
     }
@@ -3654,8 +3534,6 @@ void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) n
     host._paintTextBoundPx = RECT{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
     host._paintClipDip     = clipDip;
     host._paintClipBounded = Detail::PaintRegionsEnabled() && ! Detail::g_paintVerificationActive;
-    // W5.12: each paint pass reads the surface as it paints it.
-    SurfaceBackdropAccess::BeginPass(host);
 }
 
 PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept
@@ -3718,9 +3596,6 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
 PaintExtentAccess::PaintingScope::~PaintingScope()
 {
     const Control* const control = host._paintingControl;
-    // W5.12: what this control painted after a pyramid of the pass was copied is not in that copy.
-    if (host._surfaceBackdropCache && ! effects.skip) [[unlikely]]
-        SurfaceBackdropAccess::NotePainted(host, lifetime.expired() ? nullptr : control);
     if (control && host._paintingLimitBounded && ! lifetime.expired())
     {
         const bool escaped    = host._paintingInkEscaped;
@@ -3760,9 +3635,6 @@ PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Co
 
 PaintExtentAccess::OverlayScope::~OverlayScope()
 {
-    // W5.12: overlay content has no declared extent: after it, a later pane reads a copy taken after it.
-    if (host._surfaceBackdropCache) [[unlikely]]
-        SurfaceBackdropAccess::NotePainted(host, nullptr);
     if (clipSuspended)
         host._paintClipBounded = true;
     RenderEffectsAccess::Pop(host, effects);

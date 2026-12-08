@@ -5,7 +5,9 @@
   material instead of a nearly transparent one. The
   `ComboBox` list and a `PaintTransientSurface` whose backdrop holds no capture blur the view's own surface while they
   paint, so content that changes behind an open list shows through it in the same frame instead of the picture taken when
-  it opened. Disjoint lists share one downsampled copy per frame; region frames under a blurred list equal whole frames.
+  it opened. Each list copies and blurs only what lies under it and its blur's reach, so the work of a frame is bounded by
+  the lists' own areas, and a list's picture never depends on another list; region frames under a blurred list equal whole
+  frames.
   High Contrast draws the solid themed fill, and so does an overlay whose blur cannot be made in a paint. The memory the
   blur keeps stays below about 37 MiB per view, whatever the size and shape of the lists, and is given back after the
   first frame that blurs nothing and when the window is minimised or hidden. DxUi makes no GDI
