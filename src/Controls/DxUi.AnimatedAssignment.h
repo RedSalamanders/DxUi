@@ -721,7 +721,11 @@ bool AssignAnimated(Control& control,
 // invalidation with no accessibility geometry mark), asks the host for the fields' next wake (RequestWake) and returns
 // whether that is the next frame (Tick's own return). Nothing moving: no paint, no request, false. Each frame repaints only:
 // a field that moves geometry or hit testing (W5.3) needs a frame variant that routes what it moves.
-template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost& host, uint64_t nowTickMs, Fields&... fields) noexcept
+namespace AnimatedAssignmentDetail
+{
+// AdvanceAnimated's steps, with the frame's repaint `repaint()`.
+template <typename Repaint, typename... Fields>
+bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
 {
     const bool moved = (! fields.IsAtRest() || ...);
     if (! moved)
@@ -738,10 +742,32 @@ template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost
     (advance(fields), ...);
     // The wake is asked before the repaint (W5.4 review A, M-A1): the repaint can run the application's code, which may land
     // or free the block that holds the fields, so nothing here touches them after it.
-    const AnimatedAssignmentDetail::AskedWake asked = AnimatedAssignmentDetail::RequestWakeBefore(host, control, nowUs, fields...);
-    const std::weak_ptr<int> lifetime               = AssignAccess::Lifetime(control);
-    AssignAccess::InvalidateFrame(control);
-    return AnimatedAssignmentDetail::FollowWakeToHost(host, control, lifetime, asked) && asked.frame;
+    const AskedWake asked             = RequestWakeBefore(host, control, nowUs, fields...);
+    const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(control);
+    repaint();
+    return FollowWakeToHost(host, control, lifetime, asked) && asked.frame;
+}
+} // namespace AnimatedAssignmentDetail
+
+template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost& host, uint64_t nowTickMs, Fields&... fields) noexcept
+{
+    return AnimatedAssignmentDetail::AdvanceAndRepaint(control, host, nowTickMs, [&control]() noexcept { AssignAccess::InvalidateFrame(control); }, fields...);
+}
+
+// AdvanceAnimated whose moving frames repaint only part of the control (W5.4: the TabControl's selection indicator repaints
+// the strip of its header it crosses, never the page under it): `ink()`, called after the advance and before the repaint,
+// returns the rectangle in DIPs that the frame changes (from where the last frame drew to where this one draws), and the frame
+// is an attested ink invalidation of it. The same steps and answer as AdvanceAnimated otherwise.
+template <typename Ink, typename... Fields>
+bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
+{
+    const auto repaint = [&]() noexcept
+    {
+        const D2D1_RECT_F changed = ink();
+        const AttestedInvalidation reported(&host);
+        PaintExtentAccess::InvalidateInk(host, control, changed);
+    };
+    return AnimatedAssignmentDetail::AdvanceAndRepaint(control, host, nowTickMs, repaint, fields...);
 }
 
 // AdvanceAnimated whose moving frames route `frame` (W5.3): Affects::Paint is AdvanceAnimated itself; with Affects::Hit (a

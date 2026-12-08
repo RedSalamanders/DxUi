@@ -618,6 +618,93 @@ inline bool TestDisabledMidMotionFreesAtNextTick(GraphicsFixture& gpu)
     return failed == 0u;
 }
 
+// A state change of a control whose panel is hidden lands at once with no motion block: the shared rule
+// (Detail::MotionLandsAtOnce) tests the visibility of the control's ancestors too, as nothing ticks unseen.
+inline bool TestHiddenPanelCheckboxLands(GraphicsFixture& gpu)
+{
+    Scene scene;
+    DxUi::Panel* panel = nullptr;
+    Build(scene,
+          gpu,
+          [&panel](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        panel = parent.AddChild<DxUi::Panel>();
+        panel->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 60.0f));
+        auto* const box = panel->AddChild<DxUi::Checkbox>(L"Box");
+        box->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+        return box;
+    });
+    auto& box = static_cast<DxUi::Checkbox&>(*scene.control);
+    panel->SetVisible(false);
+    TwoFrames(scene);
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    box.SetChecked(true);
+    DxUi::Detail::InstallMotionProbe(previous);
+    const size_t started = probe.CountFor(box);
+    const size_t landed  = probe.CountFor(box, true);
+    bool held            = box.IsChecked() && started == 0u && landed > 0u;
+    for (const DxUi::Detail::MotionProbe::Start& start : probe.starts)
+        held = held && start.scalar == nullptr;
+    if (! held)
+        std::cout << "  hidden panel: SetChecked made " << started << " motion starts and " << landed
+                  << " landings; every change lands with no block\n";
+    return held;
+}
+
+// An indeterminate ProgressBar whose panel is hidden is not ticked and asks for no frame (nothing moves unseen); once the
+// panel shows again, the sweep moves again.
+inline bool TestHiddenPanelProgressSweepIsNotTicked(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  ProgressBar in a hidden panel: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    DxUi::Panel* panel = nullptr;
+    Build(scene,
+          gpu,
+          [&panel](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        panel = parent.AddChild<DxUi::Panel>();
+        panel->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 60.0f));
+        auto* const bar = panel->AddChild<DxUi::ProgressBar>();
+        bar->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+        return bar;
+    });
+    auto& bar                       = static_cast<DxUi::ProgressBar&>(*scene.control);
+    DxUi::EmbeddedHost& view        = ControlMotionCatalog::View(scene);
+    const DxUi::ThemePalette& theme = view.Controls().GetTheme();
+    bar.SetIndeterminate(true);
+    TwoFrames(scene);
+    require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::None, "the shown sweep asks for frames");
+    panel->SetVisible(false);
+    TwoFrames(scene);
+    const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+    for (size_t frame = 0u; frame < 10u; ++frame)
+    {
+        scene.clockMs += 16u;
+        ControlMotionCatalog::Frame(scene, "W5.4 hidden panel sweep frame");
+    }
+    const uint64_t hiddenTicks = DxUi::Detail::Work().frame.tickCalls - ticks;
+    const bool asks            = view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::None;
+    std::cout << "  ProgressBar sweep in a hidden panel: " << hiddenTicks << " ticks over 10 frames, asks for frames " << asks << '\n';
+    require(hiddenTicks == 0u && ! asks, "hidden, the sweep is not ticked and asks for no frame");
+    panel->SetVisible(true);
+    TwoFrames(scene);
+    const D2D1_RECT_F before = bar.DebugGetIndeterminateSegmentRect(theme);
+    TwoFrames(scene);
+    const D2D1_RECT_F after = bar.DebugGetIndeterminateSegmentRect(theme);
+    require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::None, "shown again, the sweep asks for frames");
+    require(before.left != after.left || before.right != after.right, "shown again, the sweep moves");
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -631,6 +718,8 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
     Check(TestSliderEchoedValueKeepsMotion(gpu), "W5.4 Slider: a change handler that echoes the value keeps the keyboard motion");
     Check(TestSliderTouchSkipsHover(gpu), "W5.4 Slider: a touch press and release never show the hover look (review B, L-4)");
+    Check(TestHiddenPanelCheckboxLands(gpu), "W5.4: a checkbox in a hidden panel lands SetChecked at once with no motion block");
+    Check(TestHiddenPanelProgressSweepIsNotTicked(gpu), "W5.4: an indeterminate ProgressBar in a hidden panel is not ticked, and sweeps again once shown");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

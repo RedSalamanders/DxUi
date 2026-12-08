@@ -271,7 +271,11 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   fields' next wake is asked, the control is repainted once if any of them was moving (`RequestInvalidate`, an attested
   paint invalidation like the Ticks it replaces: no accessibility geometry mark; the repaint comes after the wake, since it
   can run application code), and the call returns whether that is the next frame. A settled control is not repainted,
-  requests nothing and is ticked no more.
+  requests nothing and is ticked no more. `Detail::AdvanceAnimatedInk(control, host, nowTickMs, ink, fields...)` takes the
+  same steps for a control whose frames repaint only the rectangle `ink()` returns (the TabControl's selection strip).
+- A state change lands at once, with no motion and no block, under one rule (`Detail::StateChangeLandsAtOnce`, shared by
+  the Button family and the controls with their own block): no host, a control not yet painted, a disabled control, a
+  hidden control or one under a hidden logical ancestor, or the host's motion policy (reduced motion).
 - A control that keeps its fields in a lazily allocated motion block (W5.4) frees the block in one place only: its own
   `Tick`, after the advance returned, once every field rests (`Detail::ReleaseMotionAtRest`). Every other path that lands
   the fields (disabled, a structural change, a host change, a landing move) leaves the block and asks its host for one

@@ -3730,30 +3730,23 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     // Lands at once: no host, a control not yet painted on it (a state set up before the first frame), a hidden or disabled
     // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
     // and tint do not fade (ResolveFocusAnimationProgress).
-    const bool land = ! host || ! PaintExtentAccess::HasPainted(*this) || ! IsEnabled() || ! IsVisible() || ! Detail::HostMotionPolicy(*host).ShouldAnimate() ||
-                      (field == MotionField::Focus && host->GetTheme().highContrast);
+    // (the shared rule, Detail::StateChangeLandsAtOnce).
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     const float target = on ? 1.0f : 0.0f;
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it, each
-        // other field at rest on its target and this one where it was (allocation failure is fatal, Core_FailureHandling.md).
+        // other field at rest on its target and this one where it was.
         if (wasOn == on)
             return;
         if (land)
         {
-            Detail::NoteMotion(*this, nullptr, nullptr, kButtonMotionTokens[index], 0u, true, Detail::MotionFieldKind::Scalar);
+            Detail::NoteMotionLanding(*this, kButtonMotionTokens[index]);
             RouteAffects(affects);
             return;
         }
-        try
-        {
-            _motion.reset(new Motion());
-        }
-        catch (const std::bad_alloc&)
-        {
-            Failure::FailAllocation();
-        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
         for (size_t other = 0u; other < _motion->fields.size(); ++other)
             _motion->fields[other] =
                 Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), kButtonMotionTokens[other]);
@@ -10054,62 +10047,32 @@ void TabControl::LandSelectionPosition() noexcept
 
 bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    // The selection indicator (W5.4) moves in one field. A frame repaints the strip of the header it crosses, from where the
-    // last frame drew it to where this one draws it, and never the page under it; so not AdvanceAnimated, whose frames repaint
-    // the whole control, but the same steps: advance (or land a motion from a clock ahead), repaint, ask for the next wake and
-    // return whether that is the next frame. Then the children, as Panel::Tick does.
+    // The selection indicator and its focus ring (W5.4) advance in one call, whose frames repaint only the strip of the header
+    // they change, from where the last frame drew the indicator to where this one draws it with the ring around it, and never
+    // the page under it (Detail::AdvanceAnimatedInk). Without a selection there is no ring to draw: it lands. Then the
+    // children, as Panel::Tick does.
     bool more = false;
     if (_motion)
     {
+        if (! _selectedIndex)
+            _motion->focus.Land();
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
-        Detail::AnimatedFloat& field      = _motion->position;
-        const bool moved                  = ! field.IsAtRest() || (! _motion->focus.IsAtRest() && _selectedIndex);
-        if (! field.IsAtRest())
+        const auto strip                  = [this, nowUs]() noexcept
         {
-            if (field.StartsAfter(nowUs))
-                field.Land();
-            else
-                static_cast<void>(field.Advance(nowUs, Detail::HostMotionPolicy(host)));
-            const float shown       = field.IsAtRest() ? field.Target() : field.Sample(nowUs).value;
-            const D2D1_RECT_F was   = GetSelectionIndicatorRect(_motion->painted);
-            const D2D1_RECT_F is    = GetSelectionIndicatorRect(shown);
-            constexpr float reach   = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
-            const D2D1_RECT_F strip = D2D1::RectF((std::min)(was.left, is.left) - reach,
-                                                  (std::min)(was.top, is.top) - reach,
-                                                  (std::max)(was.right, is.right) + reach,
-                                                  (std::max)(was.bottom, is.bottom) + kTabAttachFillExtensionDip + reach);
-            {
-                const AttestedInvalidation reported(&host);
-                PaintExtentAccess::InvalidateInk(host, *this, strip);
-            }
-            if (lifetime.expired())
-                return false;
-        }
-        // The focus ring (W5.4, spring.micro): the same steps; a frame repaints the ring around the chrome where this frame
-        // draws it, and never the page under it. Without a selection there is no ring to draw: it lands.
-        Detail::AnimatedFloat& ring = _motion->focus;
-        if (! ring.IsAtRest() && _selectedIndex)
-        {
-            if (ring.StartsAfter(nowUs))
-                ring.Land();
-            else
-                static_cast<void>(ring.Advance(nowUs, Detail::HostMotionPolicy(host)));
-            const std::optional<float> shown = GetShownSelectionPosition();
-            constexpr float reach            = kLibraryPaintReachDip + 1.0f; // the ring outside the chrome, and antialiasing
-            const D2D1_RECT_F around         = InflateRect(GetSelectionIndicatorRect(shown.value_or(0.0f)), reach, reach);
-            {
-                const AttestedInvalidation reported(&host);
-                PaintExtentAccess::InvalidateInk(host, *this, around);
-            }
-            if (lifetime.expired())
-                return false;
-        }
-        else if (! ring.IsAtRest())
-            ring.Land();
-        // One wake for both fields, after a frame that moved either: the earlier of their next instants.
-        if (moved)
-            more = Detail::AnimatedAssignmentDetail::RequestWake(host, *this, nowUs, field, ring);
+            const Detail::AnimatedFloat& field = _motion->position;
+            const float shown                  = field.IsAtRest() ? field.Target() : field.Sample(nowUs).value;
+            const D2D1_RECT_F was              = GetSelectionIndicatorRect(_motion->painted);
+            const D2D1_RECT_F is               = GetSelectionIndicatorRect(shown);
+            constexpr float reach              = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
+            return D2D1::RectF((std::min)(was.left, is.left) - reach,
+                               (std::min)(was.top, is.top) - reach,
+                               (std::max)(was.right, is.right) + reach,
+                               (std::max)(was.bottom, is.bottom) + kTabAttachFillExtensionDip + reach);
+        };
+        more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus);
+        if (lifetime.expired())
+            return false;
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
     return Panel::Tick(host, nowTickMs) || more;
