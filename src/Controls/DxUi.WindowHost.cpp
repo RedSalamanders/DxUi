@@ -7757,14 +7757,34 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     ReleaseTopLevelDxgiFactory();
 }
 
+void ControlHost::EndTransitionBrushFrame(bool wholeFrame) noexcept
+{
+    // A painted frame that drew no transition color returns the pool to its first kTransitionBrushLimit brushes (W5.4) when it
+    // was a whole frame, when no motion is pending in the frame schedule (nothing can ask for the brushes at the next frame: a
+    // motion's landing frame on a view that then goes idle, with no further frame), or when it is the
+    // kTransitionBrushIdleFrames-th such frame in a row (a view that keeps animating something else through region frames;
+    // review A, L-A5). A motion of many controls keeps its pool for its whole run: each of its frames draws.
+    _framesWithoutTransitionBrush = _transitionBrushesUsed != 0u ? 0u : std::min(_framesWithoutTransitionBrush + 1u, kTransitionBrushIdleFrames);
+    if (_transitionBrushesUsed == 0u && _transitionBrushes.size() > kTransitionBrushLimit)
+    {
+        // Pending motion: a request that asks for frames or is tagged as motion (a deadline alone, such as a caret's blink, is
+        // none).
+        const auto motionPending = [this]() noexcept
+        {
+            return std::any_of(_tickRequests.begin(), _tickRequests.end(), [](const TickRequest& request) noexcept {
+                return ! request.lifetime.expired() && (request.motion || request.kind != TickRequestKind::Deadline);
+            });
+        };
+        if (wholeFrame || _framesWithoutTransitionBrush == kTransitionBrushIdleFrames || ! motionPending())
+            _transitionBrushes.resize(kTransitionBrushLimit);
+    }
+    _transitionBrushesUsed = 0u;
+}
+
 void ControlHost::TrimCaches(bool fullFrame) noexcept
 {
-    // kTransitionBrushIdleFrames frames in a row that drew no transition color return the pool to its first
-    // kTransitionBrushLimit brushes (W5.4): a motion of many controls keeps its pool for its whole run (each of its frames
-    // draws), and frees what it grew once it has ended, also when only regions repaint after it (review A, L-A5).
-    _framesWithoutTransitionBrush = _transitionBrushesUsed != 0u ? 0u : std::min(_framesWithoutTransitionBrush + 1u, kTransitionBrushIdleFrames);
-    if (_framesWithoutTransitionBrush == kTransitionBrushIdleFrames && _transitionBrushes.size() > kTransitionBrushLimit)
-        _transitionBrushes.resize(kTransitionBrushLimit);
+    // The transition brushes are judged at the end of each painted frame (EndTransitionBrushFrame); a frame that ended early
+    // starts the next one with none in use.
     _transitionBrushesUsed      = 0u;
     const bool brushesOverBound = _brushCache.size() > kSolidBrushCacheLimit;
     const bool formatsOverBound = _configuredTextFormats.size() > kConfiguredTextFormatCacheLimit;
@@ -10321,6 +10341,7 @@ try
         }
         Detail::Work().frame.pixelsPainted += pixelsPainted;
         SurfaceBackdropAccess::EndFrame(*this); // W5.12: released once no blurred pane is left on the surface
+        EndTransitionBrushFrame(paintedWhole);
 
         endDrawGuard.release();
         const HRESULT actualEndDrawResult = Detail::EndDrawNative(_d2dContext.get());

@@ -1344,7 +1344,21 @@ public:
         }
         ++paints;
     }
+    // Only when `ticking`: each color advances on the host's frames, so a motion lands at a tick of its own.
+    bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
+    {
+        bool more = false;
+        if (ticking)
+            for (AnimatedColor& color : colors)
+                more = DxUi::Detail::AdvanceAnimated(*this, host, nowTickMs, color) || more;
+        return more;
+    }
+    [[nodiscard]] bool Landed() const noexcept
+    {
+        return std::all_of(colors.begin(), colors.end(), [](const AnimatedColor& color) noexcept { return color.IsAtRest(); });
+    }
 
+    bool ticking = false;
     std::array<AnimatedColor, kColors> colors{};
     mutable std::array<ID2D1SolidColorBrush*, kColors> brushes{};
     mutable std::array<D2D1_COLOR_F, kColors> drawn{};
@@ -1451,6 +1465,63 @@ void TestTransitionBrushPoolShrinksAfterRegionFrames()
               << (probe->paints - paints) << " times)\n";
     Require(pool == kRestPool, "frames that drew no transition color return the pool to its rest size, region frames included");
     std::cout << "PASS the transition-brush pool shrinks after region frames\n";
+}
+
+// W5.4 fixes 2, M2: the frame on which a grown pool's motion lands returns the pool to its rest size, with no further frame:
+// a region frame on a view that then goes idle (no motion pending), and a whole frame while something else still animates.
+void TestTransitionBrushPoolShrinksOnTheLandingFrame()
+{
+    constexpr size_t kRestPool = 64u;
+    for (const bool wholeFrame : {false, true})
+    {
+        SwatchView scene(false);
+        BrushProbe* probe = scene.root->AddChild<BrushProbe>();
+        probe->SetBounds(D2D1::RectF(44.0f, 0.0f, 100.0f, 40.0f));
+        probe->ticking = true;
+        RequireSucceeded(scene.view.Prepare(120u, 80u), "prepare the brush probe");
+        scene.Frame(16u);
+        RequireSucceeded(scene.view.Prepare(120u, 80u), "paint the brush probe");
+        if (wholeFrame)
+            // Something else keeps animating: the swatch's width loops.
+            Require(scene.swatch->SetWidth(30.0f, MotionToken::CurveLoop), "the swatch's width loops");
+        for (size_t index = 0u; index < BrushProbe::kColors; ++index)
+        {
+            const float t = static_cast<float>(index) / static_cast<float>(BrushProbe::kColors);
+            static_cast<void>(DxUi::Detail::AssignAnimated(*probe, probe->colors[index], D2D1::ColorF(t, 1.0f - t, 0.5f, 1.0f), MotionToken::SpringControl));
+        }
+        const auto poolSize = [&scene]()
+        {
+            std::vector<DxUi::RetainedCacheCount> counts;
+            DxUi::RetainedCacheAccess::Count(scene.view.Controls(), counts);
+            for (const DxUi::RetainedCacheCount& count : counts)
+                if (count.name == "ControlHost._brushCache")
+                    return count.entries - scene.view.Controls().DebugGetBrushCacheSize();
+            Require(false, "the registry has the brush row");
+            return size_t{0u};
+        };
+        size_t grown  = 0u;
+        size_t frames = 0u;
+        for (; frames < 200u && ! probe->Landed(); ++frames)
+        {
+            scene.Frame(16u);
+            // The landing frame: whole when asked (the application repaints the whole view), else the probe's own region.
+            if (wholeFrame && probe->Landed())
+                scene.view.MarkDirty();
+            RequireSucceeded(scene.view.Prepare(120u, 80u), "paint a frame of the motion");
+            grown = (std::max)(grown, poolSize());
+        }
+        Require(probe->Landed(), "the colors land");
+        Require(! wholeFrame || ! scene.swatch->width.IsAtRest(), "the swatch still animates at the landing frame");
+        const size_t pool = poolSize();
+        std::cout << "  transition-brush pool, " << (wholeFrame ? "whole" : "region") << " landing frame: grown to " << grown << ", " << pool
+                  << " after the landing frame (" << frames << " frames, " << scene.Host().DebugGetTickRequestCountForTest() << " tick requests)\n";
+        Require(grown > kRestPool, "the moving colors grew the pool past its rest size");
+        Require(pool == kRestPool,
+                wholeFrame ? "a whole landing frame returns the pool to its rest size"
+                           : "a landing frame that leaves no motion pending returns the pool to its rest size");
+        scene.Host().CancelAnimation(*scene.swatch);
+    }
+    std::cout << "PASS the transition-brush pool shrinks on the landing frame\n";
 }
 
 namespace

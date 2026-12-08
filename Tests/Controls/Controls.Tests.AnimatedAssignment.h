@@ -24,6 +24,7 @@ void TestAnimatedFieldsSolveNoSettleBoundPerFrame();
 void TestAnimatedAssignmentStatedClassTagsItsWakes();
 void TestAnimatedBrushesInOnePaintAndTheirOverflow();
 void TestTransitionBrushPoolShrinksAfterRegionFrames();
+void TestTransitionBrushPoolShrinksOnTheLandingFrame();
 void TestNotedColorsPastTheScopeLimit();
 void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting();
 void TestAnimatedFloatEntersLoopsAndStepsInFlight();

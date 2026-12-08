@@ -8305,6 +8305,9 @@ private:
     // A frame that paints only a region (W4.10) passes false: it neither starts a new cache frame nor trims, so the entries
     // of the controls outside the region stay.
     void TrimCaches(bool fullFrame = true) noexcept;
+    // The end of a painted frame (W5.4 fixes 2, M2): returns the transition-brush pool to its rest size when the frame drew no
+    // transition color and was whole, or left no motion pending, or was the kTransitionBrushIdleFrames-th such frame in a row.
+    void EndTransitionBrushFrame(bool wholeFrame) noexcept;
     // The next transition brush of this frame set to color (see _transitionBrushes); nullptr when none can be made, or with
     // orFallback the fallback brush set to color.
     [[nodiscard]] ID2D1SolidColorBrush* GetTransitionBrush(const D2D1_COLOR_F& color, bool orFallback) const;
@@ -9051,8 +9054,9 @@ private:
     // Brushes for the colors of a transition in progress (TransitionBrushScope, DxUi.Internal.h): the n-th such request of a
     // frame takes the n-th brush and sets its color, so none is given two colors within one frame. The pool grows to a frame's
     // need, at most kTransitionBrushPoolLimit (W5.4: about 140 Button-family controls moving in one frame), returns to
-    // kTransitionBrushLimit after kTransitionBrushIdleFrames frames in a row, whole or regional, that drew none, and is
-    // released with the keyed brushes.
+    // kTransitionBrushLimit at the end of a painted frame that drew none when that frame was whole, when no motion is pending
+    // in the frame schedule then, or after kTransitionBrushIdleFrames such frames in a row, and is released with the keyed
+    // brushes.
     static constexpr size_t kTransitionBrushLimit                              = 64;
     static constexpr size_t kTransitionBrushPoolLimit                          = 1024;
     static constexpr uint32_t kTransitionBrushIdleFrames                       = 8u;

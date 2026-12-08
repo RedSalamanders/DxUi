@@ -7,7 +7,8 @@
   counts every control's motion starts and landings and freezes paint at a chosen progress for tests and captures,
   replacing the per-control progress probes (their public Debug readers remain and now say what they return).
   In-between colours drawn inside a transition no longer add an entry to the host's brush cache, and the pool of
-  transition brushes returns to its rest size a few frames after a transition ends, also when only regions repaint.
+  transition brushes returns to its rest size on the frame where the transition lands when that frame is whole or
+  nothing else is animating, and otherwise within a few frames, also when only regions repaint.
   - Button family: a Button's hover and focus tint, press and disclosure chevron, a Toggle's knob position and diameter
     and its track fill and border, a Checkbox's check mark, indicator fill and indeterminate dash and a RadioButton's
     selected dot move; the focus ring fades with the focus. A caption button's hover wash now fades in and out, and a

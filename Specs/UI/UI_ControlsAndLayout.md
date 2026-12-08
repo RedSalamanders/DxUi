@@ -300,7 +300,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   looping control). Each request of a frame takes a transition brush no earlier request of the frame took, so paint code
   may fetch several before drawing. The pool grows once to the frame's need, at most `kTransitionBrushPoolLimit` (1024,
   about 140 Button-family controls moving in one frame), so the frames of a motion after its first allocate nothing; it
-  returns to its first 64 after 8 frames in a row, whole or regional, that drew none. Past the limit, and past 32 distinct noted colours in one
+  returns to its first 64 at the end of a painted frame that drew none when that frame was whole, when no motion is
+  pending in the frame schedule then (a motion's landing frame on a view that then goes idle: no further frame is needed),
+  or after 8 such frames in a row (a view that keeps animating something else through region frames). Past the limit, and past 32 distinct noted colours in one
   scope, the frame degrades and counts each request (work counter `frame.transitionBrushFallbacks`): a request past the
   limit is served by one shared fallback brush set to its colour (two fetched before drawing would draw in the second
   colour), never by a keyed entry. A plain scope (a Tree row's fade) sends every colour the cache does not hold to the

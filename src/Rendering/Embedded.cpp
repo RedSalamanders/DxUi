@@ -1358,6 +1358,7 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             ++Detail::Work().frame.paintRegionFull;
         }
         SurfaceBackdropAccess::EndFrame(_host); // W5.12: released once no blurred pane is left on the surface
+        _host.EndTransitionBrushFrame(paintedWhole);
         finish.release();
         tracedResult = Detail::EndDrawNative(dc);
         RETURN_IF_FAILED(tracedResult);
