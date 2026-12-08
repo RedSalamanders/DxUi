@@ -4240,7 +4240,7 @@ private:
     bool SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret);
     bool ReplaceTableCellRange(std::wstring_view tsv);
     bool ClearTableCellRange() noexcept;
-    std::optional<bool> ErasePendingMarkdownHeading(ControlHost& host, RichText::Selection selection);
+    std::optional<bool> ErasePendingMarkdownBackwardJoin(ControlHost& host, RichText::Selection selection);
     std::optional<bool> ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards);
     bool Erase(ControlHost& host, bool backwards, bool byWord, bool coalesceHistory = false);
     [[nodiscard]] size_t HitSource(ControlHost& host, D2D1_POINT_2F point) const;

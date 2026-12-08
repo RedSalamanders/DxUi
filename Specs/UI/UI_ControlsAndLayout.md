@@ -2175,7 +2175,11 @@ and source fallback continue to use their visible source ranges.
 At the first paragraph of a quote, a backward join outdents the entire quote
 only when its outer prefixes are proven; parser-owned lazy continuation lines
 remain exact. Otherwise it leaves the source intact. The nearest quote or list
-container determines which level is removed.
+container determines which level is removed. At a task label boundary reached by a tracked
+first-line erasure, Backspace can also use the retained join plan while geometry is pending.
+Validate the current source, exact visible boundary, and that all edits and the resulting
+caret precede the erased text. For sibling items, keep the previous checkbox and join their
+labels in a single Undo step separate from the grapheme erasure.
 `SourceSnapshot::LocationAt` and `RichTextEditor::GetSourceCaretLocation` return
 zero-based logical source line and UTF-16 column, treating CRLF as one break.
 They visit immutable source pieces without allocating or flattening, in time

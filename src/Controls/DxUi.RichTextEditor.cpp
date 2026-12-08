@@ -6265,29 +6265,35 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
     state.preferredCaretX = preferredX;
     SelectionChanged(true, true);
 }
-std::optional<bool> RichTextEditor::ErasePendingMarkdownHeading(ControlHost& host, RichText::Selection selection)
+std::optional<bool> RichTextEditor::ErasePendingMarkdownBackwardJoin(ControlHost& host, RichText::Selection selection)
 {
     using namespace RichText;
     const auto syntax = _state->preparedRichSyntax;
     if (! syntax || syntax != _state->markdown.Published() || syntax->SourceRegion() || ! _state->preparedRichSource)
         return std::nullopt;
-    const auto previous = *_state->preparedRichSource;
-    const auto source   = Snapshot();
-    const auto change   = source.ChangedRangeFrom(previous);
-    if (change.kind == SourceChangeKind::FullReplacement ||
-        (change.kind == SourceChangeKind::TrackedEdits && (selection.caret > change.begin || change.currentEnd != change.begin)))
+    const auto previous       = *_state->preparedRichSource;
+    const auto source         = Snapshot();
+    const auto change         = source.ChangedRangeFrom(previous);
+    const bool trackedErasure = change.kind == SourceChangeKind::TrackedEdits;
+    if (change.kind == SourceChangeKind::FullReplacement || (trackedErasure && (selection.caret > change.begin || change.currentEnd != change.begin)))
         return std::nullopt;
 
-    // Consecutive keys may arrive before the next owner preparation turn. A
-    // tracked erasure inside the title leaves its opening marker and visible
-    // start in place. Use the retained heading only with that source proof.
+    // A deletion on the first body line can leave the retained opening syntax
+    // valid until the replacement publication. Require the exact visible
+    // boundary for either heading demotion or a join at a task label.
     const auto document = _state->semantic.Published();
-    for (const auto& node : syntax->Nodes())
+    const auto& nodes   = syntax->Nodes();
+    for (const auto& node : nodes)
     {
-        const auto body = node.block.content;
-        if (! IsMarkdownHeading(node.block.kind) || selection.caret < body.first || selection.caret > body.last)
+        const auto body    = node.block.content;
+        const bool heading = IsMarkdownHeading(node.block.kind);
+        const bool task    = node.block.kind == MarkdownBlockKind::Paragraph && node.parent != MarkdownNoNode &&
+                             nodes[node.parent].block.kind == MarkdownBlockKind::ListItem && nodes[node.parent].task != MarkdownTask::None;
+        if ((! heading && ! task) || selection.caret < body.first || selection.caret > body.last)
             continue;
-        if (change.kind == SourceChangeKind::TrackedEdits)
+        if (task && (! trackedErasure || selection.caret != change.begin || ! document || document->Syntax() != syntax))
+            continue;
+        if (trackedErasure)
         {
             if (change.begin < body.first || change.previousEnd > body.last)
                 continue;
@@ -6305,26 +6311,40 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownHeading(ControlHost& hos
         request.command = MarkdownCommand::JoinBackward;
         std::optional<MarkdownCommandPlan> plan;
         if (TryBuildMarkdownCommand(previous, syntax->Revision(), syntax, selection, request, plan) != SourceResult::Success || ! plan->IsApplicable())
-            return false;
-        std::vector<SourceEdit> edits(0u);
+            return task ? std::nullopt : std::optional{false};
+
+        std::vector<SourceEdit> edits;
         edits.reserve(plan->Edits().size());
+        auto retainedBoundary = change.begin;
         for (const auto& edit : plan->Edits())
         {
             auto range = edit.source;
-            if (! edit.replacement.empty())
-                return false;
-            if (change.kind == SourceChangeKind::TrackedEdits && range.last > change.begin)
+            if (task)
             {
-                if (range.first < change.previousEnd)
-                    return false;
-                const auto removed = change.previousEnd - change.currentEnd;
-                range.first -= removed;
-                range.last -= removed;
+                // A task join can replace the earlier line break and checkbox
+                // with a space. Its edits and resulting caret must precede the
+                // body deletion so they apply without using stale source.
+                if (range.last > change.begin)
+                    return std::nullopt;
+                retainedBoundary = retainedBoundary - (range.last - range.first) + edit.replacement.size();
             }
-            edits.push_back({range, {}});
+            else
+            {
+                if (! edit.replacement.empty())
+                    return false;
+                if (trackedErasure && range.last > change.begin)
+                {
+                    if (range.first < change.previousEnd)
+                        return false;
+                    const auto removed = change.previousEnd - change.currentEnd;
+                    range.first -= removed;
+                    range.last -= removed;
+                }
+            }
+            edits.push_back({range, edit.replacement});
         }
-        // The caret and any opening-marker edit lie at or before the erased
-        // text. Only marker edits after it needed their offsets rebased.
+        if (task && plan->After().End() > retainedBoundary)
+            return std::nullopt;
         return ApplySourceEdits(source, Revision(), edits, plan->After());
     }
     return std::nullopt;
@@ -6446,7 +6466,7 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
         }
         else if (backwards)
         {
-            if (const auto erased = ErasePendingMarkdownHeading(host, selection))
+            if (const auto erased = ErasePendingMarkdownBackwardJoin(host, selection))
                 return erased.value();
         }
     }

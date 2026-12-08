@@ -136,6 +136,99 @@ graphs go through the geometry regression. The cyclic allocation fixture require
 step to honor its work budget without allocating. RedTilde owns the before and after captures and
 the gallery check.
 
+### Short feedback routes and layered layout, 2026-12-08
+
+In F01, the upper marked return is **Save requested? → Complete native frame** (no). The lower one
+is **Retain dirty source → Write staged file** (retry). DFS classifies both as back edges. Longest-path
+ranking excludes them, the two barycenter sweeps see only adjacent forward edges, and routing reserves the
+left exterior for back edges. The shortening pass admits selected forward edges. This explains why two
+right-hand returns cross the diagram to reach the left gutter. [Current routing implementation](../../../src/Controls/DxUi.NativeFlowchartLayout.cpp)
+
+#### A. Prove the local repair at fixed node positions
+
+- [ ] **Freeze a route baseline.** Use the exact F01, F02, F03 and F04 sources in
+  [the native fixture inventory](../../../Tests/Support/Support.Tests.DiagramFitSamples.h). Record unscaled
+  geometry by authored edge ID, endpoints and label. Retain the node/port rectangles, simplified polylines,
+  label bounds, crossing pairs, shared-segment lengths, bend counts and path lengths in DIP. Compare
+  connector length above the unobstructed Manhattan distance between its chosen ports. Run a small
+  independent segment-intersection check over the prepared routes. Include both failing F01 returns,
+  an unavoidable crossing, a genuinely blocked return, and symmetric left and right cases.
+- [ ] **Use the flow direction to define port sides.** Normalize TB/BT/LR/RL to a common forward axis and
+  map coordinates and arrow directions back at publication. Reserve short perpendicular stubs and distinct
+  ports for incoming, outgoing, reverse and parallel edges. Compute the exact attachment on round and diamond
+  silhouettes. The stub and head get real space on their chosen face. Order ports by the opposite endpoint,
+  then by authored edge order. Reserve self-loops in their own pocket with their own label.
+- [ ] **Generate the cheap paths first.** Try a clear aligned segment, both possible one-elbow paths, and
+  two-elbow paths drawn through nearby free lanes. Use the actual spaces between inflated node boxes,
+  group borders and measured label boxes to generate lanes. Try the nearest clear exterior on each side.
+  Reject unrelated shared segments and label or obstacle collisions before scoring. A group boundary may be
+  crossed only where an authored connection requires it. Record every fallback reason for the fixtures.
+- [ ] **Improve routes together.** Keep verified straight forward links and loop pockets as the first
+  reservations. Route the most constrained remaining edges first with authored IDs as tie breakers. Compare
+  candidates in this order: crossings of the forward reading path, total proper crossings, length plus a
+  fixed DIP cost per bend, then stable port and lane order. Calibrate the bend cost against real fixture
+  widths so one fewer bend cannot justify crossing the entire diagram. If an earlier tentative claim forces
+  a route wide, permit a bounded rip-up and retry of that pair. Accept it only when the total crossing and
+  detour score improves and both routes still clear obstacles and their labels. Allocate separate centerlines
+  through shared free corridors.
+- [ ] **Keep labels and final styling attached to the path.** Try a measured label on an eligible
+  straight run or alongside its own long vertical leg. Prefer a run close to the route midpoint and
+  clear of nodes, ports, arrowheads, other labels and bridges. If the label cannot fit, try the next
+  legal candidate or reserve space before repeating placement. Simplify duplicate and collinear
+  points before measuring bends. Round elbows only inside their cleared area and draw small bridges
+  only at proper crossings with adequate space on both sides. Use the same geometry in the app,
+  print and export.
+
+F01 acceptance uses the two authored edge identities. Both routes must stay on the local right of the
+annotated save branch when the independently checked corridor is open, preserve the arrow and its label,
+and strictly shorten the path. Neither route may add an intersection across the forward reading path,
+share a segment with the opposite direction, or cross the unrelated recovery and outcome branches that
+the old detour crossed. Check the separate Open/Read directions, the readiness self-loop, and the direct
+completion path in the same fixture. Require the clear F04 links to stay straight and a blocked return
+to retain a legal outside corridor. Replay the rotations and compare numbers in native coordinates
+before fit and pan.
+
+#### B. Resolve the dense cases with measured escalation
+
+- [ ] **Add a bounded orthogonal search for blocked local candidates.** Generate a sparse visibility graph
+  from legal ports, corridor intersections and expanded obstacle corners. Carry the incoming axis in
+  each search state so a bend is charged explicitly. Use Manhattan distance as the lower bound for
+  remaining length. Search within the edge's rank span plus the adjacent free lanes. Expand to the
+  nearest usable exterior when the local region cannot fit the path and label. Count candidate ports,
+  vertices, segment probes, expansions and repair passes. Set hard ceilings from the native graph
+  limits and measured Release budget. Slice the work across existing layout turns, preallocate scratch,
+  and provide deterministic bounded fallback on exhaustion. Publish only validated geometry.
+  [Orthogonal visibility routing reference](https://users.monash.edu/~mwybrow/papers/marriott-diagrams-2014.pdf) · [ELK fixed-node routing](https://eclipse.dev/elk/reference/algorithms/org-eclipse-elk-alg-libavoid.html)
+- [ ] **Improve ranks when collision comes from placement.** Use F02, grouped F03 and the dense joins to
+  distinguish a routing problem from a bad order. Compare deterministic DFS and bounded greedy feedback-edge
+  selection while preserving the main forward chain and authored directions. Carry long forward edges through
+  intermediate ranks with virtual segments. Use forward/backward median or barycenter sweeps and bounded
+  adjacent swaps with stable authored-order ties. Keep the candidate only when native whole-route crossing
+  and detour checks improve. Try longest-path slack and Brandes–Köpf-style alignment for siblings and vertical
+  chains before evaluating a different ranker. Reserve measured label, port and lane widths before final
+  compaction, including space for cross-group endpoints.
+- [ ] **Compare independent references.** Feed the same authored IDs, measured boxes, labels and group
+  constraints into a pinned offline elkjs run. Compare its crossing, detour and bend metrics at the same
+  input dimensions. Use OGDF for independent rank and ordering comparisons. Freeze the reference versions,
+  options and input data so a tool update cannot silently change the target.
+  [ELK Layered](https://eclipse.dev/elk/reference/algorithms/org-eclipse-elk-layered.html) · [elkjs](https://github.com/kieler/elkjs) · [OGDF SugiyamaLayout](https://ogdf.github.io/doc/ogdf/classogdf_1_1_sugiyama_layout.html)
+
+#### C. Qualify and adopt
+
+- [ ] **Gate native routing risk.** Require exact topology, arrow orientation, labels, endpoint shape,
+  positive clearance and no unintended overlap. Check dense crossing bridges, parallel and opposed edges,
+  nested groups, Unicode labels, narrow panes, and state/class/ER marker placement. Compare repeated
+  preparation and multiple work-slice sizes for deterministic coordinates and cancellation. Measure paired
+  Release layout time and scratch/retained memory on the baseline and near-limit fixtures. Preserve reachable
+  source and the typed fallback when the native budget is exhausted. Validate finite export bounds and
+  matching editor, viewer, print, SVG and transparent raster geometry.
+- [ ] **Carry the same cases into RedTilde.** After producer qualification, adopt the exact SDK pin. Rerun
+  the gallery and compare F01/F02/F03/F04 at the same viewport, DPI and theme in Compose and Split.
+  Check fitted and zoomed readability, local pan, transparent clipboard export, print and reading order.
+  Capture source, build, pin and measured route evidence. Update
+  [controls and layout](../../UI/UI_ControlsAndLayout.md) and [validation](../../Testing/Testing_Validation.md)
+  as each policy ships.
+
 ## 3. Publish a common diagram representation
 
 - [ ] Expose owner-checked hit and visual bounds for a currently acknowledged native diagram, plus an
