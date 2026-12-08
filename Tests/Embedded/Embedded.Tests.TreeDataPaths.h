@@ -165,8 +165,7 @@ inline void TestTreePaintRecordStartsAtDefaults()
     class RecordingModel final : public DxUi::ITreeModel
     {
     public:
-        explicit RecordingModel(bool decorated) noexcept
-            : _decorated(decorated)
+        explicit RecordingModel(bool decorated) noexcept : _decorated(decorated)
         {
         }
         [[nodiscard]] size_t GetVisibleItemCount() const noexcept override

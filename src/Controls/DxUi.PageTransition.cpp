@@ -70,7 +70,7 @@ struct PageTransitionFrame
     PageTransitionMode mode = PageTransitionMode::Full;
     D2D1_RECT_F sourceRect{}; // PageHost coordinates
     D2D1_RECT_F targetRect{};
-    D2D1_RECT_F sourceClip{}; // review 7: the viewports and clips around the source (PageHost coordinates), its picture's limit
+    D2D1_RECT_F sourceClip{};           // review 7: the viewports and clips around the source (PageHost coordinates), its picture's limit
     D2D1_POINT_2F sourceParentOffset{}; // from the element's parent's coordinates to the PageHost's
     D2D1_POINT_2F targetParentOffset{};
     const Control* source = nullptr;
@@ -906,7 +906,7 @@ struct PageTransitionAccess::Impl final
             // Review 7: what a viewport or clip cuts in the live paint (a focus ring at the viewport's edge) is cut in the picture
             // too, by the same clip; the source's bounds lie inside it (it flies only then).
             const D2D1_RECT_F clip = frame.sourceClip;
-            const bool cut = covered.left < clip.left || covered.top < clip.top || covered.right > clip.right || covered.bottom > clip.bottom;
+            const bool cut         = covered.left < clip.left || covered.top < clip.top || covered.right > clip.right || covered.bottom > clip.bottom;
             if (cut)
                 covered = D2D1::RectF((std::max)(covered.left, clip.left),
                                       (std::max)(covered.top, clip.top),
@@ -957,8 +957,8 @@ struct PageTransitionAccess::Impl final
             const ControlHost* const host = owner.GetHost();
             D2D1_RECT_F sourceClip{};
             if (! host || ! frame.source || frame.sourceLifetime.expired() || ! outgoing ||
-                ! Detail::FullyVisibleInPage(*host, *frame.source, *outgoing, &sourceClip) ||
-                ! frame.target || frame.targetLifetime.expired() || ! incoming || ! Detail::FullyVisibleInPage(*host, *frame.target, *incoming))
+                ! Detail::FullyVisibleInPage(*host, *frame.source, *outgoing, &sourceClip) || ! frame.target || frame.targetLifetime.expired() || ! incoming ||
+                ! Detail::FullyVisibleInPage(*host, *frame.target, *incoming))
             {
                 frame.hasFlight = false;
                 frame.source    = nullptr;

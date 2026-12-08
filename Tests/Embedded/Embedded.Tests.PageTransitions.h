@@ -252,10 +252,11 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
     uint64_t quietFrames = 0u, quietAllocated = 0u, newTextFrames = 0u, mostNewTextFramesInASlide = 0u;
     for (size_t rate = 0u; rate < Fx11::kRates.size(); ++rate)
     {
-        const size_t phase = Fx11::PhaseIndex(rate, Fx11::Transition::PageSlide);
-        const auto& steps  = run.phases[phase].steps;
+        const size_t phase                 = Fx11::PhaseIndex(rate, Fx11::Transition::PageSlide);
+        const auto& steps                  = run.phases[phase].steps;
         const uint64_t newTextFramesBefore = newTextFrames;
-        const auto noteSlide = wil::scope_exit([&]() noexcept { mostNewTextFramesInASlide = (std::max)(mostNewTextFramesInASlide, newTextFrames - newTextFramesBefore); });
+        const auto noteSlide =
+            wil::scope_exit([&]() noexcept { mostNewTextFramesInASlide = (std::max)(mostNewTextFramesInASlide, newTextFrames - newTextFramesBefore); });
         for (size_t step = 0u; step < steps.size(); ++step)
         {
             const uint64_t created = PerformanceFixtures::CounterValue(steps[step], "resources.layer.created").value_or(0u);
@@ -833,8 +834,8 @@ inline void TestHiddenAndRetargetResizeLand(GraphicsFixture& gpu)
 
 // F3: a page whose connected button sits in a ScrollPanel scrolled by `offset`, inside a panel at `opacity`; `fullWidth`
 // lays the button out across the ScrollPanel's whole width (under its scrollbar).
-[[nodiscard]] inline std::unique_ptr<DxUi::Panel>
-MakeScrolledPage(const D2D1_RECT_F& b, float offset, float opacity, DxUi::Button** hero, bool fullWidth = false)
+[[nodiscard]] inline std::unique_ptr<DxUi::Panel> MakeScrolledPage(
+    const D2D1_RECT_F& b, float offset, float opacity, DxUi::Button** hero, bool fullWidth = false)
 {
     auto page = std::make_unique<DxUi::Panel>();
     page->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(b.left + 4.0f, b.top + 4.0f, b.right - 4.0f, b.bottom - 4.0f));
