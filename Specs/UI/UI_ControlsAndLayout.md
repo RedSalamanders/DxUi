@@ -418,7 +418,12 @@ form-presentation pointer, which now lives beside it).
   a transform or a clip (an assignment, or a tick that moves one) marks the host; the next tick stage, after the due
   ticks where motion advances and never during paint or composition, resolves the hover once at that position as a
   pointer move there does (hover change and the hovered control's `OnMouseMove`), only when no mouse button is down, no
-  control holds the capture and no contact is pressed or hovering. A mark made outside a wake asks for a wake at once.
+  control holds the capture and no contact is pressed or hovering. A mark made outside a wake asks for a wake at once,
+  after the change is written and routed and only while the control is still alive: that request can run the
+  application's code (an embedded host's preparation callback), which may destroy the control. A host that cannot tick
+  keeps the mark and resolves the hover at its first tick once it can: a hidden or minimised window and an embedded view
+  that is invisible or zero-sized do not wake for it (a window hidden through an ancestor probes once a second, as for
+  any held request), and an embedded application that does not call `AdvanceAnimation` is asked once, not again.
   The embedded host does it in its own `AdvanceAnimation` tick with the position the application last sent, with no
   clock or timer of its own. A tick in which no transform or clip changed (an opacity alone included) runs no hover
   update (work counter `effectHoverUpdates`). Content moved by a scroll is not covered by this rule.

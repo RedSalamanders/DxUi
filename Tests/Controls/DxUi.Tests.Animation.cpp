@@ -2047,6 +2047,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestFrameScheduleTimerRearmsAfterTheFailureHostReturns);
     DXUI_RUN_TEST(TestFrameScheduleHostOutlivingItsThreadDispatcherDetachesSafely);
     DXUI_RUN_TEST(TestFrameScheduleHiddenAncestorTooltipYieldsAndRestores);
+    DXUI_RUN_TEST(TestFrameScheduleEffectHoverWakeSurvivesADestroyingCallback);
+    DXUI_RUN_TEST(TestFrameScheduleEffectHoverMarkOnHostsThatCannotTick);
     DXUI_RUN_TEST(TestAnimationDispatcherShutdownAndSaturationAtSupportedLimits);
     DXUI_RUN_TEST(TestUnseenMotionNativeLoopHoldsAndCatchesUpBeforePaint);
     DXUI_RUN_TEST(TestUnseenMotionNativeDisclosureDoesNotJumpOnAHitchWhileSeen);

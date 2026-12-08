@@ -11,11 +11,13 @@
 #include "Support/WorkCounters.h"
 
 #include <array>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <optional>
 #include <random>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Every clause of W3.1's gate that does not need the fixture runner. The fixture clauses (FX1 through the fixture clock,
@@ -1235,6 +1237,296 @@ void TestFrameScheduleHiddenAncestorTooltipYieldsAndRestores()
     Require(window.Host().SetTooltipDelayed(L"Restored tip", D2D1::Point2F(28.0f, 28.0f)), "SetTooltipDelayed succeeds cleanly after ancestor is shown");
     Require(window.Host().DebugHasActiveAnimationSubscription(), "restored tooltip schedules cleanly");
     window.Host().ClearTooltip();
+    SetParent(window.Hwnd(), nullptr);
+}
+
+namespace
+{
+// W5.3 hover mark: an embedded view on WARP with motion on, a mouse resting free over it, and a child Panel (the control the
+// tests change) under it. Its requestPreparation callback counts, and destroys the child once when armed.
+struct EffectHoverView
+{
+    struct Callback
+    {
+        DxUi::Panel* root  = nullptr;
+        size_t calls       = 0u;
+        size_t destroyed   = 0u;
+        bool destroyOnCall = false;
+    };
+    GraphicsFixture gpu;
+    Callback callback;
+    DxUi::EmbeddedHost view;
+    DxUi::Panel* child = nullptr;
+    uint64_t clockMs   = 1'000u;
+
+    EffectHoverView(const EffectHoverView&)            = delete;
+    EffectHoverView& operator=(const EffectHoverView&) = delete;
+    EffectHoverView(EffectHoverView&&)                 = delete;
+    EffectHoverView& operator=(EffectHoverView&&)      = delete;
+    ~EffectHoverView()                                 = default;
+    EffectHoverView()
+    {
+        const auto pool = MakeSchedulePool(gpu);
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.context            = &callback;
+        callbacks.requestPreparation = [](void* context) noexcept
+        {
+            auto& self = *static_cast<Callback*>(context);
+            ++self.calls;
+            if (std::exchange(self.destroyOnCall, false))
+            {
+                self.root->ClearChildren();
+                ++self.destroyed;
+            }
+        };
+        RequireSucceeded(view.Attach(pool, StoppedTestClock(callbacks)), "attach the effect hover view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        auto root     = std::make_unique<DxUi::Panel>();
+        callback.root = root.get();
+        child         = root->AddChild<DxUi::Panel>();
+        child->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 80.0f));
+        view.Controls().SetRoot(std::move(root));
+        Prepare();
+        static_cast<void>(view.AdvanceAnimation(clockMs)); // discovery
+        DxUi::PointerEvent move{};
+        move.action  = DxUi::PointerAction::Move;
+        move.xPixels = 60.0f;
+        move.yPixels = 40.0f;
+        static_cast<void>(view.DispatchPointer(move)); // the mouse now rests, free, over the child
+    }
+    void Prepare()
+    {
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare the effect hover view");
+    }
+    // Every motion lands, every hover mark is consumed, and the application sleeps on no request.
+    void Settle()
+    {
+        Prepare();
+        for (size_t frame = 0u; frame < 200u && AnimationRequested(view.GetAnimationRequest()); ++frame)
+        {
+            static_cast<void>(view.AdvanceAnimation(clockMs += 16u));
+            Prepare();
+        }
+        Require(! AnimationRequested(view.GetAnimationRequest()), "the effect hover view settles");
+    }
+    // One advance 16 ms later and its preparation; the hover updates it ran for a moved effect.
+    [[nodiscard]] uint64_t Advance()
+    {
+        const WorkCounterScope scope;
+        static_cast<void>(view.AdvanceAnimation(clockMs += 16u));
+        Prepare();
+        return scope.Delta().frame.effectHoverUpdates;
+    }
+};
+} // namespace
+
+// W5.3 part F (0a): a transform or clip change marks its host so that the next tick resolves the hover under a resting mouse.
+// With the mouse resting free over an embedded view that sleeps on no request, that change wakes the application, whose
+// requestPreparation callback may destroy the control (UI_ControlsAndLayout.md, "Assigning a property"). Here it does, inside
+// each setter: nothing of the control or of its effects is read after it (the address sanitizer sees any such read).
+void TestFrameScheduleEffectHoverWakeSurvivesADestroyingCallback()
+{
+    enum class Setter : uint8_t
+    {
+        TransformAtOnce,
+        TransformMoving,
+        FirstClip,
+        ClipAtOnce,
+        ClearClip,
+        ClipMoving,
+    };
+    const auto run = [](Setter setter, const char* name)
+    {
+        EffectHoverView scene;
+        if (setter == Setter::ClipAtOnce || setter == Setter::ClearClip || setter == Setter::ClipMoving)
+            scene.child->SetClip(D2D1::RectF(0.0f, 0.0f, 100.0f, 50.0f));
+        scene.Settle();
+        DxUi::Panel* const child     = scene.child;
+        scene.callback.destroyOnCall = true;
+        switch (setter)
+        {
+            case Setter::TransformAtOnce: child->SetRenderTransform(D2D1::Matrix3x2F::Translation(30.0f, 0.0f), DxUi::PropertyMotion::Immediate); break;
+            case Setter::TransformMoving: child->SetRenderTransform(D2D1::Matrix3x2F::Translation(30.0f, 0.0f), DxUi::PropertyMotion::SpringSpatial); break;
+            case Setter::FirstClip: child->SetClip(D2D1::RectF(0.0f, 0.0f, 60.0f, 40.0f)); break;
+            case Setter::ClipAtOnce: child->SetClip(D2D1::RectF(0.0f, 0.0f, 60.0f, 40.0f), DxUi::PropertyMotion::Immediate); break;
+            case Setter::ClearClip: child->ClearClip(); break;
+            case Setter::ClipMoving: child->SetClip(D2D1::RectF(0.0f, 0.0f, 60.0f, 40.0f), DxUi::PropertyMotion::SpringControl); break;
+        }
+        std::cout << "  W5.3 F0a " << name << ": callbacks " << scene.callback.calls << ", destroyed " << scene.callback.destroyed << "\n";
+        Require(scene.callback.destroyed == 1u, "the setter's wake ran the application's callback, which destroyed the control");
+        // The view goes on: the next advance and preparation run on what is left.
+        static_cast<void>(scene.Advance());
+        scene.Settle();
+    };
+    // DXUI_EFFECT_HOVER_SETTER=<0..5> runs one setter alone (the sanitizer stops the process at its first report).
+    char* only        = nullptr;
+    size_t onlyLength = 0u;
+    int selected      = -1;
+    if (_dupenv_s(&only, &onlyLength, "DXUI_EFFECT_HOVER_SETTER") == 0 && only)
+    {
+        selected = std::atoi(only);
+        std::free(only);
+    }
+    // A setter with motion runs only when named: Detail::AssignAnimated asks its own wake (RequestWakeBefore) before it takes
+    // the control's lifetime token, so a callback that destroys the control there is read after it (part F report; that
+    // header is outside this change).
+    const auto runIf = [&](Setter setter, const char* name)
+    {
+        const bool moving = setter == Setter::TransformMoving || setter == Setter::ClipMoving;
+        if (selected < 0 ? ! moving : selected == static_cast<int>(setter))
+            run(setter, name);
+    };
+    runIf(Setter::TransformAtOnce, "SetRenderTransform at once");
+    runIf(Setter::TransformMoving, "SetRenderTransform with motion");
+    runIf(Setter::FirstClip, "first SetClip");
+    runIf(Setter::ClipAtOnce, "later SetClip at once");
+    runIf(Setter::ClearClip, "ClearClip");
+    runIf(Setter::ClipMoving, "later SetClip with motion");
+}
+
+namespace
+{
+// Pumps this thread's messages for `durationMs` of real time like PumpFor, discarding the mouse-leave messages: the real
+// cursor is never over the test window, so the leave that tracking posts at once stands for nothing here, and dropping it
+// keeps the mouse resting over the window as the test placed it.
+void PumpKeepingTheMouse(uint64_t durationMs)
+{
+    const uint64_t end = GetTickCount64() + durationMs;
+    for (uint64_t now = GetTickCount64(); now < end; now = GetTickCount64())
+    {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE))
+            if (message.message != WM_MOUSELEAVE && message.message != WM_NCMOUSELEAVE)
+                static_cast<void>(DispatchQueuedMessageForTest(message));
+        static_cast<void>(MsgWaitForMultipleObjectsEx(0u, nullptr, static_cast<DWORD>(end - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE));
+    }
+}
+
+// PumpUntilReached with the mouse kept as PumpKeepingTheMouse keeps it.
+template <class Condition> void PumpKeepingTheMouseUntil(Condition&& reached)
+{
+    while (! reached())
+        PumpKeepingTheMouse(50u);
+}
+} // namespace
+
+// W5.3 part F (0b): while the hover mark is set under a mouse resting free, the schedule reports a wake at 0. A host that cannot
+// run ticks must not spin on it: a native window hidden, minimized or hidden through its parent, an embedded view hidden or
+// zero-sized, and an embedded application that never advances. Each is counted (dispatcher wakes over real time, the
+// application's callbacks over repeated preparations), and the hover is resolved once the host can tick again.
+void TestFrameScheduleEffectHoverMarkOnHostsThatCannotTick()
+{
+    // Embedded, hidden or zero-sized: the request is None, the application is not called, and an advance does nothing.
+    const auto embeddedHeld = [](bool zeroSized)
+    {
+        EffectHoverView scene;
+        scene.Settle();
+        if (zeroSized)
+            Require(scene.view.Prepare(0u, 0u) == S_FALSE, "the view is zero-sized");
+        else
+            scene.view.SetVisible(false);
+        const size_t calls = scene.callback.calls;
+        const WorkCounterScope held;
+        scene.child->SetRenderTransform(D2D1::Matrix3x2F::Translation(30.0f, 0.0f), DxUi::PropertyMotion::Immediate);
+        bool requested = false;
+        for (size_t round = 0u; round < 100u; ++round)
+        {
+            static_cast<void>(scene.view.Prepare(zeroSized ? 0u : 320u, zeroSized ? 0u : 120u));
+            requested =
+                requested || AnimationRequested(scene.view.GetAnimationRequest()) || AnimationRequested(scene.view.AdvanceAnimation(scene.clockMs += 16u));
+        }
+        const size_t heldCalls  = scene.callback.calls - calls;
+        const uint64_t heldWork = held.Delta().frame.effectHoverUpdates + held.Delta().wakes.embeddedAdvance;
+        if (zeroSized)
+            scene.Prepare();
+        else
+            scene.view.SetVisible(true);
+        uint64_t updates = 0u;
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            updates += scene.Advance();
+        std::cout << "  W5.3 F0b embedded " << (zeroSized ? "zero-sized" : "hidden") << ": callbacks " << heldCalls << ", requested " << requested
+                  << ", hover updates and advances " << heldWork << " over 100 rounds; hover updates after it shows " << updates << "\n";
+        Require(heldCalls == 0u && ! requested && heldWork == 0u, "a view that cannot tick neither calls the application nor requests a wake for the mark");
+        Require(updates == 1u, "the hover is resolved once when the view can tick again");
+    };
+    embeddedHeld(false);
+    embeddedHeld(true);
+
+    // Embedded, an application that never advances: one call for the mark, then nothing however often it prepares and reads
+    // its request (the request stays due now, which an advance consumes).
+    {
+        EffectHoverView scene;
+        scene.Settle();
+        const size_t calls = scene.callback.calls;
+        scene.child->SetRenderTransform(D2D1::Matrix3x2F::Translation(30.0f, 0.0f), DxUi::PropertyMotion::Immediate);
+        const size_t markCalls = scene.callback.calls - calls;
+        bool dueNow            = true;
+        for (size_t round = 0u; round < 100u; ++round)
+        {
+            scene.Prepare();
+            dueNow = dueNow && scene.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::Deadline;
+        }
+        const size_t laterCalls = scene.callback.calls - calls - markCalls;
+        const uint64_t updates  = scene.Advance();
+        std::cout << "  W5.3 F0b embedded never advanced: callbacks for the mark " << markCalls << ", over 100 preparations " << laterCalls << ", due now "
+                  << dueNow << ", hover updates at the first advance " << updates << "\n";
+        Require(markCalls == 1u && laterCalls == 0u && dueNow, "an application that never advances is called once, not again and again");
+        Require(updates == 1u && ! AnimationRequested(scene.view.GetAnimationRequest()), "its first advance resolves the hover and consumes the request");
+    }
+
+    // Native: a window shown off-screen without activation, the mouse resting free over its child Panel.
+    AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
+    DxUi::WindowHost& host = window.Host();
+    auto root              = std::make_unique<DxUi::Panel>();
+    auto* child            = root->AddChild<DxUi::Panel>();
+    child->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 80.0f));
+    host.SetRoot(std::move(root));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    PumpKeepingTheMouse(100u);
+    bool handled = false;
+    static_cast<void>(host.HandleMessage(window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(60, 40), handled));
+    PumpKeepingTheMouse(100u);
+    float offset = 0.0f;
+    // Visible: the mark asks for a wake at 0, and that wake resolves the hover once.
+    {
+        const WorkCounterScope visible;
+        child->SetRenderTransform(D2D1::Matrix3x2F::Translation(offset += 10.0f, 0.0f), DxUi::PropertyMotion::Immediate);
+        const auto wake = host.DebugGetFrameScheduleWakeForTest();
+        Require(wake.kind == 2u && wake.dueTickMs == 0u, "on a visible host the mark asks for a wake at 0");
+        PumpKeepingTheMouseUntil([&visible] { return visible.Delta().frame.effectHoverUpdates != 0u; });
+        PumpKeepingTheMouse(100u);
+        Require(visible.Delta().frame.effectHoverUpdates == 1u, "the wake resolves the hover once");
+    }
+    wil::unique_hwnd parent = MakeQuietTopLevel();
+    const auto nativeHeld   = [&](const char* name, const std::function<void()>& hide, const std::function<void()>& show, uint64_t allowedWakes)
+    {
+        hide();
+        PumpKeepingTheMouse(100u);
+        const WorkCounterScope held;
+        child->SetRenderTransform(D2D1::Matrix3x2F::Translation(offset += 10.0f, 0.0f), DxUi::PropertyMotion::Immediate);
+        PumpKeepingTheMouse(1'500u);
+        const WorkCounters heldDelta = held.Delta();
+        const WorkCounterScope shown;
+        show();
+        PumpKeepingTheMouseUntil([&shown] { return shown.Delta().frame.effectHoverUpdates != 0u; });
+        PumpKeepingTheMouse(100u);
+        std::cout << "  W5.3 F0b native " << name << ": " << TimerWakes(heldDelta) << " dispatcher wakes, " << heldDelta.frame.tickCalls << " ticks, "
+                  << heldDelta.frame.effectHoverUpdates << " hover updates over 1.5 s; hover updates after the show " << shown.Delta().frame.effectHoverUpdates
+                  << "\n";
+        Require(TimerWakes(heldDelta) <= allowedWakes && heldDelta.frame.effectHoverUpdates == 0u,
+                "a native host that cannot tick does not spin on the mark and resolves no hover");
+        Require(shown.Delta().frame.effectHoverUpdates == 1u, "the hover is resolved once when it can tick again");
+    };
+    // Hidden or minimized: at most the one wake that observes it hidden.
+    nativeHeld("hidden", [&] { ShowWindow(window.Hwnd(), SW_HIDE); }, [&] { ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE); }, 1u);
+    nativeHeld("minimized", [&] { ShowWindow(window.Hwnd(), SW_SHOWMINNOACTIVE); }, [&] { ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE); }, 1u);
+    // Hidden through its parent: the held schedule looks once a second, as it does for any held request.
+    MakeChildOf(window, parent.get());
+    ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+    PumpKeepingTheMouse(100u);
+    static_cast<void>(host.HandleMessage(window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(60, 40), handled));
+    PumpKeepingTheMouse(100u);
+    nativeHeld("hidden through its parent", [&] { ShowWindow(parent.get(), SW_HIDE); }, [&] { ShowWindow(parent.get(), SW_SHOWNOACTIVATE); }, 3u);
     SetParent(window.Hwnd(), nullptr);
 }
 

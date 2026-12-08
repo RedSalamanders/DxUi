@@ -14,7 +14,9 @@
   A `ScrollPanel` hands its children pointer positions in their own coordinates, and an open `ComboBox` that is
   transformed keeps its popup open for a click on the popup where it is drawn.
   When a transform or clip moves a control under a resting mouse, hover follows it at the next tick in both hosts (the
-  mouse only, never with a button held or a capture, and no work in a tick without such a change).
+  mouse only, never with a button held or a capture, and no work in a tick without such a change). The wake for it is
+  asked only after the change is written, so an embedded application whose preparation callback destroys the control
+  no longer leaves the setter reading freed memory; a host that cannot tick keeps the hover for its next tick.
   The mouse cursor is resolved where a transformed control is drawn, so a moved `TextField` or `Splitter` shows its own
   cursor there.
   Under a rotation or a skew, axis-aligned clips (a `ScrollPanel` viewport, text editors, `Grid`, `Tree`) and anchor

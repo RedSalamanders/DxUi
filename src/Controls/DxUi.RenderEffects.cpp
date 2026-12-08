@@ -107,17 +107,23 @@ void RenderEffectsAccess::Assign(
         return;
     }
     NoteShownExtent(control, effects);
-    // A transform or clip moves content under a resting mouse: the next tick resolves its hover (opacity does not).
-    if (ControlHost* const host = control._host; host && HasAffects(affects, Control::Affects::Hit))
-        host->MarkEffectHoverDue();
-    if (motion == PropertyMotion::Immediate || ! control._host)
+    // A transform or clip moves content under a resting mouse: the next tick resolves its hover (opacity does not). The mark
+    // runs no application code; its wake is asked last, under the lifetime token, since routing and the wake both can.
+    ControlHost* const host        = control._host;
+    const bool hoverMarked         = host && HasAffects(affects, Control::Affects::Hit) && host->MarkEffectHoverDue();
+    const std::weak_ptr<int> alive = control._lifetimeToken;
+    if (motion == PropertyMotion::Immediate || ! host)
     {
         field.Snap(target);
         control.RouteAffects(affects);
-        return;
     }
-    // A motion named by the application moves also on a control not painted yet (W5.4 review L3 is for state changes).
-    static_cast<void>(Detail::AssignAnimated(control, field, target, TokenOf(motion), affects, Detail::BeforeFirstPaint::Moves));
+    else
+    {
+        // A motion named by the application moves also on a control not painted yet (W5.4 review L3 is for state changes).
+        static_cast<void>(Detail::AssignAnimated(control, field, target, TokenOf(motion), affects, Detail::BeforeFirstPaint::Moves));
+    }
+    if (hoverMarked && ! alive.expired() && control._host == host)
+        host->AskEffectHoverWake();
 }
 
 void Control::SetRenderTransform(const D2D1_MATRIX_3X2_F& transform, PropertyMotion motion) noexcept
@@ -176,9 +182,12 @@ void Control::ApplyClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion) no
         RenderEffectsAccess::NoteShownExtent(*this, effects);
         effects.hasClip = true;
         effects.clip.Snap(target);
-        if (_host)
-            _host->MarkEffectHoverDue();
+        ControlHost* const host        = _host;
+        const bool hoverMarked         = host && host->MarkEffectHoverDue();
+        const std::weak_ptr<int> alive = _lifetimeToken;
         RouteAffects(Affects::Paint | Affects::Hit);
+        if (hoverMarked && ! alive.expired() && _host == host)
+            host->AskEffectHoverWake();
         return;
     }
     RenderEffectsAccess::Assign(*this, effects, effects.clip, target, motion, Affects::Paint | Affects::Hit);
@@ -194,10 +203,13 @@ void Control::ClearClip() noexcept
     effects.hasClip = false;
     effects.clip.Snap({});
     effects.clipGeometry.reset();
-    effects.clipGeometryFactory = nullptr;
-    if (_host)
-        _host->MarkEffectHoverDue();
+    effects.clipGeometryFactory    = nullptr;
+    ControlHost* const host        = _host;
+    const bool hoverMarked         = host && host->MarkEffectHoverDue();
+    const std::weak_ptr<int> alive = _lifetimeToken;
     RouteAffects(Affects::Paint | Affects::Hit);
+    if (hoverMarked && ! alive.expired() && _host == host)
+        host->AskEffectHoverWake();
 }
 
 std::optional<D2D1_ROUNDED_RECT> Control::GetClip() const noexcept
@@ -359,7 +371,7 @@ bool RenderEffectsAccess::Tick(Control& control, ControlHost& host, uint64_t now
         PaintExtentAccess::ExtentChanged(*control._parent);
     const bool geometry = ! effects.transform.IsAtRest() || (effects.hasClip && ! effects.clip.IsAtRest());
     if (geometry)
-        host.MarkEffectHoverDue(); // read after the due ticks of this wake (RunScheduledTicks)
+        static_cast<void>(host.MarkEffectHoverDue()); // read after the due ticks of this wake (RunScheduledTicks); no wake asked
     const bool moving = Detail::AdvanceAnimatedRouting(control,
                                                        host,
                                                        nowTickMs,

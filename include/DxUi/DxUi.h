@@ -8532,8 +8532,11 @@ private:
     void UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
     // W5.3: a native mouse message's part in the resting mouse (a contact's frame, a leave and a non-client move forget it).
     void NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool contactFrame) noexcept;
-    // W5.3: a transform or clip effect moved: the next tick stage resolves the hover again at the resting mouse.
-    void MarkEffectHoverDue() noexcept;
+    // W5.3: a transform or clip effect moved: the next tick stage resolves the hover again at the resting mouse. The mark only
+    // sets its flag (true when newly set); a setter then asks AskEffectHoverWake after its writes and routing, while the
+    // control is still alive, because the wake can run the application's code (an embedded host's preparation callback).
+    [[nodiscard]] bool MarkEffectHoverDue() noexcept;
+    void AskEffectHoverWake() noexcept;
     // Pointer-move pacing (W3.7; Specs/Rendering/Rendering_Win32Host.md, "Pointer-move pacing"): a paced native host keeps
     // the latest move that arrived while no frame-latency credit was free and dispatches it at the next paced frame, or
     // first, when any other input, a tick or a synchronous render comes before that frame.

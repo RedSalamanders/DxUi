@@ -11300,12 +11300,17 @@ void ControlHost::NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam
     }
 }
 
-void ControlHost::MarkEffectHoverDue() noexcept
+bool ControlHost::MarkEffectHoverDue() noexcept
 {
-    // A bool, whatever the pointer does; only a resting, free mouse makes it wake the schedule.
-    if (std::exchange(_effectHoverDue, true) || _restingMouse != RestingMouse::Free)
-        return;
-    OnFrameScheduleChanged();
+    // A bool, whatever the pointer does; it runs no code of the application.
+    return ! std::exchange(_effectHoverDue, true);
+}
+
+void ControlHost::AskEffectHoverWake() noexcept
+{
+    // Only a resting, free mouse makes the mark wake the schedule (GetFrameScheduleWake reads the same pair).
+    if (_effectHoverDue && _restingMouse == RestingMouse::Free)
+        OnFrameScheduleChanged();
 }
 
 void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
