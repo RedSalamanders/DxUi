@@ -2708,7 +2708,8 @@ void TestContextMenuContactEndReachesAForeignWindow()
 
 // W5.8 review 4, L3: only the lift of the contact whose press opened the menu may use up the menu's "ignore the initial left
 // release": another finger that was down before the menu opened and lifts first ends its own gesture only, is not routed as a
-// release, and leaves the opening finger's lift over a row ignored. Needs the interactive desktop.
+// release, and leaves the opening finger's lift over a row ignored. W5.8 review 5 L-d: that lift is over the centre of the
+// first row, and the menu is still open after both lifts. Needs the interactive desktop.
 void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
 {
     using namespace DxUi;
@@ -2756,14 +2757,24 @@ void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
             const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
             const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
             const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Initial One");
-            RECT popupRect{};
-            if (! popupHwnd || GetWindowRect(popupHwnd, &popupRect) == FALSE)
+            ContextMenuPopupDebugState popupState{};
+            D2D1_RECT_F rowDip{};
+            if (! popupHwnd || ! DebugGetContextMenuPopupState(popupHwnd, popupState) || popupState.dpi == 0u ||
+                ! WaitForContextMenuPopupItemRect(popupHwnd, 0u, rowDip))
             {
                 driverFailure = "the second finger's press handler opens the menu";
                 return;
             }
+            // W5.8 review 5 L-d: the opening finger lifts over the centre of the first row, which a release there would invoke.
+            const float scale = static_cast<float>(popupState.dpi) / 96.0f;
+            POINT overRow{static_cast<LONG>(std::lround(((rowDip.left + rowDip.right) * 0.5f) * scale)),
+                          static_cast<LONG>(std::lround(((rowDip.top + rowDip.bottom) * 0.5f) * scale))};
+            if (ClientToScreen(popupHwnd, &overRow) == FALSE)
+            {
+                driverFailure = "the first row's centre converts to screen coordinates";
+                return;
+            }
             fake.Touch(2u, lowerPoint, kTouchUp);
-            const POINT overRow{(popupRect.left + popupRect.right) / 2, (popupRect.top + popupRect.bottom) / 2};
             fake.Touch(1u, overRow, kTouchUp);
             if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 2u, lowerPoint) ||
                 ! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 1u, overRow))
@@ -2772,6 +2783,8 @@ void TestContextMenuOnlyTheOpeningContactsLiftIsTheInitialRelease()
                 return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            if (IsWindow(popupHwnd) == FALSE)
+                driverFailure = "W5.8 review 5 L-d: after both lifts the menu is still open (the opening finger's lift over the row was ignored)";
         });
         ContextMenuSessionCallbacks callbacks{};
         callbacks.ignoreInitialLeftButtonUp = true;
