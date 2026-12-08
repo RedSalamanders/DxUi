@@ -156,6 +156,86 @@ inline void TestTreeIdIndexBytesPerVisibleRow()
     view.Controls().SetRoot({});
 }
 
+// The Tree's paint reuses one row record per thread (W5.6). A model that sets only some fields must still receive every
+// other field at its declared default, never a value a row of another tree, or of the tree's previous model, left there:
+// two trees in one view, B's model sets an icon, a badge, a parent and children, A's model sets only id, text and depth.
+// Painting B, then A, and moving one tree from B's model to A's, A's model receives a default record for every row.
+inline void TestTreePaintRecordStartsAtDefaults()
+{
+    class RecordingModel final : public DxUi::ITreeModel
+    {
+    public:
+        explicit RecordingModel(bool decorated) noexcept
+            : _decorated(decorated)
+        {
+        }
+        [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+        {
+            return 6u;
+        }
+        void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+        {
+            if (! _decorated)
+            {
+                // What the model receives, before it writes: every field it does not set must already be at its default.
+                ++received;
+                if (! item.iconText.empty() || ! item.badgeText.empty() || ! item.tooltipText.empty() || item.hasChildren || item.expanded ||
+                    item.parentId.has_value() || item.badgeIsDot || item.badgeTone != DxUi::AdornmentTone::Accent)
+                    ++receivedStale;
+            }
+            item.id    = 1u + visibleIndex;
+            item.text  = L"Row";
+            item.depth = _decorated ? 1u : 0u;
+            if (_decorated)
+            {
+                item.parentId    = 100u;
+                item.iconText    = L"I";
+                item.badgeText   = L"7";
+                item.tooltipText = L"Tip";
+                item.hasChildren = true;
+                item.expanded    = true;
+                item.badgeIsDot  = true;
+                item.badgeTone   = DxUi::AdornmentTone::Error;
+            }
+        }
+        mutable size_t received      = 0u;
+        mutable size_t receivedStale = 0u;
+
+    private:
+        bool _decorated = false;
+    };
+    RecordingModel modelA(false);
+    RecordingModel modelB(true);
+    GraphicsFixture gpu;
+    Hr(gpu.Create(), "paint record WARP device");
+    DxUi::EmbeddedHost view;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "paint record graphics");
+    Hr(view.Attach(graphics, StoppedTestClock()), "paint record host");
+    auto root         = std::make_unique<DxUi::Panel>();
+    DxUi::Tree* treeB = root->AddChild<DxUi::Tree>();
+    treeB->SetBounds(D2D1::RectF(0.0f, 0.0f, 150.0f, 200.0f));
+    treeB->SetModel(&modelB);
+    DxUi::Tree* treeA = root->AddChild<DxUi::Tree>();
+    treeA->SetBounds(D2D1::RectF(160.0f, 0.0f, 310.0f, 200.0f));
+    treeA->SetModel(&modelA);
+    view.Controls().SetRoot(std::move(root));
+    Hr(view.Prepare(320u, 220u), "paint record two trees");
+    Check(modelA.received >= 6u, "the second tree painted its rows");
+    Check(modelA.receivedStale == 0u, "a row of one tree receives no field another tree's model set");
+    // One tree moves from B's model to A's: its first rows receive no field B's model set.
+    modelA.received      = 0u;
+    modelA.receivedStale = 0u;
+    treeA->SetModel(&modelB);
+    Hr(view.Prepare(320u, 220u), "paint record decorated");
+    treeA->SetModel(&modelA);
+    treeB->SetModel(&modelA);
+    Hr(view.Prepare(320u, 220u), "paint record after SetModel");
+    Check(modelA.received >= 6u, "the trees painted their rows after SetModel");
+    Check(modelA.receivedStale == 0u, "after SetModel a row receives no field the previous model set");
+    view.Controls().SetRoot({});
+}
+
 // FX11: every expand and collapse at every rate copies no row record; a collapse keeps the six removed rows' records and an
 // expand none, both under the viewport's rows.
 inline void TestFx11TreeTransitionsCopyNoRecords()
@@ -537,6 +617,7 @@ inline void Run()
     TestFx11TreeSlideCreatesLayoutsOnlyForNewRowsEmbedded();
     TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded();
     TestTreeIdIndexBytesPerVisibleRow();
+    TestTreePaintRecordStartsAtDefaults();
     TestTreeMotionCasesAreDeterministic();
 }
 } // namespace TreeDataPathTests

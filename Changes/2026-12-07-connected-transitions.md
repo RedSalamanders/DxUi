@@ -7,7 +7,9 @@
   frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first. A transition
   frame repaints the `PageHost`'s bounds only, no longer the whole view, and only its landing frame repaints the whole
   view. A `Tree` reuses its row record from paint to paint (a model that assigns into its
-  strings lets a repaint allocate nothing), and a wake of the frame schedule no longer grows its list of due controls. The first frame equals
+  strings lets a repaint allocate nothing); before each `GetVisibleItem` call every field of the record is back at its
+  declared default (strings empty, no parent), so a model may set only the fields it uses and rely on the others being
+  defaults, never on values of an earlier row or another tree; and a wake of the frame schedule no longer grows its list of due controls. The first frame equals
   the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
   window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
   (until the W9.8 cap): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes

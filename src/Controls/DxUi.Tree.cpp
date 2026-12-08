@@ -1532,6 +1532,23 @@ void Tree::Paint(ControlHost& host) const
     // them (rather than replacing the record) lets a repaint allocate nothing (W5.6: FX11's whole-view frames).
     thread_local TreeItemData paintItem;
     TreeItemData& item = paintItem;
+    // Before each GetVisibleItem call every field goes back to its declared default, so a field the model leaves unset reads
+    // as its default, never as a value a row of this or another tree left there. Strings are cleared (their storage stays: a
+    // model that assigns allocates nothing). This must name every field of TreeItemData: a field added there is reset here.
+    const auto resetItem = [](TreeItemData& record) noexcept
+    {
+        record.id = 0u;
+        record.parentId.reset();
+        record.text.clear();
+        record.iconText.clear();
+        record.badgeText.clear();
+        record.tooltipText.clear();
+        record.depth       = 0u;
+        record.hasChildren = false;
+        record.expanded    = false;
+        record.badgeTone   = AdornmentTone::Accent;
+        record.badgeIsDot  = false;
+    };
     const VisibleSpan span =
         TreeVisibleSpan(static_cast<uint64_t>(itemCount), _rowHeightDip, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
     // Rows sit at whole-row positions offset by the scroll, so after a thumb drag the first and last visible rows straddle
@@ -1544,6 +1561,7 @@ void Tree::Paint(ControlHost& host) const
     }
     for (uint64_t visibleIndex = span.beginIndex; visibleIndex < span.endIndex; ++visibleIndex)
     {
+        resetItem(item);
         if (! TryControlCallback([&] { model->GetVisibleItem(static_cast<size_t>(visibleIndex), item); }))
         {
             if (dc)
