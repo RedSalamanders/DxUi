@@ -1103,24 +1103,47 @@ void PullPastTheTop(FakePointers& fake, DxUi::WindowHost& host, UINT32 id)
 
 // W5.7 review of round four (section E): a Grid moved to another host in the middle of a pan that pulls it past its top
 // ends that pan at the move: in its new host it is drawn inside its range, holds no gesture, and neither host asks for a frame.
+// The same holds for a bounce back from that overscroll after the lift, which no capture carries. Neither case shows that
+// Control::PropagateHost's EndGesture is what ends it: with that call removed both still pass (seen; the capture's loss ends
+// the pan, and something else on this move path, not found, lands the bounce before the grid is read).
 void TestScrollFeelScrollerMovedToAnotherHostMidPanEndsThePan()
 {
-    ScrollerScene scene(ScrollerKind::Grid);
-    FakePointers fake;
-    PullPastTheTop(fake, scene.host, 15u);
-    Require(scene.Drawn() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller), "the pan pulls the grid past its top");
-    DxUi::WindowHost other;
-    auto theme          = DxUi::MakeDefaultThemePalette(false);
-    theme.reducedMotion = false;
-    other.SetTheme(theme);
-    other.DebugSetAnimationClockForTest(scene.tickMs);
-    const auto restore = wil::scope_exit([&] { other.DebugSetAnimationClockForTest(std::nullopt); });
-    other.SetRoot(static_cast<DxUi::Panel*>(scene.host.GetRoot())->TakeChild(0u));
-    scene.scroller->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
-    Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller) && scene.InRange(),
-            std::format("W5.7 review: a Grid moved to another host mid-pan holds no gesture and rests inside its range (drawn {:.3f})", scene.Drawn()).c_str());
-    Require(! other.DebugAnimationTickForTest(scene.tickMs + 16u) && ! scene.Frame(), "and neither host asks for a frame");
-    Require(scene.InRange(), std::format("the new host's frame draws it inside its range (drawn {:.3f})", scene.Drawn()).c_str());
+    for (const bool lifted : {false, true})
+    {
+        ScrollerScene scene(ScrollerKind::Grid);
+        FakePointers fake;
+        PullPastTheTop(fake, scene.host, 15u);
+        Require(scene.Drawn() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller), "the pan pulls the grid past its top");
+        if (lifted)
+        {
+            fake.Touch(15u, POINT{60, 170}, kTouchUp);
+            scene.Send(WM_POINTERUP, 15u);
+            static_cast<void>(scene.Frame());
+            Require(scene.Drawn() < -1.0 && scene.host.GetCapturedControl() == nullptr,
+                    std::format("lifted, the grid bounces back from past its top with no capture held (drawn {:.3f})", scene.Drawn()).c_str());
+        }
+        DxUi::WindowHost other;
+        auto theme          = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion = false;
+        other.SetTheme(theme);
+        other.DebugSetAnimationClockForTest(scene.tickMs);
+        const auto restore = wil::scope_exit([&] { other.DebugSetAnimationClockForTest(std::nullopt); });
+        other.SetRoot(static_cast<DxUi::Panel*>(scene.host.GetRoot())->TakeChild(0u));
+        // Before any bounds change: a resize clamps the grid's offsets (Grid::OnBoundsChanged), which would land the overscroll too.
+        Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller) && scene.InRange(),
+                std::format("W5.7: moved to another host {}, the grid rests in its range before anything else touches it (drawn {:.3f})",
+                            lifted ? "mid-bounce" : "mid-pan",
+                            scene.Drawn())
+                    .c_str());
+        scene.scroller->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+        Require(! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller) && scene.InRange(),
+                std::format("W5.7 review: a Grid moved to another host {} holds no gesture and rests inside its range (drawn {:.3f})",
+                            lifted ? "mid-bounce" : "mid-pan",
+                            scene.Drawn())
+                    .c_str());
+        Require(! other.DebugAnimationTickForTest(scene.tickMs + 16u) && ! scene.Frame(), "and neither host asks for a frame");
+        Require(scene.InRange(), std::format("the new host's frame draws it inside its range (drawn {:.3f})", scene.Drawn()).c_str());
+    }
 }
 
 // W5.7 review of round four (section E): a PageHost switching pages (animated) in the middle of a pan on its Grid page: once
@@ -1167,9 +1190,17 @@ void TestScrollFeelPageSwitchMidPanEndsThePan()
     Require(grid->DebugGetVerticalScrollOffsetDip() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(grid),
             std::format("the pan pulls the grid page past its top (drawn {:.3f})", grid->DebugGetVerticalScrollOffsetDip()).c_str());
     const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*grid);
-    // An animated switch keeps the outgoing page hosted until its transition ends (its pan is not ended at the switch; it
-    // leaves the host, and is destroyed, at the transition's end).
+    // An animated switch keeps the outgoing page hosted until its transition ends (it leaves the host, and is destroyed, at
+    // the transition's end), but its pan ends at the switch (W5.6 review 3, finding 4): the grid is drawn at its resting offset
+    // and holds no gesture right after SetPage, and the capture the pan held is cancelled there, so after landing the host
+    // holds no capture (before round three's point 2 it still held the destroyed grid's address).
     pages->SetPage(std::make_unique<DxUi::Panel>());
+    Require(pages->HasActiveTransition(), "the switch is animated");
+    Require(grid->DebugGetVerticalScrollOffsetDip() >= 0.0 && ! DxUi::HeldPressAccess::PressIsHeldGesture(grid),
+            std::format("W5.6 review 3: right after SetPage the outgoing grid rests in its range and holds no gesture (drawn {:.3f})",
+                        grid->DebugGetVerticalScrollOffsetDip())
+                .c_str());
+    Require(host.GetCapturedControl() == nullptr, "W5.6 review 3: right after SetPage the host holds no capture");
     bool asking = true;
     for (int frame = 0; frame < 300 && asking; ++frame)
     {
@@ -1181,6 +1212,28 @@ void TestScrollFeelPageSwitchMidPanEndsThePan()
             std::format(
                 "W5.7 review: once the switch is over the old page is gone and the host asks for no frame (asking {}, alive {})", asking, ! lifetime.expired())
                 .c_str());
+    Require(host.GetCapturedControl() == nullptr, "W5.6 review 3: after landing the host holds no capture (never the destroyed page's grid)");
+}
+
+// W5.7 follow-up: a touch drag delivered through the host's HandleMessage pans a ScrollPanel, a Grid and a Tree that are the
+// page of a PageHost at rest, as it pans them in the root. (An earlier check that found no pan used a pointer id the test's
+// pointer reader does not serve: FakePointers answers ids below 16 only, so its messages read no contact.)
+void TestScrollFeelTouchPansAScrollerInAPageHost()
+{
+    for (const ScrollerKind kind : {ScrollerKind::Panel, ScrollerKind::Grid, ScrollerKind::Tree})
+    {
+        ScrollerScene scene(kind, true);
+        FakePointers fake;
+        PullPastTheTop(fake, scene.host, 13u);
+        Require(scene.Drawn() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+                std::format("W5.7: a touch drag through HandleMessage pans a {} in a PageHost at rest (drawn {:.3f})", scene.Name(), scene.Drawn()).c_str());
+        fake.Touch(13u, POINT{60, 170}, kTouchUp);
+        scene.Send(WM_POINTERUP, 13u);
+        bool asking = true;
+        for (int frame = 0; frame < 300 && asking; ++frame)
+            asking = scene.Frame();
+        Require(! asking && scene.InRange(), std::format("{}: lifted, it bounces back inside its range", scene.Name()).c_str());
+    }
 }
 
 // W5.6 review 3, finding 4: a ScrollPanel page flinging when the PageHost changes pages (animated) stops at SetPage: one frame
