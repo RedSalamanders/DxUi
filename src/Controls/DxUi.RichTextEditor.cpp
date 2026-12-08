@@ -6313,8 +6313,7 @@ void RichTextEditor::Paint(ControlHost& host) const
                                                            1.0f,
                                                            nullptr,
                                                            D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND);
-            context->PushLayer(parameters, state.selectionLayer.get());
-            const auto restoreSelectionLayer = wil::scope_exit([context]() noexcept { context->PopLayer(); });
+            const CountedPaintLayer selectionLayer(host, *context, parameters, state.selectionLayer.get());
             const HRESULT status             = state.layout.TryDraw(context,
                                                                     selectedTextBrush,
                                                                     selectedTextBrush,

@@ -1915,9 +1915,51 @@ struct SurfaceBackdropAccess final
     // A frame starts, whole or regional (before its first pass; never in a verifier's reference paint): after a frame in which no
     // pane asked for the backdrop, the cache is released (review L1).
     static void BeginFrame(ControlHost& host) noexcept;
+    // A paint pass starts (PaintExtentAccess::SetClip, the verifier's reference paints included): the device context's target
+    // now is the surface this pass paints; a pane on any other target (a page snapshot, an off-screen bitmap) is the Solid
+    // surface (review N2).
+    static void BeginPass(ControlHost& host) noexcept;
+    // Every layer the library pushes while controls paint goes through these (review N2), so a pane inside one is the Solid
+    // surface: the layer's content reaches the target only when it closes. A layer pushed by application code is not seen.
+    // PopLayer pops what one PushLayer pushed; CountedPaintLayer pairs them on every path.
+    static void PushLayer(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_LAYER_PARAMETERS1& parameters, ID2D1Layer* layer) noexcept;
+    static void PushLayer(ControlHost& host, ID2D1RenderTarget& target, const D2D1_LAYER_PARAMETERS& parameters, ID2D1Layer* layer) noexcept;
+    static void PopLayer(ControlHost& host, ID2D1RenderTarget& target) noexcept;
+    // The count alone, for a caller that pops the layer itself (RenderEffectsAccess::Pop, whose context may be gone).
+    static void NoteLayerPopped(ControlHost& host) noexcept;
     static void Release(ControlHost& host) noexcept;
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
     [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;
+};
+
+// A layer pushed through SurfaceBackdropAccess::PushLayer and popped when the object goes, on every path (review N2).
+class CountedPaintLayer final
+{
+public:
+    CountedPaintLayer(ControlHost& host, ID2D1RenderTarget& target, const D2D1_LAYER_PARAMETERS& parameters, ID2D1Layer* layer) noexcept
+        : _host(host),
+          _target(target)
+    {
+        SurfaceBackdropAccess::PushLayer(host, target, parameters, layer);
+    }
+    CountedPaintLayer(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_LAYER_PARAMETERS1& parameters, ID2D1Layer* layer) noexcept
+        : _host(host),
+          _target(dc)
+    {
+        SurfaceBackdropAccess::PushLayer(host, dc, parameters, layer);
+    }
+    ~CountedPaintLayer()
+    {
+        SurfaceBackdropAccess::PopLayer(_host, _target);
+    }
+    CountedPaintLayer(const CountedPaintLayer&)            = delete;
+    CountedPaintLayer& operator=(const CountedPaintLayer&) = delete;
+    CountedPaintLayer(CountedPaintLayer&&)                 = delete;
+    CountedPaintLayer& operator=(CountedPaintLayer&&)      = delete;
+
+private:
+    ControlHost& _host;
+    ID2D1RenderTarget& _target;
 };
 
 inline constexpr auto kTextDrawOptions = static_cast<D2D1_DRAW_TEXT_OPTIONS>(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);

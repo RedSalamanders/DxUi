@@ -2037,10 +2037,18 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   content.
 - A control's render transform (W5.3) moves and scales the pane's box; the blur's deviation scales with it. Overlay content
   is never faded or clipped by its control's opacity or clip.
-- Limit: a pane painted while a render-effect layer is open on the target (W5.3: a control at an opacity below 1, or under
-  a rounded or rotated clip, and that control's subtree) cannot read what was drawn inside the layer, which reaches the
-  target only when the layer closes. Such a pane draws no blur: it is the `Solid` surface for that paint. Overlay content
-  (the `ComboBox` list) paints outside these layers and is not affected.
+- A pane is blurred only on the host's own surface of the paint pass: the target the device context had when the pass
+  started (the verifier's reference paints included) is compared with its target at the pane, and on any other target (a
+  `PageHost` transition's snapshot of its outgoing page, an application's off-screen bitmap, a capture) the pane is the
+  `Solid` surface for that paint.
+- A pane painted while a layer the library pushed is open on the target (W5.3 render effects: a control at an opacity
+  below 1, or under a rounded or rotated clip, and that control's subtree; a `PageHost` transition's fading page or
+  connected element; a popup's backdrop layer) cannot read what was drawn inside the layer, which reaches the target only
+  when the layer closes. Every such layer is pushed and popped through one counted helper, and such a pane draws no blur:
+  it is the `Solid` surface for that paint. So during a page transition a transient surface in either page is the `Solid`
+  surface, and blurs again from the first frame after it. Overlay content (the `ComboBox` list) paints outside these
+  layers and is not affected. Limit: a layer pushed by application code is not detected; a pane inside one blurs the
+  target without the layer's content.
 - Retained scratch: `ControlHost::_surfaceBackdropCache` (registry row `ControlHost._surfaceBackdropCache`) holds the copy,
   the levels, the blur's input (one pane's extent of the smallest level) and its result, the crop and blur effects and the
   context. Scratch bitmaps have power-of-two sides (so a

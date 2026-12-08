@@ -6924,8 +6924,34 @@ bool ShouldRenderThroughputGraphBands(bool rainbowMode, bool perStreamBands, boo
     return rainbowMode || (perStreamBands && maximumConcurrentColorSlots >= 2u);
 }
 
+namespace
+{
+// PaintThroughputGraphBands; `host`: the host whose controls are painting (ThroughputGraph::Paint), its layer counted (W5.12,
+// review N2), or null (an application's own call: its layer is the application's).
+ThroughputGraphBandPaintMetrics PaintThroughputGraphBandsFor(ControlHost* host,
+                                                             ID2D1RenderTarget* target,
+                                                             const D2D1_RECT_F& bounds,
+                                                             std::span<const ThroughputGraphSample> samples,
+                                                             double displayedLatestValue,
+                                                             double maximum,
+                                                             const ThroughputGraphBandPaintOptions& options) noexcept;
+} // namespace
+
 ThroughputGraphBandPaintMetrics PaintThroughputGraphBands(ID2D1RenderTarget* target,
                                                           const D2D1_RECT_F& bounds,
+                                                          std::span<const ThroughputGraphSample> samples,
+                                                          double displayedLatestValue,
+                                                          double maximum,
+                                                          const ThroughputGraphBandPaintOptions& options) noexcept
+{
+    return PaintThroughputGraphBandsFor(nullptr, target, bounds, samples, displayedLatestValue, maximum, options);
+}
+
+namespace
+{
+ThroughputGraphBandPaintMetrics PaintThroughputGraphBandsFor(ControlHost* host,
+                                                             ID2D1RenderTarget* target,
+                                                             const D2D1_RECT_F& bounds,
                                                           std::span<const ThroughputGraphSample> samples,
                                                           double displayedLatestValue,
                                                           double maximum,
@@ -7108,12 +7134,21 @@ ThroughputGraphBandPaintMetrics PaintThroughputGraphBands(ID2D1RenderTarget* tar
         return finish();
     }
     const D2D1_LAYER_PARAMETERS layerParameters = D2D1::LayerParameters(bounds, areaGeometry.get());
-    target->PushLayer(layerParameters, layer.get());
-    target->DrawBitmap(bandBitmap.get(), bounds, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    target->PopLayer();
+    if (host)
+    {
+        const CountedPaintLayer pushed(*host, *target, layerParameters, layer.get());
+        target->DrawBitmap(bandBitmap.get(), bounds, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    }
+    else
+    {
+        target->PushLayer(layerParameters, layer.get());
+        target->DrawBitmap(bandBitmap.get(), bounds, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        target->PopLayer();
+    }
     metrics.geometryCount = 1u;
     return finish();
 }
+} // namespace
 
 // ThroughputGraph's motion (W5.4): the newest sample's value and the current-value marker, each the value itself, moving to its
 // target under spring.control. The block is released once both rest.
@@ -7348,7 +7383,8 @@ void ThroughputGraph::Paint(ControlHost& host) const
         {
             D2D1_COLOR_F bandFillColor = palette.accent;
             bandFillColor.a            = palette.highContrast ? 0.32f : (palette.dark ? 0.22f : 0.18f);
-            _lastBandPaintMetrics      = PaintThroughputGraphBands(context,
+            _lastBandPaintMetrics      = PaintThroughputGraphBandsFor(&host,
+                                                                   context,
                                                                    bounds,
                                                                    _samples,
                                                                    displayedLatestValue,

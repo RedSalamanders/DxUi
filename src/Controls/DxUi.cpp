@@ -416,7 +416,7 @@ void PaintPopupBackdropLayer(ControlHost& host,
                                                                           std::clamp(opacity, 0.0f, 1.0f),
                                                                           nullptr,
                                                                           D2D1_LAYER_OPTIONS1_NONE);
-    dc.PushLayer(layerParameters, layer.get());
+    const CountedPaintLayer pushed(host, dc, layerParameters, layer.get());
     if (blurred)
     {
         dc.DrawImage(blurred, &targetOffset, nullptr, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
@@ -432,7 +432,6 @@ void PaintPopupBackdropLayer(ControlHost& host,
     {
         dc.DrawBitmap(source, rect, std::clamp(detailOpacity, 0.0f, 1.0f), D2D1_INTERPOLATION_MODE_LINEAR);
     }
-    dc.PopLayer();
 }
 
 // ---- Overlay backdrops over the view's own surface (W5.12) ------------------------------------------------------------
@@ -765,10 +764,18 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     // High Contrast draws the solid themed fill: nothing behind a surface shows through it.
     if (host.GetTheme().highContrast || ! (blurDip > 0.0f) || host._widthPx == 0u || host._heightPx == 0u)
         return;
-    // A render-effect layer open on the target keeps what was drawn inside it out of the target until it closes, so a copy
-    // would miss it: the pane is the Solid surface (review M4).
-    if (host._renderEffectLayersOpen != 0u)
+    // A layer the library pushed, open on the target, keeps what was drawn inside it out of the target until it closes, so a
+    // copy would miss it: the pane is the Solid surface (reviews M4 and N2; a layer pushed by application code is not seen).
+    if (host._paintLayersOpen != 0u)
         return;
+    // Only the host's own surface of this pass is read: on another target (a page snapshot, an application's off-screen bitmap)
+    // the pane is the Solid surface (review N2). The targets are compared, not their sizes.
+    {
+        wil::com_ptr<ID2D1Image> target;
+        dc.GetTarget(target.put());
+        if (! target || target.get() != host._surfaceBackdropPassTarget)
+            return;
+    }
     D2D1_MATRIX_3X2_F transform{};
     dc.GetTransform(&transform);
     const float scale     = PaintExtentAccess::PixelScale(host);
@@ -863,22 +870,23 @@ void SurfaceBackdropAccess::Draw(ControlHost& host,
                                                                           std::clamp(opacity, 0.0f, 1.0f),
                                                                           nullptr,
                                                                           D2D1_LAYER_OPTIONS1_NONE);
-    dc.PushLayer(layerParameters, nullptr);
-    D2D1_MATRIX_3X2_F transform{};
-    dc.GetTransform(&transform);
-    dc.SetTransform(D2D1::Matrix3x2F::Identity());
-    // The blur lies on the view's pixel grid: drawn back at the extent's place, scaled up by the factor.
-    const float toDip         = 1.0f / PaintExtentAccess::PixelScale(host);
-    const float factor        = float(pane.factor);
-    const float levelWidth    = std::ceil(float(pane.extentPx.right - pane.extentPx.left) / factor);
-    const float levelHeight   = std::ceil(float(pane.extentPx.bottom - pane.extentPx.top) / factor);
-    const D2D1_RECT_F destDip = D2D1::RectF(float(pane.extentPx.left) * toDip,
-                                            float(pane.extentPx.top) * toDip,
-                                            (float(pane.extentPx.left) + levelWidth * factor) * toDip,
-                                            (float(pane.extentPx.top) + levelHeight * factor) * toDip);
-    dc.DrawBitmap(cache->blurred.get(), destDip, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0.0f, 0.0f, levelWidth, levelHeight));
-    dc.SetTransform(transform);
-    dc.PopLayer();
+    {
+        const CountedPaintLayer pushed(host, dc, layerParameters, nullptr);
+        D2D1_MATRIX_3X2_F transform{};
+        dc.GetTransform(&transform);
+        dc.SetTransform(D2D1::Matrix3x2F::Identity());
+        // The blur lies on the view's pixel grid: drawn back at the extent's place, scaled up by the factor.
+        const float toDip         = 1.0f / PaintExtentAccess::PixelScale(host);
+        const float factor        = float(pane.factor);
+        const float levelWidth    = std::ceil(float(pane.extentPx.right - pane.extentPx.left) / factor);
+        const float levelHeight   = std::ceil(float(pane.extentPx.bottom - pane.extentPx.top) / factor);
+        const D2D1_RECT_F destDip = D2D1::RectF(float(pane.extentPx.left) * toDip,
+                                                float(pane.extentPx.top) * toDip,
+                                                (float(pane.extentPx.left) + levelWidth * factor) * toDip,
+                                                (float(pane.extentPx.top) + levelHeight * factor) * toDip);
+        dc.DrawBitmap(cache->blurred.get(), destDip, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0.0f, 0.0f, levelWidth, levelHeight));
+        dc.SetTransform(transform);
+    }
     // The scratch is drawn before the next pane's blur writes it again.
     static_cast<void>(dc.Flush());
 }
@@ -900,6 +908,41 @@ void SurfaceBackdropAccess::BeginFrame(ControlHost& host) noexcept
 void SurfaceBackdropAccess::Release(ControlHost& host) noexcept
 {
     host._surfaceBackdropCache.reset();
+}
+
+void SurfaceBackdropAccess::BeginPass(ControlHost& host) noexcept
+{
+    host._surfaceBackdropPassTarget = nullptr;
+    if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+    {
+        wil::com_ptr<ID2D1Image> target;
+        dc->GetTarget(target.put());
+        host._surfaceBackdropPassTarget = target.get();
+    }
+}
+
+void SurfaceBackdropAccess::PushLayer(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_LAYER_PARAMETERS1& parameters, ID2D1Layer* layer) noexcept
+{
+    dc.PushLayer(parameters, layer);
+    ++host._paintLayersOpen;
+}
+
+void SurfaceBackdropAccess::PushLayer(ControlHost& host, ID2D1RenderTarget& target, const D2D1_LAYER_PARAMETERS& parameters, ID2D1Layer* layer) noexcept
+{
+    target.PushLayer(parameters, layer);
+    ++host._paintLayersOpen;
+}
+
+void SurfaceBackdropAccess::PopLayer(ControlHost& host, ID2D1RenderTarget& target) noexcept
+{
+    NoteLayerPopped(host);
+    target.PopLayer();
+}
+
+void SurfaceBackdropAccess::NoteLayerPopped(ControlHost& host) noexcept
+{
+    if (host._paintLayersOpen != 0u)
+        --host._paintLayersOpen;
 }
 
 size_t SurfaceBackdropAccess::Entries(const ControlHost& host) noexcept
@@ -3547,6 +3590,8 @@ void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) n
     host._paintTextBoundPx = RECT{LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX};
     host._paintClipDip     = clipDip;
     host._paintClipBounded = Detail::PaintRegionsEnabled() && ! Detail::g_paintVerificationActive;
+    // W5.12: the surface this pass paints, the only target a blurred pane reads.
+    SurfaceBackdropAccess::BeginPass(host);
 }
 
 PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept
@@ -3886,9 +3931,8 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
                                                                          sample.opacity,
                                                                          nullptr,
                                                                          D2D1_LAYER_OPTIONS1_NONE);
-        dc->PushLayer(parameters, nullptr);
+        SurfaceBackdropAccess::PushLayer(host, *dc, parameters, nullptr);
         pushed.layer = true;
-        ++host._renderEffectLayersOpen;
         ++Detail::Work().frame.renderEffectLayers;
     }
 }
@@ -3897,8 +3941,8 @@ void RenderEffectsAccess::Pop(ControlHost& host, const Pushed& pushed) noexcept
 {
     if (! (pushed.transform || pushed.axisClip || pushed.layer || pushed.clipNarrowed))
         return;
-    if (pushed.layer && host._renderEffectLayersOpen != 0u)
-        --host._renderEffectLayersOpen;
+    if (pushed.layer)
+        SurfaceBackdropAccess::NoteLayerPopped(host);
     if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
     {
         if (pushed.layer)

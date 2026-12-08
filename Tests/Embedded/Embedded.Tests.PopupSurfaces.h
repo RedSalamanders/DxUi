@@ -2148,6 +2148,114 @@ __declspec(noinline) inline void TestSurfaceBackdropInsideALayerIsSolid(Graphics
     std::cout << "PASS surface backdrop inside a layer: the Solid surface\n";
 }
 
+// Review N2: a pane is blurred only on the host's own surface and outside every layer the library pushes. During a page
+// transition (W5.6) the outgoing page is painted into a snapshot (another target) and the incoming page live under the
+// PageHost's opacity layer: a transient surface in either page is the Solid surface, so a frame frozen half-way equals the same
+// frame with the Solid material; the first frame after the transition blurs the surface again and equals a fresh view of the
+// incoming page at rest.
+__declspec(noinline) inline void TestSurfaceBackdropInsidePageTransitionIsSolid(GraphicsFixture& gpu)
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    constexpr UINT kWidth = 420u, kHeight = 260u;
+    const auto makePage   = [](std::wstring_view text)
+    {
+        auto page = std::make_unique<DxUi::Panel>();
+        page->AddChild<DxUi::Label>(std::wstring(text))->SetBounds(D2D1::RectF(50.0f, 70.0f, 300.0f, 140.0f));
+        auto* const probe = page->AddChild<TransientProbe>(); // its surface lies at (40,30)-(280,150)
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        probe->fillBackground = false;
+        return page;
+    };
+    struct View
+    {
+        View()                       = default;
+        ~View()                      = default;
+        View(const View&)            = delete;
+        View& operator=(const View&) = delete;
+        View(View&&)                 = delete;
+        View& operator=(View&&)      = delete;
+        DxUi::EmbeddedHost host;
+        DxUi::PageHost* pages = nullptr;
+    };
+    const auto open = [&](View& v, DxUi::OverlayMaterial material, std::wstring_view firstPage = L"The outgoing page, under its surface")
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "page transition graphics");
+        Hr(v.host.Attach(std::move(graphics), StoppedTestClock()), "page transition view");
+        DxUi::ThemePalette theme = MakeTheme(material, true);
+        theme.reducedMotion      = false; // a page change animates
+        v.host.Controls().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        v.pages   = root->AddChild<DxUi::PageHost>();
+        v.pages->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+        v.pages->SetPage(makePage(firstPage));
+        v.host.Controls().SetRoot(std::move(root));
+    };
+    const auto frame = [](View& v, WorkCounters* work = nullptr)
+    {
+        v.host.Controls().Invalidate();
+        const WorkCounterScope scope;
+        Hr(v.host.Prepare(kWidth, kHeight, 96.0f), "page transition frame");
+        if (work)
+            *work = scope.Delta();
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(v.host.DebugReadSurfaceForTest(surface), "page transition read");
+        return std::move(surface.bgraPixels);
+    };
+    // The frame frozen half-way through the transition, for each material.
+    const auto frozen = [&](View& v, DxUi::OverlayMaterial material, WorkCounters* work)
+    {
+        open(v, material);
+        static_cast<void>(frame(v));
+        v.pages->SetPage(makePage(L"The incoming page, under its surface"));
+        Check(v.pages->HasActiveTransition(), "the page change starts a transition");
+        v.pages->DebugFreezeTransitionProgress(0.5f);
+        static_cast<void>(frame(v)); // the transition's first painted frame takes the outgoing page's snapshot
+        return frame(v, work);
+    };
+    View acrylic, solid;
+    WorkCounters work{};
+    const std::vector<uint8_t> acrylicFrozen = frozen(acrylic, DxUi::OverlayMaterial::Acrylic, &work);
+    const std::vector<uint8_t> solidFrozen   = frozen(solid, DxUi::OverlayMaterial::Solid, nullptr);
+    const bool fromSnapshot                  = acrylic.pages->DebugGetTransitionState(0u).outgoingFromSnapshot;
+    const PixelDifference duringDifference   = Difference(solidFrozen, acrylicFrozen, kWidth);
+    std::cout << std::format("  transient surfaces in both pages of a frozen transition (outgoing from a snapshot {}), Acrylic: {} blur(s); against "
+                             "Solid: {}\n",
+                             fromSnapshot,
+                             work.popups.backdropSurfaceBlurs,
+                             Describe(duringDifference));
+    Check(fromSnapshot, "the outgoing page is drawn from its snapshot");
+    Check(work.popups.backdropSurfaceBlurs == 0u, "N2: no pane blurs inside a page transition's layer or snapshot");
+    Check(duringDifference.pixels == 0u, "N2: a transient surface inside a page transition is the Solid surface");
+
+    // The transition ends: the next frame blurs the surface on the view's own surface again.
+    // (The test clock is stopped: reduced motion ends the transition at the next tick.)
+    acrylic.pages->DebugUnfreezeTransitionProgress();
+    acrylic.host.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+    static_cast<void>(acrylic.pages->Tick(acrylic.host.Controls(), 0u));
+    Check(! acrylic.pages->HasActiveTransition(), "the transition ends");
+    WorkCounters afterWork{};
+    const std::vector<uint8_t> after = frame(acrylic, &afterWork);
+    View rest;
+    open(rest, DxUi::OverlayMaterial::Acrylic, L"The incoming page, under its surface");
+    rest.host.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+    const std::vector<uint8_t> reference = frame(rest);
+    const PixelDifference afterDifference = Difference(reference, after, kWidth);
+    std::cout << std::format("  first frame after the transition: {} blur(s); against the incoming page at rest: {}\n",
+                             afterWork.popups.backdropSurfaceBlurs,
+                             Describe(afterDifference));
+    Check(afterWork.popups.backdropSurfaceBlurs == 1u, "N2: after the transition the surface blurs the view again");
+    Check(afterDifference.pixels == 0u, "N2: the first frame after the transition equals the incoming page at rest");
+    acrylic.host.Detach();
+    solid.host.Detach();
+    rest.host.Detach();
+    std::cout << "PASS surface backdrop inside a page transition: the Solid surface; blurred again after it\n";
+#else
+    static_cast<void>(gpu);
+    std::cout << "SKIP surface backdrop inside a page transition: needs the diagnostics build\n";
+#endif
+}
+
 // Developer's decision of 7 December 2026: CaptureTransientSurfaceBackdrop is kept for source compatibility and captures
 // nothing. Calling it makes no GDI capture, and a transient surface painted with its result equals one painted with a
 // backdrop that never had a capture (it blurs the view's own surface).
@@ -2368,6 +2476,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropRegionFrameElsewhereRemakesNothing(gpu);
     TestSurfaceBackdropUnavailableIsSolid(gpu);
     TestSurfaceBackdropInsideALayerIsSolid(gpu);
+    TestSurfaceBackdropInsidePageTransitionIsSolid(gpu);
     TestSurfaceBackdropReleasedAfterRegionFrames(gpu);
     TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();
