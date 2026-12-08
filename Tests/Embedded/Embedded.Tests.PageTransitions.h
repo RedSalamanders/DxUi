@@ -975,6 +975,45 @@ inline void TestSiblingOverlapAtLanding(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 sibling overlap: no flight, no pop at landing\n";
 }
 
+// Review 2: a list of buttons stacked with no gap, the source the second; the target a detail page's header. The later rows
+// touch the source but do not cover it (their focus reach is not their paint over it), so the element flies.
+inline void TestFlightFromAStackWithNoGap(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    PageView view(gpu, bounds);
+    auto list   = std::make_unique<DxUi::Panel>();
+    auto* stack = list->AddChild<DxUi::StackPanel>();
+    stack->SetBounds(D2D1::RectF(10.0f, 10.0f, 200.0f, 170.0f));
+    stack->SetGap(0.0f);
+    DxUi::Button* source = nullptr;
+    for (size_t row = 0u; row < 5u; ++row)
+    {
+        auto* button = stack->AddChild<DxUi::Button>(L"Row " + std::to_wstring(row));
+        stack->SetChildExtent(button, 30.0f);
+        if (row == 1u)
+        {
+            button->SetConnectedAnimationKey(L"hero");
+            source = button;
+        }
+    }
+    stack->ApplyLayout();
+    view.pages->SetPage(std::move(list));
+    view.Advance(16u);
+    view.Advance(2000u);
+    Check(! view.pages->HasActiveTransition(), "W5.6 stacked rows: the list is shown at rest");
+    const D2D1_RECT_F row = source->GetBounds();
+    Check(row.bottom - row.top == 30.0f, "W5.6 stacked rows: the rows are laid out");
+    auto detail  = std::make_unique<DxUi::Panel>();
+    auto* header = detail->AddChild<DxUi::Button>(L"Row 1");
+    header->SetBounds(D2D1::RectF(10.0f, 10.0f, 290.0f, 50.0f));
+    header->SetConnectedAnimationKey(L"hero");
+    detail->AddChild<DxUi::Label>(L"Details")->SetBounds(D2D1::RectF(10.0f, 56.0f, 290.0f, 80.0f));
+    view.pages->SetPage(std::move(detail), L"hero");
+    view.Advance(16u);
+    Check(view.State().hasConnectedAnimation, "W5.6 stacked rows: the second of five rows with no gap flies to the detail header");
+    std::cout << "PASS W5.6 stacked rows: a row among touching rows flies\n";
+}
+
 // Review 4: at SetPage the outgoing page's input ends as a removed page's does; only its pixels stay until landing. A button of
 // page 0 that has the focus is not activated by keys sent before landing; a control of page 0 that holds the capture receives
 // its cancel once, at SetPage, and no move, release or wheel after it.
@@ -1107,6 +1146,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestConnectedAndLiveSlidesAllocateNothing", [&] { TestConnectedAndLiveSlidesAllocateNothing(gpu); });
     run("TestSiblingOverlapAtLanding", [&] { TestSiblingOverlapAtLanding(gpu); });
     run("TestOutgoingInputEndsAtSetPage", [&] { TestOutgoingInputEndsAtSetPage(gpu); });
+    run("TestFlightFromAStackWithNoGap", [&] { TestFlightFromAStackWithNoGap(gpu); });
 #endif
 }
 } // namespace PageTransitionTests

@@ -2739,6 +2739,29 @@ bool PaintExtentAccess::OwnExtent(const ControlHost& host, const Control& contro
     return IsFiniteExtent(extent);
 }
 
+bool PaintExtentAccess::CoverOverSibling(const ControlHost& host, const Control& control, D2D1_RECT_F& cover) noexcept
+{
+    // W5.6 review 2: the library's reach (a focus ring a control draws only while focused) is not counted, nor is anything of
+    // a control that declared nothing: its bounds. An overhang a class outside the library declared counts; an unbounded
+    // reach (an open ComboBox's list, a TooltipLayer with text, an infinite overhang) covers everything.
+    const D2D1_RECT_F bounds = control._bounds;
+    cover                    = bounds;
+    const std::type_info& type = typeid(control);
+    const bool library         = IsLibraryControlType(type);
+    if (Kind(control) == PaintKind::Unresolved || (! library && ! IsDeclaredPaintType(type)))
+        return true;
+    const PaintOverhang overhang = control.GetPaintOverhang(host);
+    if (IsUnboundedOverhang(overhang))
+        return false;
+    if (library)
+        return true;
+    cover = D2D1::RectF(bounds.left - (std::max)(0.0f, overhang.left),
+                        bounds.top - (std::max)(0.0f, overhang.top),
+                        bounds.right + (std::max)(0.0f, overhang.right),
+                        bounds.bottom + (std::max)(0.0f, overhang.bottom));
+    return IsFiniteExtent(cover);
+}
+
 bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept
 {
     if (! LocalExtent(host, control, extent))

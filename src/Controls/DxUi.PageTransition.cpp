@@ -274,7 +274,8 @@ struct FrameSample
         if (! panel)
             return false;
         // Point 11: nothing painted after it in its page covers it (the flying element is drawn above the whole page, so a
-        // later sibling over it would drop it under that sibling at landing). A sibling whose reach is unknown counts as over it.
+        // later sibling over it would drop it under that sibling at landing). Review 2: a sibling covers by its bounds, grown
+        // only by an overhang its class declared (not the library's focus reach); one with an unbounded reach covers it.
         bool after = false;
         for (const std::unique_ptr<Control>& sibling : panel->GetChildren())
         {
@@ -286,7 +287,9 @@ struct FrameSample
             if (! after || ! sibling || ! sibling->IsVisible())
                 continue;
             D2D1_RECT_F reach{};
-            if (! PaintExtentAccess::Extent(host, *sibling, reach))
+            // A sibling moved by a render transform is taken by its painted extent under that transform.
+            const bool moved = RenderEffectsAccess::Has(*sibling) && RenderEffectsAccess::Current(*sibling).transformed;
+            if (! (moved ? PaintExtentAccess::Extent(host, *sibling, reach) : PaintExtentAccess::CoverOverSibling(host, *sibling, reach)))
                 return false;
             if (reach.left < rect.right && rect.left < reach.right && reach.top < rect.bottom && rect.top < reach.bottom)
                 return false;
