@@ -1264,6 +1264,9 @@ struct PaintExtentAccess final
         std::vector<ControlHost::RetainedTextLayout> _layouts;
         std::vector<wil::com_ptr<ID2D1SolidColorBrush>> _transitionBrushes;
         size_t _transitionBrushesUsed = 0u;
+        // W5.12 (reviews N4 and N5): the frame's overlay backdrop cache, set aside; the reference paint makes a cache of its own,
+        // released at the end.
+        std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter> _surfaceBackdrop;
     };
 #endif
     // Brackets one control's PaintOverlay: the overlay pass follows the culling rule of the paint pass, so below an undeclared

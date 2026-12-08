@@ -2105,6 +2105,78 @@ __declspec(noinline) inline void TestSurfaceBackdropReleasedAfterRegionFrames(Gr
     std::cout << "PASS surface backdrop released after region frames\n";
 }
 
+// Reviews N4 and N5: the frame verifier's reference paint uses a cache of its own, made for that paint and released at its
+// end: it neither reads nor writes the frame's. A small transient surface A and a large one B, each culled by region frames
+// far from both; then a region frame under A alone. With the verifier on, the resident bytes after that frame are those with
+// the verifier off (the reference paint, which draws B too, grows nothing), and no frame of the sequence is a mismatch (the
+// reference paint draws the panes the frame shows, whatever the frame's cache holds).
+__declspec(noinline) inline void TestSurfaceBackdropVerifierKeepsNothing(GraphicsFixture& gpu)
+{
+    const bool verifying = DxUi::Detail::GetPaintRegionVerificationForTest();
+    const auto restore   = wil::scope_exit([verifying]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(verifying); });
+    std::array<uint64_t, 2u> bytes{};
+    uint64_t mismatches = 0u, verified = 0u;
+    for (const bool verifier : {false, true})
+    {
+        DxUi::Detail::SetPaintRegionVerificationForTest(verifier);
+        const FrameVerifier::Totals before = FrameVerifier::Read();
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "verifier cache graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "verifier cache view");
+        view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* under = root->AddChild<ColorMarker>(); // under A's surface
+        under->SetBounds(D2D1::RectF(60.0f, 60.0f, 120.0f, 100.0f));
+        auto* const a = root->AddChild<DeclaredTransientProbe>(); // its surface lies at (40,30)-(280,150)
+        a->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        a->inner.fillBackground = false;
+        auto* const b           = root->AddChild<DeclaredTransientProbe>();
+        b->SetBounds(D2D1::RectF(500.0f, 300.0f, 1100.0f, 800.0f));
+        b->inner.fillBackground = false;
+        b->inner.surfaceRect    = D2D1::RectF(560.0f, 360.0f, 1040.0f, 740.0f);
+        auto* elsewhere         = root->AddChild<ColorMarker>(); // far from both read extents
+        elsewhere->SetBounds(D2D1::RectF(20.0f, 820.0f, 80.0f, 880.0f));
+        view.Controls().SetRoot(std::move(root));
+        const auto frame = [&](bool whole)
+        {
+            if (whole)
+                view.Controls().Invalidate();
+            const WorkCounterScope scope;
+            Hr(view.Prepare(1200u, 900u, 96.0f), "verifier cache frame");
+            const WorkCounters work = scope.Delta();
+            return work.frame.paintRegionRects != 0u && work.frame.paintRegionFull == 0u;
+        };
+        static_cast<void>(frame(true));
+        static_cast<void>(frame(true));
+        elsewhere->Toggle(view.Controls());
+        bool partial = frame(false);
+        elsewhere->Toggle(view.Controls());
+        partial = frame(false) && partial;
+        under->Toggle(view.Controls());
+        partial = frame(false) && partial;
+        static_cast<void>(SurfaceBackdropRow(view.Controls(), &bytes[verifier ? 1u : 0u]));
+        const FrameVerifier::Totals after = FrameVerifier::Read();
+        std::cout << std::format("  verifier {}: region frames partial {}, {} resident bytes after the frame under A; {} frame(s) verified, {} mismatch(es)\n",
+                                 verifier ? "on" : "off",
+                                 partial,
+                                 bytes[verifier ? 1u : 0u],
+                                 after.verified - before.verified,
+                                 after.mismatches - before.mismatches);
+        Check(partial, "the markers' changes paint region frames");
+        if (verifier)
+        {
+            mismatches = after.mismatches - before.mismatches;
+            verified   = after.verified - before.verified;
+        }
+        view.Detach();
+    }
+    Check(verified != 0u, "the verifier checked the frames");
+    Check(bytes[0] == bytes[1], "N4: the resident bytes after a region frame are the same with the verifier on and off");
+    Check(mismatches == 0u, "N5: a pane culled by region frames elsewhere gives the verifier no mismatch");
+    std::cout << "PASS surface backdrop: the verifier's reference paint keeps nothing and agrees with culled panes\n";
+}
+
 // Review M4 (developer's decision): a pane painted while a layer of a control's render effects is open (an opacity below 1, a
 // rounded clip; W5.3) cannot read that layer's content in the target, so it is the Solid surface: a transient surface inside a
 // panel at opacity 0.9 over a label draws exactly what the Solid material draws there.
@@ -2477,6 +2549,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropUnavailableIsSolid(gpu);
     TestSurfaceBackdropInsideALayerIsSolid(gpu);
     TestSurfaceBackdropInsidePageTransitionIsSolid(gpu);
+    TestSurfaceBackdropVerifierKeepsNothing(gpu);
     TestSurfaceBackdropReleasedAfterRegionFrames(gpu);
     TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();

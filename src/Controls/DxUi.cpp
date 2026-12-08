@@ -814,24 +814,12 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
             float(pane.extentPx.left) * toDip, float(pane.extentPx.top) * toDip, float(pane.extentPx.right) * toDip, float(pane.extentPx.bottom) * toDip));
     if (BackdropBytes(pane.extentPx) > SurfaceBackdropCache::kMaxCopyBytes)
         return;
-    SurfaceBackdropCache* cache = nullptr;
-    if (Detail::g_paintVerificationActive)
-    {
-        // The frame verifier's reference paint keeps nothing (review L2): it reads with the cache the frame left, on the same
-        // context, makes none and records no extent; without one the reference pane is not ready.
-        cache = host._surfaceBackdropCache.get();
-        wil::com_ptr<ID2D1Device> device;
-        dc.GetDevice(device.put());
-        if (! cache || ! cache->context || cache->frameContext != &dc || cache->device.get() != device.get())
-            return;
-    }
-    else
-    {
-        cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
-        if (! cache)
-            return;
-        cache->frameRequested = true;
-    }
+    // In the frame verifier's reference paint this is a cache of the reference paint's own, made here and released at its end
+    // (PaintExtentAccess::VerificationScope; reviews N4 and N5): the frame's cache is neither read nor written.
+    SurfaceBackdropCache* const cache = EnsureSurfaceBackdropCache(host._surfaceBackdropCache, dc);
+    if (! cache)
+        return;
+    cache->frameRequested = true;
     // A region rectangle reads only what it repainted. One that does not meet the pane's read extent repaints none of the pane's
     // pixels: the pane keeps its material and draws no blur (review N3). One that meets the extent only in part cut the
     // clip-dependent drawing noted above, so the frame repaints whole after this pass (W4.9, the "cut" of the window and
@@ -4106,6 +4094,7 @@ PaintExtentAccess::VerificationScope::VerificationScope(ControlHost& host) noexc
         _formatAges.emplace_back(key, entry.lastUse);
     _layouts.swap(host._textLayoutCache);
     _transitionBrushes.swap(host._transitionBrushes);
+    _surfaceBackdrop.swap(host._surfaceBackdropCache);
     host._transitionBrushesUsed       = 0u;
     Detail::g_paintVerificationActive = true;
 }
@@ -4127,6 +4116,9 @@ PaintExtentAccess::VerificationScope::~VerificationScope()
             found->second.lastUse = lastUse;
     _host._textLayoutCache.swap(_layouts);
     _host._transitionBrushes.swap(_transitionBrushes);
+    // The reference paint's own backdrop cache goes; the frame's comes back as it was.
+    _host._surfaceBackdropCache.swap(_surfaceBackdrop);
+    _surfaceBackdrop.reset();
     _host._transitionBrushesUsed = _transitionBrushesUsed;
     _host._paintRegion           = _region;
     _host._paintInkEscapedNew    = _inkEscapedNew;
