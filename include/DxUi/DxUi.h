@@ -1598,7 +1598,8 @@ class ITreeModel
 public:
     virtual ~ITreeModel() = default;
 
-    [[nodiscard]] virtual size_t GetVisibleItemCount() const noexcept             = 0;
+    [[nodiscard]] virtual size_t GetVisibleItemCount() const noexcept = 0;
+    // For the rows the Tree paints, a model may set only the fields it uses: the others arrive as their declared defaults.
     virtual void GetVisibleItem(size_t visibleIndex, TreeItemData& outItem) const = 0;
     [[nodiscard]] virtual std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept;
     // Optional source for exactly the current visible model epoch, including offscreen rows. Capture only

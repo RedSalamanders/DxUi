@@ -4,7 +4,9 @@
   picture cross-fading into its new live paint, so it is never shown twice. It flies only when both ends are drawn whole
   and opaque in their pages (not cut by a scrolled viewport or a clip, not under a faded panel, not under a later
   overlapping control); otherwise the page transition runs without it. No layer resource is created in any transition
-  frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first. A transition
+  frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first. A later
+  panel's visible children count as later controls (a floating button in a group panel left at empty bounds stops the
+  flight), and an element that reaches into the corner band of a rounded clip above it does not fly. A transition
   frame repaints the `PageHost`'s bounds only, no longer the whole view, and only its landing frame repaints the whole
   view. A `Tree` reuses its row record from paint to paint (a model that assigns into its
   strings lets a repaint allocate nothing); before each `GetVisibleItem` call every field of the record is back at its
@@ -23,6 +25,9 @@
   on the incoming page, also between a retarget and its next paint, and hiding the `PageHost` lands it and releases its
   snapshots. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
   receive input again only then; until then a pointer inside the `PageHost` reaches nothing, neither the pages nor what
-  lies beneath it. At `SetPage` the outgoing page's input ends as a removed page's does: a capture or touch or pen
-  contact held inside it is cancelled and a focus inside it is cleared, so no key, move, release or wheel turn reaches it
-  while its picture leaves.
+  lies beneath it. At `SetPage` the outgoing page's input ends: a capture or touch or pen contact held inside it is
+  cancelled, a focus inside it is cleared (again, once, when a focus-lost handler puts it back), its scrollers' pans,
+  flings and wheel springs stop where they are drawn, and a tooltip of one of its controls ends at the next frame, so no
+  key, move, release or wheel turn reaches it while its picture leaves. The library sets no new focus: the application
+  sets it into the incoming page, and a focused source shows no focus ring from the first transition frame on. Its hover,
+  and a list, menu or popup not tied to the focus, stay until the next message or landing.

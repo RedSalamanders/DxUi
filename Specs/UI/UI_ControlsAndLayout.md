@@ -450,9 +450,13 @@ the flight ends where the target is drawn at rest.
   source and its target are drawn whole and opaque in their pages: their ancestors below the page are all `Panel`s, no
   transform turns or scales them, each lies fully inside every clip between it and its page and of the page root itself
   (a `ScrollPanel`'s viewport, `GetViewportRect()`, which leaves out its internal scrollbar, at its drawn scroll offset; a
-  clip effect), neither it nor any ancestor up to and including the page root is hidden or has an opacity below 1, and nothing its page paints after it overlaps it: a later sibling of it
+  clip effect; a rounded clip counts as its rectangle inset by its radii on both axes, so an element that reaches into a
+  corner's band does not fly), neither it nor any ancestor up to and including the page root is hidden or has an opacity below 1, and nothing its page paints after it overlaps it: a later sibling of it
   or of an ancestor overlaps it when the sibling's bounds, grown only by an overhang its class declared itself
-  (`DeclarePaintOverhang`), meet its bounds. The library's focus reach is not counted (rows stacked with no gap do not
+  (`DeclarePaintOverhang`), meet its bounds. A later sibling that is a panel (`Panel` and its kinds, `ScrollPanel`,
+  `PopupLayer`, a `PageHost` at rest) overlaps it also when one of its visible descendants does, by the same rule (a
+  `ScrollPanel`'s descendants cut to its viewport), whatever the panel's own bounds: a floating button in a group panel
+  left at empty bounds counts. The library's focus reach is not counted (rows stacked with no gap do not
   overlap), a control that declared nothing is taken by its bounds, one with an unbounded reach (an open `ComboBox`
   list) overlaps, and one moved by a render transform is taken by its painted extent under it. So a row fully in
   view in a scrolled list flies and starts exactly where it was drawn, a row cut by the viewport, under a faded panel
@@ -516,12 +520,21 @@ the flight ends where the target is drawn at rest.
   leaving its host repaints the whole view (`Control::PropagateHost`, the tree-change rule of "Painted extent"). At rest
   the `PageHost` reaches as far as its page does, as a panel reaches as far as its children. A pointer inside a `PageHost`
   in transition reaches nothing: the `PageHost` itself is the hit result and ignores the input, so neither its pages nor
-  what lies beneath it receive a click, a wheel turn or a hover. The outgoing page's input ends at `SetPage`, before
-  anything is snapshotted, as it ends when a page is taken out of a panel: a mouse capture or a touch or pen contact held
-  by a control inside it is cancelled (`OnCaptureLost`, once) and no move, release or wheel turn reaches that control
-  afterwards; keyboard focus inside it is cleared, so no key reaches it (a `ComboBox` closes its list when it loses the
-  focus). Only its pixels stay until landing. A focus the application sets after `SetPage` (into the incoming page) is
-  its own. A hovered control of the outgoing page loses its hover at the next pointer move, which hits the `PageHost`. The
+  what lies beneath it receive a click, a wheel turn or a hover. At `SetPage`, before anything is snapshotted, the
+  outgoing page's input ends: a mouse capture or a touch or pen contact held by a control inside it is cancelled
+  (`OnCaptureLost`) and no move, release or wheel turn reaches that control afterwards; keyboard focus inside it is
+  cleared, so no key reaches it (a `ComboBox` closes its list when it loses the focus); the pans, flings and wheel springs
+  of its scrollers stop where they are drawn (an overscroll lands inside the range) and ask for no further frame; and a
+  tooltip shown or pending for one of its controls is resolved again at the next frame, which ends it. `SetPage` cannot
+  refuse the change as taking a page out of a panel can: when a callback of that ending (a focus-lost handler that focuses
+  its control again) puts the focus or the capture back inside the outgoing page, it is cleared or cancelled once more,
+  with its notification again; what a callback restores after that is dropped silently at the next message, the outgoing
+  page being no logical child by then. The library chooses no new focus: after `SetPage` nothing has it, and the
+  application sets it into the incoming page. A focused source therefore shows no focus ring from the transition's first
+  frame on (the frame at rest showed it). What stays until the next message or landing: a hovered control of the outgoing
+  page keeps its hover until the next pointer move, which hits the `PageHost` (or the next frame, when a tooltip was shown
+  or pending), and a list, menu or popup of the outgoing page that is not tied to the focus stays open until the next
+  message or landing. Apart from these, only its pixels stay until landing. The
   transition lasts until its last motion lands: with a connected element, hit testing returns to the page when the flight
   lands (`spring.spatial` outlasts the 250 ms page curve), not when the page curve does, so a click never reaches the target
   while it is still drawn away from its laid-out place. UI Automation
