@@ -1339,6 +1339,22 @@ using unique_safearray = std::unique_ptr<SAFEARRAY, safearray_deleter>;
 [[nodiscard]] D2D1_RECT_F InflateRect(const D2D1_RECT_F& rect, float amountX, float amountY) noexcept;
 [[nodiscard]] float SnapDipToPixel(const ControlHost& host, float dip) noexcept;
 [[nodiscard]] D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept;
+// Hairlines (W5.13; UI_ControlsAndLayout.md, "Hairlines"): 1 DIP rounded to whole device pixels, at least one, drawn on pixel
+// centres. A hairline border's outer edge is the snapped rectangle; its stroke's centre line is inset by half the width, so the
+// stroke covers whole device pixels, and the centre line's corner radius shrinks by the same half width (never below 0).
+struct HairlineBorder final
+{
+    D2D1_RECT_F outer{};        // the snapped rectangle: the border's outer edge
+    D2D1_ROUNDED_RECT stroke{}; // the stroke's centre line
+    float widthDip = 1.0f;      // the stroke's width
+};
+[[nodiscard]] float HairlineWidthDip(const ControlHost& host) noexcept;
+[[nodiscard]] HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept;
+// The centre line of a hairline whose outer edge is `edgeDip` (snapped) and which lies on its increasing side when `inward` is
+// +1 (a top or left edge), on its decreasing side when -1 (a bottom or right edge).
+[[nodiscard]] float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward) noexcept;
+// The centre line of a hairline drawn as close as whole device pixels allow to `centerDip` (a separator).
+[[nodiscard]] float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept;
 [[nodiscard]] std::optional<size_t> FindMnemonicTextIndex(std::wstring_view text, wchar_t mnemonic) noexcept;
 // Gives `control` the host's focus, first the window's native focus when asked, and says whether the control outlived it.
 // The control that loses focus, the focused control's own handler and the host's focus-changed callback run inside, and

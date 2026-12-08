@@ -2079,8 +2079,11 @@ void ColorPicker::Paint(ControlHost& host) const
         _hueBrush->SetTransform(toRect(strip));
         dc->FillRectangle(strip, _hueBrush.get());
     }
-    StrokeRect(host, field, theme.border, 1.0f);
-    StrokeRect(host, strip, theme.border, 1.0f);
+    // W5.13: hairline borders inside the snapped edges.
+    const HairlineBorder fieldBorder = ResolveHairlineBorder(host, field, 0.0f);
+    const HairlineBorder stripBorder = ResolveHairlineBorder(host, strip, 0.0f);
+    StrokeRect(host, fieldBorder.stroke.rect, theme.border, fieldBorder.widthDip);
+    StrokeRect(host, stripBorder.stroke.rect, theme.border, stripBorder.widthDip);
 
     // Markers: a two-ring circle in the field, a two-line bar on the strip, both visible on any color. Saturation
     // grows away from the leading edge, mirrored in right-to-left flow like the keys that step it.

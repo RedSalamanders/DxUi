@@ -113,6 +113,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.AccessibilityResidency.h"
 #include "Embedded.Tests.CaretFlipRegions.h"
 #include "Embedded.Tests.ControlMotionCatalog.h"
+#include "Embedded.Tests.CrispGeometry.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.MotionValueFx11.h"
@@ -2613,6 +2614,14 @@ __declspec(noinline) static int RunFunctionalTests()
         RenderEffectsTests::MeasureRenderEffectsCost(gpu);
         return 0;
     }
+    // Plan W5.13 alone: hairlines in whole device pixels, translations of text snapped (crisp geometry in motion).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-crisp-geometry")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "crisp geometry WARP device");
+        CrispGeometryTests::RunAll(gpu);
+        return 0;
+    }
     // Plan W5.6 alone: page transitions drawn from content, their gate and their oracle script.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-page-transitions")
     {
@@ -2968,6 +2977,7 @@ __declspec(noinline) static int RunFunctionalTests()
     SelectionMotionTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
+    CrispGeometryTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);

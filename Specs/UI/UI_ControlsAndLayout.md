@@ -576,6 +576,18 @@ the flight ends where the target is drawn at rest.
   while it is still drawn away from its laid-out place. UI Automation
   rectangles during the flight are the laid-out ones (the target's included): the transition moves pixels only.
 
+### Hairlines
+
+A hairline (token `stroke-hairline`, performance and motion plan W5.13) is 1 DIP rounded to whole device pixels, at least
+one: `max(1, round(scale))` device pixels, one at 100% and 125%, two at 150% and 175%. A hairline border lies inside the
+rectangle snapped to device pixels (its outer edge), its stroke centred half its width inside, so across a straight edge
+the border is exactly that many pixels of its colour with no partial pixel on either side; its corner radius shrinks by the
+same half width. An opaque fill under an opaque border stops at the stroke's centre line; a translucent fill or border
+fills the whole snapped rectangle, so a translucent border reads as one blend over the fill. A separator is the same width,
+on the whole pixels nearest its centre. The shared helpers (`HairlineWidthDip`, `ResolveHairlineBorder`,
+`HairlineEdgeCenterDip`, `HairlineCenterDip`, through `DrawRoundedRect`) draw every control outline and separator; focus
+rings, glyph strokes, carets, graph lines and rich content strokes keep their own widths.
+
 ## Painted extent
 
 A host repaints and culls each control by its painted extent: its bounds plus its reach, `Control::GetPaintOverhang`, the

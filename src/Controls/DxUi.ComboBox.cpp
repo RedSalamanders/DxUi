@@ -692,7 +692,8 @@ void ComboBox::Paint(ControlHost& host) const
         {
             if (auto* brush = host.GetSolidBrush(style.splitStroke))
             {
-                dc->DrawLine(D2D1::Point2F(buttonRect.left, GetBounds().top + 3.0f), D2D1::Point2F(buttonRect.left, GetBounds().bottom - 3.0f), brush, 1.0f);
+                const float splitX = HairlineCenterDip(host, buttonRect.left);
+                dc->DrawLine(D2D1::Point2F(splitX, GetBounds().top + 3.0f), D2D1::Point2F(splitX, GetBounds().bottom - 3.0f), brush, HairlineWidthDip(host));
             }
         }
     }

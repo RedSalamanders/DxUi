@@ -1,0 +1,9 @@
+- Hairlines are crisp at every scale (plan item W5.13). A control outline, a separator and the other 1 DIP borders are now
+  1 DIP rounded to whole device pixels, at least one (one pixel at 100% and 125%, two at 150% and 175%), drawn inside the
+  pixel-snapped outline at full coverage instead of a 1 DIP stroke centred on the edge, which spread over two pixels at
+  partial alpha. Every outline therefore sits half a pixel further in than before, and an opaque fill under an opaque border
+  stops under the stroke so its corners show no fill colour outside the border. This covers `DrawRoundedRect` (buttons,
+  text fields, cards, check boxes, combo boxes, tooltips and the other rounded outlines), `Separator`, the tab shape and
+  the `TabControl` content border and header divider, the split `Button` and `ComboBox` dividers, the `Grid` outline,
+  header line and column and row separators, the theme preview swatches, the color picker field and hue strip, and menu
+  separators. The `Grid` paints inside its pixel-snapped bounds, with its outline drawn last.

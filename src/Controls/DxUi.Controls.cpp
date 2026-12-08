@@ -542,6 +542,48 @@ D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) no
     return D2D1::RectF(SnapDipToPixel(host, rect.left), SnapDipToPixel(host, rect.top), SnapDipToPixel(host, rect.right), SnapDipToPixel(host, rect.bottom));
 }
 
+namespace
+{
+[[nodiscard]] float HairlineWidthPx(const ControlHost& host) noexcept
+{
+    return (std::max)(1.0f, std::round(host.DipsToPixels(1.0f)));
+}
+} // namespace
+
+float HairlineWidthDip(const ControlHost& host) noexcept
+{
+    return host.PixelsToDip(HairlineWidthPx(host));
+}
+
+HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept
+{
+    HairlineBorder border;
+    border.outer       = SnapRectToPixel(host, rect);
+    border.widthDip    = HairlineWidthDip(host);
+    const float half   = border.widthDip * 0.5f;
+    D2D1_RECT_F centre = D2D1::RectF(border.outer.left + half, border.outer.top + half, border.outer.right - half, border.outer.bottom - half);
+    // A rectangle narrower than the stroke keeps its centre line on its own centre.
+    if (centre.right < centre.left)
+        centre.left = centre.right = (border.outer.left + border.outer.right) * 0.5f;
+    if (centre.bottom < centre.top)
+        centre.top = centre.bottom = (border.outer.top + border.outer.bottom) * 0.5f;
+    const float radius = (std::max)(0.0f, radiusDip - half);
+    border.stroke      = D2D1::RoundedRect(centre, radius, radius);
+    return border;
+}
+
+float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward) noexcept
+{
+    return SnapDipToPixel(host, edgeDip) + (inward < 0.0f ? -0.5f : 0.5f) * HairlineWidthDip(host);
+}
+
+float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept
+{
+    const float widthPx = HairlineWidthPx(host);
+    const float startPx = std::round(host.DipsToPixels(centerDip) - widthPx * 0.5f);
+    return host.PixelsToDip(startPx + widthPx * 0.5f);
+}
+
 void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounded, const D2D1_COLOR_F& color) noexcept
 {
     auto* dc = host.GetDeviceContext();
@@ -628,13 +670,22 @@ void DrawEllipseWithColor(ControlHost& host, const D2D1_ELLIPSE& ellipse, const 
 
 void DrawRoundedRect(ControlHost& host, const D2D1_RECT_F& rect, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& stroke, float radiusDip)
 {
-    const D2D1_RECT_F snappedRect = SnapRectToPixel(host, rect);
-    const D2D1_ROUNDED_RECT rounded{snappedRect, radiusDip, radiusDip};
-    FillRoundedRectWithColor(host, rounded, fill);
-    if (stroke.a > 0.0f)
+    // W5.13: the border is a hairline inside the snapped rectangle (whole device pixels at full coverage). An opaque fill under
+    // an opaque border stops at the stroke's centre line, so it cannot show through the border's anti-aliased outer corner
+    // pixels; a translucent fill or border keeps the whole rectangle, so the border reads as one blend over the fill everywhere.
+    // A border in the fill's own color is the fill alone.
+    const HairlineBorder border = ResolveHairlineBorder(host, rect, radiusDip);
+    const D2D1_ROUNDED_RECT rounded{border.outer, radiusDip, radiusDip};
+    const bool sameColor = stroke.r == fill.r && stroke.g == fill.g && stroke.b == fill.b && stroke.a == fill.a;
+    if (stroke.a <= 0.0f || sameColor)
     {
-        DrawRoundedRectWithColor(host, rounded, stroke, 1.0f);
+        FillRoundedRectWithColor(host, rounded, fill);
+        return;
     }
+    const bool opaque = fill.a >= 1.0f && stroke.a >= 1.0f;
+    if (fill.a > 0.0f)
+        FillRoundedRectWithColor(host, opaque ? border.stroke : rounded, fill);
+    DrawRoundedRectWithColor(host, border.stroke, stroke, border.widthDip);
 }
 
 template <typename Geometry>
@@ -720,14 +771,18 @@ void PrepareTopRoundedAttachedRect(ControlHost& host,
     }
 
     const float strokeBottom = std::clamp(SnapDipToPixel(host, rect.bottom - (std::max)(0.0f, strokeBottomInsetDip)), strokeRect.top + radius, fillRect.bottom);
-    strokeSink->BeginFigure(D2D1::Point2F(strokeRect.left, strokeBottom), D2D1_FIGURE_BEGIN_HOLLOW);
-    strokeSink->AddLine(D2D1::Point2F(strokeRect.left, strokeRect.top + radius));
+    // W5.13: the hairline's centre line, half its width inside the snapped edges (whole device pixels).
+    const HairlineBorder hairline = ResolveHairlineBorder(host, rect, radius);
+    const D2D1_RECT_F line        = hairline.stroke.rect;
+    const float lineRadius        = hairline.stroke.radiusX;
+    strokeSink->BeginFigure(D2D1::Point2F(line.left, strokeBottom), D2D1_FIGURE_BEGIN_HOLLOW);
+    strokeSink->AddLine(D2D1::Point2F(line.left, line.top + lineRadius));
     strokeSink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(strokeRect.left + radius, strokeRect.top), D2D1::SizeF(radius, radius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-    strokeSink->AddLine(D2D1::Point2F(strokeRect.right - radius, strokeRect.top));
+        D2D1::Point2F(line.left + lineRadius, line.top), D2D1::SizeF(lineRadius, lineRadius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    strokeSink->AddLine(D2D1::Point2F(line.right - lineRadius, line.top));
     strokeSink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(strokeRect.right, strokeRect.top + radius), D2D1::SizeF(radius, radius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-    strokeSink->AddLine(D2D1::Point2F(strokeRect.right, strokeBottom));
+        D2D1::Point2F(line.right, line.top + lineRadius), D2D1::SizeF(lineRadius, lineRadius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    strokeSink->AddLine(D2D1::Point2F(line.right, strokeBottom));
     strokeSink->EndFigure(D2D1_FIGURE_END_OPEN);
     if (FAILED(strokeSink->Close()))
     {
@@ -752,7 +807,7 @@ void DrawPreparedTopRoundedAttachedRect(ControlHost& host, const Geometry& geome
         FillRectangleWithColor(host, geometry.fillRect, fill);
     if (geometry.stroke && stroke.a > 0.f)
         if (auto* brush = host.GetSolidBrush(stroke))
-            dc->DrawGeometry(geometry.stroke.get(), brush, 1.0f);
+            dc->DrawGeometry(geometry.stroke.get(), brush, HairlineWidthDip(host));
 }
 void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip, float opacity) noexcept
 {
@@ -3430,13 +3485,13 @@ void Separator::Paint(ControlHost& host) const
                                                      : (_toolbarStyle ? ResolveToolbarVisualStyle(host.GetTheme()).separatorLine : host.GetTheme().gridLine);
     if (_orientation == SeparatorOrientation::Vertical)
     {
-        const float centerX = std::floor((bounds.left + bounds.right) * 0.5f) + 0.5f;
-        DrawLineWithColor(host, D2D1::Point2F(centerX, bounds.top + inset), D2D1::Point2F(centerX, bounds.bottom - inset), color, 1.0f);
+        const float centerX = HairlineCenterDip(host, (bounds.left + bounds.right) * 0.5f);
+        DrawLineWithColor(host, D2D1::Point2F(centerX, bounds.top + inset), D2D1::Point2F(centerX, bounds.bottom - inset), color, HairlineWidthDip(host));
     }
     else
     {
-        const float centerY = std::floor((bounds.top + bounds.bottom) * 0.5f) + 0.5f;
-        DrawLineWithColor(host, D2D1::Point2F(bounds.left + inset, centerY), D2D1::Point2F(bounds.right - inset, centerY), color, 1.0f);
+        const float centerY = HairlineCenterDip(host, (bounds.top + bounds.bottom) * 0.5f);
+        DrawLineWithColor(host, D2D1::Point2F(bounds.left + inset, centerY), D2D1::Point2F(bounds.right - inset, centerY), color, HairlineWidthDip(host));
     }
 }
 
@@ -4692,8 +4747,9 @@ void Button::Paint(ControlHost& host) const
                                                       layout.textRect.right + style.textOffsetXDip,
                                                       layout.textRect.bottom + style.textOffsetYDip);
         drawContent(_text, textRect, FontRole::Body, style.text);
+        const float dividerX = HairlineCenterDip(host, layout.dividerX);
         DrawLineWithColor(
-            host, D2D1::Point2F(layout.dividerX, GetBounds().top + 6.0f), D2D1::Point2F(layout.dividerX, GetBounds().bottom - 6.0f), style.border, 1.0f);
+            host, D2D1::Point2F(dividerX, GetBounds().top + 6.0f), D2D1::Point2F(dividerX, GetBounds().bottom - 6.0f), style.border, HairlineWidthDip(host));
         DrawCenteredText(host, std::wstring_view(&kButtonDropDownChevronGlyph, 1u), layout.chevronRect, FontRole::Icon, style.text);
     }
     else if (_variant == ButtonVariant::IconOnly)
@@ -4754,14 +4810,14 @@ void Button::Paint(ControlHost& host) const
             const auto& swatches = theme.highContrast ? highContrastSwatches : _themePreview->swatches;
             for (size_t i = 0u; i < swatches.size(); ++i)
             {
-                const float left  = bounds.left + margin + static_cast<float>(i) * (swatchWidth + gap);
-                const auto swatch = D2D1::RectF(left, swatchTop, left + swatchWidth, swatchBottom);
+                const float left            = bounds.left + margin + static_cast<float>(i) * (swatchWidth + gap);
+                const HairlineBorder swatch = ResolveHairlineBorder(host, D2D1::RectF(left, swatchTop, left + swatchWidth, swatchBottom), 0.0f);
                 if (auto* dc = host.GetDeviceContext())
                 {
                     if (auto* brush = host.GetSolidBrush(swatches[i]))
-                        dc->FillRectangle(swatch, brush);
+                        dc->FillRectangle(swatch.outer, brush);
                     if (auto* border = host.GetSolidBrush(theme.highContrast ? theme.border : theme.buttonBorder))
-                        dc->DrawRectangle(swatch, border, 1.0f);
+                        dc->DrawRectangle(swatch.stroke.rect, border, swatch.widthDip);
                 }
             }
             const auto textRect = D2D1::RectF(bounds.left + style.textOffsetXDip,
@@ -6298,7 +6354,9 @@ void ProgressBar::Paint(ControlHost& host) const
 
         if (auto* dividerBrush = host.GetSolidBrush(style.trackFill); dividerBrush && host.GetDeviceContext())
         {
-            host.GetDeviceContext()->DrawLine(D2D1::Point2F(midpoint, trackTop), D2D1::Point2F(midpoint, trackTop + trackHeight), dividerBrush, 1.0f);
+            const float dividerX = HairlineCenterDip(host, midpoint);
+            host.GetDeviceContext()->DrawLine(
+                D2D1::Point2F(dividerX, trackTop), D2D1::Point2F(dividerX, trackTop + trackHeight), dividerBrush, HairlineWidthDip(host));
         }
     }
     else
@@ -11380,14 +11438,14 @@ void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
 
     const auto& theme          = host.GetTheme();
     const D2D1_COLOR_F divider = theme.highContrast ? theme.border : theme.borderStrong;
-    const float dividerY       = SnapDipToPixel(host, dividerRect.top);
+    const float dividerY       = HairlineEdgeCenterDip(host, dividerRect.top, 1.0f);
     const auto drawSegment     = [&](const float fromX, const float toX) noexcept
     {
         const float left  = std::clamp(fromX, dividerRect.left, dividerRect.right);
         const float right = std::clamp(toX, dividerRect.left, dividerRect.right);
         if (right - left > 0.5f)
         {
-            DrawLineWithColor(host, D2D1::Point2F(left, dividerY), D2D1::Point2F(right, dividerY), divider, 1.0f);
+            DrawLineWithColor(host, D2D1::Point2F(left, dividerY), D2D1::Point2F(right, dividerY), divider, HairlineWidthDip(host));
         }
     };
 
@@ -11459,13 +11517,16 @@ void TabControl::Paint(ControlHost& host) const
     }
     if (contentRect.right > contentRect.left && contentRect.bottom > contentRect.top)
     {
+        // W5.13: the content's border is a hairline inside its snapped edges.
+        const HairlineBorder contentBorder    = ResolveHairlineBorder(host, contentRect, 0.0f);
+        const D2D1_RECT_F line                = contentBorder.stroke.rect;
         const auto drawHeaderSeparatorSegment = [&](const float fromX, const float toX) noexcept
         {
             const float left  = std::clamp(fromX, contentRect.left, contentRect.right);
             const float right = std::clamp(toX, contentRect.left, contentRect.right);
             if (right - left > 0.5f)
             {
-                DrawLineWithColor(host, D2D1::Point2F(left, contentRect.top), D2D1::Point2F(right, contentRect.top), theme.borderDefault, 1.0f);
+                DrawLineWithColor(host, D2D1::Point2F(left, line.top), D2D1::Point2F(right, line.top), theme.borderDefault, contentBorder.widthDip);
             }
         };
 
@@ -11480,18 +11541,10 @@ void TabControl::Paint(ControlHost& host) const
             drawHeaderSeparatorSegment(contentRect.left, contentRect.right);
         }
 
-        DrawLineWithColor(
-            host, D2D1::Point2F(contentRect.left, contentRect.top), D2D1::Point2F(contentRect.left, contentRect.bottom), theme.borderDefault, 1.0f);
-        DrawLineWithColor(host,
-                          D2D1::Point2F(contentRect.right - 1.0f, contentRect.top),
-                          D2D1::Point2F(contentRect.right - 1.0f, contentRect.bottom),
-                          theme.borderDefault,
-                          1.0f);
-        DrawLineWithColor(host,
-                          D2D1::Point2F(contentRect.left, contentRect.bottom - 1.0f),
-                          D2D1::Point2F(contentRect.right, contentRect.bottom - 1.0f),
-                          theme.borderDefault,
-                          1.0f);
+        const D2D1_RECT_F outer = contentBorder.outer;
+        DrawLineWithColor(host, D2D1::Point2F(line.left, outer.top), D2D1::Point2F(line.left, outer.bottom), theme.borderDefault, contentBorder.widthDip);
+        DrawLineWithColor(host, D2D1::Point2F(line.right, outer.top), D2D1::Point2F(line.right, outer.bottom), theme.borderDefault, contentBorder.widthDip);
+        DrawLineWithColor(host, D2D1::Point2F(outer.left, line.bottom), D2D1::Point2F(outer.right, line.bottom), theme.borderDefault, contentBorder.widthDip);
     }
 
     if (NeedsOverflowButtons())
@@ -11540,9 +11593,14 @@ void TabControl::Paint(ControlHost& host) const
             dc->PopAxisAlignedClip();
             dc->PushAxisAlignedClip(D2D1::RectF(strokeRect.left - 1.0f, strokeRect.top - 1.0f, strokeRect.right + 1.0f, strokeBottom),
                                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            // W5.13: the same hairline as the prepared chrome, inside the snapped edges.
+            const HairlineBorder hairline = ResolveHairlineBorder(host, rect, radius);
+            const D2D1_RECT_F line        = hairline.stroke.rect;
             if (auto* brush = host.GetSolidBrush(theme.borderDefault))
                 dc->DrawRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(strokeRect.left, strokeRect.top, strokeRect.right, strokeBottom + radius), radius, radius), brush, 1.0f);
+                    D2D1::RoundedRect(D2D1::RectF(line.left, line.top, line.right, strokeBottom + radius), hairline.stroke.radiusX, hairline.stroke.radiusY),
+                    brush,
+                    hairline.widthDip);
             dc->PopAxisAlignedClip();
         }
     }

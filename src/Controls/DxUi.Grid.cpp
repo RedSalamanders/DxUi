@@ -4600,15 +4600,26 @@ void Grid::Paint(ControlHost& host) const
         const D2D1_RECT_F bounds                  = GetBounds();
         if (auto* brush = host.GetSolidBrush(surfaceStyle.fill))
         {
-            dc->FillRectangle(bounds, brush);
+            dc->FillRectangle(SnapRectToPixel(host, bounds), brush); // W5.13: inside the border's outer edge
         }
-        if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
+        // W5.13: the header and the rows fill from the bounds, which may lie between device pixels; nothing of them reaches past
+        // the border's outer edge (the snapped bounds), so the border has no partial pixel outside it.
+        dc->PushAxisAlignedClip(SnapRectToPixel(host, bounds), D2D1_ANTIALIAS_MODE_ALIASED);
+        auto popBoundsClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+        // W5.13: the border is a hairline inside the snapped edges, drawn last, over the header, the cells and the scrollbars that
+        // reach the bounds.
+        const auto drawBorder = [&]() noexcept
         {
-            dc->DrawRectangle(bounds, brush, 1.0f);
-        }
+            if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
+            {
+                const HairlineBorder border = ResolveHairlineBorder(host, bounds, 0.0f);
+                dc->DrawRectangle(border.stroke.rect, brush, border.widthDip);
+            }
+        };
 
         if (! paintModel)
         {
+            drawBorder();
             const std::wstring_view emptyText = _emptyStateText.empty() ? std::wstring_view(L"No data") : std::wstring_view(_emptyStateText);
             DrawCenteredText(host,
                              emptyText,
@@ -4635,7 +4646,8 @@ void Grid::Paint(ControlHost& host) const
         }
         if (auto* brush = host.GetSolidBrush(surfaceStyle.headerBorder))
         {
-            dc->DrawLine(D2D1::Point2F(headerRect.left, headerRect.bottom - 0.5f), D2D1::Point2F(headerRect.right, headerRect.bottom - 0.5f), brush, 1.0f);
+            const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
+            dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
         }
         const bool reducedMotion                            = theme.reducedMotion;
         const uint64_t animationTickMs                      = reducedMotion ? 0u : host.GetAnimationTickMs();
@@ -4675,14 +4687,17 @@ void Grid::Paint(ControlHost& host) const
             }
             if (auto* brush = host.GetSolidBrush(fill))
             {
-                dc->FillRectangle(visibleCellRect, brush);
+                // W5.13: on whole device pixels, so that the next column's fill does not cover part of this column's separator.
+                dc->FillRectangle(SnapRectToPixel(host, visibleCellRect), brush);
             }
             if (displayIndex + 1 < _columnDisplayOrder.size())
             {
                 if (auto* brush = host.GetSolidBrush(headerStyle.separator))
                 {
-                    const float separatorX = IsRightToLeft() ? visibleCellRect.left + 0.5f : visibleCellRect.right - 0.5f;
-                    dc->DrawLine(D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, 1.0f);
+                    const float separatorX =
+                        IsRightToLeft() ? HairlineEdgeCenterDip(host, visibleCellRect.left, 1.0f) : HairlineEdgeCenterDip(host, visibleCellRect.right, -1.0f);
+                    dc->DrawLine(
+                        D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, HairlineWidthDip(host));
                 }
             }
 
@@ -4783,10 +4798,10 @@ void Grid::Paint(ControlHost& host) const
                 }
                 if (auto* brush = host.GetSolidBrush(headerStyle.groupSeparator))
                 {
-                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, visibleItemRect.bottom - 0.5f),
-                                 D2D1::Point2F(visibleItemRect.right, visibleItemRect.bottom - 0.5f),
+                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
+                                 D2D1::Point2F(visibleItemRect.right, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
                                  brush,
-                                 1.0f);
+                                 HairlineWidthDip(host));
                 }
                 DrawGroupDisclosureGlyph(host, item.rectDip, group.collapsed, headerStyle.groupGlyph, IsRightToLeft());
                 DrawCenteredText(host,
@@ -4855,10 +4870,10 @@ void Grid::Paint(ControlHost& host) const
             {
                 if (auto* brush = host.GetSolidBrush(surfaceStyle.rowSeparator))
                 {
-                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, visibleItemRect.bottom - 0.5f),
-                                 D2D1::Point2F(visibleItemRect.right, visibleItemRect.bottom - 0.5f),
+                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
+                                 D2D1::Point2F(visibleItemRect.right, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
                                  brush,
-                                 1.0f);
+                                 HairlineWidthDip(host));
                 }
             }
 
@@ -4879,8 +4894,10 @@ void Grid::Paint(ControlHost& host) const
                 {
                     if (auto* brush = host.GetSolidBrush(surfaceStyle.columnSeparator))
                     {
-                        const float separatorX = IsRightToLeft() ? visibleCellRect.left + 0.5f : visibleCellRect.right - 0.5f;
-                        dc->DrawLine(D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, 1.0f);
+                        const float separatorX = IsRightToLeft() ? HairlineEdgeCenterDip(host, visibleCellRect.left, 1.0f)
+                                                                 : HairlineEdgeCenterDip(host, visibleCellRect.right, -1.0f);
+                        dc->DrawLine(
+                            D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, HairlineWidthDip(host));
                     }
                 }
                 ResetGridCellData(cellData);
@@ -5156,6 +5173,7 @@ void Grid::Paint(ControlHost& host) const
                                         theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress);
             PaintScrollbar(host, horizontalScrollbar, GetHorizontalThumbRect(), visuals);
         }
+        drawBorder();
     }
     catch (const std::bad_alloc&)
     {

@@ -55,7 +55,9 @@ The `motion` group of the tokens names the shared motion system. Controls move o
 - Rows are `row-height` (28). Headers, tab strips and steppers are `header-height` (32), and the MenuBar is `menubar-height` (30). Compact density scales grid rows by 0.82. For touch, raise popup rows to `touch-row` (48). Never shrink a hit target for density.
 - Opt-in forms use `space-6` between text/editor parts and `space-12` between beside-label lanes, rows and columns. Their default editor preference is 180 by 32 DIP with at least 48 DIP width; beside-label columns retain at least 108 DIP. These geometry limits do not replace a product's hit-target or responsive policy. Descriptions and textual errors use `Small`; fixed actions stay outside the form body.
 - Corners: `radius-sm` (4) is the default for buttons, fields, menus, popups and tooltips. Tabs and tags use `radius-tab` (5), Selector buttons and Modern combos use `radius-md` (6), overlay cards and toggle rows use `radius-lg` (8), and the toggle track uses `radius-pill`.
-- Every outline is `stroke-hairline` (1 DIP).
+- Every outline is `stroke-hairline` (1 DIP). It is drawn in whole device pixels, at least one (`max(1, round(scale))`:
+  one pixel at 100% and 125%, two at 150% and 175%), on pixel centres inside the pixel-snapped outline, so it never
+  spreads over two pixels at partial alpha.
 - Elevation is reserved for overlays. Menus use `shadow-menu` and ComboBox popups use `shadow-popup`, with acrylic variants for the Acrylic material. Panels and cards stay flat with a `borderDefault` hairline.
 - Overlay materials are Solid (default), Mica, MicaAlt and Acrylic, with backdrop blur 28, 34 and 40 respectively (tokens `material-*`: blur and backdrop opacity per theme).
 - A blurred overlay shows the content behind it as it is now: an in-window overlay (the ComboBox list) blurs the view's own surface in every frame, and a menu popup window takes DWM's transient backdrop, so DWM draws its border, corners and shadow and no rectangle of backdrop shows around it. Pick Solid when the content behind would compete with the overlay's text; High Contrast always draws Solid.

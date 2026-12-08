@@ -3203,7 +3203,10 @@ public:
                 auto* brush           = host.GetSolidBrush(style.separatorColor);
                 if (brush)
                 {
-                    dc->DrawLine(D2D1::Point2F(lineLeft, lineY), D2D1::Point2F(lineRight, lineY), brush, 1.0f);
+                    dc->DrawLine(D2D1::Point2F(lineLeft, HairlineCenterDip(host, lineY)),
+                                 D2D1::Point2F(lineRight, HairlineCenterDip(host, lineY)),
+                                 brush,
+                                 HairlineWidthDip(host));
                 }
                 continue;
             }

@@ -7,6 +7,7 @@
 #include "Controls/DxUi.RichLayoutOptions.h"
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Support.Tests.ComboBoxPopupLayout.h"
+#include "Support.Tests.CrispGeometry.h"
 #include "Support.Tests.IncrementalParity.h"
 #include "Support.Tests.LayoutScopes.h"
 #include "Support.Tests.PageTransitions.h"
@@ -497,6 +498,12 @@ void TestNativeIncrementalParityRenderEffectsOverlayUnderClip()
 void TestNativeIncrementalParityRenderEffectsClockMoves()
 {
     RunParityScript(RenderEffectsScript::ClockMovesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
+// W5.13: hairline borders and separators are whole device pixels on the window host (Support.Tests.CrispGeometry.h).
+void TestNativeHairlinesAreWholeDevicePixels()
+{
+    CrispGeometry::RunCrispHairlines<NativeParityScene>(MakeNativeScene, "native");
 }
 
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
@@ -1115,6 +1122,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityPageTransition);
     DXUI_RUN_TEST(TestNativePageTransitionFirstFrameOnClearTypeHost);
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
+    DXUI_RUN_TEST(TestNativeHairlinesAreWholeDevicePixels);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);
