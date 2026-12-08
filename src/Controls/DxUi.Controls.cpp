@@ -1973,7 +1973,9 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         expectedOutgoingLifetime.reset();
     }
 
-    if (ownerLifetime.expired() || ! rolesUnchanged())
+    // Review 3, finding 3: the callbacks above (PropagateHost, ReleaseRetiredPage) may have detached the PageHost and destroyed
+    // `host`, which the block below reads.
+    if (ownerLifetime.expired() || GetHost() != host || ! rolesUnchanged())
     {
         return;
     }
