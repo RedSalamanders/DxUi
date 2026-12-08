@@ -1211,7 +1211,8 @@ Reduced motion snaps every visual. Keyboard steps still use `SetStep` / `SetLarg
 fat-finger target size the control to at least the 48 DIP hit band; they do not enlarge the chrome disc to match. Give the
 Slider 48 DIP of cross-axis room to show the full touch halo and keep neighboring content outside its bounds; a scrolled
 viewport or host edge clips both the halo and the control's rendering. Popup and menu overlay layers paint above the halo.
-An acknowledgement through `SetValue` snaps and stops position animation even when it equals the accepted target.
+`SetValue` with the value the Slider already has changes nothing, so an application that echoes the value back from its
+change handler (two-way binding) keeps the thumb's motion toward it; a different value snaps.
 Non-finite values, range limits and steps leave the previous valid state unchanged. A range whose span overflows
 also leaves the prior range intact. A release that invokes a preview callback revalidates its drag generation, host and capture owner before committing. A callback that transfers capture cancels only the old draft; a canceled and restarted drag retains its own capture and release.
 

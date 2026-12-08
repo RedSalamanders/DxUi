@@ -415,6 +415,36 @@ inline bool TestSliderDragFollowsAfterTrackPress(GraphicsFixture& gpu)
     return held;
 }
 
+// A key press whose change handler echoes the value back (two-way binding: SetValue(GetValue())) keeps the keyboard motion:
+// SetValue with the value the slider has changes nothing. A different value still lands at once, by contract.
+inline bool TestSliderEchoedValueKeepsMotion(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  Slider echoed value: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    DxUi::Slider& slider = BuildSlider(scene, gpu);
+    slider.SetOnValueChanged([&slider](double) { slider.SetValue(slider.GetValue()); });
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    require(slider.OnKeyDown(ControlMotionCatalog::View(scene).Controls(), VK_END, 0u) && slider.GetValue() == 100.0, "the key moves the value to 100");
+    const DxUi::Detail::MotionProbe::Start* const started = LastStart(probe, slider, MotionToken::SpringControl);
+    require(probe.CountFor(slider) == 1u && probe.CountFor(slider, true) == 0u, "one start, no landing");
+    require(started && started->scalar && ! started->scalar->IsAtRest(), "the position still moves after the handler echoed the value");
+    slider.SetOnValueChanged(nullptr);
+    TwoFrames(scene);
+    slider.SetValue(40.0);
+    require(! started || started->scalar == nullptr || started->scalar->IsAtRest(), "a different value from SetValue lands at once");
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -423,6 +453,7 @@ inline void RunAll(GraphicsFixture& gpu)
     const bool tabPress      = TestTabControlUnfocusedPressMoves(gpu);
     Check(tabPress, "W5.4 TabControl: a press on a tab of an unfocused tab control moves the chrome from the tab it showed on (review B, M-1)");
     Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
+    Check(TestSliderEchoedValueKeepsMotion(gpu), "W5.4 Slider: a change handler that echoes the value keeps the keyboard motion");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

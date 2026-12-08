@@ -7605,17 +7605,10 @@ void Slider::SetValue(double value) noexcept
     if (! std::isfinite(value))
         return;
     const double clamped = ClampValue(value);
+    // The value the slider has changes nothing (W5.4): an application that echoes the value back from its change handler
+    // (two-way binding) keeps the thumb's motion toward it. A different value snaps, by contract.
     if (IsSameValueTarget(clamped))
-    {
-        // A model acknowledgement can match the accepted target while the painted thumb is still easing. SetValue is silent
-        // and immediate even for that same target: it retires the animation work.
-        if (_motion && ! _motion->fields[static_cast<size_t>(MotionField::Position)].IsAtRest())
-        {
-            SnapDisplayedValue();
-            RequestInvalidate();
-        }
         return;
-    }
     Assign(_value, clamped, Affects::Paint | Affects::SemanticValue, [this]() noexcept { SnapDisplayedValue(); });
 }
 

@@ -1204,13 +1204,13 @@ pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact beg
 press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. The 48 DIP hit
 band and 24 DIP grab radius do not change with hover, press or the halo. Keyboard steps and
 RequestValue ease the painted thumb to the committed value, then stop requesting ticks; so does a press on the track that
-jumps the thumb. From the first pointer move of a drag, and on SetValue, the painted position snaps so neither the pointer
-nor live acknowledgement can lag. Reduced motion snaps every visual and requests no slider ticks.
+jumps the thumb. From the first pointer move of a drag, and on a SetValue that changes the value, the painted position snaps
+so neither the pointer nor live acknowledgement can lag. Reduced motion snaps every visual and requests no slider ticks.
 The halo's 48 DIP target is clipped to the Slider bounds and any active ancestor viewport and host clips; hit testing stays
 within the declared control bounds, and popup/menu overlay layers paint above it. Give the Slider 48 DIP of cross-axis room
 to show the full halo while keeping neighboring content outside its bounds.
-SetValue updates from externally acknowledged state without firing an input callback, including snapping a pending
-animation when the acknowledged value equals its accepted target. Existing
+SetValue updates from externally acknowledged state without firing an input callback; an acknowledged value equal to the
+accepted target changes nothing, so a pending animation toward it continues (two-way binding). Existing
 SetOnValueChanged remains the legacy live-value observer; AV uses SetOnChange and calls the OS setter only on Commit.
 Callback-driven root replacement is supported and covered by a regression test.
 

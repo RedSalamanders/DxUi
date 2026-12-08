@@ -1711,7 +1711,7 @@ void TestSliderSetValueSnapsDisplayedPosition()
     RequireFloatNear(static_cast<float>(slider.DebugGetDisplayedValue()), 80.0f, 0.0001f, "a later SetValue keeps the painted thumb in lockstep");
 }
 
-void TestSliderAcknowledgementStopsPendingAnimation()
+void TestSliderAcknowledgementKeepsPendingAnimation()
 {
     using namespace DxUi;
     WindowHost host;
@@ -1728,9 +1728,14 @@ void TestSliderAcknowledgementStopsPendingAnimation()
     MarkPaintedForTest(*slider); // W5.4 (review L3): a value set before a first paint lands at once; a windowless host paints nothing
     Require(slider->RequestValue(host, 80), "accessible or keyboard-style request accepts a new target");
     Require(slider->DebugGetDisplayedValue() < 80, "accepted target initially has a pending visual transition");
+    const double shown = slider->DebugGetDisplayedValue();
     slider->SetValue(80);
-    RequireFloatNear(static_cast<float>(slider->DebugGetDisplayedValue()), 80, 0.0001f, "acknowledgement of the same accepted target snaps the painted thumb");
-    Require(commits == 1 && ! slider->Tick(host, GetTickCount64() + 500), "silent acknowledgement emits no extra commit and leaves no slider animation work");
+    // W5.4: an acknowledgement of the value the slider has changes nothing (two-way binding keeps the motion toward it).
+    Require(slider->DebugGetDisplayedValue() == shown && slider->DebugGetDisplayedValue() < 80,
+            "acknowledgement of the same accepted target keeps the painted thumb's motion");
+    Require(commits == 1, "silent acknowledgement emits no extra commit");
+    static_cast<void>(slider->Tick(host, GetTickCount64() + 2'000));
+    Require(slider->DebugGetDisplayedValue() == 80 && ! slider->Tick(host, GetTickCount64() + 2'500), "the motion lands on the value and leaves no slider animation work");
 }
 
 void TestSliderRejectsNonFiniteRangeAndSteps()
@@ -3407,7 +3412,7 @@ void RunNewControlTests()
     DXUI_RUN_TEST(TestSliderVerticalAndRightToLeftGeometryMirrors);
     DXUI_RUN_TEST(TestSliderPaintHandlesMissingDeviceContext);
     DXUI_RUN_TEST(TestSliderSetValueSnapsDisplayedPosition);
-    DXUI_RUN_TEST(TestSliderAcknowledgementStopsPendingAnimation);
+    DXUI_RUN_TEST(TestSliderAcknowledgementKeepsPendingAnimation);
     DXUI_RUN_TEST(TestSliderRejectsNonFiniteRangeAndSteps);
     DXUI_RUN_TEST(TestSliderRangeAndStepSettersKeepDependentValuesValid);
     DXUI_RUN_TEST(TestSliderOffCenterGrabAndCancel);
