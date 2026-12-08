@@ -13419,6 +13419,44 @@ const Control* ScrollPanel::HitTest(D2D1_POINT_2F point) const
     return const_cast<ScrollPanel*>(this)->HitTest(point);
 }
 
+// HitTest answers this panel for every point inside it, so the host asks it for the cursor: it answers what the child its
+// pointer events go to answers, with the same selection and mapping as OnMouseMove's forward sites. That lookup runs the
+// children's HitTest, which an application's control may override (application code, as the host's own cursor hit test
+// runs): a failure in it follows the host's hit-test policy.
+WindowHostCursorKind ScrollPanel::ResolveCursorKind(ControlHost& host, D2D1_POINT_2F pointDip) const noexcept
+try
+{
+    if (_dragThumb)
+        return WindowHostCursorKind::Default;
+    auto& self                       = const_cast<ScrollPanel&>(*this);
+    const D2D1_POINT_2F contentPoint = ToContentSpace(pointDip);
+    const Control* child             = nullptr;
+    if (_innerCapturedChild)
+        child = LiveInnerCaptured();
+    else
+    {
+        child = self.FindOverlayChildAtContent(contentPoint);
+        if (! child)
+        {
+            if ((UsesInternalScrollbar() && PointInRect(GetScrollbarTrackRect(), pointDip)) || ! PointInRect(GetViewportRect(), pointDip))
+                return WindowHostCursorKind::Default;
+            child = self.FindChildAtContent(contentPoint);
+        }
+    }
+    if (! child)
+        return WindowHostCursorKind::Default;
+    const std::optional<D2D1_POINT_2F> local = RenderEffectsAccess::PointFor(child, contentPoint, this); // W5.3: its own point
+    return local ? child->ResolveCursorKind(host, *local) : WindowHostCursorKind::Default;
+}
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
+}
+
 Control* ScrollPanel::HitTestOverlay(D2D1_POINT_2F point)
 {
     if (! IsVisible() || ! IsEnabled())

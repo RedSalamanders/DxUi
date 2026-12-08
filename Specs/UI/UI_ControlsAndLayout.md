@@ -142,6 +142,9 @@ RadioButton's optional group is a lifetime-checked observer of its direct owning
 reparented choice selects independently until added/configured in its new group; it cannot change or dereference
 its former group. ScrollPanel forwards primary and secondary child presses/releases in content coordinates,
 including nonzero scroll offsets and captured release; its scrollbar responds only to the primary button.
+Its cursor is the cursor of the child its pointer events go to (the captured inner child, else the overlay child, else
+the child under the content point), asked at the position that child would receive; over its own scrollbar, over empty
+content or at a point that cannot be mapped it is the default cursor.
 It forwards middle presses and releases the same way. A middle press becomes a forwarded gesture only when the child
 captured the pointer itself, because a host takes no capture for a middle press. A middle release reaches the child
 owning a forwarded gesture but does not end that gesture.

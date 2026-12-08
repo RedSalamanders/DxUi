@@ -718,6 +718,80 @@ void TestNativeCursorUnderEffects()
     Require(drawnSplit == WindowHostCursorKind::HorizontalResize, "W5.3 E2: a translated Splitter gives its resize cursor over its drawn divider");
 }
 
+// The cursor inside a ScrollPanel: the panel asks the child its pointer events would go to, at that child's own point. Each
+// scene is a ScrollPanel filling 320 x 200 DIP, its content 1000 DIP high and scrolled by 50 (content y is drawn 50 higher).
+void TestNativeCursorInsideScrollPanel()
+{
+    WindowHost host;
+    auto rootOwner = std::make_unique<Panel>();
+    Panel* root    = rootOwner.get();
+    host.SetRoot(std::move(rootOwner));
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+    const auto scrolled = [](Panel& parent, const D2D1_RECT_F& bounds) -> ScrollPanel&
+    {
+        auto* scroll = parent.AddChild<ScrollPanel>();
+        scroll->SetBounds(bounds);
+        scroll->SetContentHeight(1000.0f);
+        scroll->SetScrollOffset(50.0f);
+        return *scroll;
+    };
+    const auto cursorAt = [&](float x, float y) { return host.DebugResolveCursorKindForPoint(D2D1::Point2F(x, y)); };
+    const auto field    = [](Panel& parent, const D2D1_RECT_F& bounds)
+    {
+        auto* text = parent.AddChild<TextField>();
+        text->SetBounds(bounds);
+        text->SetText(L"text");
+        return text;
+    };
+    // A TextField laid out 20 - 160 x 100 - 132: drawn 20 - 160 x 50 - 82.
+    ScrollPanel& plain = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    field(plain, D2D1::RectF(20.0f, 100.0f, 160.0f, 132.0f));
+    const WindowHostCursorKind overField   = cursorAt(60.0f, 66.0f);
+    const WindowHostCursorKind besideField = cursorAt(240.0f, 66.0f);
+    root->ClearChildren();
+    // The same in a ScrollPanel inside a ScrollPanel: the inner panel laid out 0 - 300 x 50 - 450 in the outer content, its own
+    // content scrolled by 50, the TextField at its content 20 - 160 x 150 - 182: drawn 20 - 160 x 50 - 82.
+    ScrollPanel& outer = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    ScrollPanel& inner = scrolled(outer, D2D1::RectF(0.0f, 50.0f, 300.0f, 450.0f));
+    field(inner, D2D1::RectF(20.0f, 150.0f, 160.0f, 182.0f));
+    const WindowHostCursorKind nestedField  = cursorAt(60.0f, 66.0f);
+    const WindowHostCursorKind nestedBeside = cursorAt(240.0f, 66.0f);
+    root->ClearChildren();
+    // A Splitter laid out 0 - 300 x 100 - 200, its divider at own x 100 - 106: drawn at 100 - 106 x 50 - 150.
+    ScrollPanel& split = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    auto* splitter     = split.AddChild<Splitter>();
+    splitter->SetBounds(D2D1::RectF(0.0f, 100.0f, 300.0f, 200.0f));
+    splitter->SetPosition(100.0f);
+    const WindowHostCursorKind overDivider = cursorAt(103.0f, 100.0f);
+    root->ClearChildren();
+    // The scrollbar thumb over a TextField as wide as the content: the panel's own scrollbar gives the default cursor.
+    ScrollPanel& bar = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    D2D1_RECT_F thumb{};
+    const bool hasThumb = bar.DebugGetScrollbarThumbHitRect(thumb);
+    field(bar, D2D1::RectF(0.0f, thumb.top + 50.0f - 10.0f, 320.0f, thumb.bottom + 50.0f + 10.0f));
+    const WindowHostCursorKind overThumb = cursorAt((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
+    root->ClearChildren();
+    // The TextField of the first scene translated by (140, 0): drawn 160 - 300 x 50 - 82.
+    ScrollPanel& moved    = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    TextField* movedField = field(moved, D2D1::RectF(20.0f, 100.0f, 160.0f, 132.0f));
+    movedField->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    const WindowHostCursorKind overMoved = cursorAt(200.0f, 66.0f);
+    const WindowHostCursorKind laidMoved = cursorAt(60.0f, 66.0f);
+    root->ClearChildren();
+    std::cout << "  ScrollPanel cursor: field " << static_cast<int>(overField) << ", beside " << static_cast<int>(besideField) << ", nested field "
+              << static_cast<int>(nestedField) << ", nested beside " << static_cast<int>(nestedBeside) << ", divider " << static_cast<int>(overDivider)
+              << ", thumb " << static_cast<int>(overThumb) << " (thumb " << (hasThumb ? "found" : "MISSING") << "), translated field drawn "
+              << static_cast<int>(overMoved) << ", laid out " << static_cast<int>(laidMoved) << "\n";
+    Require(overField == WindowHostCursorKind::IBeam, "a TextField inside a scrolled ScrollPanel gives the text cursor over its drawn box");
+    Require(besideField == WindowHostCursorKind::Default, "and the default cursor beside it");
+    Require(nestedField == WindowHostCursorKind::IBeam, "a TextField inside a ScrollPanel inside a ScrollPanel gives the text cursor");
+    Require(nestedBeside == WindowHostCursorKind::Default, "and the default cursor beside it");
+    Require(overDivider == WindowHostCursorKind::HorizontalResize, "a Splitter inside a ScrollPanel gives its resize cursor over its divider");
+    Require(hasThumb && overThumb == WindowHostCursorKind::Default, "the ScrollPanel's own scrollbar thumb gives the default cursor");
+    Require(overMoved == WindowHostCursorKind::IBeam && laidMoved == WindowHostCursorKind::Default,
+            "a translated TextField inside a ScrollPanel gives the text cursor where it is drawn, not where it is laid out");
+}
+
 void TestNativeTargetSwitchInsideAnEffectLayer()
 {
     NativeParityScene scene;
@@ -1044,5 +1118,6 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);
+    DXUI_RUN_TEST(TestNativeCursorInsideScrollPanel);
     DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }

@@ -5829,6 +5829,9 @@ public:
     bool OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta, UINT modifiers) override;
     bool OnMouseLeave(ControlHost& host) override;
     void OnCaptureLost(ControlHost& host) override;
+    // The cursor of the child the pointer's events would go to (the captured inner child, else the overlay child, else the
+    // child under the point), asked at that child's own point; the panel's scrollbar and empty content give the default.
+    [[nodiscard]] WindowHostCursorKind ResolveCursorKind(ControlHost& host, D2D1_POINT_2F pointDip) const noexcept override;
     // W5.7: advances the wheel spring, the fling and the rubber band's bounce (through Panel::Tick). A subclass that overrides
     // Tick must call its base class's Tick (ScrollPanel::Tick or Panel::Tick); one that calls neither stops the panel's
     // scroll motion: a wheel notch, a fling or a bounce then never moves the content and never lands.
