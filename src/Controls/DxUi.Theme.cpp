@@ -415,6 +415,9 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
         style.showFocus  = enabled && focusAmount > 0.0f;
         if (style.showFocus && ! theme.highContrast)
             style.focus = ScaleAlpha(style.focus, focusAmount);
+        // The border fades in with the hover or focus strength, as it shows with either (W5.4 review A, L-A7).
+        if (style.showBorder && ! theme.highContrast)
+            style.border = ScaleAlpha(style.border, ClampUnit(hoverAmount + focusAmount - (hoverAmount * focusAmount)));
         if (enabled && pressed)
         {
             style.textOffsetXDip = 1.0f;

@@ -4433,7 +4433,7 @@ void Button::Paint(ControlHost& host) const
                                                       pressed,
                                                       _primary || host.GetDefaultButton() == this,
                                                       _toggleState.value_or(false),
-                                                      caption ? (IsHovered() ? 1.0f : 0.0f) : hoverAt);
+                                                      hoverAt); // caption buttons too: their hover wash fades (W5.4 review A, L-A6)
         };
     };
     const float hoverRest = MotionRestProgress(MotionField::Hover);

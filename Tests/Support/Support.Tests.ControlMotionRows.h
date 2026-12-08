@@ -163,6 +163,20 @@ template <DxUi::ButtonVariant Variant> DxUi::Control* MakeButton(DxUi::Panel& pa
     return button;
 }
 
+template <DxUi::ButtonAppearance Appearance> DxUi::Control* MakeAppearanceButton(DxUi::Panel& parent)
+{
+    auto* const button = parent.AddChild<DxUi::Button>(L"Motion");
+    button->SetAppearance(Appearance);
+    return button;
+}
+
+inline DxUi::Control* MakeToggledButton(DxUi::Panel& parent)
+{
+    auto* const button = parent.AddChild<DxUi::Button>(L"Motion");
+    button->SetToggleState(true);
+    return button;
+}
+
 // The small controls' rows (W5.4): a separator under the scene's centre, a stepper's step button, a focusable swatch.
 template <bool Subtle> DxUi::Control* MakeSplitter(DxUi::Panel& parent)
 {
@@ -193,6 +207,10 @@ constexpr std::array kVariantRows{
     Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
     Row{"Selector focus tint and ring", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, KeyboardModality, Focus},
     Row{"Hyperlink underline on hover", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Hyperlink>, None, Hover},
+    // W5.4 review A, L-A6 and L-A7: a caption button paints its hover from the moving value, and a toggled, non-primary
+    // button's border fades with the hover value instead of showing whole at the first frame.
+    Row{"Caption button hover", MotionToken::SpringMicro, MakeAppearanceButton<DxUi::ButtonAppearance::Caption>, None, Hover},
+    Row{"Toggled button border on hover", MotionToken::SpringMicro, MakeToggledButton, None, Hover},
 };
 
 constexpr std::array kRows{

@@ -1014,7 +1014,9 @@ inline bool TestButtonVariantsFollowTheirFields(GraphicsFixture& gpu)
 inline void TestControlMotionCatalog(GraphicsFixture& gpu)
 {
     const bool variants = TestButtonVariantsFollowTheirFields(gpu);
-    Check(variants, "W5.4 L2: the Selector and Hyperlink variants draw their press, focus and underline from their fields");
+    Check(variants,
+          "W5.4 L2, L-A6, L-A7: the Selector and Hyperlink variants draw their press, focus and underline from their fields, a caption "
+          "button its hover wash, a toggled button its border");
     const bool fieldKinds = TestProbeCoversEveryFieldKind(gpu);
     Check(fieldKinds, "W5.4 M5: the probe freezes and records every field kind, and MoveAnimated moves each");
     Check(TestColorSpaceKeptThroughAMotion(), "W5.4 L4: a colour pair keeps one space through its motion");
