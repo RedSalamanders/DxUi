@@ -620,13 +620,27 @@ namespace
     return feel->pan.IsActive() || phase == ScrollAxisMotion::Phase::Pan || phase == ScrollAxisMotion::Phase::Bounce || feel->verticalDrawn < 0.0 ||
            feel->verticalDrawn > feel->vertical.Maximum();
 }
+
+// Ends a list's motion without asking its model (W5.7 review of round four, L3: the control may be leaving its host, or the
+// host detaching, while the application tears its model down): inside the range the axis already holds; an offset moved by
+// anything but the motion is kept, clamped to that range. The next ordinary sync corrects the range.
+void EndListAxis(ScrollFeel& feel, double offset, uint64_t nowUs) noexcept
+{
+    if (feel.pan.IsActive())
+        feel.pan.Reset();
+    if (offset != feel.verticalDrawn)
+    {
+        feel.vertical.Snap(offset);
+        feel.verticalDrawn = offset;
+    }
+    feel.vertical.Stop(nowUs);
+}
 } // namespace
 
 void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
 {
     const uint64_t nowUs                = host.GetAnimationTickMs() * 1'000u;
     const AccessibilityControlKind kind = ControlModelQueryAccess::AccessibilityKind(control);
-    const std::weak_ptr<int> lifetime   = GetControlLifetimeToken(control);
     if (kind == AccessibilityControlKind::ScrollPanel)
     {
         auto& panel = static_cast<ScrollPanel&>(control);
@@ -649,12 +663,7 @@ void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
         auto& grid = static_cast<Grid&>(control);
         if (! HasGestureToEnd(grid._scrollFeel.get()))
             return;
-        if (grid._scrollFeel->pan.IsActive())
-            grid._scrollFeel->pan.Reset();
-        grid.SyncScrollMotion();
-        if (lifetime.expired() || ! grid._scrollFeel)
-            return;
-        grid._scrollFeel->vertical.Stop(nowUs);
+        EndListAxis(*grid._scrollFeel, grid._verticalScrollDip, nowUs);
         grid.ApplyScrollMotion(host, nowUs);
     }
     else if (kind == AccessibilityControlKind::Tree)
@@ -662,12 +671,7 @@ void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
         auto& tree = static_cast<Tree&>(control);
         if (! HasGestureToEnd(tree._scrollFeel.get()))
             return;
-        if (tree._scrollFeel->pan.IsActive())
-            tree._scrollFeel->pan.Reset();
-        tree.SyncScrollMotion();
-        if (lifetime.expired() || ! tree._scrollFeel)
-            return;
-        tree._scrollFeel->vertical.Stop(nowUs);
+        EndListAxis(*tree._scrollFeel, tree._verticalScrollDip, nowUs);
         tree.ApplyScrollMotion(host, nowUs);
     }
 }

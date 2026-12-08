@@ -744,6 +744,50 @@ public:
     }
 };
 
+// A grid model of one column whose row count may change, counting every call the grid makes to it.
+class CountingGridModel final : public DxUi::IGridModel
+{
+public:
+    explicit CountingGridModel(size_t rows) : rowCount(rows)
+    {
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        ++calls;
+        return rowCount;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        ++calls;
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t /*columnIndex*/) const override
+    {
+        ++calls;
+        DxUi::GridColumnDesc column;
+        column.id       = L"name";
+        column.title    = L"Name";
+        column.widthDip = 180.0f;
+        return column;
+    }
+    void GetCellData(size_t /*rowIndex*/, size_t /*columnIndex*/, DxUi::GridCellData& outCell) const override
+    {
+        ++calls;
+        outCell.kind = DxUi::GridCellKind::Text;
+        outCell.text = L"Row";
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        ++calls;
+        if (rowId >= rowCount)
+            return std::nullopt;
+        return static_cast<size_t>(rowId);
+    }
+
+    size_t rowCount = 0u;
+    mutable size_t calls = 0u;
+};
+
 enum class ScrollerKind : uint8_t
 {
     Panel,
@@ -1009,6 +1053,53 @@ void TestScrollFeelPanelHiddenInABounceRestsInItsRange()
     Require(scene.InRange(),
             std::format("W5.7 re-review: a panel hidden in a bounce is drawn inside its range when shown (drawn {:.3f})", scene.Drawn()).c_str());
     Require(! asked && ! scene.Frame(), "and the host asks for no frame");
+}
+
+// W5.7 review of round four, L3: ending a Grid's gesture asks nothing of the application's model (it may be going away
+// with the window): a Grid hidden in the middle of a pan, or removed from its parent in the middle of a bounce, lands
+// inside the range its scroll axis already holds without one model call, and no schedule request is left.
+void TestScrollFeelEndingAGestureAsksNoModel()
+{
+    for (const bool removedInABounce : {false, true})
+    {
+        CountingGridModel model{200u};
+        ScrollerScene scene(ScrollerKind::Grid);
+        auto* grid = static_cast<DxUi::Grid*>(scene.scroller);
+        grid->SetModel(&model);
+        const char* const what = removedInABounce ? "a Grid removed in a bounce" : "a Grid hidden mid-pan";
+        FakePointers fake;
+        fake.SetTimeMs(10'000u);
+        fake.Touch(9u, POINT{60, 100}, kTouchDown);
+        scene.Send(WM_POINTERDOWN, 9u);
+        fake.SetTimeMs(10'100u);
+        fake.Touch(9u, POINT{60, 110}, kTouchMove);
+        scene.Send(WM_POINTERUPDATE, 9u);
+        fake.SetTimeMs(10'200u);
+        fake.Touch(9u, POINT{60, 170}, kTouchMove);
+        scene.Send(WM_POINTERUPDATE, 9u);
+        if (removedInABounce)
+        {
+            fake.Touch(9u, POINT{60, 170}, kTouchUp);
+            scene.Send(WM_POINTERUP, 9u);
+            static_cast<void>(scene.Frame());
+        }
+        Require(scene.Drawn() < -1.0, std::format("{}: the content is drawn past the top first (drawn {:.3f})", what, scene.Drawn()).c_str());
+        std::unique_ptr<DxUi::Control> taken;
+        const size_t callsBefore = model.calls;
+        if (removedInABounce)
+            taken = static_cast<DxUi::Panel*>(scene.host.GetRoot())->TakeChild(0u);
+        else
+            grid->SetVisible(false);
+        const size_t calls = model.calls - callsBefore;
+        const double drawn = scene.Drawn();
+        Require(calls == 0u, std::format("W5.7 review L3: {}: ending the gesture made no model call ({} calls)", what, calls).c_str());
+        Require(drawn >= 0.0 && drawn <= scene.Room().maximum, std::format("W5.7 review L3: {}: the content rests inside its range (drawn {:.3f})", what, drawn).c_str());
+        Require(! scene.Frame(), std::format("W5.7 review L3: {}: no schedule request is left", what).c_str());
+        if (taken)
+            taken.reset();
+        else
+            grid->SetModel(nullptr);
+    }
 }
 
 // W5.7 re-review L-g: a touch press on a Grid or a Tree row waits for its release to become a tap; a model replaced

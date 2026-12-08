@@ -44,3 +44,4 @@ void TestScrollFeelPanelReportsNoChangeThatChangedNothing();
 void TestScrollFeelEveryMousePressStopsAMovingList();
 void TestScrollFeelEveryKeyEndsAGridPan();
 void TestScrollFeelUnhandledKeyLeavesAListSpringAlone();
+void TestScrollFeelEndingAGestureAsksNoModel();
