@@ -1572,8 +1572,8 @@ struct RouteProbe
 
 // A field in flight moved to another host: added to a live tree (a PageHost's page), its first tick there lands it when
 // that host's clock is behind; an equal target there lands it at once (true, one paint); on the window host the same. And
-// inside the routing of an assignment the application may destroy the control (nothing touches it after) or move it to
-// another host (the wake is asked of that host).
+// inside an assignment, at its wake request or at its routing, the application may destroy the control (nothing touches it
+// after) or move it to another host (the wake is asked of that host).
 void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting()
 {
     const D2D1_COLOR_F white = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
@@ -1652,36 +1652,59 @@ void TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting()
                 "its first tick on a window host whose clock is behind lands it");
         host.DebugSetAnimationClockForTest(std::nullopt);
     }
-    // Inside the routing: destroyed.
+    // The application's callback runs either at the wake request (an idle view: the schedule needs a sooner wake than the
+    // application last learned of, so the host invalidates; W5.4 fixes 2, point 0) or at the routing (a view whose application
+    // already holds an every-frame request, from the swatch's other field moving: the wake changes nothing it knows).
+    const auto arm = [&](SwatchView& scene, RouteProbe& probe, bool atWake)
     {
-        RouteProbe probe;
-        SwatchView scene(false, 50'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
-        probe.root                   = scene.root;
-        AnimatedSwatch* const swatch = scene.swatch;
-        probe.action                 = RouteProbe::Action::Destroy;
-        probe.armed                  = true;
-        // Through AssignAnimated itself: the swatch's own setter would touch it after the call.
-        Require(DxUi::Detail::AssignAnimated(*swatch, swatch->fill, white, MotionToken::SpringControl), "the assignment is a change");
-        Require(probe.fired, "the application's callback ran inside the routing and destroyed the control");
-        Require(! AnimationRequested(scene.view.GetAnimationRequest()), "nothing asks for a wake for the destroyed control");
-    }
-    // Inside the routing: moved to another host.
+        if (! atWake)
+        {
+            Require(scene.swatch->SetWidth(80.0f), "the other field moves first");
+            Require(AnimationRequested(scene.view.GetAnimationRequest()), "the application already holds an every-frame request");
+            // The preparation it asked for is served, so the next invalidation calls the application again.
+            RequireSucceeded(scene.view.Prepare(120u, 80u), "serve the requested preparation");
+        }
+        else
+            Require(! AnimationRequested(scene.view.GetAnimationRequest()), "the view is idle: the wake request calls the application");
+        probe.armed = true;
+    };
+    for (const bool atWake : {true, false})
     {
-        SwatchView other(false, 50'000u);
-        RouteProbe probe;
-        SwatchView scene(false, 50'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
-        probe.root                   = scene.root;
-        probe.to                     = &other.Host();
-        probe.action                 = RouteProbe::Action::Move;
-        AnimatedSwatch* const swatch = scene.swatch;
-        probe.armed                  = true;
-        Require(swatch->SetFill(white), "the assignment is a change");
-        Require(probe.fired && DxUi::AssignAccess::Host(*swatch) == &other.Host(), "the callback moved the control to the other host inside the routing");
-        // The control's own request (SetRoot's discovery tick on an embedded host is the tree's, not the control's).
-        Require(other.Host().DebugScheduleHoldsControlForTest(swatch), "the wake is asked of the host the control moved to");
-        Require(! scene.Host().DebugScheduleHoldsControlForTest(swatch), "not of the one it left");
-        Require(! AnimationRequested(scene.view.GetAnimationRequest()), "and not of the one it left");
-        other.Host().CancelAnimation(*swatch);
+        // Inside the routing: destroyed.
+        {
+            RouteProbe probe;
+            SwatchView scene(false, 50'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
+            probe.root                   = scene.root;
+            AnimatedSwatch* const swatch = scene.swatch;
+            probe.action                 = RouteProbe::Action::Destroy;
+            arm(scene, probe, atWake);
+            // Through AssignAnimated itself: the swatch's own setter would touch it after the call.
+            Require(DxUi::Detail::AssignAnimated(*swatch, swatch->fill, white, MotionToken::SpringControl), "the assignment is a change");
+            Require(probe.fired,
+                    atWake ? "the application's callback ran at the wake request and destroyed the control"
+                           : "the application's callback ran inside the routing and destroyed the control");
+            Require(! AnimationRequested(scene.view.GetAnimationRequest()), "nothing asks for a wake for the destroyed control");
+        }
+        // Inside the routing: moved to another host.
+        {
+            SwatchView other(false, 50'000u);
+            RouteProbe probe;
+            SwatchView scene(false, 50'000u, DxUi::EmbeddedCallbacks{&probe, &RouteProbe::Prepare, nullptr});
+            probe.root                   = scene.root;
+            probe.to                     = &other.Host();
+            probe.action                 = RouteProbe::Action::Move;
+            AnimatedSwatch* const swatch = scene.swatch;
+            arm(scene, probe, atWake);
+            Require(swatch->SetFill(white), "the assignment is a change");
+            Require(probe.fired && DxUi::AssignAccess::Host(*swatch) == &other.Host(),
+                    atWake ? "the callback moved the control to the other host at the wake request"
+                           : "the callback moved the control to the other host inside the routing");
+            // The control's own request (SetRoot's discovery tick on an embedded host is the tree's, not the control's).
+            Require(other.Host().DebugScheduleHoldsControlForTest(swatch), "the wake is asked of the host the control moved to");
+            Require(! scene.Host().DebugScheduleHoldsControlForTest(swatch), "not of the one it left");
+            Require(! AnimationRequested(scene.view.GetAnimationRequest()), "and not of the one it left");
+            other.Host().CancelAnimation(*swatch);
+        }
     }
     std::cout << "PASS animated fields survive moves to a live tree, to a window host and inside routing\n";
 }

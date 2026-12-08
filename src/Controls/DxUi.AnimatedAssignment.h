@@ -623,6 +623,22 @@ inline bool FollowWakeToHost(const ControlHost& host, const Control& control, co
             *current, control, asked.loop, asked.settleTickMs == 0u ? 0u : (std::max)(asked.settleTickMs, current->GetAnimationTickMs()));
     return false;
 }
+// The fields' wake, then `route()` (the repaint or routing of the change). Asking the wake can itself run the application's
+// code (an embedded host's invalidation callback, when the schedule needs a sooner wake than the application last learned of),
+// and so can the routing: either may destroy the control, move it to another host or land its fields. So the control's
+// lifetime is taken before both, a control destroyed by the wake returns at once (nothing is routed, nothing is read), the
+// fields are never touched after the wake, and `route()` runs on the host the control has then; FollowWakeToHost asks the
+// host it has at the end. Returns whether the control is still on `host` and the fields asked it for the next frame.
+template <typename Route, typename... Fields>
+bool WakeThenRoute(ControlHost& host, Control& control, uint64_t nowUs, const Route& route, const Fields&... fields) noexcept
+{
+    const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(control);
+    const AskedWake asked             = RequestWakeBefore(host, control, nowUs, fields...);
+    if (lifetime.expired())
+        return false;
+    route();
+    return FollowWakeToHost(host, control, lifetime, asked) && asked.frame;
+}
 } // namespace AnimatedAssignmentDetail
 
 // What AssignAnimated does with a changed target on a control not yet painted on its host (W5.4 review L3). Lands: a state set
@@ -647,8 +663,9 @@ enum class BeforeFirstPaint : uint8_t
 //   default, never Layout: geometry moves through a transform; W5.3 passes what a transform field moves). A motion that
 //   started on a clock ahead of the host's (a control moved to a host whose clock is behind) lands first. Without a host, and
 //   on a control not yet painted on its host (W5.4, PaintExtentAccess::kPainted: a state set up before the first frame), the
-//   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Routing can run the application's
-//   code, which may destroy the control or land its fields: the wake is asked before it, and the field is not touched after it.
+//   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Asking the wake and routing can
+//   each run the application's code, which may destroy the control, move it or land its fields: the lifetime is taken before
+//   both, a control destroyed by the wake is not routed, and the field is not touched after the wake (WakeThenRoute).
 template <typename Field, typename Target>
 bool AssignAnimated(Control& control,
                     Field& field,
@@ -706,13 +723,9 @@ bool AssignAnimated(Control& control,
         field.Land();
     field.Retarget(target, token, nowUs, HostMotionPolicy(*host));
     NoteMotion(control, &field, scalar, token, nowUs, field.IsAtRest(), KindOfField<Field>());
-    // The wake is asked before the repaint is routed (W5.4 review A, M-A1): routing can run the application's code, which may
-    // land or free the block that holds `field`, so nothing here touches the field after it. A control that code moved to
-    // another host asks that host for the next frame (FollowWakeToHost).
-    const AnimatedAssignmentDetail::AskedWake asked = AnimatedAssignmentDetail::RequestWakeBefore(*host, control, nowUs, field);
-    const std::weak_ptr<int> lifetime               = AssignAccess::Lifetime(control);
-    AssignAccess::Route(control, affects);
-    static_cast<void>(AnimatedAssignmentDetail::FollowWakeToHost(*host, control, lifetime, asked));
+    // The wake, then the routing (W5.4 review A, M-A1): both can run the application's code, which may destroy the control,
+    // land or free the block that holds `field`, or move the control to another host (WakeThenRoute).
+    static_cast<void>(AnimatedAssignmentDetail::WakeThenRoute(*host, control, nowUs, [&]() noexcept { AssignAccess::Route(control, affects); }, field));
     return true;
 }
 
@@ -741,12 +754,10 @@ bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, 
             static_cast<void>(field.Advance(nowUs, policy));
     };
     (advance(fields), ...);
-    // The wake is asked before the repaint (W5.4 review A, M-A1): the repaint can run the application's code, which may land
-    // or free the block that holds the fields, so nothing here touches them after it.
-    const AskedWake asked             = RequestWakeBefore(host, control, nowUs, fields...);
-    const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(control);
-    repaint();
-    return FollowWakeToHost(host, control, lifetime, asked) && asked.frame;
+    // The wake, then the repaint (W5.4 review A, M-A1; WakeThenRoute). Inside a host's wake the wake asks no application code
+    // (it hands its request over when the wake returns); a direct Tick call outside one (PageHost::Tick walking its pages, or an
+    // application calling Tick) can.
+    return WakeThenRoute(host, control, nowUs, repaint, fields...);
 }
 } // namespace AnimatedAssignmentDetail
 
@@ -764,6 +775,12 @@ bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs,
 {
     const auto repaint = [&]() noexcept
     {
+        // Moved to another host by the wake's application code: a whole repaint there (the ink is in `host`'s terms).
+        if (AssignAccess::Host(control) != &host)
+        {
+            AssignAccess::InvalidateFrame(control);
+            return;
+        }
         const D2D1_RECT_F changed = ink();
         const AttestedInvalidation reported(&host);
         PaintExtentAccess::InvalidateInk(host, control, changed);

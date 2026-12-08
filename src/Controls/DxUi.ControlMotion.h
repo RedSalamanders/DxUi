@@ -222,11 +222,9 @@ inline bool MoveAnimated(
         value.Snap(value.Target()); // started on a clock ahead of this host's: it lands first
     value.Retarget(target, nowUs, HostMotionPolicy(*host), token);
     NoteMotion(control, &value, nullptr, token, nowUs, value.IsAtRest(), MotionFieldKind::Value);
-    // The wake before the routing, which can run the application's code (W5.4 review A, M-A1): `value` is not touched after it.
-    const AnimatedAssignmentDetail::AskedWake asked = AnimatedAssignmentDetail::RequestWakeBefore(*host, control, nowUs, value);
-    const std::weak_ptr<int> lifetime               = AssignAccess::Lifetime(control);
-    AssignAccess::Route(control, affects);
-    static_cast<void>(AnimatedAssignmentDetail::FollowWakeToHost(*host, control, lifetime, asked));
+    // The wake, then the routing, either of which can run the application's code (W5.4 review A, M-A1; WakeThenRoute): `value`
+    // is not touched after the wake, and a control destroyed by it is not routed.
+    static_cast<void>(AnimatedAssignmentDetail::WakeThenRoute(*host, control, nowUs, [&]() noexcept { AssignAccess::Route(control, affects); }, value));
     return true;
 }
 
