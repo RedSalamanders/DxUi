@@ -12,7 +12,8 @@
   defaults, never on values of an earlier row or another tree; and a wake of the frame schedule no longer grows its list of due controls. The first frame equals
   the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
   window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
-  (until the W9.8 cap): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes
+  (until the W9.8 cap; up to twice that during the one paint that makes a retarget's composite, which is drawn from the
+  interrupted transition's snapshots): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes
   held are reported in the new `EmbeddedStatistics::pageSnapshotBytes`. Nothing of a transition, its device context
   included, is kept once it has ended. A `SetPage` during a transition continues from
   what is shown, with the interrupted page's position and velocity (an element in flight then travels and fades with

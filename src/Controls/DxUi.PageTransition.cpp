@@ -866,7 +866,9 @@ struct PageTransitionAccess::Impl final
         {
             // Rule 6 (the conductor's decision 3): a composite of what is shown is always made, at a reduced scale when the
             // full-size picture would not fit the budget, so nothing visible disappears. The interrupted transition's outgoing
-            // page, when it was painted live, was kept for it (PageHost::_retiredPage).
+            // page, when it was painted live, was kept for it (PageHost::_retiredPage). Review 5: the interrupted transition's
+            // snapshots, which the composite is drawn from, are not counted against it (counting them would shrink or refuse
+            // the composite of any page over half the budget): this paint peaks at up to twice the budget, as the contract says.
             const PageTransitionFrame& previous = state.previous;
             const Detail::FrameSample shown     = Sample(previous, nowUs);
             const CompositePaint paint{&previous, outgoing, owner._retiredPage.get(), nowUs};

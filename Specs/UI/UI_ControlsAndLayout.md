@@ -454,7 +454,9 @@ the flight ends where the target is drawn at rest.
   The accent rectangle drawn before W5.6 is gone.
 - **Budget.** Both bitmaps of a `PageHost` count against 16 MiB (`kPageSnapshotBudgetBytes`, until W9.8's cap replaces
   it): an outgoing page whose snapshot would not fit (a 4K page is 31.6 MiB) is painted live at full quality for its
-  transition. The bytes held are reported by `EmbeddedStatistics::pageSnapshotBytes` (also in `retainedBitmaps` and
+  transition. The paint that makes a retarget's composite holds the interrupted transition's snapshots beside it (the
+  composite is drawn from them), up to twice the budget for that paint (Core_PerformanceAndResources.md, "Page transition
+  snapshots"). The bytes held are reported by `EmbeddedStatistics::pageSnapshotBytes` (also in `retainedBitmaps` and
   `retainedBitmapBytes`); the bytes made are counted in the work counter `memory.pageSnapshotBytes`.
 - **Retarget.** `SetPage` during a transition that has painted starts from what is shown. At the next paint the
   interrupted transition as it shows then (its outgoing picture or live outgoing page, the interrupted incoming page, its

@@ -2090,8 +2090,12 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   lands at once on a size, DPI, flow direction or device change), when the `PageHost` is hidden (it lands then), when it
   leaves its host, and when the device they were made
   on is lost or replaced; a transition that has ended holds nothing. A retarget replaces the outgoing bitmap with one
-  picture of what was shown (the old ones go at that paint), so a chain of retargets holds no more than one transition
-  does. They are not a retained cache: nothing rebuilds them and no frame at rest reads them. The retained-cache registry
+  picture of what was shown (the old ones go at that paint), so between paints a chain of retargets holds no more than
+  one transition does. During the one paint that makes the composite, the interrupted transition's snapshots are still
+  held, because the composite is drawn from them: the composite is bounded by the budget alone, so that paint peaks at
+  up to twice the budget (32 MiB per `PageHost`) and drops back to one budget when it ends. Counting the old snapshots
+  against the composite's budget instead would shrink or refuse the composite of every page larger than half the
+  budget, which the rule "a composite of what is shown is always made" does not allow. They are not a retained cache: nothing rebuilds them and no frame at rest reads them. The retained-cache registry
   (`src/Controls/DxUi.RetainedCaches.cpp`) exempts them as `PageHost._transitionState`, with that reason.
 
 ### Retained native device stack
