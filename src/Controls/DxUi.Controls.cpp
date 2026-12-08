@@ -7650,6 +7650,16 @@ struct SliderThumbLook final
         return shown <= kSliderThumbRest || current;
     return target == kSliderThumbRest && was == kSliderThumbTouched;
 }
+// The plain Thumb level that shows the inner thumb at the size a direct `level` shows (W5.4 fixes 2, L1): a direct level
+// between rest and pressed shows a size between the rest and pressed sizes, which the plain form shows between rest and
+// hovered. Other levels look the same in both forms.
+[[nodiscard]] constexpr float SliderThumbPlainLevel(float level) noexcept
+{
+    if (level <= kSliderThumbRest || level >= kSliderThumbPressed)
+        return level;
+    const float size = kSliderThumbDiameterDip + ((kSliderThumbPressedDiameterDip - kSliderThumbDiameterDip) * (level / kSliderThumbPressed));
+    return (size - kSliderThumbDiameterDip) / (kSliderThumbHoverDiameterDip - kSliderThumbDiameterDip);
+}
 } // namespace
 
 void Slider::SetOrientation(SliderOrientation orientation) noexcept
@@ -7905,7 +7915,16 @@ void Slider::MoveMotion(MotionField field, float target) noexcept
         static_cast<void>(EnsureMotion());
         _motion->fields[static_cast<size_t>(field)].Snap(rest);
     }
-    if (field == MotionField::Thumb)
+    // The direct (touch) form is for a touch target only (W5.4 fixes 2, L1): a mouse or pen target (hovered, pressed) drops it
+    // and the motion goes on from the size shown, from the plain level that shows it, so nothing jumps then or when the block
+    // is freed.
+    if (field == MotionField::Thumb && _motion->direct && (target == kSliderThumbHovered || target == kSliderThumbPressed))
+    {
+        _motion->direct = false;
+        if (const float plain = SliderThumbPlainLevel(shown); plain != shown)
+            _motion->fields[static_cast<size_t>(field)].Snap(plain);
+    }
+    else if (field == MotionField::Thumb)
         _motion->direct = SliderThumbDirect(_motion->direct, shown, rest, target);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[static_cast<size_t>(field)], target, Detail::MotionToken::SpringMicro, land));

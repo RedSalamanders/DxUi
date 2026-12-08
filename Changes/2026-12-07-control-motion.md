@@ -17,7 +17,8 @@
     the pointer, and from the first pointer move with the button held the thumb follows the pointer exactly; a release
     without a move lets the jump finish. `SetValue` with the value the slider already has changes nothing, so a change
     handler that echoes the value keeps the keyboard motion. A touch press and its release never show the hover look:
-    the thumb goes between its rest and pressed sizes directly.
+    the thumb goes between its rest and pressed sizes directly, and a mouse arriving while it returns takes it on to the
+    hover look from the size it shows, without a jump.
   - ProgressBar: the determinate value now moves; the indeterminate sweep runs on the host's clock, in phase after being
     held unseen, and stops when determinate, paused, hidden, disabled or under reduced motion.
   - ThroughputGraph: the newest value and the current-value marker move; `SetTransitionDuration` is kept for source

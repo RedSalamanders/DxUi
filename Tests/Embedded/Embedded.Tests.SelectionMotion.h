@@ -12,10 +12,12 @@
 #include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace SelectionMotionTests
 {
@@ -505,6 +507,71 @@ inline bool TestSliderTouchSkipsHover(GraphicsFixture& gpu)
     return held;
 }
 
+// W5.4 fixes 2, L1: a mouse moving over a slider while its thumb still returns from a touch press retargets to the hover look
+// from the look shown: the inner thumb never steps by more than half the travel in one frame (the direct touch form held at
+// a hover target showed a half-pressed thumb, then jumped when the block was freed), and it rests at the hover size.
+inline bool TestSliderMouseAfterTouchKeepsTheShownLook(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  Slider mouse after touch: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    DxUi::Slider& slider   = BuildSlider(scene, gpu);
+    const D2D1_RECT_F at   = slider.DebugGetThumbRect();
+    const D2D1_POINT_2F on = D2D1::Point2F((at.left + at.right) * 0.5f, (at.top + at.bottom) * 0.5f);
+    const auto width       = [&slider]() -> float
+    {
+        const D2D1_RECT_F inner = slider.DebugGetInnerThumbRect();
+        return inner.right - inner.left;
+    };
+    for (const DxUi::PointerAction action : {DxUi::PointerAction::Down, DxUi::PointerAction::Up})
+    {
+        DxUi::PointerEvent event{action, on.x, on.y};
+        event.pointer.device = DxUi::PointerDevice::Touch;
+        event.pointer.id     = 7u;
+        static_cast<void>(ControlMotionCatalog::View(scene).DispatchPointer(event));
+        // After the press, until it rests; after the release, until the returning thumb is below its pressed size (its level
+        // between rest and pressed, where the direct form differs from the plain one).
+        for (size_t frame = 0u; frame < 40u && (action == DxUi::PointerAction::Down || width() >= 15.5f); ++frame)
+        {
+            scene.clockMs += 16u;
+            ControlMotionCatalog::Frame(scene, "W5.4 slider touch frame");
+        }
+    }
+    require(width() < 15.5f && width() > 14.0f, "the thumb still returns from the touch press");
+    // The thumb still returns; a mouse moves over the slider.
+    scene.port->DispatchPointer({DxUi::PointerAction::Move, on.x + 1.0f, on.y});
+    std::vector<float> widths{width()};
+    for (size_t frame = 0u; frame < 60u; ++frame)
+    {
+        scene.clockMs += 16u;
+        ControlMotionCatalog::Frame(scene, "W5.4 slider mouse frame");
+        widths.push_back(width());
+    }
+    // The hover size: the same slider left and hovered again by the mouse, settled.
+    scene.port->DispatchPointer({DxUi::PointerAction::Leave, on.x + 1.0f, on.y});
+    ControlMotionCatalog::Settle(scene, 640u);
+    scene.port->DispatchPointer({DxUi::PointerAction::Move, on.x + 1.0f, on.y});
+    ControlMotionCatalog::Settle(scene, 640u);
+    const float hover  = width();
+    const float travel = std::fabs(hover - widths.front());
+    float largest      = 0.0f;
+    for (size_t index = 1u; index < widths.size(); ++index)
+        largest = (std::max)(largest, std::fabs(widths[index] - widths[index - 1u]));
+    std::cout << "  Slider mouse after touch: inner thumb " << widths.front() << " -> " << widths.back() << " DIP (hover " << hover << "), largest step "
+              << largest << " of a travel of " << travel << '\n';
+    require(travel > 1.0f, "the thumb has a visible way to go to the hover size");
+    require(largest <= 0.5f * travel + 1e-3f, "no frame steps by more than half the travel (no jump)");
+    require(std::fabs(widths.back() - hover) <= 1e-3f, "it rests at the hover size");
+    return held;
+}
+
 // ---- The motion block's lifetime (W5.4 review A, M-A1) ---------------------------------------------------------------------
 
 // An application whose invalidation callback disables a control at the first invalidation after it is armed: application code
@@ -797,6 +864,7 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
     Check(TestSliderEchoedValueKeepsMotion(gpu), "W5.4 Slider: a change handler that echoes the value keeps the keyboard motion");
     Check(TestSliderTouchSkipsHover(gpu), "W5.4 Slider: a touch press and release never show the hover look (review B, L-4)");
+    Check(TestSliderMouseAfterTouchKeepsTheShownLook(gpu), "W5.4 Slider: a mouse after a touch retargets to the hover look from the look shown (fixes 2, L1)");
     Check(TestHiddenPanelProgressSweepIsNotTicked(gpu), "W5.4: an indeterminate ProgressBar in a hidden panel is not ticked, and sweeps again once shown");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
