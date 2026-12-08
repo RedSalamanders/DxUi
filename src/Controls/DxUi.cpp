@@ -3014,7 +3014,17 @@ void MotionScheduleAccess::RequestAt(ControlHost& host, const Control& control, 
 
 void MotionScheduleAccess::RequestOnce(ControlHost& host, const Control& control) noexcept
 {
-    host.RequestAnimationOnce(control);
+    // A control that already has a motion request keeps its tags (its loop, its settle time, whether it is held unseen) and
+    // gains the one tick (W5.4 fixes 2, L3): a plain request would strip them, and the control would be ticked as plain work,
+    // seen or not. Anything else asks one plain tick.
+    bool motion = false;
+    for (const ControlHost::TickRequest& request : host._tickRequests)
+        if (request.control == &control && ! request.lifetime.expired() && request.motion)
+            motion = true;
+    if (motion)
+        host.AddScheduleRequest(control, ControlHost::TickRequestKind::Once, 0u, true, false, 0u);
+    else
+        host.RequestAnimationOnce(control);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS

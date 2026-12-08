@@ -849,6 +849,45 @@ inline bool TestHiddenPanelProgressSweepIsNotTicked(GraphicsFixture& gpu)
     return held;
 }
 
+// W5.4 fixes 2, L3: a control whose tagged motion request is held unseen (an indeterminate ProgressBar's loop, the bar
+// outside the view: tickable, but unseen) and that also asks for one tick (MotionScheduleAccess::RequestOnce) keeps its
+// tags: the request stays held, so the bar is still not ticked (a stripped request was ticked as plain work, seen or not).
+inline bool TestRequestOnceKeepsMotionTags(GraphicsFixture& gpu)
+{
+    Scene scene;
+    Build(scene,
+          gpu,
+          [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const bar = parent.AddChild<DxUi::ProgressBar>();
+        bar->SetBounds(D2D1::RectF(1'000.0f, 10.0f, 1'160.0f, 46.0f));
+        return bar;
+    });
+    auto& bar                = static_cast<DxUi::ProgressBar&>(*scene.control);
+    DxUi::EmbeddedHost& view = ControlMotionCatalog::View(scene);
+    bar.SetIndeterminate(true);
+    TwoFrames(scene);
+    const auto ticksOver = [&scene](const char* what)
+    {
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t frame = 0u; frame < 10u; ++frame)
+        {
+            scene.clockMs += 16u;
+            ControlMotionCatalog::Frame(scene, what);
+        }
+        return DxUi::Detail::Work().frame.tickCalls - ticks;
+    };
+    const uint64_t held = ticksOver("W5.4 RequestOnce unseen frame");
+    DxUi::MotionScheduleAccess::RequestOnce(view.Controls(), bar);
+    const uint64_t asked = ticksOver("W5.4 RequestOnce asked frame");
+    std::cout << "  RequestOnce on a held loop outside the view: " << held << " ticks over 10 frames before, " << asked << " after\n";
+    if (held != 0u)
+        std::cout << "  RequestOnce on a held loop: the loop outside the view is not held\n";
+    if (asked != 0u)
+        std::cout << "  RequestOnce on a held loop: the request lost its motion tags and was ticked unseen\n";
+    return held == 0u && asked == 0u;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -866,6 +905,7 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestSliderTouchSkipsHover(gpu), "W5.4 Slider: a touch press and release never show the hover look (review B, L-4)");
     Check(TestSliderMouseAfterTouchKeepsTheShownLook(gpu), "W5.4 Slider: a mouse after a touch retargets to the hover look from the look shown (fixes 2, L1)");
     Check(TestHiddenPanelProgressSweepIsNotTicked(gpu), "W5.4: an indeterminate ProgressBar in a hidden panel is not ticked, and sweeps again once shown");
+    Check(TestRequestOnceKeepsMotionTags(gpu), "W5.4: RequestOnce keeps the motion tags of the control's request (fixes 2, L3)");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "
