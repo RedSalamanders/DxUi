@@ -1765,6 +1765,29 @@ void TestPointerContactsRefusedPenHoversAgainAfterItsLift()
     Require(scene.Send(WM_POINTERUP, 2u), "the slot's finger lifts");
 }
 
+// Review 5, L-e: a pen whose press was refused and whose lift a DxUi menu's loop took (ContactLiftedElsewhere, no menu here)
+// is refused no longer: hovering on, it gives the host's hover again.
+void TestPointerContactsRefusedPenLiftedElsewhereHoversAgain()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    fake.Touch(1u, POINT{220, 300}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses an empty part of the window");
+    fake.Touch(2u, POINT{50, 150}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 2u), "a second finger's slot holds the lower control");
+    fake.Touch(1u, POINT{220, 300}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the first finger lifts");
+    fake.Pen(5u, POINT{60, 160}, kPenDown, 300u);
+    Require(scene.Send(WM_POINTERDOWN, 5u), "the pen presses the lower control: refused");
+    Require(scene.lowerLog.down == 1u, "the refused press reached no control");
+    DxUi::PointerContactAccess::ContactLiftedElsewhere(scene.host, 5u);
+    fake.Pen(5u, POINT{60, 40}, kPenHover);
+    Require(scene.Send(WM_POINTERUPDATE, 5u), "the pen hovers over the upper control");
+    Require(scene.upperLog.hoverEnter == 1u, "W5.8 review 5 L-e: a refused pen whose lift a menu loop took hovers normally again");
+    fake.Touch(2u, POINT{50, 150}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 2u), "the slot's finger lifts");
+}
+
 // Review 5, M-a: a DxUi menu opened from inside a contact's press handler on a native host that is not the menu's owner window
 // (here a host without a window) names that contact as its opening contact, for the primary contact and for a secondary
 // contact (with its button); its lift, which the menu loop takes, is told to the host silently and the contact's later lift

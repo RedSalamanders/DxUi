@@ -34,6 +34,7 @@ void TestPointerContactsSecondaryContactLiftedInANestedLoopHoldsNoSlot();
 void TestPointerContactsHeldGesturesOfEveryKind();
 void TestPointerContactsRefusedPenHoversAgainAfterItsLift();
 void TestPointerContactsOpeningContactIsTheOneBeingDelivered();
+void TestPointerContactsRefusedPenLiftedElsewhereHoversAgain();
 void TestPointerContactsDeadPrimaryContactFreesTheMouse();
 void TestPointerContactsContactDuringAHeldMousePressIsSecondary();
 void TestPointerContactsUnhandledMousePressLeavesTheNextContactPrimary();
