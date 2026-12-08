@@ -109,17 +109,13 @@ template <typename Block, typename Deleter> void ReleaseMotionAtNextTick(const C
 // The helpers of the controls that keep their own motion block outside the Button family (W5.4: ProgressBar, ThroughputGraph,
 // Slider, PageIndicator, TabControl).
 //
-// Whether `control` moves nothing now: no host, disabled, hidden (its own visibility flag or a logical ancestor's: a walk up
-// the parents, a few pointer reads), or the host's motion policy (reduced motion). A loop (the ProgressBar sweep) runs only while
-// this is false.
+// Whether `control` moves nothing now: no host, disabled, its own visibility flag off, or the host's motion policy (reduced
+// motion). A loop (the ProgressBar sweep) runs only while this is false. A control under a hidden ancestor still starts its
+// motion: the host holds it unseen and it shows where the host's clock puts it once shown (W3.4,
+// TestButtonDisclosureChevronAnimatesAfterAHiddenChange).
 [[nodiscard]] inline bool MotionLandsAtOnce(const ControlHost* host, const Control& control) noexcept
 {
-    if (! host || ! control.IsEnabled() || ! HostMotionPolicy(*host).ShouldAnimate())
-        return true;
-    for (const Control* shown = &control; shown; shown = ControlModelQueryAccess::LogicalParent(*shown))
-        if (! shown->IsVisible())
-            return true;
-    return false;
+    return ! host || ! control.IsEnabled() || ! control.IsVisible() || ! HostMotionPolicy(*host).ShouldAnimate();
 }
 // Whether a state change of `control` lands at once with no motion: MotionLandsAtOnce, or a control not yet painted on its host
 // (W5.4 review L3: a state set before the first frame shows at once, as AssignAnimated lands it).
