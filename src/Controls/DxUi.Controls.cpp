@@ -7880,12 +7880,12 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
 
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     // The position moves (W5.4, spring.control) from where it shows now, its velocity kept, for a keyboard or UI Automation
-    // edit, a pointer press that jumps the thumb, and a drag while the thumb still travels (a retarget); a drag of a thumb at
-    // rest follows the pointer at once, as SetValue does (by contract) and any change that lands (no host, reduced motion, a
-    // hidden or disabled slider).
+    // edit and a pointer press that jumps the thumb. A drag follows the pointer exactly from its first move on (review B, M-2:
+    // a retarget per move would trail the pointer for the whole drag), as SetValue does (by contract) and any change that lands
+    // (no host, reduced motion, a hidden or disabled slider): a jump still in flight lands there.
     const bool travelling = _motion && ! _motion->fields[position].IsAtRest();
     const bool lands      = ! host || Detail::StateChangeLandsAtOnce(GetHost(), *this);
-    const bool animate    = ! lands && (animatePosition || (_dragging && travelling));
+    const bool animate    = ! lands && animatePosition;
     if (animate)
         static_cast<void>(EnsureMotion()); // before the value changes: the position starts where the thumb shows
     _value = clamped;
@@ -8295,7 +8295,9 @@ bool Slider::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
     const auto life                 = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
     const auto dragEpoch            = _dragEpoch;
-    UpdateValueFromPoint(host, point);
+    // A release with no move since a press that jumped the thumb lets that jump finish; after a move the thumb is at rest
+    // under the pointer and follows it exactly.
+    UpdateValueFromPoint(host, point, _motion && ! _motion->fields[static_cast<size_t>(MotionField::Position)].IsAtRest());
     // The preview callback may cancel, restart, detach or transfer capture.
     // An older release must never end the newer gesture.
     if (life.expired() || GetHost() != originalHost || _dragEpoch != dragEpoch || ! _dragging)

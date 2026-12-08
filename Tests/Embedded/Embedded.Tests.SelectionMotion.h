@@ -357,6 +357,64 @@ inline bool TestTabControlUnfocusedPressMoves(GraphicsFixture& gpu)
     return held;
 }
 
+// ---- Slider (W5.4 review corrections) -------------------------------------------------------------------------------------
+
+[[nodiscard]] inline DxUi::Slider& BuildSlider(Scene& scene, GraphicsFixture& gpu)
+{
+    Build(scene,
+          gpu,
+          [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const slider = parent.AddChild<DxUi::Slider>();
+        slider->SetMinimum(0.0);
+        slider->SetMaximum(100.0);
+        slider->SetBounds(D2D1::RectF(10.0f, 10.0f, 190.0f, 46.0f));
+        return slider;
+    });
+    return static_cast<DxUi::Slider&>(*scene.control);
+}
+
+// Review B, M-2: a press on the track away from the thumb jumps it under spring.control; from the first pointer move with the
+// button held the thumb follows the pointer exactly, for the rest of the drag (60 frames at 60 Hz, 2 DIP per frame).
+inline bool TestSliderDragFollowsAfterTrackPress(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  Slider drag after a track press: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    DxUi::Slider& slider = BuildSlider(scene, gpu);
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    const D2D1_RECT_F track = slider.DebugGetTrackRect();
+    const float y           = (track.top + track.bottom) * 0.5f;
+    float x                 = track.left + (track.right - track.left) * 0.3f;
+    scene.port->DispatchPointer({DxUi::PointerAction::Down, x, y});
+    const DxUi::Detail::MotionProbe::Start* const jump = LastStart(probe, slider, MotionToken::SpringControl);
+    require(jump && jump->scalar && slider.DebugGetDisplayedValue() != slider.GetValue(), "the press on the track jumps the thumb under spring.control");
+    size_t lagging = 0u;
+    for (size_t frame = 0u; frame < 60u; ++frame)
+    {
+        x += 2.0f;
+        scene.port->DispatchPointer({DxUi::PointerAction::Move, x, y});
+        lagging += slider.DebugGetDisplayedValue() == slider.GetValue() ? 0u : 1u;
+        scene.clockMs += 16u;
+        ControlMotionCatalog::Frame(scene, "W5.4 slider drag frame");
+        lagging += slider.DebugGetDisplayedValue() == slider.GetValue() ? 0u : 1u;
+    }
+    if (lagging != 0u)
+        std::cout << "  Slider drag after a track press: " << lagging << " of 120 samples lag the value\n";
+    require(lagging == 0u, "from the first move on, the shown value equals the value after every move and every frame");
+    scene.port->DispatchPointer({DxUi::PointerAction::Up, x, y});
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -364,6 +422,7 @@ inline void RunAll(GraphicsFixture& gpu)
     const bool tabControl    = TestTabControlSelectionPosition(gpu);
     const bool tabPress      = TestTabControlUnfocusedPressMoves(gpu);
     Check(tabPress, "W5.4 TabControl: a press on a tab of an unfocused tab control moves the chrome from the tab it showed on (review B, M-1)");
+    Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

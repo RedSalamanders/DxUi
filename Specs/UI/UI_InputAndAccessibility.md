@@ -1203,8 +1203,9 @@ steps report Commit. Hover and press ease painted chrome only: a 6 DIP track, in
 pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact began (`ControlHost::GetPointerDetails` at the
 press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. The 48 DIP hit
 band and 24 DIP grab radius do not change with hover, press or the halo. Keyboard steps and
-RequestValue ease the painted thumb to the committed value, then stop requesting ticks. Pointer drags and SetValue snap
-the painted position so live acknowledgement cannot lag. Reduced motion snaps every visual and requests no slider ticks.
+RequestValue ease the painted thumb to the committed value, then stop requesting ticks; so does a press on the track that
+jumps the thumb. From the first pointer move of a drag, and on SetValue, the painted position snaps so neither the pointer
+nor live acknowledgement can lag. Reduced motion snaps every visual and requests no slider ticks.
 The halo's 48 DIP target is clipped to the Slider bounds and any active ancestor viewport and host clips; hit testing stays
 within the declared control bounds, and popup/menu overlay layers paint above it. Give the Slider 48 DIP of cross-axis room
 to show the full halo while keeping neighboring content outside its bounds.
