@@ -952,6 +952,35 @@ constexpr std::array kRetargetRows{
 },
         None,
         [](Scene& scene, bool on) { As<DxUi::PageIndicator>(scene).SetSelectedIndex(on ? 3u : 0u); }},
+    // A held key: its first press and its repeat in flight (both key downs) each move the value one large step on.
+    Row{"Slider key repeat in flight",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        [](Scene& scene)
+{
+    Focus(scene, true);
+    KeyboardModality(scene);
+},
+        [](Scene& scene, bool) { static_cast<void>(scene.port->DispatchKey(VK_PRIOR, true)); }},
+    Row{"ProgressBar value reversed in flight",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ProgressBar>(); },
+        None,
+        [](Scene& scene, bool on) { As<DxUi::ProgressBar>(scene).SetValue(on ? 80.0 : 20.0); }},
+    Row{"ThroughputGraph newest value reversed in flight",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ThroughputGraph>(); },
+        [](Scene& scene)
+{
+    static const std::array<DxUi::ThroughputGraphSample, 2u> low{DxUi::ThroughputGraphSample{.value = 10.0}, DxUi::ThroughputGraphSample{.value = 20.0}};
+    As<DxUi::ThroughputGraph>(scene).SetSamples(low);
+},
+        [](Scene& scene, bool on)
+{
+    static const std::array<DxUi::ThroughputGraphSample, 2u> high{DxUi::ThroughputGraphSample{.value = 10.0}, DxUi::ThroughputGraphSample{.value = 80.0}};
+    static const std::array<DxUi::ThroughputGraphSample, 2u> low{DxUi::ThroughputGraphSample{.value = 10.0}, DxUi::ThroughputGraphSample{.value = 20.0}};
+    As<DxUi::ThroughputGraph>(scene).SetSamples(on ? high : low);
+}},
 };
 
 inline bool RunRetargetRow(const Row& row, GraphicsFixture& gpu)
