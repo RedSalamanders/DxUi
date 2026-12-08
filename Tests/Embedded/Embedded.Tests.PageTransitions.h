@@ -879,7 +879,11 @@ inline void TestTransitionHitsThePageHost(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 input: a PageHost in transition is its own hit result\n";
 }
 
-// 0 allocations per frame after the first for a slide with a connected flight, and for the live (over-budget) path.
+// 0 allocations per frame after the first for a slide with a connected flight, and for the live (over-budget) path. The
+// incoming page's strings were shown once before: a string new to the host's text table is laid out (and its glyph runs
+// captured) where it is first drawn, the incoming page's first visible frame, which is the content's cost, not the
+// transition's (seen: 8 allocations, the page's caption and its connected button's text; Core_PerformanceAndResources.md,
+// "Page transition snapshots").
 inline void TestConnectedAndLiveSlidesAllocateNothing(GraphicsFixture& gpu)
 {
     for (const bool live : {false, true})
@@ -888,6 +892,14 @@ inline void TestConnectedAndLiveSlidesAllocateNothing(GraphicsFixture& gpu)
             DxUi::Detail::SetPageSnapshotBudgetForTest(1u);
         const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        for (const size_t shown : {1u, 0u})
+        {
+            view.Change(shown, true);
+            view.Advance(16u);
+            view.Advance(2000u);
+            view.Advance(16u);
+            Check(! view.pages->HasActiveTransition(), "W5.6 allocations: the warm-up transition landed");
+        }
         view.Change(1u, true);
         view.Advance(16u); // the first frame
         Check(view.State().outgoingFromSnapshot != live, "W5.6 allocations: the outgoing page is drawn the way under test");
@@ -910,8 +922,8 @@ inline void TestConnectedAndLiveSlidesAllocateNothing(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 allocations: connected and live slides allocate nothing after their first frame\n";
 }
 
-// The last flight frame against the frame at rest when a sibling drawn after the target overlaps it: the flight draws the
-// target over its siblings, the page at rest under the later ones. Measured; the difference lies inside the overlap.
+// A sibling drawn after the target overlaps it: a flight would draw the target over its siblings and the page at rest under
+// the later ones (a pop at landing), so the element does not fly and the last transition frame equals the frame at rest.
 inline void TestSiblingOverlapAtLanding(GraphicsFixture& gpu)
 {
     const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
