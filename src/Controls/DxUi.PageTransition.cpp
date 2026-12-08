@@ -247,25 +247,13 @@ struct FrameSample
     };
     const auto inside = [](const D2D1_RECT_F& rect, const D2D1_RECT_F& area) noexcept
     { return rect.left >= area.left && rect.top >= area.top && rect.right <= area.right && rect.bottom <= area.bottom; };
-    // Inside the rounded rectangle: inside its rectangle, and each corner of `rect` inside the ellipse of the clip's corner
-    // it lies in (a convex shape holds a rectangle whose four corners it holds).
+    // Review 3, finding 6: inside a rounded clip means inside its rectangle inset by its radii on both axes. The live paint
+    // cuts a reach (a focus ring, a declared overhang) round near a corner and the picture cuts it to a rectangle, so an
+    // element that reaches into a corner's band does not fly.
     const auto insideRounded = [&inside](const D2D1_RECT_F& rect, const D2D1_ROUNDED_RECT& clip) noexcept
     {
-        if (! inside(rect, clip.rect))
-            return false;
-        const float rx = clip.radiusX, ry = clip.radiusY;
-        if (! (rx > 0.0f && ry > 0.0f))
-            return true;
-        for (const float x : {rect.left, rect.right})
-            for (const float y : {rect.top, rect.bottom})
-            {
-                const float cx = x < clip.rect.left + rx ? clip.rect.left + rx : (x > clip.rect.right - rx ? clip.rect.right - rx : x);
-                const float cy = y < clip.rect.top + ry ? clip.rect.top + ry : (y > clip.rect.bottom - ry ? clip.rect.bottom - ry : y);
-                const float dx = (x - cx) / rx, dy = (y - cy) / ry;
-                if (dx * dx + dy * dy > 1.0f)
-                    return false;
-            }
-        return true;
+        const float rx = (std::max)(0.0f, clip.radiusX), ry = (std::max)(0.0f, clip.radiusY);
+        return inside(rect, D2D1::RectF(clip.rect.left + rx, clip.rect.top + ry, clip.rect.right - rx, clip.rect.bottom - ry));
     };
     if (! control.IsVisible())
         return false;

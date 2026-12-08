@@ -1159,6 +1159,44 @@ inline void TestRefocusAtSetPageIsClearedAgain(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 refocus: a focus restored by a focus-lost handler is cleared again at SetPage\n";
 }
 
+// Review 3, finding 6: the picture cuts the element to the rectangle of a rounded clip above it, the live paint to its rounded
+// shape. An element that reaches into the band a corner's radius takes (here its top left corner, inside the corner's ellipse)
+// does not fly; the same element under a square clip does.
+inline void TestRoundedClipCornerZoneDoesNotFly(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    for (const bool rounded : {false, true})
+    {
+        PageView view(gpu, bounds);
+        auto page   = std::make_unique<DxUi::Panel>();
+        auto* group = page->AddChild<DxUi::Panel>();
+        group->SetBounds(D2D1::RectF(10.0f, 10.0f, 210.0f, 170.0f));
+        const D2D1_RECT_F clip = D2D1::RectF(0.0f, 0.0f, 200.0f, 160.0f); // the group's own coordinates: (10, 10) to (210, 170)
+        if (rounded)
+            group->SetClip(D2D1::RoundedRect(clip, 20.0f, 20.0f));
+        else
+            group->SetClip(clip);
+        // Its top left corner (18, 22) lies inside the ellipse of the clip's top left corner (centre (30, 30), radius 20).
+        auto* source = group->AddChild<DxUi::Button>(L"Row");
+        source->SetBounds(D2D1::RectF(18.0f, 22.0f, 150.0f, 60.0f));
+        source->SetConnectedAnimationKey(L"hero");
+        view.pages->SetPage(std::move(page));
+        view.Advance(16u);
+        view.Advance(2000u);
+        auto detail  = std::make_unique<DxUi::Panel>();
+        auto* header = detail->AddChild<DxUi::Button>(L"Row");
+        header->SetBounds(D2D1::RectF(10.0f, 10.0f, 290.0f, 50.0f));
+        header->SetConnectedAnimationKey(L"hero");
+        view.pages->SetPage(std::move(detail), L"hero");
+        view.Advance(16u);
+        if (rounded)
+            Check(! view.State().hasConnectedAnimation, "W5.6 rounded clip: an element that reaches into a rounded clip's corner band does not fly");
+        else
+            Check(view.State().hasConnectedAnimation, "W5.6 rounded clip: the same element under a square clip flies");
+    }
+    std::cout << "PASS W5.6 rounded clip: an element in a rounded clip's corner band does not fly\n";
+}
+
 // Review 6: the page root's own effects count: a target in a page root at opacity 0.5 would fly opaque and pop at landing.
 inline void TestFadedPageRootDoesNotFly(GraphicsFixture& gpu)
 {
@@ -1309,6 +1347,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestFadedPageRootDoesNotFly", [&] { TestFadedPageRootDoesNotFly(gpu); });
     run("TestPanelChildOverElementDoesNotFly", [&] { TestPanelChildOverElementDoesNotFly(gpu); });
     run("TestRefocusAtSetPageIsClearedAgain", [&] { TestRefocusAtSetPageIsClearedAgain(gpu); });
+    run("TestRoundedClipCornerZoneDoesNotFly", [&] { TestRoundedClipCornerZoneDoesNotFly(gpu); });
 #endif
 }
 } // namespace PageTransitionTests
