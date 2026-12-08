@@ -43,3 +43,4 @@ void TestScrollFeelSetModelDropsThePendingTap();
 void TestScrollFeelPanelReportsNoChangeThatChangedNothing();
 void TestScrollFeelEveryMousePressStopsAMovingList();
 void TestScrollFeelEveryKeyEndsAGridPan();
+void TestScrollFeelUnhandledKeyLeavesAListSpringAlone();

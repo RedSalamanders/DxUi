@@ -1240,6 +1240,63 @@ void TestScrollFeelEveryKeyEndsAGridPan()
     }
 }
 
+// W5.7 review of round four, M1: on a focused Grid or Tree, a key the list does not handle (Ctrl held and repeating, a
+// letter) leaves a wheel spring alone: it lands on its target to the pixel. A key it handles (Page Down) still stops the
+// spring, and the view ends where that key puts it.
+void TestScrollFeelUnhandledKeyLeavesAListSpringAlone()
+{
+    for (const ScrollerKind kind : {ScrollerKind::Grid, ScrollerKind::Tree})
+    {
+        // Where one notch lands with no key at all.
+        double target = 0.0;
+        {
+            ScrollerScene reference(kind);
+            Require(reference.scroller->OnMouseWheel(reference.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+            bool asking = true;
+            for (int frame = 0; frame < 200 && asking; ++frame)
+                asking = reference.Frame();
+            target = reference.Drawn();
+            Require(! asking && target > 0.0, std::format("{}: the notch lands below the top ({:.3f})", reference.Name(), target).c_str());
+        }
+        ScrollerScene scene(kind);
+        scene.host.SetFocusControl(scene.scroller, false);
+        Require(scene.scroller->OnMouseWheel(scene.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+        bool asking = true;
+        for (int frame = 0; frame < 3 && asking; ++frame)
+        {
+            asking = scene.Frame();
+            static_cast<void>(scene.scroller->OnKeyDown(scene.host, VK_CONTROL, MK_CONTROL));
+        }
+        asking = scene.Frame();
+        static_cast<void>(scene.scroller->OnKeyDown(scene.host, 'Q', 0u));
+        for (int frame = 0; frame < 200 && asking; ++frame)
+            asking = scene.Frame();
+        Require(! asking && scene.Drawn() == target,
+                std::format("W5.7 review M1: {}: Ctrl repeating and a letter leave the wheel spring alone: it lands on its target (drawn {:.3f}, target {:.3f})",
+                            scene.Name(),
+                            scene.Drawn(),
+                            target)
+                    .c_str());
+
+        // A handled key during a spring stops it: the view rests where the key put it.
+        ScrollerScene handled(kind);
+        handled.host.SetFocusControl(handled.scroller, false);
+        Require(handled.scroller->OnMouseWheel(handled.host, D2D1::Point2F(60.0f, 100.0f), -static_cast<float>(WHEEL_DELTA), 0u), "a notch is handled");
+        Require(handled.Frame(), std::format("{}: the spring runs", handled.Name()).c_str());
+        static_cast<void>(handled.scroller->OnKeyDown(handled.host, VK_NEXT, 0u));
+        const double keyed = handled.Drawn();
+        bool moving        = true;
+        for (int frame = 0; frame < 200 && moving; ++frame)
+            moving = handled.Frame();
+        Require(! moving && handled.Drawn() == keyed && handled.InRange(),
+                std::format("W5.7 review M1: {}: Page Down during a spring stops it where the key put the view (drawn {:.3f}, after the key {:.3f})",
+                            handled.Name(),
+                            handled.Drawn(),
+                            keyed)
+                    .c_str());
+    }
+}
+
 // W5.7 re-review L-b: every mouse press stops a moving list where it is drawn, a middle press and the third press of a
 // triple click included, in a ScrollPanel, a Grid and a Tree, during a wheel spring and during a fling.
 void TestScrollFeelEveryMousePressStopsAMovingList()

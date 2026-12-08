@@ -2164,6 +2164,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelPanelReportsNoChangeThatChangedNothing);
     DXUI_RUN_TEST(TestScrollFeelEveryMousePressStopsAMovingList);
     DXUI_RUN_TEST(TestScrollFeelEveryKeyEndsAGridPan);
+    DXUI_RUN_TEST(TestScrollFeelUnhandledKeyLeavesAListSpringAlone);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

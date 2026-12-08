@@ -2677,10 +2677,26 @@ int Tree::FinishScrollPan(ControlHost& host, bool lifted) noexcept
 bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (_scrollFeel && (_scrollFeel->vertical.IsMoving() || _scrollFeel->pan.IsActive()))
+    bool handledKey = _multiSelect && ModifiersContainCtrl(modifiers) && ! ModifiersContainAlt(modifiers) && virtualKey == 'A';
+    switch (virtualKey)
     {
-        // W5.7: keys move at once; a wheel spring, a fling or a pan stops where it is drawn, inside the range (the pan's
-        // contact moves nothing after it).
+        case VK_UP:
+        case VK_DOWN:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_RETURN:
+        case VK_SPACE: handledKey = true; break;
+        default: break;
+    }
+    if (_scrollFeel && (_scrollFeel->pan.IsActive() || (handledKey && _scrollFeel->vertical.IsMoving())))
+    {
+        // W5.7: every key ends a pan (its contact moves nothing after it); a key that moves the selection or the view also
+        // stops a wheel spring or a fling, so it moves at once from where the content is drawn, inside the range. A modifier
+        // alone or any other key the tree does not handle leaves a spring or a fling alone.
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         _scrollFeel->pan.Reset();
         SyncScrollMotion();
@@ -2724,20 +2740,8 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     }
 
     // Host navigation and modifier keys must leave an empty selection alone.
-    switch (virtualKey)
-    {
-        case VK_UP:
-        case VK_DOWN:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_RETURN:
-        case VK_SPACE: break;
-        default: return false;
-    }
+    if (! handledKey)
+        return false;
 
     if (IsRightToLeft() && (virtualKey == VK_LEFT || virtualKey == VK_RIGHT))
     {

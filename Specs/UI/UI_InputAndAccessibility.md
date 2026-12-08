@@ -1394,7 +1394,10 @@ while such a press waits replays no tap at its release (the contact may still pa
   what was shown.
 - **A pan ends inside the range.** Any key delivered to a `Grid` or a `Tree` during its pan or pending pan (one the
   control does not handle included) ends it: the content lands inside its range at once (no spring, no fling), and the
-  key then acts as usual. A `ScrollPanel` receives no keys: a key does not end its pan. A pan whose pointer capture went away without a
+  key then acts as usual. A wheel spring or a fling stops only for a key the control handles (one that moves the
+  selection or the view): the content then moves from where it is drawn. A modifier alone (Ctrl or Shift held, and
+  their repeats) or any other key the control does not handle leaves a spring or a fling running to its end. A
+  `ScrollPanel` receives no keys: a key does not end its pan. A pan whose pointer capture went away without a
   capture-loss callback (another window or the application took it) is dropped at the scroller's next press, which the
   scroller then handles as a fresh press: the content rests inside its range. A `Grid`, `Tree` or `ScrollPanel` that
   leaves its host, is hidden or is disabled (itself or through an ancestor) while a pan is pending or started, or while
