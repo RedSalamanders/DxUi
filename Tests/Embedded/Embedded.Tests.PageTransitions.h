@@ -806,8 +806,10 @@ inline void TestHiddenAndRetargetResizeLand(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 F6, F7: hidden, and a retarget then a resize, land the transition\n";
 }
 
-// F3: a page whose connected button sits in a ScrollPanel scrolled by `offset`, inside a panel at `opacity`.
-[[nodiscard]] inline std::unique_ptr<DxUi::Panel> MakeScrolledPage(const D2D1_RECT_F& b, float offset, float opacity, DxUi::Button** hero)
+// F3: a page whose connected button sits in a ScrollPanel scrolled by `offset`, inside a panel at `opacity`; `fullWidth`
+// lays the button out across the ScrollPanel's whole width (under its scrollbar).
+[[nodiscard]] inline std::unique_ptr<DxUi::Panel>
+MakeScrolledPage(const D2D1_RECT_F& b, float offset, float opacity, DxUi::Button** hero, bool fullWidth = false)
 {
     auto page = std::make_unique<DxUi::Panel>();
     page->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(b.left + 4.0f, b.top + 4.0f, b.right - 4.0f, b.bottom - 4.0f));
@@ -818,7 +820,7 @@ inline void TestHiddenAndRetargetResizeLand(GraphicsFixture& gpu)
     holder->SetBounds(D2D1::RectF(b.left + 10.0f, b.top + 10.0f, b.right - 10.0f, b.top + 410.0f));
     holder->SetOpacity(opacity);
     auto* button = holder->AddChild<DxUi::Button>(L"Open");
-    button->SetBounds(D2D1::RectF(b.left + 30.0f, b.top + 70.0f, b.left + 150.0f, b.top + 104.0f));
+    button->SetBounds(D2D1::RectF(fullWidth ? b.left + 10.0f : b.left + 30.0f, b.top + 70.0f, fullWidth ? b.right - 10.0f : b.left + 150.0f, b.top + 104.0f));
     button->SetPrimary(true);
     button->SetConnectedAnimationKey(L"hero");
     *hero = button;
@@ -836,18 +838,35 @@ inline void TestFlightNeedsFullVisibility(GraphicsFixture& gpu)
         float offset;
         float opacity;
         bool flies;
+        bool fullWidth = false;
+        bool focused   = false;
     };
+    // Review 3: a button as wide as the ScrollPanel lies partly under its scrollbar, outside the viewport the panel clips to.
+    // Review 7: a focused source flush with the viewport's top has its focus ring cut there in the live paint. Since review 4
+    // the focus leaves the outgoing page at SetPage, before the picture is made, so this case passed without the source
+    // picture's clip too (seen): it guards rule 2 for that place, not the clip alone.
     for (const Case place : {Case{"fully in view in a scrolled ScrollPanel", 20.0f, 1.0f, true},
                              Case{"partly scrolled out", 70.0f, 1.0f, false},
-                             Case{"under a faded panel", 20.0f, 0.5f, false}})
+                             Case{"under a faded panel", 20.0f, 0.5f, false},
+                             Case{"as wide as the ScrollPanel, under its scrollbar", 20.0f, 1.0f, false, true},
+                             Case{"focused, flush with the viewport's top", 60.0f, 1.0f, true, false, true}})
     {
         const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
         PageView view(gpu, bounds);
         DxUi::Button* source = nullptr;
-        view.pages->SetPage(MakeScrolledPage(bounds, place.offset, place.opacity, &source));
+        view.pages->SetPage(MakeScrolledPage(bounds, place.offset, place.opacity, &source, place.fullWidth));
         view.Advance(16u);
         view.Advance(2000u);
         Check(! view.pages->HasActiveTransition(), "W5.6 F3: the scrolled page is shown at rest");
+        if (place.focused)
+        {
+            // Focused, then a key: the keyboard focus ring shows (the live paint cuts it at the viewport's top).
+            view.view.Controls().SetFocusControl(source, false);
+            static_cast<void>(view.view.DispatchKey(VK_SHIFT, true));
+            static_cast<void>(view.view.DispatchKey(VK_SHIFT, false));
+            view.Advance(2000u);
+            Check(view.view.Controls().GetFocusControl() == source, "W5.6 F3: the source has the focus");
+        }
         const std::vector<uint8_t> live = view.Pixels();
         view.Change(1u, true);
         view.pages->DebugFreezeTransitionProgress(0.0f);

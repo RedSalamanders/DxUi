@@ -70,6 +70,7 @@ struct PageTransitionFrame
     PageTransitionMode mode = PageTransitionMode::Full;
     D2D1_RECT_F sourceRect{}; // PageHost coordinates
     D2D1_RECT_F targetRect{};
+    D2D1_RECT_F sourceClip{}; // review 7: the viewports and clips around the source (PageHost coordinates), its picture's limit
     D2D1_POINT_2F sourceParentOffset{}; // from the element's parent's coordinates to the PageHost's
     D2D1_POINT_2F targetParentOffset{};
     const Control* source = nullptr;
@@ -229,8 +230,20 @@ struct FrameSample
 // ancestors between it and the page, none of which has an opacity below 1, and under nothing its page paints after it. A
 // connected element flies only then; anything else
 // would draw it unclipped or opaque during the flight and pop at landing. One walk, at the transition's first painted frame.
-[[nodiscard]] bool FullyVisibleInPage(const ControlHost& host, const Control& control, const Control& page) noexcept
+// `clipArea`, when given, receives the intersection of the viewports and clip rectangles the walk passed, in the coordinates
+// of the element's parent (its bounds' space): what the live paint clips the element's reach (a focus ring) to.
+[[nodiscard]] bool FullyVisibleInPage(const ControlHost& host, const Control& control, const Control& page, D2D1_RECT_F* clipArea = nullptr) noexcept
 {
+    constexpr float kUnbounded = 1.0e30f;
+    D2D1_RECT_F clip           = D2D1::RectF(-kUnbounded, -kUnbounded, kUnbounded, kUnbounded);
+    float shiftY               = 0.0f; // from the coordinates `rect` is in now back to the element parent's
+    const auto narrow          = [&clip, &shiftY](const D2D1_RECT_F& area) noexcept
+    {
+        clip = D2D1::RectF((std::max)(clip.left, area.left),
+                           (std::max)(clip.top, area.top + shiftY),
+                           (std::min)(clip.right, area.right),
+                           (std::min)(clip.bottom, area.bottom + shiftY));
+    };
     const auto inside = [](const D2D1_RECT_F& rect, const D2D1_RECT_F& area) noexcept
     { return rect.left >= area.left && rect.top >= area.top && rect.right <= area.right && rect.bottom <= area.bottom; };
     // Inside the rounded rectangle: inside its rectangle, and each corner of `rect` inside the ellipse of the clip's corner
@@ -285,8 +298,12 @@ struct FrameSample
             const float drawn = ScrollFeelAccess::DrawnScrollOffset(*scroll);
             rect.top -= drawn;
             rect.bottom -= drawn;
-            if (! inside(rect, scroll->GetBounds()))
+            shiftY += drawn;
+            // Review 3: the panel clips its content to its viewport (its bounds less the scrollbar), not to its bounds.
+            const D2D1_RECT_F viewport = scroll->GetViewportRect();
+            if (! inside(rect, viewport))
                 return false;
+            narrow(viewport);
         }
         if (RenderEffectsAccess::Has(*parent))
         {
@@ -295,9 +312,13 @@ struct FrameSample
                 return false;
             if (sample.clip && ! insideRounded(rect, sample.clipRect))
                 return false;
+            if (sample.clip)
+                narrow(sample.clipRect.rect);
         }
         node = parent;
     }
+    if (clipArea)
+        *clipArea = clip;
     return true;
 }
 } // namespace
@@ -870,7 +891,16 @@ struct PageTransitionAccess::Impl final
                                       extent.top + frame.sourceParentOffset.y,
                                       extent.right + frame.sourceParentOffset.x,
                                       extent.bottom + frame.sourceParentOffset.y);
-            if (! MakeSnapshot(owner, host, dc, state, covered, 0u, &PaintElementForSnapshot, &paint, frame.sourceShot, false))
+            // Review 7: what a viewport or clip cuts in the live paint (a focus ring at the viewport's edge) is cut in the picture
+            // too, by the same clip; the source's bounds lie inside it (it flies only then).
+            const D2D1_RECT_F clip = frame.sourceClip;
+            const bool cut = covered.left < clip.left || covered.top < clip.top || covered.right > clip.right || covered.bottom > clip.bottom;
+            if (cut)
+                covered = D2D1::RectF((std::max)(covered.left, clip.left),
+                                      (std::max)(covered.top, clip.top),
+                                      (std::min)(covered.right, clip.right),
+                                      (std::min)(covered.bottom, clip.bottom));
+            if (! MakeSnapshot(owner, host, dc, state, covered, 0u, &PaintElementForSnapshot, &paint, frame.sourceShot, cut))
                 frame.sourceShot = PageSnapshot{};
             if (ownerLifetime.expired())
                 return;
@@ -913,7 +943,9 @@ struct PageTransitionAccess::Impl final
             const Control* const outgoing = owner._outgoingPage.get();
             const Control* const incoming = owner._currentPage.get();
             const ControlHost* const host = owner.GetHost();
-            if (! host || ! frame.source || frame.sourceLifetime.expired() || ! outgoing || ! Detail::FullyVisibleInPage(*host, *frame.source, *outgoing) ||
+            D2D1_RECT_F sourceClip{};
+            if (! host || ! frame.source || frame.sourceLifetime.expired() || ! outgoing ||
+                ! Detail::FullyVisibleInPage(*host, *frame.source, *outgoing, &sourceClip) ||
                 ! frame.target || frame.targetLifetime.expired() || ! incoming || ! Detail::FullyVisibleInPage(*host, *frame.target, *incoming))
             {
                 frame.hasFlight = false;
@@ -923,6 +955,10 @@ struct PageTransitionAccess::Impl final
                 return;
             }
             place(frame.source, frame.sourceLifetime, outgoing, frame.sourceParentOffset, frame.sourceRect);
+            frame.sourceClip = D2D1::RectF(sourceClip.left + frame.sourceParentOffset.x,
+                                           sourceClip.top + frame.sourceParentOffset.y,
+                                           sourceClip.right + frame.sourceParentOffset.x,
+                                           sourceClip.bottom + frame.sourceParentOffset.y);
         }
         place(frame.target, frame.targetLifetime, owner._currentPage.get(), frame.targetParentOffset, frame.targetRect);
     }
