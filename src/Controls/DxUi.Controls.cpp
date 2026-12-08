@@ -3780,8 +3780,7 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, kButtonMotionTokens[index], land, affects));
-    if (! lifetime.expired())
-        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void Button::SnapMotion(MotionField field, bool on) noexcept
@@ -5419,9 +5418,15 @@ bool Checkbox::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButto
 
 void Checkbox::SyncIndicatorMotion() noexcept
 {
-    // Each field's target is the final visual quantity it draws (W5.4); Paint reads each field alone.
+    // Each field's target is the final visual quantity it draws (W5.4); Paint reads each field alone. Each motion start's wake
+    // can run the application's code, which may destroy the checkbox (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     MoveMotion(MotionField::Indeterminate, _indeterminate, Affects::None);
+    if (lifetime.expired())
+        return;
     MoveMotion(MotionField::Checked, IsChecked() || _indeterminate, Affects::None);
+    if (lifetime.expired())
+        return;
     MoveMotion(MotionField::Mark, IsChecked() && ! _indeterminate, Affects::None);
 }
 
@@ -5598,8 +5603,11 @@ bool RadioButton::AssignChecked(bool checked) noexcept
         return false;
     }
     _checked = checked;
+    // The motion start's wake can run the application's code, which may destroy the button (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     MoveMotion(MotionField::Checked, checked, Affects::None);
-    RequestInvalidate();
+    if (! lifetime.expired())
+        RequestInvalidate();
     return true;
 }
 
@@ -6050,8 +6058,9 @@ void ProgressBar::MoveFraction(double from) noexcept
         EnsureMotion().fraction.Snap(static_cast<float>(from));
     }
     // Retargeted in flight from its value and velocity (W5.4); the block goes once both fields rest.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fraction, target, Detail::MotionToken::SpringControl, land, Affects::None));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void ProgressBar::SetValue(double value) noexcept
@@ -6120,7 +6129,10 @@ void ProgressBar::SetIndeterminate(bool indeterminate) noexcept
            [this, indeterminate]() noexcept
     {
         // A new sweep starts at phase 0; under reduced motion (or with no host, disabled or hidden) it lands at once.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         SyncSweep();
+        if (lifetime.expired())
+            return;
         _sweepPhase = 0.0f;
         if (indeterminate && ! ShouldSweep())
             Detail::NoteMotionLanding(*this, Detail::MotionToken::CurveLoop);
@@ -6143,8 +6155,9 @@ void ProgressBar::OnEnabledChanged(bool enabled) noexcept
     // Nothing keeps moving on a disabled bar (W5.4): the fill lands and the sweep stops where it shows.
     if (! enabled && _motion)
         _motion->fraction.Land();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     SyncSweep();
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 bool ProgressBar::IsIndeterminate() const noexcept
@@ -6160,8 +6173,9 @@ void ProgressBar::SetAnimationPaused(bool paused) noexcept
            Affects::Paint,
            [this]() noexcept
     {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         SyncSweep();
-        Detail::ReleaseMotionAtNextTick(*this, _motion);
+        Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
     });
 }
 
@@ -6312,12 +6326,13 @@ bool ProgressBar::Tick(ControlHost& host, uint64_t nowTickMs)
         _sweepPhase       = phase - std::floor(phase);
         _motion->sweep.Snap(0.0f);
     }
-    SyncSweep();
-    if (! _motion)
-        return false;
-    _motion->tickedUs                 = nowUs;
+    // SyncSweep's start or stop routes a repaint, which can run the application's code (W5.4 fixes 2, M1).
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    SyncSweep();
+    if (lifetime.expired() || ! _motion)
+        return false;
+    _motion->tickedUs = nowUs;
+    const bool more   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // A looping sweep keeps the block; once both fields rest it is released (_value and _sweepPhase hold what they show).
     if (! lifetime.expired())
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
@@ -6334,15 +6349,17 @@ void ProgressBar::PropagateHost(ControlHost* host) noexcept
         _motion->sweep.Snap(0.0f);
     }
     Control::PropagateHost(host);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     SyncSweep();
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void ProgressBar::OnBoundsChanged() noexcept
 {
     Control::OnBoundsChanged();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     SyncSweep();
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -6421,19 +6438,21 @@ void PageIndicator::MoveSelectionPosition(float from) noexcept
         EnsureSelectionMotionBlock(_motion, from, HasFocus());
     }
     // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void PageIndicator::LandSelectionPosition() noexcept
 {
     if (! _motion)
         return;
-    // The focus ring around the selected dot lands with it (its place jumps).
+    // The focus ring around the selected dot lands with it (its place jumps). A landing routes no code before the last one.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
     static_cast<void>(
         Detail::MoveAnimated(*this, _motion->position, static_cast<float>(_selectedIndex), Detail::MotionToken::SpringSpatial, true, Affects::Paint));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 float PageIndicator::GetShownFocusRing(const ControlHost& host) const noexcept
@@ -6464,8 +6483,9 @@ void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
         }
         EnsureSelectionMotionBlock(_motion, static_cast<float>(_selectedIndex), was);
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 bool PageIndicator::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -6744,10 +6764,14 @@ void PageIndicator::SelectIndex(ControlHost& host, uint32_t index)
         return;
     }
     // The page, its publication and the callback change at once; the selected dot moves there from where it shows (W5.4).
-    const float from = GetShownSelectionPosition();
-    _selectedIndex   = index;
-    MoveSelectionPosition(from);
+    const float from                  = GetShownSelectionPosition();
+    _selectedIndex                    = index;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    MoveSelectionPosition(from);
+    if (lifetime.expired())
+    {
+        return;
+    }
     PublishAccessibility();
     if (lifetime.expired())
     {
@@ -7243,9 +7267,10 @@ void ThroughputGraph::MoveValue(bool latest, double previousTarget, bool land) n
         (latest ? _motion->latest : _motion->current).Snap(static_cast<float>(previousTarget));
     }
     // From where it shows, its velocity kept in flight (W5.4); Assign has routed the paint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(
         *this, latest ? _motion->latest : _motion->current, static_cast<float>(target), Detail::MotionToken::SpringControl, land, Affects::None));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void ThroughputGraph::SetSamples(std::span<const ThroughputGraphSample> samples)
@@ -7882,8 +7907,9 @@ void Slider::MoveMotion(MotionField field, float target) noexcept
     }
     if (field == MotionField::Thumb)
         _motion->direct = SliderThumbDirect(_motion->direct, shown, rest, target);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[static_cast<size_t>(field)], target, Detail::MotionToken::SpringMicro, land));
-    ReleaseMotionAtNextTick();
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void Slider::ReleaseMotionAtNextTick() noexcept
@@ -7904,9 +7930,13 @@ void Slider::SnapMotion() noexcept
 
 void Slider::OnFocusChanged(ControlHost& host, bool focused)
 {
-    // The ring fades in or out (W5.4): moved from the focus before the change, which Control::OnFocusChanged then records.
+    // The ring fades in or out (W5.4): moved from the focus before the change, which Control::OnFocusChanged then records. The
+    // move can run the application's code, which may destroy the slider (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (focused != HasFocus())
         MoveMotion(MotionField::Focus, focused ? 1.0f : 0.0f);
+    if (lifetime.expired())
+        return;
     Control::OnFocusChanged(host, focused);
 }
 
@@ -10094,8 +10124,9 @@ void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
                             ? std::optional<size_t>(static_cast<size_t>(start))
                             : std::nullopt;
     // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void TabControl::LandSelectionPosition() noexcept
@@ -10103,10 +10134,12 @@ void TabControl::LandSelectionPosition() noexcept
     if (! _motion)
         return;
     const float target = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : _motion->position.Target();
-    // The focus ring around the chrome lands with it (its place jumps with the structure).
+    // The focus ring around the chrome lands with it (its place jumps with the structure). A landing routes no code before the
+    // last one.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -10190,8 +10223,9 @@ void TabControl::OnFocusChanged(ControlHost& host, bool focused)
         EnsureSelectionMotionBlock(_motion, position, was);
         _motion->painted = position;
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void TabControl::RemoveTab(size_t index) noexcept
@@ -11097,7 +11131,7 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     const std::optional<float> from = GetShownSelectionPosition();
     _selectedIndex                  = index;
     MoveSelectionPosition(from);
-    if (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired()))
+    if (controlLifetime.expired() || (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
     {
         return false;
     }
@@ -11113,7 +11147,7 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
         _selectedIndex                   = currentIndex;
         MoveSelectionPosition(shown);
     }
-    if (! SyncLayout() || controlLifetime.expired())
+    if (controlLifetime.expired() || ! SyncLayout() || controlLifetime.expired())
     {
         return false;
     }
@@ -12359,8 +12393,7 @@ void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
-    if (! lifetime.expired())
-        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void ColorSwatch::SetPressed(bool pressed) noexcept

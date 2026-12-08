@@ -22,12 +22,12 @@ namespace SelectionMotionTests
 using ControlMotionCatalog::Scene;
 using DxUi::Detail::MotionToken;
 
-template <typename Make> void Build(Scene& scene, GraphicsFixture& gpu, Make&& make)
+template <typename Make> void Build(Scene& scene, GraphicsFixture& gpu, Make&& make, DxUi::EmbeddedCallbacks callbacks = {})
 {
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 selection graphics");
     scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
-    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock()), "W5.4 selection attach");
+    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock(callbacks)), "W5.4 selection attach");
     ControlMotionCatalog::SetReducedMotion(scene, false);
     auto root     = std::make_unique<DxUi::Panel>();
     scene.control = make(*root);
@@ -579,6 +579,117 @@ inline bool TestMotionBlockOutlivesApplicationCodeInRouting(GraphicsFixture& gpu
     DxUi::Detail::InstallMotionProbe(previous);
     return held;
 }
+// An application whose invalidation callback replaces the view's root at the first invalidation after it is armed and after
+// the control's motion started or landed (the probe records either before the wake and the routing): the control in the old
+// root is destroyed inside that motion change's wake or routing.
+struct DestroyRootOnInvalidation final
+{
+    DxUi::EmbeddedHost* view               = nullptr;
+    const DxUi::Control* control           = nullptr;
+    const DxUi::Detail::MotionProbe* probe = nullptr;
+    bool armed                             = false;
+    size_t fired                           = 0u;
+    static void Request(void* context) noexcept
+    {
+        auto* const self = static_cast<DestroyRootOnInvalidation*>(context);
+        if (! self->armed || ! self->view || (self->probe && self->probe->CountFor(*self->control) == 0u && self->probe->CountFor(*self->control, true) == 0u))
+            return;
+        self->armed = false;
+        ++self->fired;
+        self->view->Controls().SetRoot(std::make_unique<DxUi::Panel>());
+    }
+};
+
+// W5.4 fixes 2, M1: a control destroyed by the application's code inside the wake or the routing of its own motion start reads
+// none of its members afterwards (ASan Debug reports a use after free otherwise): a Slider, a TabControl and a PageIndicator
+// focused, an indeterminate ProgressBar disabled. (A hover comes from pointer input, inside which an embedded host defers
+// the application's callback until the input returns, so a focus change is the Slider's case: the same MoveMotion.)
+inline bool TestControlDestroyedInMotionRoutingReadsNothing(GraphicsFixture& gpu)
+{
+    bool held      = true;
+    const auto run = [&](const char* name, auto&& make, auto&& prepare, auto&& change)
+    {
+        DestroyRootOnInvalidation hook;
+        Scene scene;
+        DxUi::EmbeddedCallbacks callbacks;
+        callbacks.context            = &hook;
+        callbacks.requestPreparation = &DestroyRootOnInvalidation::Request;
+        Build(scene, gpu, make, callbacks);
+        hook.view                = &ControlMotionCatalog::View(scene);
+        const D2D1_RECT_F bounds = scene.control->GetBounds();
+        scene.centre             = D2D1::Point2F((bounds.left + bounds.right) * 0.5f, (bounds.top + bounds.bottom) * 0.5f);
+        prepare(scene);
+        const std::weak_ptr<int> lifetime = DxUi::AssignAccess::Lifetime(*scene.control);
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        hook.control                              = scene.control;
+        hook.probe                                = &probe;
+        hook.armed                                = true;
+        change(scene);
+        DxUi::Detail::InstallMotionProbe(previous);
+        const bool destroyed = hook.fired == 1u && lifetime.expired();
+        std::cout << "  " << name << ": destroyed by the application inside its motion start " << destroyed << '\n';
+        if (! destroyed)
+            held = false;
+    };
+    run("Slider focused",
+        [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const slider = parent.AddChild<DxUi::Slider>();
+        slider->SetBounds(D2D1::RectF(10.0f, 10.0f, 190.0f, 46.0f));
+        return slider;
+    },
+        [](Scene& scene)
+    {
+        ControlMotionCatalog::KeyboardModality(scene);
+        ControlMotionCatalog::Settle(scene, 1'000u);
+    },
+        [](Scene& scene) { ControlMotionCatalog::Focus(scene, true); });
+    run("TabControl focused",
+        [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const tabs = parent.AddChild<DxUi::TabControl>();
+        tabs->SetBounds(D2D1::RectF(10.0f, 10.0f, 190.0f, 70.0f));
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+        return tabs;
+    },
+        [](Scene& scene)
+    {
+        ControlMotionCatalog::KeyboardModality(scene);
+        ControlMotionCatalog::Settle(scene, 1'000u);
+    },
+        [](Scene& scene) { ControlMotionCatalog::Focus(scene, true); });
+    run("PageIndicator focused",
+        [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const dots = parent.AddChild<DxUi::PageIndicator>();
+        dots->SetBounds(D2D1::RectF(10.0f, 10.0f, 190.0f, 40.0f));
+        dots->SetPageCount(4u);
+        return dots;
+    },
+        [](Scene& scene)
+    {
+        ControlMotionCatalog::KeyboardModality(scene);
+        ControlMotionCatalog::Settle(scene, 1'000u);
+    },
+        [](Scene& scene) { ControlMotionCatalog::Focus(scene, true); });
+    run("ProgressBar disabled",
+        [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const bar = parent.AddChild<DxUi::ProgressBar>();
+        bar->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+        return bar;
+    },
+        [](Scene& scene)
+    {
+        static_cast<DxUi::ProgressBar&>(*scene.control).SetIndeterminate(true);
+        TwoFrames(scene);
+    },
+        [](Scene& scene) { scene.control->SetEnabled(false); });
+    return held;
+}
+
 // Every catalog row (W5.4 review A, M-A1): the control disabled in mid-motion lands the moving field at once and keeps its
 // block until its next tick, which frees it; the block is freed nowhere else.
 inline bool TestDisabledMidMotionFreesAtNextTick(GraphicsFixture& gpu)
@@ -681,6 +792,8 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestDisabledMidMotionFreesAtNextTick(gpu), "W5.4: every catalog row disabled in mid-motion lands at once and frees its block at its next tick");
     Check(TestMotionBlockOutlivesApplicationCodeInRouting(gpu),
           "W5.4: application code inside a motion start's routing that disables the control frees no block in use; the next tick frees it (review A, M-A1)");
+    Check(TestControlDestroyedInMotionRoutingReadsNothing(gpu),
+          "W5.4: a control the application destroys inside its motion start's wake or routing reads none of its members afterwards (fixes 2, M1)");
     Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
     Check(TestSliderEchoedValueKeepsMotion(gpu), "W5.4 Slider: a change handler that echoes the value keeps the keyboard motion");
     Check(TestSliderTouchSkipsHover(gpu), "W5.4 Slider: a touch press and release never show the hover look (review B, L-4)");

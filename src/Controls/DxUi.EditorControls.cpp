@@ -397,8 +397,7 @@ void Splitter::MoveMotion(MotionField field, bool on) noexcept
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
-    if (! lifetime.expired())
-        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 bool Splitter::Tick(ControlHost& host, uint64_t nowTickMs)

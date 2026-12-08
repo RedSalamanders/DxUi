@@ -105,6 +105,15 @@ template <typename Block, typename Deleter> void ReleaseMotionAtNextTick(const C
     if (ControlHost* const host = AssignAccess::Host(control))
         MotionScheduleAccess::RequestOnce(*host, control);
 }
+// The same after a call that can run the application's code (a motion start's wake or routing, any Route; W5.4 fixes 2, M1):
+// `lifetime` is the control's lifetime token taken BEFORE that call, and a control the application destroyed there is not
+// read. Every control site that releases after such a call uses this form.
+template <typename Block, typename Deleter>
+void ReleaseMotionAtNextTick(const Control& control, const std::weak_ptr<int>& lifetime, const std::unique_ptr<Block, Deleter>& block) noexcept
+{
+    if (! lifetime.expired())
+        ReleaseMotionAtNextTick(control, block);
+}
 
 // The helpers of the controls that keep their own motion block outside the Button family (W5.4: ProgressBar, ThroughputGraph,
 // Slider, PageIndicator, TabControl).
