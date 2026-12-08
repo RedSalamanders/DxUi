@@ -1481,7 +1481,9 @@ while such a press waits replays no tap at its release (the contact may still pa
   It is a wash toward the surface background painted over the content, not an alpha mask: content of another colour
   behind a transparent scroller does not show through it.
 - **Popups.** `ComboBox` lists and menu popups keep their position models (a whole item; a menu's offset). A `ComboBox`
-  list scrolls the user's wheel lines of items per notch, and a touchpad's fractions move an item as soon as they add up
+  list's rows, hit test, pages, revealed row, scroll clamp and scroll bar thumb come from the private list extents (W10.1):
+  its position is an item boundary, and a paint, a hit test or a key reads only the rows it shows and finds a row's place
+  in the filtered list by a binary search, whatever the item count. A `ComboBox` list scrolls the user's wheel lines of items per notch, and a touchpad's fractions move an item as soon as they add up
   to one item's share of a notch (`WHEEL_DELTA / lines`); a turn the other way starts over. A menu popup scrolls one item
   per notch and a fraction of a notch its share of an item, at once.
   `TextField`'s multiline wheel already accumulates notches with the user's lines.

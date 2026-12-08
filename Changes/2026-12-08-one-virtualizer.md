@@ -7,5 +7,10 @@
   lookups. New: when the application calls `Tree::NotifyDataChanged` after rows were inserted or removed above the
   viewport, the rows in view stay where they were (the first row painted is looked up once by id and the offset moves by
   the distance it moved), unless that row is gone, the tree's own expand or collapse made the change, or a wheel spring,
-  fling or pan is moving the list. New counter `lists.listExtentsSteps`. The menu popup, `ComboBox` popup and `Grid`
-  move onto the primitive in later slices.
+  fling or pan is moving the list. New counter `lists.listExtentsSteps`. The primitive also snaps an offset to an item
+  boundary (at or before, nearest or at or after), aligns a scrollable extent to the next item top and gives a resting
+  offset, the rules the `Grid` keeps today. The `ComboBox` popup now places, hit tests, pages, reveals and clamps its
+  rows and its scroll bar thumb through the primitive with no change of pixels or behaviour, and finds a row's place in
+  its filtered list by a binary search instead of a scan: a paint, a hit test or a key reads only the rows it shows,
+  whatever the item count (new counter `popups.comboBoxPopupRowsRead`). The menu popup and `Grid` move onto the
+  primitive in later slices.

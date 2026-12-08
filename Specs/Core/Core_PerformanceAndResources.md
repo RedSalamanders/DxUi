@@ -358,7 +358,10 @@ snapshot, delta and receipt.
   `popups.backdropSurfaceBlurs`; each filter of an editable `ComboBox`'s popup items counts
   `popups.comboBoxPopupRebuilds`, each popup text width a `ComboBox` measures counts `popups.comboBoxItemWidthMeasurements`
   (one per item when its retained widths are stale, the no-matches text once) and each popup placement it computes because
-  an input changed counts `popups.comboBoxPopupLayouts`. Each `MenuPopup` content paint counts `popups.menuPopupPaints` and adds the rows it drew
+  an input changed counts `popups.comboBoxPopupLayouts`. `popups.comboBoxPopupRowsRead` counts each row a `ComboBox`
+  popup reads from its filtered list (W10.1): a row a paint draws, the row a hit test or a key lands on, and each row a
+  binary search for an item's place compares, so a paint, a hit test or a key costs the rows in view plus a logarithm of
+  the item count. Each `MenuPopup` content paint counts `popups.menuPopupPaints` and adds the rows it drew
   to `popups.menuRowsPainted`.
 - **Text.** `text.formatEvictions` counts the configured text formats `ControlHost::TrimCaches` evicted above the key
   bound, `text.formatCacheTrims` each trim that evicted one, and `text.formatCacheOverBound` each trim that left the
