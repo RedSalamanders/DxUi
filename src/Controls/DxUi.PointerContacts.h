@@ -301,3 +301,66 @@ struct PointerContactAccess
     }
 };
 } // namespace DxUi
+
+namespace DxUi::Detail
+{
+// What a host of this thread is delivering now, published for the duration of each delivery (a native host's message, an
+// embedded host's input call, a secondary contact's dispatch): the host, and the touch or pen contact whose event it is (0:
+// none, so a mouse or keyboard message pumped inside a contact's handler never counts as that contact), and whether the
+// event is that contact's own end. A DxUi menu's modal loop names its opening contact from it (MenuLoopOpeningContact),
+// whichever window owns the menu. A thread-local stack of scope guards on the owner thread's stack: no allocation, no lock;
+// a host's destructor withdraws its records (Abandon).
+class ContactDelivery final
+{
+public:
+    ContactDelivery(ControlHost& host, uint32_t id, bool ending) noexcept : _host(&host), _id(id), _ending(ending), _previous(_active)
+    {
+        _active = this;
+    }
+    ContactDelivery(const ContactDelivery&)            = delete;
+    ContactDelivery(ContactDelivery&&)                 = delete;
+    ContactDelivery& operator=(const ContactDelivery&) = delete;
+    ContactDelivery& operator=(ContactDelivery&&)      = delete;
+    ~ContactDelivery()
+    {
+        _active = _previous;
+    }
+
+    // The same delivery turns out to be a contact's event (a native message routed as a primary contact's).
+    void Retarget(uint32_t id, bool ending) noexcept
+    {
+        _id     = id;
+        _ending = ending;
+    }
+    [[nodiscard]] ControlHost* Host() const noexcept
+    {
+        return _host;
+    }
+    [[nodiscard]] uint32_t Id() const noexcept
+    {
+        return _id;
+    }
+    [[nodiscard]] bool Ending() const noexcept
+    {
+        return _ending;
+    }
+    // The innermost delivery on this thread, or nullptr when no host delivers anything.
+    [[nodiscard]] static const ContactDelivery* Current() noexcept
+    {
+        return _active;
+    }
+    static void Abandon(const ControlHost& host) noexcept
+    {
+        for (auto* delivery = _active; delivery; delivery = delivery->_previous)
+            if (delivery->_host == &host)
+                delivery->_host = nullptr;
+    }
+
+private:
+    static inline thread_local ContactDelivery* _active = nullptr;
+    ControlHost* _host;
+    uint32_t _id;
+    bool _ending;
+    ContactDelivery* const _previous;
+};
+} // namespace DxUi::Detail

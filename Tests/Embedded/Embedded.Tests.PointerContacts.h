@@ -505,6 +505,31 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedUnhandledMousePressL
     Check(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)), "the finger lifts");
 }
 
+// Review 5, M-a: a DxUi menu opened from inside a touch press's handler on an embedded view (whose application window no DxUi
+// host serves) names that contact as its opening contact; its lift, which the menu loop takes, is told to the host silently,
+// after which the host tracks no contact and holds no capture, and the application's later Up for it reaches no control.
+__declspec(noinline) inline void TestPointerContactsEmbeddedOpeningContactIsTheOneBeingDelivered(GraphicsFixture& gpu)
+{
+    ContactScene scene(gpu.device.get());
+    DxUi::ControlHost& host = scene.view.Controls();
+    uint32_t opening        = 0u;
+    bool secondButton       = true;
+    scene.upperLog.onDown   = [&](DxUi::ControlHost&)
+    {
+        scene.upperLog.onDown = nullptr;
+        opening               = DxUi::MenuLoopOpeningContact(nullptr, &secondButton);
+        DxUi::PointerContactAccess::ContactLiftedElsewhere(host, 1u);
+    };
+    Check(scene.Dispatch(DxUi::PointerAction::Down, 40.0f, 40.0f, ContactScene::Touch(1u)), "a finger presses the upper control");
+    Check(opening == 1u, "W5.8 review 5 M-a: inside the press's handler the embedded host's contact is the menu loop's opening contact");
+    Check(! secondButton, "and it presses the primary button");
+    Check(DxUi::PointerContactAccess::TrackedContacts(host) == 0u && host.GetCapturedControl() == nullptr,
+          "W5.8 review 5 M-a: after the loop took its lift the host tracks no contact and holds no capture");
+    static_cast<void>(scene.Dispatch(DxUi::PointerAction::Up, 40.0f, 40.0f, ContactScene::Touch(1u)));
+    Check(scene.upperLog.up == 0u, "W5.8 review 5 M-a: the application's later Up for the opening contact reaches no control");
+    Check(DxUi::MenuLoopOpeningContact(nullptr) == 0u, "outside every delivery no contact opens a menu");
+}
+
 // A host that never sees a touch or pen contact allocates no contact table: a mouse press and release alone leave none.
 __declspec(noinline) inline void TestPointerContactsEmbeddedMouseAloneAllocatesNoContactTable(GraphicsFixture& gpu)
 {
@@ -519,6 +544,7 @@ __declspec(noinline) inline void TestPointerContactsEmbeddedMouseAloneAllocatesN
 inline void Run(GraphicsFixture& gpu)
 {
     TestPointerContactsEmbeddedMouseAloneAllocatesNoContactTable(gpu);
+    TestPointerContactsEmbeddedOpeningContactIsTheOneBeingDelivered(gpu);
     TestPointerContactsEmbeddedMouseCancelKeepsAPrimaryContactsGesture(gpu);
     TestPointerContactsEmbeddedRefusedPenHoversAgainAfterItsLift(gpu);
     TestPointerContactsEmbeddedConsumedMousePressEndsAtACancelOrAReset(gpu);

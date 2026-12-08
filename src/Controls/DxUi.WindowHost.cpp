@@ -835,10 +835,40 @@ bool IsThreadWindowHost(HWND hwnd) noexcept
     return hwnd && FindThreadWindowHost(hwnd) != nullptr;
 }
 
-uint32_t MenuLoopOpeningContact(HWND ownerHwnd) noexcept
+uint32_t MenuLoopOpeningContact(HWND ownerHwnd, bool* secondButton) noexcept
 {
+    // W5.8 review 5 M-a: the contact a host of this thread is delivering now, whichever host (an embedded one, a native one on
+    // another window than the owner): only when nothing is being delivered, the owner window's host.
+    if (const Detail::ContactDelivery* const delivery = Detail::ContactDelivery::Current())
+    {
+        ControlHost* const host = delivery->Host();
+        if (! host || delivery->Id() == 0u || delivery->Ending())
+            return 0u;
+        const std::optional<bool> pressedSecond = PointerContactAccess::PressedContactSecondButton(*host, delivery->Id());
+        if (! pressedSecond)
+            return 0u;
+        if (secondButton)
+            *secondButton = *pressedSecond;
+        return delivery->Id();
+    }
     ControlHost* const host = ownerHwnd ? FindThreadWindowHost(ownerHwnd) : nullptr;
-    return host ? PointerContactAccess::DispatchedContactId(*host) : 0u;
+    const uint32_t id       = host ? PointerContactAccess::DispatchedContactId(*host) : 0u;
+    if (id != 0u && secondButton)
+        *secondButton = PointerContactAccess::PressedContactSecondButton(*host, id).value_or(false);
+    return id;
+}
+
+std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t pointerId) noexcept
+{
+    // The loop runs inside the opening contact's delivery, so its host is the delivering one; the owner window's host only
+    // when nothing is being delivered (as MenuLoopOpeningContact found it).
+    const Detail::ContactDelivery* const delivery = Detail::ContactDelivery::Current();
+    ControlHost* const host = delivery && delivery->Id() == pointerId ? delivery->Host() : delivery ? nullptr : FindThreadWindowHost(ownerHwnd);
+    if (! host)
+        return std::nullopt;
+    const std::optional<bool> secondButton = PointerContactAccess::PressedContactSecondButton(*host, pointerId);
+    PointerContactAccess::ContactLiftedElsewhere(*host, pointerId);
+    return secondButton;
 }
 
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept
@@ -1846,6 +1876,7 @@ ControlHost::ControlHost() = default;
 ControlHost::~ControlHost()
 {
     NativeHostCall::Abandon(*this);
+    Detail::ContactDelivery::Abandon(*this);
     if (_fileDropState)
         _fileDropState->live = false;
     Detach();
@@ -5225,6 +5256,16 @@ try
     // contact's handler is the mouse's); a synthetic frame (the long press's press and release) keeps the value its caller set.
     const ContactCaptureKey outerDispatched =
         _pointerContacts ? std::exchange(_pointerContacts->dispatched, contactFrame ? _pointerContacts->dispatched : ContactCaptureKey{}) : ContactCaptureKey{};
+    // W5.8 review 5 M-a: what this host delivers, for a menu loop the message's handler runs (MenuLoopOpeningContact): no
+    // contact for any message but a primary contact's own; a synthetic frame (the long press's release) is that contact's,
+    // and keeps whether its caller's delivery is the contact's end. Declared before endContactFrame, so the frames
+    // FinishPrimaryContactMessage sends are still this delivery's.
+    const uint32_t frameContactId                      = contactFrame && _pointerContacts ? _pointerContacts->dispatched.id : 0u;
+    const Detail::ContactDelivery* const outerDelivery = Detail::ContactDelivery::Current();
+    Detail::ContactDelivery delivery(*this,
+                                     frameContactId,
+                                     frameContactId != 0u && outerDelivery && outerDelivery->Host() == this && outerDelivery->Id() == frameContactId &&
+                                         outerDelivery->Ending());
     const auto endContactFrame = wil::scope_exit([&]() noexcept
     {
         // The pointer message is the host's whatever the mouse path did with it: DefWindowProc must never promote it.
@@ -5268,6 +5309,9 @@ try
             _contactDispatch = ContactDispatch::Primary;
             if (_pointerContacts)
                 _pointerContacts->dispatched = ContactCaptureKey{pointerPlan.details.id, pointerPlan.generation};
+            // The contact's own lift (its release, or a long press's click) ends it: a menu that opens there has no
+            // opening contact.
+            delivery.Retarget(pointerPlan.details.id, pointerPlan.finish.has_value());
         }
     }
     if (Detail::Trace::Listening()) [[unlikely]]
@@ -11831,9 +11875,11 @@ bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1
         if (_pointerContacts)
             _pointerContacts->dispatched = outerDispatched;
     });
-    const std::weak_ptr<int> targetLife     = target->GetLifetimeToken();
-    const bool secondButton                 = contact->secondButton;
-    _pointerDetails                         = contact->details;
+    // W5.8 review 5 M-a: this contact's event, for a menu loop its handler runs; its lift, cancel or leave is its end.
+    const Detail::ContactDelivery delivery(*this, id, event != ContactEvent::Down && event != ContactEvent::Move);
+    const std::weak_ptr<int> targetLife = target->GetLifetimeToken();
+    const bool secondButton             = contact->secondButton;
+    _pointerDetails                     = contact->details;
     SetInputModality(InputModality::Pointer);
     bool handled     = false;
     const auto local = RenderEffectsAccess::PointFor(target, pointDip); // W5.3: in the target's own coordinates

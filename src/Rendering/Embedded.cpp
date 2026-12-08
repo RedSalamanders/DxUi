@@ -286,7 +286,8 @@ public:
     explicit InputScope(EmbeddedHost& owner) noexcept
         : _owner(owner),
           _previous(_current),
-          _outerCaptureScope(std::exchange(owner._host._contactCaptureScope, ControlHost::ContactCaptureKey{}))
+          _outerCaptureScope(std::exchange(owner._host._contactCaptureScope, ControlHost::ContactCaptureKey{})),
+          _delivery(owner._host, 0u, false)
     {
         // W5.8: an input call resolves a control's capture calls to the host's own, even one an application makes from inside a
         // secondary contact's handler; only that handler's own calls act on its contact's slot.
@@ -314,11 +315,18 @@ public:
                 return true;
         return false;
     }
+    // W5.8 review 5 M-a: this input call delivers contact `id`'s event (its end when `ending`), for a menu loop a handler runs.
+    void DeliverContact(uint32_t id, bool ending) noexcept
+    {
+        _delivery.Retarget(id, ending);
+    }
 
 private:
     EmbeddedHost& _owner;
     InputScope* _previous;
     ControlHost::ContactCaptureKey _outerCaptureScope;
+    // What this input call delivers (W5.8 review 5 M-a): no contact, unless DispatchPointer names one.
+    Detail::ContactDelivery _delivery;
     inline static thread_local InputScope* _current = nullptr;
 };
 EmbeddedHost::EmbeddedHost() = default;
@@ -1654,7 +1662,7 @@ bool EmbeddedHost::KeyboardInputIsAvailable() noexcept
 bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
 {
     const Failure::Scope failureScope;
-    const InputScope input(*this);
+    InputScope input(*this);
     if (Detail::Trace::Listening()) [[unlikely]]
         Detail::Trace::InputReceived(_host._trace, TracePointerInputKind(event.action));
     // Pointer hit-testing is valid on a paint-dirty view. Requiring a clean surface
@@ -1699,6 +1707,8 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 case PointerAction::MiddleUp: break;
             }
         }
+        if (contactEvent)
+            input.DeliverContact(event.pointer.id, *contactEvent != ControlHost::ContactEvent::Down && *contactEvent != ControlHost::ContactEvent::Move);
         // W5.8: while a contact is pressed as primary the gesture is that contact's: the mouse's moves, presses and releases
         // are consumed (the wheel is not), and so is the rest of a mouse press that was consumed, until its release. An
         // application's mouse moves need not carry their buttons, so only a release ends a consumed press here.

@@ -11,7 +11,8 @@
   lifted in its handler's nested loop takes no capture and no slot in either host, and while a DxUi menu is open a
   touch or pen contact on any window of the thread goes to the menu as the mouse would (a press outside it dismisses
   it) and never reaches the controls behind it, while a contact's lift and leave on a window no DxUi host serves still
-  reach that window. A contact that presses while a mouse press a control handled is held is secondary, so the mouse's
+  reach that window. The contact whose press opened a menu, in either host whatever window owns the menu, is held as a
+  mouse button would be: the menu stays open at its lift, and that lift is not delivered to the application. A contact that presses while a mouse press a control handled is held is secondary, so the mouse's
   release still reaches its control (a press on empty space holds nothing, and a window host forgets a held press at
   deactivation, at its own loss of capture and when the mouse leaves without a capture); a mouse `Cancel` or a reset
   frees a consumed mouse press; and an embedded application must end every contact, and every handled mouse `Down`,

@@ -1232,9 +1232,14 @@ these rules. A mouse message that Windows did promote (from another window's con
 While a DxUi menu runs its modal loop, a touch or pen contact on any window of the thread but a menu popup goes through
 the menu's router as the mouse would and is eaten, never reaching the controls behind the open menu: its press as the
 button press (outside every popup it dismisses the menu), its moves in contact as moves, and its lift as the release of
-the button its press decided. Only the lift of the contact whose press opened the menu (the contact its owner's host was
-dispatching when the menu opened), or of a contact whose press the loop routed, is such a release and may be the ignored
-initial release; another contact that was already down when the menu opened only ends its own gesture at its lift. The
+the button its press decided. Only the lift of the contact whose press opened the menu (the contact a host of the thread,
+native or embedded and whatever its window, was delivering when the menu opened; none when the menu opened at a
+contact's own end, as a long press or a release-opened menu does), or of a contact whose press the loop routed, is such a
+release and may be the ignored initial release; another contact that was already down when the menu opened only ends its
+own gesture at its lift. The contact whose press opened the menu is held as a mouse button would be: its lift is the
+ignored initial release, so the menu stays open at that lift (it invokes no row and dismisses nothing), and that lift is
+not delivered to the application (no window procedure and no control receives it; the contact's host learns silently
+that it lifted), as the application never sees the release of a mouse press that opened a menu. The
 lift of a contact the window's host tracks as pressed (a pen's barrel press whose handler opened the menu) is handed to
 that host silently, so the press takes no capture after the loop; a contact that
 already held a gesture ends it as a capture loss. A hovering pen's messages during the loop are eaten (no hover, no
@@ -1335,7 +1340,10 @@ contact's gesture goes on; otherwise it ends the mouse's gesture. A live seconda
 Such a `Cancel`, and every reset of the host's contacts (detach, hiding, a surface or interaction change), also ends a
 mouse press that was consumed, whose release may never come: the mouse hovers and presses again. A mouse event the
 application dispatches inside a contact's handler names no contact: a press there that a control handles takes the
-host's capture, as in a window host.
+host's capture, as in a window host. A DxUi menu opened inside a contact's `Down` handler has that contact as its
+opening contact, as in a window host: the menu stays open at its lift, and that lift is not delivered to the application
+(the menu loop takes it from the application's window); the host learns silently that the contact lifted, so it tracks
+no contact and holds no capture after the loop, and an `Up` for that id afterwards reaches no control.
 The application ends a contact's gesture with that contact's own `Cancel`. It must end every contact it routes with that
 contact's `Up` or `Cancel`: a contact whose end never arrives stays tracked, and pressed as primary it keeps the mouse
 consumed and makes every later press secondary. What recovers the host is a `Down` for the same id (the old contact ends

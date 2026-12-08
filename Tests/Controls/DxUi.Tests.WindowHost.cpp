@@ -8415,6 +8415,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerContactsSecondaryContactLiftedInANestedLoopHoldsNoSlot);
     DXUI_RUN_TEST(TestPointerContactsHeldGesturesOfEveryKind);
     DXUI_RUN_TEST(TestPointerContactsRefusedPenHoversAgainAfterItsLift);
+    DXUI_RUN_TEST(TestPointerContactsOpeningContactIsTheOneBeingDelivered);
     DXUI_RUN_TEST(TestPointerContactsDeadPrimaryContactFreesTheMouse);
     DXUI_RUN_TEST(TestPointerContactsContactDuringAHeldMousePressIsSecondary);
     DXUI_RUN_TEST(TestPointerContactsUnhandledMousePressLeavesTheNextContactPrimary);

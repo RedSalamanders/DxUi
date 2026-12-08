@@ -1765,6 +1765,49 @@ void TestPointerContactsRefusedPenHoversAgainAfterItsLift()
     Require(scene.Send(WM_POINTERUP, 2u), "the slot's finger lifts");
 }
 
+// Review 5, M-a: a DxUi menu opened from inside a contact's press handler on a native host that is not the menu's owner window
+// (here a host without a window) names that contact as its opening contact, for the primary contact and for a secondary
+// contact (with its button); its lift, which the menu loop takes, is told to the host silently and the contact's later lift
+// reaches no control.
+void TestPointerContactsOpeningContactIsTheOneBeingDelivered()
+{
+    ProbeScene scene;
+    FakePointers fake;
+    uint32_t opening      = 0u;
+    bool secondButton     = false;
+    scene.upperLog.onDown = [&](DxUi::ControlHost&)
+    {
+        scene.upperLog.onDown = nullptr;
+        opening               = DxUi::MenuLoopOpeningContact(nullptr, &secondButton);
+    };
+    fake.Touch(1u, POINT{50, 50}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses the upper control");
+    Require(opening == 1u && ! secondButton, "W5.8 review 5 M-a: inside the primary press's handler that contact is the menu loop's opening contact");
+    fake.Touch(1u, POINT{50, 50}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the finger lifts");
+
+    fake.Touch(1u, POINT{220, 300}, kTouchDown);
+    Require(scene.Send(WM_POINTERDOWN, 1u), "a finger presses an empty part of the window");
+    opening               = 0u;
+    scene.lowerLog.onDown = [&](DxUi::ControlHost&)
+    {
+        scene.lowerLog.onDown = nullptr;
+        opening               = DxUi::MenuLoopOpeningContact(nullptr, &secondButton);
+        DxUi::PointerContactAccess::ContactLiftedElsewhere(scene.host, 5u);
+    };
+    fake.Pen(5u, POINT{60, 160}, kPenDown, 300u, 0, 0, PEN_FLAG_BARREL);
+    Require(scene.Send(WM_POINTERDOWN, 5u), "a secondary pen's barrel press reaches the lower control");
+    Require(scene.lowerLog.rightDown == 1u, "the barrel press is the secondary button's");
+    Require(opening == 5u && secondButton, "W5.8 review 5 M-a: inside the secondary press's handler that contact is the opening contact, with its button");
+    Require(DxUi::PointerContactAccess::ContactCapture(scene.host, 5u) == nullptr, "after the loop took its lift the pen holds no slot");
+    fake.Pen(5u, POINT{60, 160}, kPenUp, 0u, 0, 0, PEN_FLAG_BARREL);
+    static_cast<void>(scene.Send(WM_POINTERUP, 5u));
+    Require(scene.lowerLog.rightUp == 0u && scene.lowerLog.up == 0u, "W5.8 review 5 M-a: the opening pen's later lift reaches no control");
+    fake.Touch(1u, POINT{220, 300}, kTouchUp);
+    Require(scene.Send(WM_POINTERUP, 1u), "the first finger lifts");
+    Require(DxUi::MenuLoopOpeningContact(nullptr) == 0u, "outside every delivery no contact opens a menu");
+}
+
 // Review 4, M3: a primary contact whose end never reached the host (Windows no longer knows it) does not consume the mouse:
 // at the next mouse message the host ends it as a capture loss, once, and the mouse's press reaches the control under it.
 void TestPointerContactsDeadPrimaryContactFreesTheMouse()

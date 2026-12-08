@@ -2285,9 +2285,15 @@ struct AssignAccess
 std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept;
 // Whether `hwnd` is the window of a DxUi window host on this thread.
 [[nodiscard]] bool IsThreadWindowHost(HWND hwnd) noexcept;
-// The touch or pen contact whose press handler opens a DxUi menu on `ownerHwnd` (the contact the owner's host is
-// dispatching now), or 0 (the mouse, the keyboard, or no host of this thread).
-[[nodiscard]] uint32_t MenuLoopOpeningContact(HWND ownerHwnd) noexcept;
+// The touch or pen contact whose press handler opens a DxUi menu on `ownerHwnd`, or 0 (the mouse, the keyboard, a contact's
+// own end, or no host of this thread). W5.8 review 5 M-a: the contact a host of this thread (native or embedded, whatever its
+// window) is delivering now and that is still pressed; only when no host delivers anything, the one the owner window's host
+// is dispatching. `secondButton`, when given, receives whether that contact presses the secondary button.
+[[nodiscard]] uint32_t MenuLoopOpeningContact(HWND ownerHwnd, bool* secondButton = nullptr) noexcept;
+// The opening contact's lift, which the menu loop routed as the initial release: its host (the one delivering it, else the
+// owner window's) learns it silently (no control sees it). Returns whether it pressed the secondary button, or nothing when
+// that host no longer tracks it as pressed.
+std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t pointerId) noexcept;
 #if DXUI_ENABLE_DIAGNOSTICS
 // Tests only (W5.8): queues `message` and posts the replay message (WndMsg::MenuLoopDebugReplay) to `message.hwnd`. A DxUi
 // menu's modal loop that retrieves a replay message handles the oldest queued message instead, as if it had retrieved it:

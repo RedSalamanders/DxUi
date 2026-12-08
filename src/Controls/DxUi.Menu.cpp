@@ -5888,8 +5888,13 @@ void RunMenuModalLoop(MenuController& controller)
     controller.ignoreInitialRightButtonUp = controller.sessionCallbacks.ignoreInitialRightButtonUp || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     controller.leftButtonDownInPopup      = false;
     controller.rightButtonDownInPopup     = false;
-    controller.openingContactId           = MenuLoopOpeningContact(controller.ownerHwnd);
-    controller.loopContactId              = 0u;
+    // W5.8 review 5 M-a: the contact whose press opened the menu is still down, as a mouse button would be: its lift is the
+    // initial release, ignored (the menu stays open), and reaches no window.
+    bool openingSecondButton    = false;
+    controller.openingContactId = MenuLoopOpeningContact(controller.ownerHwnd, &openingSecondButton);
+    controller.loopContactId    = 0u;
+    if (controller.openingContactId != 0u)
+        (openingSecondButton ? controller.ignoreInitialRightButtonUp : controller.ignoreInitialLeftButtonUp) = true;
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup loop-initial-up-filter left={} right={} asyncLeft={} asyncRight={}",
                     controller.ignoreInitialLeftButtonUp ? L"true" : L"false",
                     controller.ignoreInitialRightButtonUp ? L"true" : L"false",
@@ -6146,7 +6151,11 @@ void RunMenuModalLoop(MenuController& controller)
                 // W5.8 review 4: only the lift of the contact whose press opened the menu, or of one whose press this loop
                 // routed, is a button release here (it may use up the ignored initial release). Another contact that was down
                 // before the menu opened ends its own gesture at its lift and is not routed.
-                if (msg.message == WM_POINTERUP && pointerId != controller.openingContactId && pointerId != controller.loopContactId)
+                // W5.8 review 5 M-a: the opening contact's lift is routed as the initial release, told to its host silently
+                // (whichever host delivered its press) and reaches no window: the application never sees the release of the
+                // press that opened the menu, as with the mouse.
+                const bool openingLift = msg.message == WM_POINTERUP && pointerId != 0u && pointerId == controller.openingContactId;
+                if (msg.message == WM_POINTERUP && ! openingLift && pointerId != controller.loopContactId)
                 {
                     static_cast<void>(TakeMenuLoopContactLift(msg.hwnd, pointerId));
                     if (foreignWindow && IsWindow(msg.hwnd) != FALSE)
@@ -6157,7 +6166,9 @@ void RunMenuModalLoop(MenuController& controller)
                     controller.loopContactId = pointerId;
                 bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
                 if (msg.message == WM_POINTERUP)
-                    secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
+                    secondButton =
+                        (openingLift ? TakeMenuLoopOpeningContactLift(controller.ownerHwnd, pointerId) : TakeMenuLoopContactLift(msg.hwnd, pointerId))
+                            .value_or(secondButton);
                 const MenuPointerKind kind = msg.message == WM_POINTERDOWN ? (secondButton ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown)
                                              : msg.message == WM_POINTERUP ? (secondButton ? MenuPointerKind::RightUp : MenuPointerKind::LeftUp)
                                                                            : MenuPointerKind::Move;
@@ -6178,7 +6189,9 @@ void RunMenuModalLoop(MenuController& controller)
                     .mayTakeKeyboardFocus = true,
                 };
                 const MenuInputDisposition disposition = RouteMenuPointerEvent(controller, event);
-                if (msg.message == WM_POINTERUP && foreignWindow && IsWindow(msg.hwnd) != FALSE)
+                if (openingLift)
+                    controller.openingContactId = 0u;
+                else if (msg.message == WM_POINTERUP && foreignWindow && IsWindow(msg.hwnd) != FALSE)
                     DispatchMessageW(&msg);
                 if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
                 {
