@@ -1347,7 +1347,7 @@ no contact and holds no capture after the loop, and an `Up` for that id afterwar
 The application ends a contact's gesture with that contact's own `Cancel`. It must end every contact it routes with that
 contact's `Up` or `Cancel`: a contact whose end never arrives stays tracked, and pressed as primary it keeps the mouse
 consumed and makes every later press secondary. What recovers the host is a `Down` for the same id (the old contact ends
-as a capture loss and the press starts anew), that id's `Cancel` or `Leave`, `Detach`, and every reset of the host's
+as a capture loss and the press starts anew), that id's `Cancel`, `Detach`, and every reset of the host's
 pointer state (hiding the view, a new size, DPI or surface, a tree or interaction change that a preparation must
 acknowledge). A mouse `Down` (or `MiddleDown`) a control handled must likewise be ended by its `Up` (`MiddleUp`) or a
 `Cancel`: the embedded host sees no button state in a move, so until then a touch or pen pressed meanwhile is secondary.
