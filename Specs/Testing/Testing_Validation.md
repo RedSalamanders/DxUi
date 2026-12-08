@@ -400,6 +400,11 @@ decline. It reports observed outcome counts without promoting those observations
 to independent conformance expectations. The separately reviewed 105 flowchart
 and 20 family vectors continue to assert their independent semantic outcomes.
 
+The measured F01–F04 flowchart regression checks the authored topology and published native geometry.
+In F01, the save-declined return uses its own right-side ports, and the retry return is straight.
+Require each return to preserve its label and upward arrow, take the direct Manhattan length between
+its selected ports, and avoid crossing or sharing segments with other paths.
+
 The math corpus executes all 1,135 rows of the pinned KaTeX 0.16.11 support
 table. It uses each row's original rendered math sample when present (995 rows)
 and otherwise its unescaped command label (140 rows, explicitly marked as

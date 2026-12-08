@@ -1859,6 +1859,8 @@ keeps the opposite node connected. Pipeline flowcharts align independent inputs 
 successor and give fan-in separate box attachments. A short unobstructed link uses a straight path when both
 faces allow it. Longer links use the shortest available port corridor. Dense labeled joins reserve separate ports, routing
 channels and label space. An unobstructed solid crossing can display a small bridge over a break in the other line.
+A short feedback arrow can return through clear space beside its own branch. It uses separate attachment
+points and keeps its label beside the path. When both ports align, the return can be straight.
 State diagrams use a compact dot for entry and a ringed dot for exit.
 The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.
 

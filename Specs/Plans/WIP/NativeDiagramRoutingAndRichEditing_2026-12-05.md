@@ -140,9 +140,17 @@ the gallery check.
 
 In F01, the upper marked return is **Save requested? → Complete native frame** (no). The lower one
 is **Retain dirty source → Write staged file** (retry). DFS classifies both as back edges. Longest-path
-ranking excludes them, the two barycenter sweeps see only adjacent forward edges, and routing reserves the
-left exterior for back edges. The shortening pass admits selected forward edges. This explains why two
-right-hand returns cross the diagram to reach the left gutter. [Current routing implementation](../../../src/Controls/DxUi.NativeFlowchartLayout.cpp)
+ranking excludes them, and the two barycenter sweeps see adjacent forward edges. The baseline reserved
+left exterior lanes for both returns, sending them across the diagram.
+[Routing implementation](../../../src/Controls/DxUi.NativeFlowchartLayout.cpp)
+
+The first slice tries local columns and spare attachment ports on both sides for short, ungrouped
+feedback edges. It checks bounds, labels and connector clearance before choosing the path.
+In the measured x64 Release fixtures, the F01 save return fell from 1,562 to 390 DIP and from four
+bends to two. The retry return fell from 1,628 to 232 DIP and runs straight. The independent
+crossing count for F01 fell from four to zero. F02, F03 and F04 retained their measured extents and
+crossing counts. The focused case is `TestNativeFlowchartFeedbackCorridors` in
+[native geometry tests](../../../Tests/Controls/Controls.Tests.RichSemanticGeometry.cpp).
 
 #### A. Prove the local repair at fixed node positions
 

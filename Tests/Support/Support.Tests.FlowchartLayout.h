@@ -56,12 +56,6 @@ template <typename Check> inline void Invariants(const FlowchartLayoutPlan& plan
 
 template <typename Check> inline void ReadableFeedbackRoutes(Check&& check)
 {
-    const auto sample = [](std::size_t index)
-    {
-        const auto fence = SemanticDiagramTests::diagramFitSamples[index];
-        const auto start = fence.find(L'\n') + 1u;
-        return Graph(fence.substr(start, fence.rfind(L"\x60\x60\x60") - start));
-    };
     const auto nodeIndex = [](const FlowchartModel& model, std::wstring_view key)
     { return static_cast<std::size_t>(std::ranges::find(model.nodes, key, &FlowchartNode::key) - model.nodes.begin()); };
     const auto edgeIndex = [&](const FlowchartModel& model, std::wstring_view from, std::wstring_view to)
@@ -71,7 +65,7 @@ template <typename Check> inline void ReadableFeedbackRoutes(Check&& check)
         check(edge != model.edges.end(), "the authored connection is present in the parsed sample");
         return static_cast<std::size_t>(edge - model.edges.begin());
     };
-    const auto f01 = sample(0u);
+    const auto f01 = Graph(SemanticDiagramTests::DiagramFitBody(0u));
     const auto td  = Place(f01, check);
     check(td->issue == FlowchartLayoutIssue::None, "the preparation and recovery diagram keeps native geometry");
     Invariants(*td, check);
@@ -106,7 +100,7 @@ template <typename Check> inline void ReadableFeedbackRoutes(Check&& check)
         check(std::ranges::all_of(recovery.path, [&](const auto& point) { return Near(point.x, arrival); }),
               "the recovery path remains straight when the source face admits the target port");
 
-    const auto f02 = sample(1u);
+    const auto f02 = Graph(SemanticDiagramTests::DiagramFitBody(1u));
     const auto lr  = Place(f02, check);
     check(lr->issue == FlowchartLayoutIssue::None, "the request and retry diagram keeps native geometry");
     Invariants(*lr, check);
@@ -184,6 +178,20 @@ template <typename Check> inline void Geometry(Check&& check)
     const auto& detour   = blocked->edges[2u].path;
     check(std::ranges::any_of(detour, [&](auto point) { return point.x < obstacle.x || point.x > obstacle.x + obstacle.width; }),
           "shortening keeps an exterior corner when a straight path would cross Check");
+
+    const auto feedback = Graph(L"flowchart TD\nA --> B --> C\nC -->|retry| A\n");
+    const std::array<FlowchartSize, 3u> feedbackNodes{{{16.0, 12.0}, {256.0, 20.0}, {16.0, 12.0}}};
+    const std::array<FlowchartSize, 3u> feedbackLabels{{{}, {}, {32.0, 12.0}}};
+    NativeFlowchartLayout feedbackLayout;
+    feedbackLayout.Begin(feedback, feedbackNodes, feedbackLabels);
+    const auto feedbackPlan = Complete(feedbackLayout, check);
+    check(feedbackPlan->issue == FlowchartLayoutIssue::None && feedbackPlan->edges.size() == 3u, "the blocked feedback fixture retains the authored topology");
+    Invariants(*feedbackPlan, check);
+    const auto& middle    = feedbackPlan->nodes[1u].bounds;
+    const auto& returning = feedbackPlan->edges[2u];
+    check(returning.route == FlowchartRoute::Back && returning.hasArrow && returning.hasLabel &&
+              (returning.path[2u].x < middle.x || returning.path[2u].x > middle.x + middle.width),
+          "a wide intervening node leaves a legal outside return and its caption");
 
     const auto sequence = Graph(L"sequenceDiagram\nparticipant Alice as Client\nparticipant Bob\nBob->>Alice: request\nAlice-->>Bob: reply\nBob-)Bob: self\n");
     const auto timeline = Place(sequence, check);
@@ -378,10 +386,7 @@ template <typename Check> inline void Geometry(Check&& check)
     check(! rightInheritance->edges[0u].markerAtStart && rightPlan->nodes[0u].bounds.x < rightPlan->nodes[1u].bounds.x &&
               Near(rightPlan->edges[0u].arrow[0u].x, rightPlan->edges[0u].path.back().x) && rightPlan->edges[0u].arrow[1u].x < rightPlan->edges[0u].arrow[0u].x,
           "a trailing inheritance marker remains on Document at the right of an LR declaration");
-    constexpr auto pipeline  = L"graph BT\nSource[Source revision]\nSelection[Selection state]\nTheme[Theme and DPI]\nSyntax[Parsed syntax]\n"
-                               L"Metrics[Measured labels]\nGeometry[Native geometry]\nResources[Device resources]\nPaint[Paint cached content]\n"
-                               L"Surface([Completed surface])\nSource --> Syntax\nSyntax --> Geometry\nTheme --> Metrics --> Geometry\n"
-                               L"Theme --> Resources\nGeometry --> Paint\nResources --> Paint\nSelection --> Paint\nPaint --> Surface\nSource --- Selection\n";
+    constexpr auto pipeline  = SemanticDiagramTests::dependencyOrderingBody;
     const auto pipelineModel = Graph(pipeline);
     const auto pipelinePlan  = Place(pipelineModel, check, 1u);
     const auto pipelineBatch = Place(pipelineModel, check, 113u);

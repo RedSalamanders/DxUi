@@ -2945,6 +2945,11 @@ The opposed outcomes of an adjacent decision use the same bend level when they s
 Self-loops use a compact side route with two ports and an independent label. Off-center markers
 attach to the visible node outline. A labeled horizontal skip may shorten through a measured
 clear corridor. Draw a bridge at sufficiently clear perpendicular crossings of solid cyclic routes.
+For a single return across at most one intervening rank, try the port columns and a clear flank
+on each side. Use spare ports on the existing attachment faces, with the path and its measured
+label clear of nodes and other connectors. Prefer a shorter path that improves length with a
+fixed cost per bend. Aligned spare ports can share one straight column. The reserved exterior
+lane supplies the route when none of the local candidates clears the diagram.
 
 On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
 diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
@@ -3028,7 +3033,7 @@ without parallel edges, groups, notes or cardinality uses an orthogonal elbow wi
 inter-rank corridor, with a straight centerline when its endpoints align. A
 complete matching of equal-width nodes in two adjacent ranks also orders targets
 by their source when the source nodes precede the targets in model order. Model
-identities and source order remain intact. Other edges use exterior lanes sized for their own labels and minimum
+identities and source order remain intact. Longer and parallel edges start in exterior lanes sized for their own labels and minimum
 separation; unlabeled lanes may be shared only when their inclusive rank intervals
 do not intersect. Labeled lanes remain exclusive. When two ranks contain exactly one
 member of each non-nested group, columns align in group order and reserve the
