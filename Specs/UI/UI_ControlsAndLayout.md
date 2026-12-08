@@ -1206,7 +1206,8 @@ slider, a translucent touch halo paints the 48 DIP grab area, so feedback shows 
 
 Keyboard and `RequestValue` ease the painted inner thumb to the new value, and so does a press on the track that jumps the
 thumb (a release with no move lets that jump finish); from the first pointer move with the button held the thumb follows the
-pointer exactly for the rest of the drag, and `SetValue` snaps.
+pointer exactly for the rest of the drag, and `SetValue` snaps. A touch press and its release never show the hover look:
+the inner thumb goes between its rest and pressed sizes directly.
 Reduced motion snaps every visual. Keyboard steps still use `SetStep` / `SetLargeStep`. Consumers that need a
 fat-finger target size the control to at least the 48 DIP hit band; they do not enlarge the chrome disc to match. Give the
 Slider 48 DIP of cross-axis room to show the full touch halo and keep neighboring content outside its bounds; a scrolled

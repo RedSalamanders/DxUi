@@ -1201,7 +1201,9 @@ Slider::SetOnChange reports Preview while dragging and exactly one Commit on acc
 unchanged final value. Capture loss, Escape, hiding or detach reports Cancel and restores the initial value. Keyboard
 steps report Commit. Hover and press ease painted chrome only: a 6 DIP track, inner thumb 14→20 DIP hover and 20→16 DIP
 pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact began (`ControlHost::GetPointerDetails` at the
-press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. The 48 DIP hit
+press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. Touch has no hover:
+a touch press and its release move the inner thumb between its rest and pressed looks directly, and a slider a touch left
+hovered shows the hover look only once a mouse or pen moves over it. The 48 DIP hit
 band and 24 DIP grab radius do not change with hover, press or the halo. Keyboard steps and
 RequestValue ease the painted thumb to the committed value, then stop requesting ticks; so does a press on the track that
 jumps the thumb. From the first pointer move of a drag, and on a SetValue that changes the value, the painted position snaps

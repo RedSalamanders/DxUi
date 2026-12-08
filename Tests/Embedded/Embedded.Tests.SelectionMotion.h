@@ -445,6 +445,58 @@ inline bool TestSliderEchoedValueKeepsMotion(GraphicsFixture& gpu)
     return held;
 }
 
+// Review B, L-4: a touch press from rest and its release never show the hover look: the inner thumb goes between its rest
+// and pressed sizes directly, never wider than the wider of the two.
+inline bool TestSliderTouchSkipsHover(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  Slider touch press: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    DxUi::Slider& slider   = BuildSlider(scene, gpu);
+    const D2D1_RECT_F rest = slider.DebugGetInnerThumbRect();
+    const D2D1_RECT_F at   = slider.DebugGetThumbRect();
+    const D2D1_POINT_2F on = D2D1::Point2F((at.left + at.right) * 0.5f, (at.top + at.bottom) * 0.5f);
+    float widest           = 0.0f;
+    float pressed          = 0.0f;
+    for (const DxUi::PointerAction action : {DxUi::PointerAction::Down, DxUi::PointerAction::Up})
+    {
+        DxUi::PointerEvent event{action, on.x, on.y};
+        event.pointer.device = DxUi::PointerDevice::Touch;
+        event.pointer.id     = 7u;
+        static_cast<void>(ControlMotionCatalog::View(scene).DispatchPointer(event));
+        for (size_t frame = 0u; frame < 40u; ++frame)
+        {
+            const D2D1_RECT_F inner = slider.DebugGetInnerThumbRect();
+            widest                  = (std::max)(widest, inner.right - inner.left);
+            scene.clockMs += 16u;
+            ControlMotionCatalog::Frame(scene, "W5.4 slider touch frame");
+        }
+        if (action == DxUi::PointerAction::Down)
+        {
+            const D2D1_RECT_F inner = slider.DebugGetInnerThumbRect();
+            pressed                 = inner.right - inner.left;
+        }
+    }
+    const D2D1_RECT_F after = slider.DebugGetInnerThumbRect();
+    require(after.right - after.left == rest.right - rest.left, "after the release the inner thumb is back at its rest size");
+    if (widest > (std::max)(rest.right - rest.left, pressed) + 1e-3f)
+        std::cout << "  Slider touch press: widest " << widest << " DIP, rest " << rest.right - rest.left << ", pressed " << pressed << '\n';
+    require(widest <= (std::max)(rest.right - rest.left, pressed) + 1e-3f, "the inner thumb never passes through the hover size");
+    // A mouse then moving over the slider the touch left hovered shows the hover look.
+    scene.port->DispatchPointer({DxUi::PointerAction::Move, on.x + 1.0f, on.y});
+    ControlMotionCatalog::Settle(scene, 640u);
+    const D2D1_RECT_F hovered = slider.DebugGetInnerThumbRect();
+    require(hovered.right - hovered.left > rest.right - rest.left, "a mouse moving over it afterwards shows the hover look");
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -454,6 +506,7 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(tabPress, "W5.4 TabControl: a press on a tab of an unfocused tab control moves the chrome from the tab it showed on (review B, M-1)");
     Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
     Check(TestSliderEchoedValueKeepsMotion(gpu), "W5.4 Slider: a change handler that echoes the value keeps the keyboard motion");
+    Check(TestSliderTouchSkipsHover(gpu), "W5.4 Slider: a touch press and release never show the hover look (review B, L-4)");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

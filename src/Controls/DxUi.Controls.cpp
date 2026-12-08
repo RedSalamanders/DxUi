@@ -7490,6 +7490,9 @@ struct Slider::Motion final
 {
     std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
     uint64_t tickedUs = 0u; // the instant of the last Tick (the Debug… readers sample there)
+    // The Thumb level goes between rest and touch-pressed without the hover segment (review B, L-4: touch has no hover), set
+    // when a touch press starts from rest and kept by its release (SliderThumbDirect).
+    bool direct = false;
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
@@ -7516,18 +7519,43 @@ constexpr float kSliderThumbPressed = 2.0f;
 constexpr float kSliderThumbTouched = 3.0f;
 
 // The look a Thumb level shows, piecewise: from rest to hovered, hovered to pressed, pressed to touch-pressed (the halo grows).
+// A direct look (review B, L-4: a touch press from rest and its release) skips the hover segment: from rest to pressed in one
+// stretch (`press` from 0 to 1 over levels 0 to 2, the thumb's size and fill mixed from the rest look), then the halo. At the
+// levels 0, 2 and 3 both forms show the same look, so a field switches form only there.
 struct SliderThumbLook final
 {
     float hover = 0.0f;
     float press = 0.0f;
     float halo  = 0.0f;
+    bool direct = false;
 };
 
-[[nodiscard]] constexpr SliderThumbLook ResolveSliderThumbLook(float level) noexcept
+[[nodiscard]] constexpr SliderThumbLook ResolveSliderThumbLook(float level, bool direct = false) noexcept
 {
+    if (direct)
+    {
+        const float press = Detail::ClampProgress((level - kSliderThumbRest) / (kSliderThumbPressed - kSliderThumbRest));
+        return SliderThumbLook{press, press, Detail::ClampProgress(level - kSliderThumbPressed), true};
+    }
     return SliderThumbLook{Detail::ClampProgress(level - kSliderThumbRest),
                            Detail::ClampProgress(level - kSliderThumbHovered),
                            Detail::ClampProgress(level - kSliderThumbPressed)};
+}
+// The thumb shows the hover look for a mouse or a pen over the slider, never for a touch contact (review B, L-4: touch has no
+// hover, and a host keeps the control hovered after the contact lifts, until the next pointer event moves elsewhere).
+[[nodiscard]] bool SliderShowsHover(const Control& slider, const ControlHost* host) noexcept
+{
+    return slider.IsHovered() && (! host || host->GetPointerDevice() != PointerDevice::Touch);
+}
+// Whether a move of the Thumb level from `shown` toward `target` (the previous target `was`) takes the direct form: a touch
+// press from rest, or the release of a touch press. The form changes only at a level where both forms look the same.
+[[nodiscard]] constexpr bool SliderThumbDirect(bool current, float shown, float was, float target) noexcept
+{
+    if (shown > kSliderThumbRest && shown < kSliderThumbPressed)
+        return current;
+    if (target == kSliderThumbTouched)
+        return shown <= kSliderThumbRest || current;
+    return target == kSliderThumbRest && was == kSliderThumbTouched;
 }
 } // namespace
 
@@ -7767,6 +7795,7 @@ void Slider::MoveMotion(MotionField field, float target) noexcept
     ControlHost* const host = GetHost();
     const bool land         = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
     const float rest        = MotionRest(field);
+    const float shown       = MotionValueOf(field);
     if (field == MotionField::Thumb)
         _motionRest = static_cast<uint8_t>(target);
     if (! _motion)
@@ -7783,6 +7812,8 @@ void Slider::MoveMotion(MotionField field, float target) noexcept
         static_cast<void>(EnsureMotion());
         _motion->fields[static_cast<size_t>(field)].Snap(rest);
     }
+    if (field == MotionField::Thumb)
+        _motion->direct = SliderThumbDirect(_motion->direct, shown, rest, target);
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[static_cast<size_t>(field)], target, Detail::MotionToken::SpringMicro, land));
     ReleaseMotionAtRest();
 }
@@ -7795,7 +7826,7 @@ void Slider::ReleaseMotionAtRest() noexcept
 void Slider::SnapMotion() noexcept
 {
     _motionRest =
-        static_cast<uint8_t>(_dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed) : (IsHovered() ? kSliderThumbHovered : kSliderThumbRest));
+        static_cast<uint8_t>(_dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed) : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
     if (! _motion)
         return;
     _motion->fields[static_cast<size_t>(MotionField::Thumb)].Snap(MotionRest(MotionField::Thumb));
@@ -7842,7 +7873,7 @@ void Slider::SyncInteractionVisuals(ControlHost& host) noexcept
     const auto lifetime             = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
     MoveMotion(MotionField::Thumb,
-               _dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed) : (IsHovered() ? kSliderThumbHovered : kSliderThumbRest));
+               _dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed) : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
     if (lifetime.expired() || GetHost() != originalHost)
         return;
     Invalidate(host);
@@ -7929,8 +7960,10 @@ D2D1_POINT_2F Slider::GetThumbCenter() const noexcept
 
 float Slider::ResolveInnerThumbDiameter() const noexcept
 {
-    // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed.
-    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb));
+    // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
+    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
+    if (look.direct)
+        return std::lerp(kSliderThumbDiameterDip, kSliderThumbPressedDiameterDip, look.press);
     if (look.press > 0.0f)
         return std::lerp(kSliderThumbHoverDiameterDip, kSliderThumbPressedDiameterDip, look.press);
     return std::lerp(kSliderThumbDiameterDip, kSliderThumbHoverDiameterDip, look.hover);
@@ -7949,8 +7982,8 @@ D2D1_COLOR_F Slider::ResolveChromeColor(const ThemePalette& theme) const noexcep
         return IsEnabled() ? theme.borderStrong : theme.disabledText;
     }
 
-    // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed.
-    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb));
+    // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
+    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
     // The chrome at each level is a fixed blend; between two levels it is a moving color (noted, W5.4 H1).
     const auto at = [&](float mix) noexcept
     {
@@ -7961,6 +7994,8 @@ D2D1_COLOR_F Slider::ResolveChromeColor(const ThemePalette& theme) const noexcep
         return chrome;
     };
     const D2D1_COLOR_F hovered = at(theme.dark ? 0.44f : 0.16f);
+    if (look.direct)
+        return Detail::MixMotionColor(at(theme.dark ? 0.32f : 0.10f), at(theme.dark ? 0.52f : 0.22f), look.press);
     return look.press > 0.0f ? Detail::MixMotionColor(hovered, at(theme.dark ? 0.52f : 0.22f), look.press)
                              : Detail::MixMotionColor(at(theme.dark ? 0.32f : 0.10f), hovered, look.hover);
 }
@@ -8118,16 +8153,19 @@ void Slider::Paint(ControlHost& host) const
     const D2D1_RECT_F fill     = GetFillRect();
     const D2D1_RECT_F thumb    = GetThumbRect();
     const D2D1_POINT_2F center = GetThumbCenter();
-    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb));
+    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
     const D2D1_COLOR_F trackColor =
         theme.highContrast ? theme.borderDefault : D2D1::ColorF(theme.text.r, theme.text.g, theme.text.b, theme.dark ? 0.36f : 0.26f);
     const D2D1_COLOR_F fillColor = enabled ? theme.accent : BlendColor(theme.disabledText, theme.windowBackground, theme.dark ? 0.45f : 0.35f);
     D2D1_COLOR_F thumbFill       = fillColor;
     if (enabled && ! theme.highContrast)
     {
-        // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed.
-        thumbFill = look.press > 0.0f ? Detail::MixMotionColor(theme.accentHover, theme.accentPressed, look.press)
-                                      : Detail::MixMotionColor(theme.accent, theme.accentHover, look.hover);
+        // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
+        if (look.direct)
+            thumbFill = Detail::MixMotionColor(theme.accent, theme.accentPressed, look.press);
+        else
+            thumbFill = look.press > 0.0f ? Detail::MixMotionColor(theme.accentHover, theme.accentPressed, look.press)
+                                          : Detail::MixMotionColor(theme.accent, theme.accentHover, look.hover);
     }
     const float touch           = look.halo;
     const float trackRadius     = kSliderTrackThicknessDip * 0.5f;
@@ -8271,6 +8309,9 @@ bool Slider::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifier
 {
     if (! _dragging)
     {
+        // A mouse or pen moving over a slider a touch left hovered shows the hover look now (SliderShowsHover).
+        if (_motionRest != static_cast<uint8_t>(SliderShowsHover(*this, &host) ? kSliderThumbHovered : kSliderThumbRest))
+            SyncInteractionVisuals(host);
         return false;
     }
 
@@ -8428,12 +8469,12 @@ D2D1_RECT_F Slider::DebugGetFillRect() const noexcept
 // W5.4: the Thumb level's stretches, sampled at the host's animation clock (the shared motion probe observes their motion).
 float Slider::DebugGetHoverAnimationProgress() const noexcept
 {
-    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb)).hover;
+    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb), _motion && _motion->direct).hover;
 }
 
 float Slider::DebugGetPressAnimationProgress() const noexcept
 {
-    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb)).press;
+    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb), _motion && _motion->direct).press;
 }
 
 D2D1_RECT_F Slider::DebugGetTouchHaloRect() const noexcept
