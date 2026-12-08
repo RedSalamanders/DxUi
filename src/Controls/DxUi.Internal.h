@@ -2299,6 +2299,8 @@ std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t poin
 // menu's modal loop that retrieves a replay message handles the oldest queued message instead, as if it had retrieved it:
 // Windows refuses to post a WM_POINTER* message, so this is how a test shows what the loop does with one it retrieves.
 // Any thread. False when the queue (8 messages) is full or the post fails. A message time of 0 takes the replay's time.
+// Diagnostics are always compiled in (DXUI_ENABLE_DIAGNOSTICS is 1), so this seam ships in every build; a replay message
+// posted from outside it while the queue is empty is dropped.
 [[nodiscard]] bool DebugPostMenuLoopMessageForTest(const MSG& message) noexcept;
 // Forgets the queued messages that no loop took.
 void DebugClearMenuLoopMessagesForTest() noexcept;

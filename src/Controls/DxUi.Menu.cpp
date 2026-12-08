@@ -6689,19 +6689,17 @@ bool DebugPostMenuLoopMessageForTest(const MSG& message) noexcept
     const WndMsg::RegisteredMessage replay = WndMsg::MenuLoopDebugReplay();
     if (! replay || ! message.hwnd)
         return false;
-    {
-        const std::scoped_lock lock(g_menuLoopReplay.lock);
-        if (g_menuLoopReplay.count == g_menuLoopReplay.messages.size())
-            return false;
-        g_menuLoopReplay.messages[(g_menuLoopReplay.first + g_menuLoopReplay.count) % g_menuLoopReplay.messages.size()] = message;
-        ++g_menuLoopReplay.count;
-    }
+    // W5.8 review 5 L-f: one lock across the enqueue, the post (PostMessageW never waits for the receiver) and the rollback,
+    // so a failed post takes back its own message: no other thread enqueued or took one meanwhile.
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    if (g_menuLoopReplay.count == g_menuLoopReplay.messages.size())
+        return false;
+    g_menuLoopReplay.messages[(g_menuLoopReplay.first + g_menuLoopReplay.count) % g_menuLoopReplay.messages.size()] = message;
+    ++g_menuLoopReplay.count;
     // Posting a registered message is never refused for being a pointer message; a failed post takes back its message.
     if (PostMessageW(message.hwnd, replay.value, 0u, 0) != FALSE)
         return true;
-    const std::scoped_lock lock(g_menuLoopReplay.lock);
-    if (g_menuLoopReplay.count != 0u)
-        --g_menuLoopReplay.count;
+    --g_menuLoopReplay.count;
     return false;
 }
 
