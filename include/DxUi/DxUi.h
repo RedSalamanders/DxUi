@@ -2583,9 +2583,8 @@ private:
     // context, under no clip of the frame) and back.
     static void SwapHostPaintContext(ControlHost& host, wil::com_ptr_nothrow<ID2D1DeviceContext>& context, bool& clipBounded) noexcept;
 
-    static constexpr uint64_t kPageTransitionDurationMs = 250u;
-    static constexpr float kIncomingOffsetXDip          = 24.0f;
-    static constexpr float kOutgoingOffsetXDip          = -12.0f;
+    static constexpr float kIncomingOffsetXDip = 24.0f;
+    static constexpr float kOutgoingOffsetXDip = -12.0f;
 
     std::unique_ptr<Control> _currentPage;
     std::unique_ptr<Control> _outgoingPage;

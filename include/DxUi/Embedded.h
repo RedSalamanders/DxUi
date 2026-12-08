@@ -145,9 +145,6 @@ struct EmbeddedStatistics
     // Retained Direct2D bitmaps and decoded images, the cached surface excluded, and their pixel bytes.
     uint64_t retainedBitmaps     = 0;
     uint64_t retainedBitmapBytes = 0;
-    // Pixel bytes of the snapshots PageHost transitions hold (the outgoing page and the connected source, W5.6); also counted
-    // in retainedBitmaps and retainedBitmapBytes. 0 when no PageHost is in a transition.
-    uint64_t pageSnapshotBytes = 0;
     // Every registered retained cache of the view, its controls and its tooltip, summed, also counted by GetStatistics:
     // live entries, and resident bytes, which are the heap storage DxUi holds for those caches (container storage by
     // capacity, heap strings, bitmap pixels; never the private storage of DirectWrite and Direct2D objects, and nothing for
@@ -157,6 +154,10 @@ struct EmbeddedStatistics
     // Undo and redo history of the TextField or ComboBox that holds the most: entry storage by capacity plus the text
     // buffers its entries keep that the control's current text does not share. 0 without an editor.
     uint64_t largestTextHistoryBytes = 0;
+    // Pixel bytes of the snapshots PageHost transitions hold (the outgoing page and the connected source, W5.6); also counted
+    // in retainedBitmaps and retainedBitmapBytes. 0 when no PageHost is in a transition. Last, so the fields before it keep
+    // their places.
+    uint64_t pageSnapshotBytes = 0;
 };
 // Header capability: EmbeddedStatistics reports retained text layouts and bitmaps.
 #define DXUI_HAS_RETAINED_RESOURCE_STATISTICS 1
