@@ -1528,7 +1528,10 @@ void Tree::Paint(ControlHost& host) const
             return animation.itemId == itemId && ElapsedTickMs(animation.startTickMs, nowTickMs) < _treeExpanderAnimationDurationMs;
         });
     };
-    TreeItemData item;
+    // One row record per thread, reused from paint to paint: its strings keep their storage, so a model that assigns into
+    // them (rather than replacing the record) lets a repaint allocate nothing (W5.6: FX11's whole-view frames).
+    thread_local TreeItemData paintItem;
+    TreeItemData& item = paintItem;
     const VisibleSpan span =
         TreeVisibleSpan(static_cast<uint64_t>(itemCount), _rowHeightDip, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
     // Rows sit at whole-row positions offset by the scroll, so after a thumb drag the first and last visible rows straddle

@@ -2587,10 +2587,10 @@ PaintOverhang Control::GetPaintOverhang(const ControlHost& /*host*/) const noexc
         case PaintKind::Plain: return {};
         case PaintKind::PageHost:
         {
-            // A page transition draws its pages translated and faded: the whole view repaints while it runs.
+            // W5.6: everything a page transition draws is clipped to the PageHost's bounds: no reach while it runs.
             const auto* page = dynamic_cast<const PageHost*>(this);
             if (page && page->HasActiveTransition())
-                return {std::numeric_limits<float>::infinity(), 0.0f, 0.0f, 0.0f};
+                return {};
             return {kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip, kLibraryPaintReachDip};
         }
         case PaintKind::ComboBox:
@@ -2774,7 +2774,25 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
 {
     const PaintKind kind = Kind(control);
     if (kind == PaintKind::PageHost)
-        return false; // its pages are not panel children: never culled, its invalidation repaints the view
+    {
+        // W5.6: a transition draws inside the PageHost's bounds alone (its own extent, no reach while it runs); at rest the
+        // PageHost reaches as far as its page does, as a panel reaches as far as its children. A transition's start and end
+        // make every cached extent of the host stale (PageHost::SetPage, PageHost::FinishTransition).
+        if (! OwnExtent(host, control, extent))
+            return false;
+        const auto& pageHost = static_cast<const PageHost&>(control);
+        if (pageHost.HasActiveTransition())
+            return true;
+        const Control* const page = pageHost.GetPage();
+        if (! page || ! page->_visible)
+            return true;
+        D2D1_RECT_F pageExtent{};
+        if (! Extent(host, *page, pageExtent))
+            return false;
+        if (! IsEmptyExtent(pageExtent))
+            extent = UnionRect(extent, pageExtent);
+        return true;
+    }
     if (kind != PaintKind::Panel && kind != PaintKind::ScrollPanel && kind != PaintKind::PopupLayer)
         return OwnExtent(host, control, extent);
     const auto& panel = static_cast<const Panel&>(control);
@@ -2836,8 +2854,16 @@ bool PaintExtentAccess::MapToView(const ControlHost& host, const Control* ancest
             case PaintKind::PageHost:
             {
                 const auto* page = dynamic_cast<const PageHost*>(ancestor);
-                if (! page || page->HasActiveTransition())
+                if (! page)
                     return false;
+                // W5.6: in transition its pages are drawn moved and clipped to its bounds, overlay content included: what they
+                // draw lies in its bounds (a geometry query has no answer then, as before).
+                if (page->HasActiveTransition())
+                {
+                    if (geometryOnly)
+                        return false;
+                    rect = page->GetBounds();
+                }
                 break;
             }
             case PaintKind::ScrollPanel:

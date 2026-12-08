@@ -421,8 +421,13 @@ the flight ends where the target is drawn at rest.
 - **Reduced motion.** The transition takes one of three forms, one parameter of it: remove (`theme.reducedMotion`, today's
   only reduced form) lands at once and makes no snapshot; reduce (a cross-fade in place: no offset and no flight; selected
   by the reduced-motion policy of W5.14, reachable today only through a diagnostics seam) and full (above).
-- **Paint regions and input.** While a transition runs the `PageHost`'s reach is unbounded (below), so each of its frames
-  repaints the whole view; the transition's end repaints it too. A `PageHost` in transition hits nothing, and the
+- **Paint regions and input.** Everything a transition draws (both pages, the composite and the connected element, overlay
+  content included) is clipped to the `PageHost`'s bounds, so while a transition runs the `PageHost`'s painted extent is
+  its bounds, with no reach, and the damage of each transition frame is those bounds: a region frame, the controls beside
+  the `PageHost` are not repainted. `SetPage` adds what the page at rest drew (its reach included) before the transition
+  starts. The transition's end repaints the whole view once: the outgoing page leaves the host there, and a control
+  leaving its host repaints the whole view (`Control::PropagateHost`, the tree-change rule of "Painted extent"). At rest
+  the `PageHost` reaches as far as its page does, as a panel reaches as far as its children. A `PageHost` in transition hits nothing, and the
   transition lasts until its last motion lands: with a connected element, hit testing returns to the page when the flight
   lands (`spring.spatial` outlasts the 250 ms page curve), not when the page curve does, so a click never reaches the target
   while it is still drawn away from its laid-out place. UI Automation
@@ -447,12 +452,13 @@ them, with their captions, in both flow directions (in a box smaller than its pa
 also overflows their boxes, which ink-escape detection catches, so each change of such a picker repaints the whole view:
 a known cost, measured in the `W4.10` receipt). When such a reach changes with a property (the page count, the
 orientation, the labels) the control adds its painted extent to the region before the change. The reach is unbounded
-while a `ComboBox` popup is open or a `PageHost` page transition runs, when the reach is unbounded (an infinite side): the popup's
-shadow and backdrop and the translated, faded pages lie outside any fixed reach, so every invalidation of such a control,
-and the popup's close and the transition's end, repaint the whole view. So is a `TooltipLayer` placed in a control tree while it
+while a `ComboBox` popup is open (an infinite side): the popup's shadow and backdrop lie outside any fixed reach, so every
+invalidation of such a control, and the popup's close, repaint the whole view. So is a `TooltipLayer` placed in a control tree while it
 has text, since its tooltip is drawn at its origin anywhere in the view; every one of its methods that changes what it draws
 (`SetTooltip`, `SetTooltipDelayed`, `Clear`, `Inspect`, an inspection's scroll, a shown tooltip's hide) invalidates the tooltip it
-showed before the change and the one it shows after it, and a call that changes nothing it draws asks for no frame. A control whose value changes invalidates while the
+showed before the change and the one it shows after it, and a call that changes nothing it draws asks for no frame. A
+`PageHost` page transition draws inside the `PageHost`'s bounds alone: its reach is zero while it runs ("Page
+transitions", "Paint regions and input"). A control whose value changes invalidates while the
 larger value is returned. A transform or opacity a control applies to what it paints belongs to its reach as the box of
 its transformed extent; a control that cannot bound it (an animated transform, a translated or faded subtree) returns an
 unbounded reach while it lasts and invalidates when it ends, as `PageHost` does. Text whose ink the host draws outside the

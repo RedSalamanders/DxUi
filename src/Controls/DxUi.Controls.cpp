@@ -1929,6 +1929,15 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
 
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing
+    // W5.6: what the page at rest drew (its reach included) is repainted; from now on the PageHost draws inside its bounds
+    // alone, so every cached extent of the host is stale.
+    if (! _transition.active)
+        RequestInvalidate();
+    if (ownerLifetime.expired() || ! rolesUnchanged())
+    {
+        return;
+    }
+    ++host->_paintTopologyRevision;
     if (! replaceIncoming)
         _outgoingPage = std::move(_currentPage);
     _currentPage                      = std::move(page);
@@ -3230,15 +3239,22 @@ void ControlHost::PublishPreparedContent() noexcept
 
 bool PageHost::FinishTransition() noexcept
 {
-    if (_transition.active)
+    const bool wasActive = _transition.active;
+    if (wasActive)
     {
         NoteHitTestChange(*this, HitRevisionSite::PageTransitionEnd); // the current page is hit again
-        // W4.10: the translated, faded pages leave pixels that the pages at rest do not cover: the whole view repaints.
-        if (ControlHost* const host = GetHost())
-            PaintExtentAccess::MarkFull(*host);
     }
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     _transition.active                     = false;
+    if (ControlHost* const host = GetHost(); host && wasActive)
+    {
+        // W5.6: the transition drew inside the PageHost's bounds alone; the page at rest reaches as far as it does: every cached
+        // extent of the host is stale, and the page's extent repaints.
+        ++host->_paintTopologyRevision;
+        RequestInvalidate();
+        if (ownerLifetime.expired())
+            return false;
+    }
     _transition.hasConnectedAnimation      = false;
     _transition.linearProgress             = 1.0f;
     _transition.startTickMs                = 0u;

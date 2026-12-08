@@ -2068,10 +2068,12 @@ A `PageHost` transition (plan item `W5.6`; Specs/UI/UI_ControlsAndLayout.md, "Pa
 the outgoing page and, with a connected element, its source, both premultiplied BGRA at device scale (4 bytes per device
 pixel of the rectangle they cover), made at the transition's first painted frame on one device context the `PageHost`
 keeps across transitions (released on detach and when the device changes). After that frame a transition creates no layer,
-bitmap or context and its ticks and paints allocate nothing (`FX11` page slide at 30, 60, 144 and 240 Hz: 0 `CreateLayer`
-per animated frame after the first; `FX11`'s step counts also hold its `Tree`'s repaint, since the view repaints whole while
-a transition runs, 14 allocations per frame in Release, which are the `Tree`'s); the incoming page uses Direct2D's pooled
-layer (`PushLayer(parameters, nullptr)`).
+bitmap or context and its ticks and paints allocate nothing; the incoming page uses Direct2D's pooled layer
+(`PushLayer(parameters, nullptr)`). Each transition frame repaints the `PageHost`'s bounds only (a region frame), and its
+landing frame repaints the whole view once (the outgoing page leaves the host). On `FX11`'s page slide at 30, 60, 144 and
+240 Hz no frame after the first creates a layer, and none allocates except the incoming page's first visible frame, which
+lays out the new page's own title (a string new to the host's text table: its layout's glyph runs are captured there, 4
+allocations in Debug); the landing frame, which repaints the `Tree` beside the `PageHost`, allocates nothing.
 
 - **Budget.** 16 MiB per `PageHost` for both bitmaps together (`kPageSnapshotBudgetBytes` in
   `src/Controls/DxUi.PageTransition.h`, a private constant that the `W9.8` cap replaces). The source is snapshotted first;

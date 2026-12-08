@@ -122,15 +122,27 @@ public:
             count += open ? kChildren : 0u;
         return count;
     }
+    // The model's own cost stays out of what FX11 measures: its texts are built once, and every row is assigned into the
+    // caller's item, whose strings keep their capacity (no allocation once the item has held a row).
     void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
     {
-        item = {};
+        item.id = 0u;
+        item.parentId.reset();
+        item.text.clear();
+        item.iconText.clear();
+        item.badgeText.clear();
+        item.tooltipText.clear();
+        item.depth       = 0u;
+        item.hasChildren = false;
+        item.expanded    = false;
+        item.badgeTone   = DxUi::AdornmentTone::Accent;
+        item.badgeIsDot  = false;
         for (size_t folder = 0u; folder < kFolders; ++folder)
         {
             if (visibleIndex == 0u)
             {
-                item.id          = FolderId(folder);
-                item.text        = L"Folder " + std::to_wstring(folder + 1u);
+                item.id = FolderId(folder);
+                item.text.assign(_folderTexts[folder]);
                 item.hasChildren = true;
                 item.expanded    = _expanded[folder];
                 return;
@@ -142,8 +154,8 @@ public:
             {
                 item.id       = FolderId(folder) + 1u + visibleIndex;
                 item.parentId = FolderId(folder);
-                item.text     = L"Item " + std::to_wstring(folder + 1u) + L"." + std::to_wstring(visibleIndex + 1u);
-                item.depth    = 1u;
+                item.text.assign(_itemTexts[folder * kChildren + visibleIndex]);
+                item.depth = 1u;
                 return;
             }
             visibleIndex -= kChildren;
@@ -167,6 +179,23 @@ private:
     {
         return 100u * (folder + 1u);
     }
+    [[nodiscard]] static std::array<std::wstring, kFolders> FolderTexts()
+    {
+        std::array<std::wstring, kFolders> texts;
+        for (size_t folder = 0u; folder < kFolders; ++folder)
+            texts[folder] = L"Folder " + std::to_wstring(folder + 1u);
+        return texts;
+    }
+    [[nodiscard]] static std::array<std::wstring, kFolders * kChildren> ItemTexts()
+    {
+        std::array<std::wstring, kFolders * kChildren> texts;
+        for (size_t folder = 0u; folder < kFolders; ++folder)
+            for (size_t child = 0u; child < kChildren; ++child)
+                texts[folder * kChildren + child] = L"Item " + std::to_wstring(folder + 1u) + L"." + std::to_wstring(child + 1u);
+        return texts;
+    }
+    std::array<std::wstring, kFolders> _folderTexts            = FolderTexts();
+    std::array<std::wstring, kFolders * kChildren> _itemTexts = ItemTexts();
     std::array<bool, kFolders> _expanded{false, true, true};
     DxUi::Tree* _tree = nullptr;
 };

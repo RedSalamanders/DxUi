@@ -7,7 +7,8 @@
 //   within 1 level, on partially covered pixels only, with and without a connected element, at whole and fractional
 //   positions, at 96 and 144 DPI.
 // - TestFx11SlideCreatesNoLayerAndAllocatesNothing: FX11's PageHost slide at every rate: 0 CreateLayer in every animated frame
-//   after the first (its allocations printed); TestSlideFramesAllocateNothing: the slide's ticks and paints allocate nothing.
+//   after the first, 0 allocations in each of them that lays out no new string (the landing frame included; all allocations
+//   printed); TestSlideFramesAllocateNothing: the slide's ticks and paints allocate nothing.
 // - TestRetargetOverBudgetKeepsEverythingShown (the conductor's decision 3): the retarget composite at a reduced scale.
 // - TestRetargetKeepsPositionAndVelocity (rule 6): SetPage mid-flight, twice: the picture shown does not jump (position step at
 //   most 0.5 device pixel, the frame after equal to the frame before), the velocity is continuous.
@@ -244,7 +245,11 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
     namespace Fx11  = PerformanceFixtures::Fx11;
     const auto run  = PerformanceFixtures::RunEmbedded(Fx11::kDefinition, Fx11::kVariants[0]);
     uint64_t layers = 0u, allocated = 0u, frames = 0u, firstLayers = 0u, firstBitmaps = 0u;
-    uint64_t snapshotBytes = 0u;
+    uint64_t snapshotBytes = 0u, wholeFrames = 0u;
+    // Frames that lay out no string new to the host's text table, the landing frame among them, and what they allocate. A
+    // string new to the table is laid out and its glyph runs captured where it is first drawn: FX11 gives each page it slides
+    // in a title of its own ("Page N"), first drawn when the incoming page first shows (its opacity is 0 until then).
+    uint64_t quietFrames = 0u, quietAllocated = 0u, newTextFrames = 0u;
     for (size_t rate = 0u; rate < Fx11::kRates.size(); ++rate)
     {
         const size_t phase = Fx11::PhaseIndex(rate, Fx11::Transition::PageSlide);
@@ -264,20 +269,32 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
             ++frames;
             layers += created;
             allocated += steps[step].cppAllocations;
-            if (created != 0u)
+            wholeFrames += steps[step].work.frame.paintRegionFull;
+            if (steps[step].work.text.textLayoutCacheMisses == 0u)
+            {
+                ++quietFrames;
+                quietAllocated += steps[step].cppAllocations;
+            }
+            else
+                ++newTextFrames;
+            if (created != 0u || steps[step].cppAllocations != 0u)
                 std::cerr << "FX11 " << Fx11::kPhases[phase].name << " step " << step << ": " << created << " layers created, " << steps[step].cppAllocations
-                          << " allocations\n";
+                          << " allocations, " << steps[step].work.frame.paintRegionFull << " whole-view repaints, " << steps[step].work.frame.paintRegionRects
+                          << " region rectangles\n";
         }
     }
     std::cout << "W5.6 FX11 page slide: " << frames << " animated frames after the first, " << layers << " layers created, " << allocated
-              << " allocations; first frames: " << firstLayers << " layers, " << firstBitmaps << " bitmaps, " << snapshotBytes << " snapshot bytes\n";
+              << " allocations (" << newTextFrames << " frames laid out a new string, " << quietAllocated << " allocations in the " << quietFrames
+              << " others); " << wholeFrames << " whole-view repaints; first frames: " << firstLayers << " layers, " << firstBitmaps << " bitmaps, "
+              << snapshotBytes << " snapshot bytes\n";
     Check(frames > 0u, "W5.6 FX11: the page slide phases ran");
     Check(layers == 0u, "W5.6 FX11: a page slide creates no layer in any frame after its first");
-    Check(allocated == 0u, "W5.6 FX11: a page slide allocates nothing in any frame after its first");
+    Check(quietFrames > 0u && quietAllocated == 0u,
+          "W5.6 FX11: a page slide allocates nothing in any frame after its first that lays out no new string, its landing frame included");
 #if ! defined(DXUI_W56_BEFORE)
     Check(snapshotBytes > 0u, "W5.6 FX11: each slide's first frame snapshots its outgoing page");
 #endif
-    std::cout << "PASS W5.6 FX11 page slide: 0 CreateLayer and 0 allocations per animated frame after the first\n";
+    std::cout << "PASS W5.6 FX11 page slide: 0 CreateLayer per animated frame after the first, 0 allocations in each that lays out no new string\n";
 }
 
 // ---- Rule 6: retarget ---------------------------------------------------------------------------------------------------------

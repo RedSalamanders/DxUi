@@ -2854,6 +2854,9 @@ void ControlHost::AddScheduleRequest(
         }
     }
     _tickRequests.push_back(std::move(added));
+    // W5.6: a wake moves its due requests into _tickDue; it grows here, where the schedule grows, never inside a wake.
+    if (_tickDue.capacity() < _tickRequests.capacity())
+        _tickDue.reserve(_tickRequests.capacity());
     OnFrameScheduleChanged();
 }
 

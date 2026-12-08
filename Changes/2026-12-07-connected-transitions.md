@@ -2,7 +2,10 @@
   page fades out from one snapshot taken at the transition's first frame, the incoming page fades and slides in live, and
   the control named by `SetPage`'s connected key flies from its old rectangle to its new one on `spring.spatial`, its old
   picture cross-fading into its new live paint, so it is never shown twice. No layer resource is created in any transition
-  frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first, and the first frame equals
+  frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first. A transition
+  frame repaints the `PageHost`'s bounds only, no longer the whole view, and only its landing frame repaints the whole
+  view. A `Tree` reuses its row record from paint to paint (a model that assigns into its
+  strings lets a repaint allocate nothing), and a wake of the frame schedule no longer grows its list of due controls. The first frame equals
   the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
   window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
   (until the W9.8 cap): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes
