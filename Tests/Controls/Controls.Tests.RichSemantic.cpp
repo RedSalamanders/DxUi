@@ -152,6 +152,43 @@ void TestRichMarkdownHeadingBackspaceBeforePreparation()
     check(ViewMode::Rich, L"\\# Title\n", L"\\# itle\n", L"\\#itle\n", 3u, 2u);
     check(ViewMode::Source, L"# Title\n", L"# itle\n", L"#itle\n", 2u, 1u);
 }
+void TestRichMarkdownTaskBackspaceBeforePreparation()
+{
+    using namespace DxUi::RichText;
+    AttachedHostWindow window;
+    auto& host         = window.Host();
+    auto root          = std::make_unique<DxUi::RichTextEditor>();
+    auto* const editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetBounds(D2D1::RectF(0.f, 0.f, 440.f, 220.f));
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+
+    const std::wstring source = L"- [x] first\r\n- [ ] Xa\r\n\r\nAfter\n";
+    const std::wstring erased = L"- [x] first\r\n- [ ] a\r\n\r\nAfter\n";
+    const std::wstring joined = L"- [x] first a\r\n\r\nAfter\n";
+    constexpr Selection entry{20u, 20u}, boundary{19u, 19u}, result{11u, 11u};
+    for (const bool settle : {true, false})
+    {
+        editor->SetText(source);
+        Require(PrepareNativeContentForTests(host), "prepare sibling task items before editing");
+        editor->SetSelection(entry);
+        Require(editor->OnKeyDown(host, VK_BACK, 0u) && editor->GetText() == erased && editor->GetSelection() == boundary,
+                "Backspace erases one task-label grapheme and keeps the unchecked box");
+        Require(! editor->GetAcknowledgedSemanticDocument(host), "the first erasure retires prepared task geometry");
+        if (settle)
+            Require(PrepareNativeContentForTests(host), "settle the comparison before joining task items");
+        const auto handled = editor->OnKeyDown(host, VK_BACK, 0u);
+        if (! handled || editor->GetText() != joined || editor->GetSelection() != result)
+            std::cerr << "task join settled=" << settle << " actual '" << EncodeUtf8(editor->GetText()) << "' caret=" << editor->GetSelection().caret << '\n';
+        Require(handled && editor->GetText() == joined && editor->GetSelection() == result,
+                "the task join preserves the previous checkbox and places the caret at the join");
+        Require(editor->Undo() && editor->GetText() == erased && editor->GetSelection() == boundary && editor->Redo() && editor->GetText() == joined &&
+                    editor->GetSelection() == result,
+                "the boundary join is a separate reversible edit");
+    }
+}
 void TestRichMarkdownEnterAfterHeading()
 {
     using namespace DxUi::RichText;
@@ -207,5 +244,6 @@ void RunRichSemanticTests()
     DXUI_RUN_TEST(TestRichMarkdownNativeStructuralCommands);
     DXUI_RUN_TEST(TestRichMarkdownNativeHostStructuralRouting);
     DXUI_RUN_TEST(TestRichMarkdownHeadingBackspaceBeforePreparation);
+    DXUI_RUN_TEST(TestRichMarkdownTaskBackspaceBeforePreparation);
     DXUI_RUN_TEST(TestRichMarkdownEnterAfterHeading);
 }

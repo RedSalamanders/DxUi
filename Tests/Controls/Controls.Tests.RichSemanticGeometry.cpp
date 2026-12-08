@@ -338,6 +338,126 @@ void TestRichSemanticNativeMathCaretMetrics()
     std::cout << "wrapped math caret start=" << wrappedStart->top << "," << wrappedStart->bottom << " end=" << wrappedEnd->top << "," << wrappedEnd->bottom
               << " following=" << after->top << "," << after->bottom << '\n';
 }
+void TestRichSemanticMixedMathGeometry()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    constexpr std::wstring_view fraction  = LR"($\frac{1}{2}$)";
+    constexpr std::wstring_view sum       = LR"($\displaystyle\sum_{j=1}^{n} j$)";
+    constexpr std::wstring_view matrix    = L"$$\r\n"
+                                            LR"(\begin{matrix}111&222\\333&444\\555&666\end{matrix})"
+                                            L"\r\n$$\r\n";
+    constexpr std::wstring_view rejection = LR"($\unknowncommand{x}$)";
+    const std::wstring source = L"Before " + std::wstring(fraction) + L" and " + std::wstring(sum) + L" [link](#result).\r\n\r\n" + std::wstring(matrix) +
+                                L"\r\nRejected " + std::wstring(rejection) + L" stays exact.\r\n\r\n# Result\r\n";
+    const auto document       = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
+    const auto elements       = document->Elements();
+    const auto display        = document->Map().Display();
+    const auto rangeOf        = [&](std::wstring_view text)
+    {
+        const auto first = source.find(text);
+        return MarkdownRange{first, first + text.size()};
+    };
+    const auto mathIndex = [&](std::wstring_view text)
+    {
+        const auto index =
+            std::ranges::find_if(elements, [&](const auto& element) { return element.role == SemanticRole::Math && element.source == rangeOf(text); });
+        Require(index != elements.end() && index->display.last == index->display.first + 1u && display[index->display.first] == L'\ufffc',
+                "each exact formula envelope maps to one atomic native object");
+        return static_cast<std::size_t>(index - elements.begin());
+    };
+    const auto fractionIndex = mathIndex(fraction), sumIndex = mathIndex(sum), matrixIndex = mathIndex(matrix);
+    const auto link = std::ranges::find(elements, SemanticRole::Link, &SemanticElement::role);
+    Require(link != elements.end() && link->destination == L"#result", "neighboring link retains its destination");
+    const auto issues = document->Diagnostics();
+    Require(issues.size() == 1u && issues.front().kind == SemanticDiagnosticKind::UnsupportedMath && issues.front().source == rangeOf(rejection) &&
+                display.find(rejection) != std::wstring_view::npos && document->Syntax()->Source() == source,
+            "the refused formula stays exact and owns the only diagnostic");
+
+    const auto imaging       = CreateWicFactoryForTest();
+    const auto drawing       = PreparedFlowchartTests::DrawingFactory();
+    const auto write         = RichSemanticGeometryTests::Factory();
+    constexpr float bodySize = 18.0f;
+    wil::com_ptr<IDWriteTextFormat> textFormat;
+    THROW_IF_FAILED(write->CreateTextFormat(
+        L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, bodySize, L"en-us", textFormat.put()));
+    wil::com_ptr<IDWriteTextLayout> plain;
+    THROW_IF_FAILED(write->CreateTextLayout(L"Before", 6u, textFormat.get(), 280.f, 100.f, plain.put()));
+    float plainX{}, plainY{};
+    DWRITE_HIT_TEST_METRICS plainMetrics{};
+    THROW_IF_FAILED(plain->HitTestTextPosition(2u, FALSE, &plainX, &plainY, &plainMetrics));
+    Require(plainMetrics.height > 0.f, "the independent DirectWrite text layout supplies a nonzero body caret height");
+
+    PreparedSemanticGeometry geometry;
+    for (const auto& [widthDip, dpi] : {std::pair{280.f, 144.f}, std::pair{520.f, 96.f}})
+    {
+        LayoutOptions options;
+        options.widthDip    = widthDip;
+        options.fontSizeDip = bodySize;
+        options.dpi         = dpi;
+        const float scale   = dpi / 96.0f;
+        const auto width    = static_cast<UINT>(std::ceil(widthDip * scale));
+        const auto height   = static_cast<UINT>(std::ceil(420.f * scale));
+        const UINT stride   = width * 4u;
+        wil::com_ptr<IWICBitmap> bitmap;
+        THROW_IF_FAILED(imaging->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+        wil::com_ptr<ID2D1RenderTarget> target;
+        const auto properties = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+        THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), properties, target.put()));
+        Require(geometry.Begin(write.get(), document, options, drawing.get(), {}, {}, target.get()) != LayoutPreparationStatus::Failed,
+                "mixed native math admits the owned raster target");
+        RichSemanticGeometryTests::Complete(geometry);
+        Require(geometry.RejectedNativeObjects().empty() && geometry.HasNativeObjects(), "admitted equations keep their native geometry after layout");
+        Require(geometry.Height() <= 420.f, "all mixed fixture lines fit the owned raster");
+        const auto bounds = [&](std::size_t index)
+        {
+            const auto frame = geometry.ElementBounds(index);
+            Require(frame && frame->left >= -.125f && frame->right <= widthDip + .125f && frame->right > frame->left && frame->top >= 0.f &&
+                        frame->bottom > frame->top && frame->bottom <= geometry.Height(),
+                    "native formula bounds are nonempty and fit the prepared document");
+            return *frame;
+        };
+        const auto inlineFraction = bounds(fractionIndex), inlineSum = bounds(sumIndex), displayMatrix = bounds(matrixIndex);
+        constexpr float caretTolerance = .125f;
+        const auto before              = geometry.SourceCaret(2u);
+        for (const auto offset : {rangeOf(fraction).first, rangeOf(fraction).last, rangeOf(sum).first, rangeOf(sum).last, link->source.first + 2u})
+        {
+            const auto caret = geometry.SourceCaret(offset);
+            Require(std::abs(caret.y - before.y) <= caretTolerance && std::abs(caret.height - plainMetrics.height) <= caretTolerance,
+                    "both inline objects and the adjacent link share the text caret baseline and independent body metrics");
+        }
+        const auto rejectedText = geometry.SourceCaret(source.find(L"Rejected") + 2u);
+        Require(inlineFraction.right <= inlineSum.left && inlineSum.bottom <= displayMatrix.top && displayMatrix.bottom <= rejectedText.y,
+                "inline formulas, the display matrix, and the following literal paragraph have separate extents");
+
+        target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        wil::com_ptr<ID2D1SolidColorBrush> ink;
+        THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), ink.put()));
+        target->BeginDraw();
+        target->Clear(D2D1::ColorF(D2D1::ColorF::White));
+        geometry.Draw(target.get(), ink.get(), ink.get(), {0.f, 0.f}, 0.f, geometry.Height());
+        THROW_IF_FAILED(target->EndDraw());
+        std::vector<BYTE> pixels(static_cast<std::size_t>(stride) * height);
+        THROW_IF_FAILED(bitmap->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data()));
+        const auto top    = static_cast<UINT>(std::floor(displayMatrix.top * scale));
+        const auto bottom = static_cast<UINT>(std::ceil(displayMatrix.bottom * scale));
+        const auto left   = static_cast<UINT>(std::max(0.f, std::floor(displayMatrix.left * scale)));
+        const auto right  = std::min(width, static_cast<UINT>(std::ceil(displayMatrix.right * scale)));
+        unsigned inkBands{};
+        bool previousInk{};
+        for (UINT y = top; y < bottom; ++y)
+        {
+            bool rowInk{};
+            for (UINT x = left; x < right; ++x)
+                rowInk = rowInk || pixels[static_cast<std::size_t>(y) * stride + x * 4u] < 128u;
+            inkBands += rowInk && ! previousInk;
+            previousInk = rowInk;
+        }
+        std::cout << "mixed math width=" << widthDip << " dpi=" << dpi << " matrix ink bands=" << inkBands << " text caret height=" << before.height << '\n';
+        Require(inkBands == 3u, "three authored matrix rows paint inside the formula bounds with visible clearance between rows");
+    }
+}
 void TestRichSemanticNativeMathAndBroaderDiagrams()
 {
     AttachedHostWindow window;
@@ -1271,6 +1391,7 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestRichSemanticNativeObjectSharedContract);
     DXUI_RUN_TEST(TestRichSemanticInlineBoundaryErase);
     DXUI_RUN_TEST(TestRichSemanticNativeMathCaretMetrics);
+    DXUI_RUN_TEST(TestRichSemanticMixedMathGeometry);
     DXUI_RUN_TEST(TestRichSemanticNativeMathAndBroaderDiagrams);
     DXUI_RUN_TEST(TestRichSemanticGeometryParagraphsTablesAndSourceRanges);
     DXUI_RUN_TEST(TestRichSemanticGeometryMarkdownSubtlePresentation);
