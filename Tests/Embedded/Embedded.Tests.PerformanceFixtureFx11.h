@@ -194,7 +194,7 @@ private:
                 texts[folder * kChildren + child] = L"Item " + std::to_wstring(folder + 1u) + L"." + std::to_wstring(child + 1u);
         return texts;
     }
-    std::array<std::wstring, kFolders> _folderTexts            = FolderTexts();
+    std::array<std::wstring, kFolders> _folderTexts           = FolderTexts();
     std::array<std::wstring, kFolders * kChildren> _itemTexts = ItemTexts();
     std::array<bool, kFolders> _expanded{false, true, true};
     DxUi::Tree* _tree = nullptr;

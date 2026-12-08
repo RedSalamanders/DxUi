@@ -896,7 +896,8 @@ struct PageTransitionAccess::Impl final
     {
         if (! frame.hasFlight)
             return;
-        const auto place = [](const Control* element, const std::weak_ptr<int>& lifetime, const Control* page, D2D1_POINT_2F& offset, D2D1_RECT_F& rect) noexcept
+        const auto place =
+            [](const Control* element, const std::weak_ptr<int>& lifetime, const Control* page, D2D1_POINT_2F& offset, D2D1_RECT_F& rect) noexcept
         {
             D2D1_POINT_2F parentOffset{};
             if (! element || lifetime.expired() || ! page || ! Detail::ParentOffsetToPage(*element, *page, parentOffset))
@@ -1130,13 +1131,13 @@ bool PageHost::AdvanceTransitionMotion(ControlHost& host, uint64_t nowTickMs) no
     PageTransitionState* const state = _transitionState.get();
     if (! state || state->landRequested || Detail::ResolvePageTransitionMode(host) == PageTransitionMode::Remove)
         return false;
-    const PageTransitionFrame& frame = state->current;
-    const uint64_t nowUs             = Detail::AnimationClockUs(nowTickMs);
-    state->lastTickUs                = nowUs;
+    const PageTransitionFrame& frame  = state->current;
+    const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
+    state->lastTickUs                 = nowUs;
     _transition.hasConnectedAnimation = frame.hasFlight; // F3: the first painted frame may have refused the flight
-    const uint64_t span              = frame.endUs - frame.startUs;
-    const uint64_t elapsed           = nowUs > frame.startUs ? nowUs - frame.startUs : 0u;
-    _transition.linearProgress       = span == 0u ? 1.0f : (std::min)(1.0f, static_cast<float>(static_cast<double>(elapsed) / static_cast<double>(span)));
+    const uint64_t span               = frame.endUs - frame.startUs;
+    const uint64_t elapsed            = nowUs > frame.startUs ? nowUs - frame.startUs : 0u;
+    _transition.linearProgress        = span == 0u ? 1.0f : (std::min)(1.0f, static_cast<float>(static_cast<double>(elapsed) / static_cast<double>(span)));
     return nowUs < frame.endUs;
 }
 
@@ -1176,7 +1177,7 @@ PageHostDebugState PageHost::ResolveDebugState(const ThemePalette& /*theme*/, ui
     const ControlHost* const host               = GetHost();
     if (! _transition.active || ! transition || ! host)
         return state;
-    state.hasConnectedAnimation = transition->current.hasFlight; // F3: decided at the first painted frame
+    state.hasConnectedAnimation      = transition->current.hasFlight; // F3: decided at the first painted frame
     const PageTransitionFrame& frame = transition->current;
     const uint64_t nowUs             = _transition.debugFrozen ? Impl::NowUs(*this, *host) : transition->lastTickUs;
     const Detail::FrameSample sample = Impl::Sample(frame, nowUs);

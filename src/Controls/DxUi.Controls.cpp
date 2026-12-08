@@ -3263,11 +3263,11 @@ bool PageHost::FinishTransition() noexcept
         if (ownerLifetime.expired())
             return false;
     }
-    _transition.hasConnectedAnimation      = false;
-    _transition.linearProgress             = 1.0f;
-    _transition.startTickMs                = 0u;
-    _transition.sourceRectDip              = D2D1::RectF();
-    _transition.targetRectDip              = D2D1::RectF();
+    _transition.hasConnectedAnimation = false;
+    _transition.linearProgress        = 1.0f;
+    _transition.startTickMs           = 0u;
+    _transition.sourceRectDip         = D2D1::RectF();
+    _transition.targetRectDip         = D2D1::RectF();
 #if DXUI_ENABLE_DIAGNOSTICS
     _transition.debugFrozen         = false;
     _transition.debugFrozenProgress = 1.0f;

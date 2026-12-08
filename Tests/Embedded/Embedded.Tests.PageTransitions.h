@@ -283,10 +283,9 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
                           << " region rectangles\n";
         }
     }
-    std::cout << "W5.6 FX11 page slide: " << frames << " animated frames after the first, " << layers << " layers created, " << allocated
-              << " allocations (" << newTextFrames << " frames laid out a new string, " << quietAllocated << " allocations in the " << quietFrames
-              << " others); " << wholeFrames << " whole-view repaints; first frames: " << firstLayers << " layers, " << firstBitmaps << " bitmaps, "
-              << snapshotBytes << " snapshot bytes\n";
+    std::cout << "W5.6 FX11 page slide: " << frames << " animated frames after the first, " << layers << " layers created, " << allocated << " allocations ("
+              << newTextFrames << " frames laid out a new string, " << quietAllocated << " allocations in the " << quietFrames << " others); " << wholeFrames
+              << " whole-view repaints; first frames: " << firstLayers << " layers, " << firstBitmaps << " bitmaps, " << snapshotBytes << " snapshot bytes\n";
     Check(frames > 0u, "W5.6 FX11: the page slide phases ran");
     Check(layers == 0u, "W5.6 FX11: a page slide creates no layer in any frame after its first");
     Check(quietFrames > 0u && quietAllocated == 0u,
@@ -313,10 +312,10 @@ inline void TestRetargetKeepsPositionAndVelocity(GraphicsFixture& gpu)
             // Velocities are the finite differences over those 16 ms, so on each side they are the velocity 8 ms away from the
             // retarget: their difference is the motion's own acceleration over 16 ms, which the second difference before the
             // retarget measures. The step in velocity must be within 1.5 times that sampling error (0 within it).
-            constexpr float kStepS                = 0.016f;
-            const float x0                        = view.State().incomingOffsetXDip;
+            constexpr float kStepS = 0.016f;
+            const float x0         = view.State().incomingOffsetXDip;
             view.Advance(16u);
-            const float x1                        = view.State().incomingOffsetXDip;
+            const float x1 = view.State().incomingOffsetXDip;
             view.Advance(16u);
             const DxUi::PageHostDebugState before = view.State();
             const float x2                        = before.incomingOffsetXDip;
@@ -336,8 +335,8 @@ inline void TestRetargetKeepsPositionAndVelocity(GraphicsFixture& gpu)
             const PixelDifference difference = Compare(shown, next);
             std::cout << "W5.6 rule 6 " << (connected ? "connected" : "plain") << " retarget " << retarget + 1u << ": page content at " << x0 << ", " << x1
                       << ", " << x2 << " | " << y2 << ", " << y3 << " DIP (position step " << step << "); velocity " << velocityBefore << " -> "
-                      << velocityAfter << " DIP/s (step " << velocityStep << ", sampling error " << samplingError
-                      << "); the frame after differs in " << difference.pixels << " pixels, largest channel " << difference.largestChannel << '\n';
+                      << velocityAfter << " DIP/s (step " << velocityStep << ", sampling error " << samplingError << "); the frame after differs in "
+                      << difference.pixels << " pixels, largest channel " << difference.largestChannel << '\n';
             Check(step <= 0.5f, "W5.6 rule 6: the page content does not jump more than 0.5 device pixel at a retarget");
             Check(velocityStep <= 1.5f * samplingError + 1.0e-3f, "W5.6 rule 6: the page content's velocity is continuous at a retarget");
             // The composite holds the faded pages blended over transparent in 8 bits and is blended again: each translucent
@@ -859,7 +858,8 @@ inline void TestFlightNeedsFullVisibility(GraphicsFixture& gpu)
         const CoverageDifference difference  = CompareCoverage(live, first, view.width, view.height);
         std::cout << "W5.6 F3 " << place.name << ": flies " << state.hasConnectedAnimation << ", starts "
                   << (state.hasConnectedAnimation ? LargestEdgeDifference(state.currentConnectedRectDip, drawn) : 0.0f)
-                  << " DIP from where it was drawn; first frame " << difference.pixels << " pixels differ, largest channel " << difference.largestChannel << '\n';
+                  << " DIP from where it was drawn; first frame " << difference.pixels << " pixels differ, largest channel " << difference.largestChannel
+                  << '\n';
         Check(state.hasConnectedAnimation == place.flies, "W5.6 F3: the element flies exactly when it is fully visible under no faded ancestor");
         if (place.flies)
             Check(LargestEdgeDifference(state.currentConnectedRectDip, drawn) <= 0.5f, "W5.6 F3: the flight starts where the source was drawn");
@@ -875,7 +875,8 @@ inline void TestTransitionHitsThePageHost(GraphicsFixture& gpu)
     view.Change(1u, true);
     view.Advance(16u);
     Check(view.pages->HasActiveTransition(), "W5.6 input: the transition is in flight");
-    Check(DxUi::RenderEffectsAccess::HitTest(*view.pages, D2D1::Point2F(150.0f, 90.0f)) == view.pages,"W5.6 input: a pointer inside a PageHost in transition hits the PageHost itself");
+    Check(DxUi::RenderEffectsAccess::HitTest(*view.pages, D2D1::Point2F(150.0f, 90.0f)) == view.pages,
+          "W5.6 input: a pointer inside a PageHost in transition hits the PageHost itself");
     std::cout << "PASS W5.6 input: a PageHost in transition is its own hit result\n";
 }
 
@@ -928,9 +929,9 @@ inline void TestSiblingOverlapAtLanding(GraphicsFixture& gpu)
 {
     const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
     PageView view(gpu, bounds);
-    DxUi::Button* target = nullptr;
-    auto page            = MakePage(bounds, 1u, &target);
-    const D2D1_RECT_F t  = target->GetBounds();
+    DxUi::Button* target      = nullptr;
+    auto page                 = MakePage(bounds, 1u, &target);
+    const D2D1_RECT_F t       = target->GetBounds();
     const D2D1_RECT_F overlap = D2D1::RectF(t.left + 20.0f, t.top + 10.0f, t.left + 70.0f, t.bottom + 20.0f);
     page->AddChild<DxUi::CardPanel>()->SetBounds(overlap);
     view.pages->SetPage(std::move(page), L"hero");
