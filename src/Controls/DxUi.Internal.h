@@ -1857,17 +1857,22 @@ struct SurfaceBackdropCache
     // Bound of a pane's copy (ControlHost::_surfaceBackdropCache): a pane whose read extent exceeds it draws no blur. Every
     // scratch bitmap has its own bound, enforced where it is made
     // (EnsureBackdropScratch refuses a larger one and never grows past it): the copy kMaxCopyBytes, level k (half, quarter,
-    // eighth) kMaxCopyBytes / 4^(k+1) (together under a third), the blur's input and its result kMaxPaneBytes each. So the row's
-    // resident bytes stay under kMaxResidentBytes, 7/3 of kMaxCopyBytes (review M3).
+    // eighth) kMaxCopyBytes / 4^(k+1) (together under a third), the blur's input and its result kMaxPaneBytes each, and the
+    // padding run kMaxPaddingBytes. So the row's resident bytes stay under kMaxResidentBytes, 7/3 of kMaxCopyBytes and the
+    // padding run (review M3).
+    static constexpr uint32_t kMaxLevels        = 3u; // a factor of at most 8
     static constexpr uint64_t kMaxCopyBytes     = 16u * 1024u * 1024u;
     static constexpr uint64_t kMaxPaneBytes     = kMaxCopyBytes / 2u;
-    static constexpr uint64_t kMaxResidentBytes = kMaxCopyBytes * 7u / 3u;
-    static constexpr uint32_t kMaxLevels        = 3u; // a factor of at most 8
+    static constexpr uint64_t kMaxPaddingBytes  = (uint64_t{1u} << kMaxLevels) * 4u; // one row of at most factor - 1 pixels
+    static constexpr uint64_t kMaxResidentBytes = kMaxCopyBytes * 7u / 3u + kMaxPaddingBytes;
 
     wil::com_ptr<ID2D1Device> device;                 // every object below was made on it
     const ID2D1DeviceContext* frameContext = nullptr; // the frame's context the copy was read for (identity only)
     wil::com_ptr<ID2D1DeviceContext> context;         // the cache's own context, drawing only into the scratch bitmaps
     wil::com_ptr<ID2D1Bitmap1> copy;                  // the view's pixels of one pane's read extent, at the target's format
+    // One run of the copy's padding (review N8): the corner pixel repeated along one padding row, at the copy's format. The
+    // corner block of a copy padded at both edges is copied from it row by row (a bitmap is never copied onto itself).
+    wil::com_ptr<ID2D1Bitmap1> padding;
     std::array<wil::com_ptr<ID2D1Bitmap1>, kMaxLevels> levels;
     wil::com_ptr<ID2D1Bitmap1> input;   // the pane's extent at the smallest level, copied to its origin: the blur's input
     wil::com_ptr<ID2D1Bitmap1> blurred; // one pane's blur at the smallest level, reused pane after pane

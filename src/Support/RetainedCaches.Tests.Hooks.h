@@ -31,6 +31,9 @@ void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
 // W5.12: while enabled on the calling thread, every copy of the view for an overlay backdrop fails (as a refused
 // CopyFromBitmap would), so the pane is not ready and the overlay paints its Solid surface.
 void SetSurfaceBackdropCopyFailureForTest(bool enabled) noexcept;
+// W5.12 (review N8): while set on the calling thread, a pyramid build does not make its padding run, so the corner block padded
+// at both edges is copied pixel by pixel, as before N8: the reference of the padding's pixel test.
+void SetSurfaceBackdropPaddingRunRefusedForTest(bool refused) noexcept;
 // W5.12 (review M6): while set on the calling thread, the named step of ApplyPopupWindowSystemBackdrop fails as a refused DWM
 // call would (that step sets nothing; the others run), so the function returns false and a menu popup resolves its material
 // to Solid. None: every step runs.

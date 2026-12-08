@@ -352,8 +352,9 @@ snapshot, delta and receipt.
   capture counts `popups.backdropBlurPasses` (since W5.12 DxUi captures nothing, so `popups.backdropCaptures` stays 0; a
   blur pass is counted only over a capture an application supplied); each copy and downsampling of the view's own surface for [overlay backdrops](#overlay-backdrops) counts
   `popups.backdropPyramidBuilds` and its copied pixels `popups.backdropPyramidPixels`, each copy command that pads such a
-  copy with the view's edge pixels `popups.backdropPaddingCopies` (one per padding column, row and corner pixel at the
-  view's right and bottom edges: at most 63 per build at a factor of 8), and each pane blurred from it
+  copy with the view's edge pixels `popups.backdropPaddingCopies` (one per padding column and row at the view's right and
+  bottom edges, and for a corner padded at both one into the padding run and one per corner row: at most 22 per build at a
+  factor of 8), and each pane blurred from it
   `popups.backdropSurfaceBlurs`; each filter of an editable `ComboBox`'s popup items counts
   `popups.comboBoxPopupRebuilds`, each popup text width a `ComboBox` measures counts `popups.comboBoxItemWidthMeasurements`
   (one per item when its retained widths are stale, the no-matches text once) and each popup placement it computes because
@@ -2057,12 +2058,18 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   context. Scratch bitmaps have power-of-two sides (so a
   linear sample at exactly half scale weighs its four pixels exactly, wherever they lie), and the region a level halves is
   padded to a multiple of the factor with copies of its last column and row (transparent padding read as opaque black on a
-  target that ignores alpha, the native swap chain, and darkened the blur at the view's right and bottom edges). Each scratch bitmap has its own bound, counted at its
+  target that ignores alpha, the native swap chain, and darkened the blur at the view's right and bottom edges). Each
+  padding column and row is one copy command from the view's surface; the corner block, padded at both edges, is copied
+  row by row from a padding run of the copy's format (one padding row of the corner pixel, filled from the copy itself), so
+  a build pads with at most 2 (factor - 1) + factor commands (22 at a factor of 8), never a copy of a bitmap onto itself
+  (should the padding run not be made, the corner is copied pixel by pixel; the pane still blurs).
+  Each scratch bitmap has its own bound, counted at its
   power-of-two size and enforced where it is made: the copy 16 MiB (`SurfaceBackdropCache::kMaxCopyBytes`), the level at
   half, quarter and eighth scale a quarter, a sixteenth and a sixty-fourth of that, the blur's input and its result 8 MiB
-  each (`kMaxPaneBytes`). A bitmap asked larger than its bound is not made, and a bitmap that grows takes the larger of
+  each (`kMaxPaneBytes`), the padding run 32 bytes (`kMaxPaddingBytes`, 8 by 1 pixels). A bitmap asked larger than its
+  bound is not made, and a bitmap that grows takes the larger of
   what it held and what is asked only while that stays within its bound, else exactly what is asked (a landscape copy then
-  a portrait one never makes their square). So the row's resident bytes stay below 7/3 of 16 MiB
+  a portrait one never makes their square). So the row's resident bytes stay below 7/3 of 16 MiB and the padding run
   (`kMaxResidentBytes`, about 37.3 MiB). A pane whose extent alone exceeds the copy's bound, or whose blur at its factor
   would exceed `kMaxPaneBytes` (only at a factor of 1, a deviation under 4 device pixels, over an extent above 8 MiB), draws
   no blur (it is the `Solid` surface). The scratch only grows while panes are drawn. The cache keeps the read extents of

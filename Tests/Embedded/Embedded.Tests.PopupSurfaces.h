@@ -2559,12 +2559,13 @@ struct PaddingCase
     UINT widthPx;
     UINT heightPx;
     D2D1_RECT_F pane;
-    uint64_t copies; // today's padding copy commands per build: 7 per column, 7 per row, 49 corner pixels
+    uint64_t copies; // padding copy commands per build: one per column, one per row, then the corner block: one into the
+                     // padding run's scratch and one per corner row (49 commands, one per corner pixel, before review N8)
 };
 inline constexpr std::array<PaddingCase, 4u> kPaddingCases{{
     {"(a) no edge", 801u, 601u, {300.0f, 240.0f, 500.0f, 360.0f}, 0u},
     {"(b) right edge", 801u, 601u, {601.0f, 240.0f, 801.0f, 360.0f}, 7u},
-    {"(c) right and bottom edges", 801u, 601u, {601.0f, 481.0f, 801.0f, 601.0f}, 63u},
+    {"(c) right and bottom edges", 801u, 601u, {601.0f, 481.0f, 801.0f, 601.0f}, 22u},
     {"(c0) right and bottom edges on the grid", 800u, 600u, {600.0f, 480.0f, 800.0f, 600.0f}, 0u},
 }};
 
@@ -2611,9 +2612,79 @@ __declspec(noinline) inline void TestSurfaceBackdropEdgePaddingCopies(GraphicsFi
                                  work.popups.backdropSurfaceBlurs,
                                  work.popups.backdropPaddingCopies);
         Check(work.popups.backdropPyramidBuilds == 1u && work.popups.backdropSurfaceBlurs == 1u, "the pane is blurred from one build");
-        Check(work.popups.backdropPaddingCopies == scene.copies, "N8: the padding of a build issues today's copy commands, no more");
+        Check(work.popups.backdropPaddingCopies == scene.copies,
+              "N8: the padding of a build copies whole columns and rows, and the corner block row by row from one padding run");
     }
-    std::cout << "PASS surface backdrop edge padding: 0, 7 and 63 copy commands per build (no edge, right, right and bottom)\n";
+    std::cout << "PASS surface backdrop edge padding: 0, 7 and 22 copy commands per build (no edge, right, right and bottom)\n";
+}
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+// Distinct pixels at the view's right and bottom edges: 16 columns and 16 rows of their own colors and a corner pixel of its own,
+// so a padding that repeated any other pixel than the edge's would change the blur beside the corner.
+class EdgeSwatch final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        auto* const context  = host.GetDeviceContext();
+        const D2D1_RECT_F at = GetBounds(); // placed at the view's origin
+        const float width = at.right - at.left, height = at.bottom - at.top;
+        for (int index = 0; index < 16; ++index)
+        {
+            const float step = float(index) / 15.0f;
+            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(step, 0.2f, 1.0f - step, 1.0f)))
+                context->FillRectangle(D2D1::RectF(width - 16.0f + float(index), 0.0f, width - 15.0f + float(index), height), brush);
+            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(0.9f, step, 0.4f * step, 1.0f)))
+                context->FillRectangle(D2D1::RectF(0.0f, height - 16.0f + float(index), width, height - 15.0f + float(index)), brush);
+        }
+        if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(0.1f, 0.95f, 0.6f, 1.0f)))
+            context->FillRectangle(D2D1::RectF(width - 1.0f, height - 1.0f, width, height), brush);
+    }
+};
+#pragma warning(pop)
+
+// Review N8: the corner block copied row by row from the padding run equals, pixel for pixel, the corner copied pixel by pixel
+// (as before N8, through a test seam): the frames of case (c), and of (b) and (a), are identical either way.
+__declspec(noinline) inline void TestSurfaceBackdropEdgePaddingRunEqualsPixelCopies(GraphicsFixture& gpu)
+{
+    const auto frame = [&](const PaddingCase& scene, bool refuseRun, uint64_t& copies)
+    {
+        DxUi::Detail::SetSurfaceBackdropPaddingRunRefusedForTest(refuseRun);
+        const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetSurfaceBackdropPaddingRunRefusedForTest(false); });
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "padding pixels graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "padding pixels view");
+        view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, false));
+        auto root                   = std::make_unique<DxUi::Panel>();
+        EdgeSwatch* const swatch    = root->AddChild<EdgeSwatch>();
+        TransientProbe* const probe = root->AddChild<TransientProbe>();
+        swatch->SetBounds(D2D1::RectF(0.0f, 0.0f, float(scene.widthPx), float(scene.heightPx)));
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, float(scene.widthPx), float(scene.heightPx)));
+        probe->surfaceRect = scene.pane;
+        view.Controls().SetRoot(std::move(root));
+        const WorkCounterScope scope;
+        Hr(view.Prepare(scene.widthPx, scene.heightPx, 96.0f), "padding pixels frame");
+        copies = scope.Delta().popups.backdropPaddingCopies;
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "padding pixels read");
+        view.Detach();
+        return std::move(surface.bgraPixels);
+    };
+    for (const PaddingCase& scene : kPaddingCases)
+    {
+        uint64_t runCopies = 0u, pixelCopies = 0u;
+        const std::vector<uint8_t> withRun = frame(scene, false, runCopies), pixelByPixel = frame(scene, true, pixelCopies);
+        size_t differing = withRun.size() == pixelByPixel.size() ? 0u : SIZE_MAX;
+        for (size_t index = 0u; differing != SIZE_MAX && index + 3u < withRun.size(); index += 4u)
+            differing += std::memcmp(&withRun[index], &pixelByPixel[index], 4u) != 0 ? 1u : 0u;
+        std::cout << std::format(
+            "  surface backdrop {}: {} padding copies with the run, {} pixel by pixel, {} pixel(s) differ\n", scene.name, runCopies, pixelCopies, differing);
+        Check(! withRun.empty() && differing == 0u, "N8: the padding run pads exactly the pixels the per-pixel copies did");
+        Check(runCopies == scene.copies && pixelCopies == (scene.copies == 22u ? 63u : scene.copies), "both paths issue their own copy commands");
+    }
+    std::cout << "PASS surface backdrop edge padding: the padding run draws the frames of the per-pixel copies exactly\n";
 }
 
 // Review N8 receipt, not a gate: the time of one frame with one blurred pane per case of kPaddingCases, Release, run alone:
@@ -2745,6 +2816,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropInsidePageTransitionIsSolid(gpu);
     TestSurfaceBackdropVerifierKeepsNothing(gpu);
     TestSurfaceBackdropEdgePaddingCopies(gpu);
+    TestSurfaceBackdropEdgePaddingRunEqualsPixelCopies(gpu);
     TestSurfaceBackdropReleasedAfterRegionFrames(gpu);
     TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();

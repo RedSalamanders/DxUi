@@ -444,7 +444,7 @@ void Detail::SurfaceBackdropCacheDeleter::operator()(SurfaceBackdropCache* cache
 size_t SurfaceBackdropCache::Entries() const noexcept
 {
     const auto present = [](const auto& object) noexcept { return object ? size_t{1u} : size_t{0u}; };
-    size_t entries     = present(context) + present(copy) + present(input) + present(blurred) + present(crop) + present(blur);
+    size_t entries     = present(context) + present(copy) + present(padding) + present(input) + present(blurred) + present(crop) + present(blur);
     for (const auto& level : levels)
         entries += present(level);
     return entries;
@@ -452,7 +452,7 @@ size_t SurfaceBackdropCache::Entries() const noexcept
 
 uint64_t SurfaceBackdropCache::ResidentBytes() const noexcept
 {
-    uint64_t bytes = PixelBytes(copy.get()) + PixelBytes(input.get()) + PixelBytes(blurred.get());
+    uint64_t bytes = PixelBytes(copy.get()) + PixelBytes(padding.get()) + PixelBytes(input.get()) + PixelBytes(blurred.get());
     for (const auto& level : levels)
         bytes += PixelBytes(level.get());
     return bytes;
@@ -563,6 +563,7 @@ constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF
         SurfaceBackdropCache& stale = *owner;
         stale.context.reset();
         stale.copy.reset();
+        stale.padding.reset();
         for (auto& level : stale.levels)
             level.reset();
         stale.input.reset();
@@ -581,7 +582,8 @@ constexpr GUID kSurfaceBackdropCropEffectId = {0xE23F7110, 0x0E9A, 0x4324, {0xAF
     return &cache;
 }
 
-thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackdropCopyFailureForTest
+thread_local bool t_surfaceBackdropCopyFails         = false; // Detail::SetSurfaceBackdropCopyFailureForTest
+thread_local bool t_surfaceBackdropPaddingRunRefused = false; // Detail::SetSurfaceBackdropPaddingRunRefusedForTest
 
 // Copies `regionPx` (one pane's read extent) of the frame's target to the origin of the copy and downsamples it `levelCount`
 // times by half into the cache's levels.
@@ -615,7 +617,10 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
         return false;
     // The padding (at most factor - 1 columns and rows, at the view's right and bottom edges) repeats the edge pixels: transparent
     // padding read as opaque black on a target that ignores alpha and darkened the blur there (review L3). Each copy command counts
-    // popups.backdropPaddingCopies (review N8: up to 63 per build at a factor of 8).
+    // popups.backdropPaddingCopies. Every padding column and row is one copy of the view's edge column or row; the corner block
+    // (padded at both edges) repeats the corner pixel, which the padded columns already hold in the copy's last copied row: that
+    // run is copied once into the padding scratch, then from it once per corner row (review N8: a copy per corner pixel was up to
+    // 49 commands at a factor of 8; a bitmap is never copied onto itself). Without the scratch, the corner is copied pixel by pixel.
     auto& popups = Detail::Work().popups;
     for (UINT32 x = copiedWidth; x < width; ++x)
     {
@@ -625,6 +630,26 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
         if (FAILED(copy->CopyFromBitmap(&at, target.get(), &edge)))
             return false;
     }
+    ID2D1Bitmap1* run = nullptr;
+    if (copiedWidth < width && copiedHeight < height && ! t_surfaceBackdropPaddingRunRefused)
+    {
+        run                       = EnsureBackdropScratch(context,
+                                                          cache.padding,
+                                                          width - copiedWidth,
+                                                          1u,
+                                                          D2D1_BITMAP_OPTIONS_NONE,
+                                                          targetFormat.format,
+                                                          targetFormat.alphaMode,
+                                                          SurfaceBackdropCache::kMaxPaddingBytes);
+        const D2D1_POINT_2U at    = D2D1::Point2U(0u, 0u);
+        const D2D1_RECT_U lastRow = D2D1::RectU(copiedWidth, copiedHeight - 1u, width, copiedHeight);
+        if (run)
+        {
+            ++popups.backdropPaddingCopies;
+            if (FAILED(run->CopyFromBitmap(&at, copy, &lastRow)))
+                run = nullptr;
+        }
+    }
     for (UINT32 y = copiedHeight; y < height; ++y)
     {
         ++popups.backdropPaddingCopies;
@@ -632,6 +657,15 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
         const D2D1_RECT_U edge = D2D1::RectU(UINT32(regionPx.left), UINT32(regionPx.bottom) - 1u, UINT32(regionPx.right), UINT32(regionPx.bottom));
         if (FAILED(copy->CopyFromBitmap(&at, target.get(), &edge)))
             return false;
+        if (run)
+        {
+            ++popups.backdropPaddingCopies;
+            const D2D1_POINT_2U corner = D2D1::Point2U(copiedWidth, y);
+            const D2D1_RECT_U pixels   = D2D1::RectU(0u, 0u, width - copiedWidth, 1u);
+            if (FAILED(copy->CopyFromBitmap(&corner, run, &pixels)))
+                return false;
+            continue;
+        }
         for (UINT32 x = copiedWidth; x < width; ++x)
         {
             ++popups.backdropPaddingCopies;
@@ -2615,6 +2649,10 @@ void SetPaintRegionsEnabledForTest(bool enabled) noexcept
 void SetSurfaceBackdropCopyFailureForTest(bool enabled) noexcept
 {
     t_surfaceBackdropCopyFails = enabled;
+}
+void SetSurfaceBackdropPaddingRunRefusedForTest(bool refused) noexcept
+{
+    t_surfaceBackdropPaddingRunRefused = refused;
 }
 namespace
 {
