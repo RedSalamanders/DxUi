@@ -3051,10 +3051,11 @@ void TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt()
 }
 
 // W5.8 review 6 (section D): the opening finger's lift does nothing in the menu whatever else is pressed. The opening finger
-// stays down while a second finger presses the first row and holds; the opening finger then lifts outside every popup: the
-// menu is still open and nothing is invoked. The second finger lifts over its row: that row's command is the result. Needs
-// the interactive desktop.
-void TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow()
+// stays down while a press on the first row holds; the opening finger then lifts outside every popup: the menu is still open
+// and nothing is invoked. The press is released over its row: that row's command is the result. The press reaches the popup
+// as the mouse press it is to the menu: a popup handles no pointer message (the loop dispatches a popup's messages to it), so
+// it sees the mouse, or the mouse messages Windows makes of a contact there. Needs the interactive desktop.
+void TestContextMenuOpeningLiftDoesNothingWhileAPressHoldsARow()
 {
     using namespace DxUi;
     using namespace PointerContactsTest;
@@ -3107,28 +3108,23 @@ void TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow()
                 driverFailure = "the first row's centre converts to screen coordinates, and the outside point is outside the popup";
                 return;
             }
-            fake.Touch(2u, overRow, kTouchDown);
+            // Sent, so the menu has taken the press before the opening finger's lift is queued.
+            static_cast<void>(SendCapturedMouseMessageForMenuSuite(popupHwnd, WM_LBUTTONDOWN, MK_LBUTTON, overRow));
             fake.Touch(1u, outsidePoint, kTouchUp);
-            if (! PostPointerMessageToMenuLoop(popupHwnd, WM_POINTERDOWN, 2u, overRow) ||
-                ! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 1u, outsidePoint))
+            if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 1u, outsidePoint))
             {
-                driverFailure = "the second finger's press and the opening finger's lift are queued for the menu loop";
+                driverFailure = "the opening finger's lift is queued for the menu loop";
                 return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             if (IsWindow(popupHwnd) == FALSE)
             {
-                driverFailure = "W5.8 review 6: the opening finger's lift outside the menu dismisses nothing while a second finger holds a row";
+                driverFailure = "W5.8 review 6: the opening finger's lift outside the menu dismisses nothing while a press holds a row";
                 return;
             }
-            fake.Touch(2u, overRow, kTouchUp);
-            if (! PostPointerMessageToMenuLoop(popupHwnd, WM_POINTERUP, 2u, overRow))
-            {
-                driverFailure = "the second finger's lift is queued for the menu loop";
-                return;
-            }
+            static_cast<void>(SendCapturedMouseMessageForMenuSuite(popupHwnd, WM_LBUTTONUP, 0, overRow));
             if (! WaitForWindowDestroyed(popupHwnd))
-                driverFailure = "the second finger's lift over its row closes the menu";
+                driverFailure = "the release over the pressed row closes the menu";
         });
         result = ContextMenu::Show(ownerWindow.Hwnd(), pressPoint, items, host.GetTheme());
         driver.join();
@@ -3140,7 +3136,7 @@ void TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow()
 
     Require(driverFailure.empty(), driverFailure.c_str());
     Require(log.down == 1u, "the opening finger's press reached the control and opened the menu");
-    Require(result == 4241, "W5.8 review 6: the second finger's lift over its row invokes that row; the opening lift invoked nothing");
+    Require(result == 4241, "W5.8 review 6: the release over the pressed row invokes that row; the opening lift invoked nothing");
     Require(log.up == 0u, "the opening finger's lift reaches no control");
 }
 
@@ -13784,7 +13780,7 @@ void RunMenuTests()
     runTest("TestContextMenuChildHostOpeningContactsLiftReachesNoWindow", TestContextMenuChildHostOpeningContactsLiftReachesNoWindow);
     runTest("TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing", TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing);
     runTest("TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt", TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt);
-    runTest("TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow", TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow);
+    runTest("TestContextMenuOpeningLiftDoesNothingWhileAPressHoldsARow", TestContextMenuOpeningLiftDoesNothingWhileAPressHoldsARow);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.
