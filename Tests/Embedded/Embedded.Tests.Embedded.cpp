@@ -2604,6 +2604,15 @@ __declspec(noinline) static int RunFunctionalTests()
         RenderEffectsTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.3 part F (point 1), measurement only: the cost of the effect census per pointer dispatch and of the paint extents
+    // of a deep, wide tree (no window; run it in Release).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-render-effects-cost")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "render effects cost WARP device");
+        RenderEffectsTests::MeasureRenderEffectsCost(gpu);
+        return 0;
+    }
     // Plan W5.6 alone: page transitions drawn from content, their gate and their oracle script.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-page-transitions")
     {

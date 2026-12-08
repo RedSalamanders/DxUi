@@ -1117,6 +1117,191 @@ inline void TestAnchorsFollowTheEffects(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 anchors follow the effects\n";
 }
 
+// W5.3 part F (1): what the process-wide AnyAlive switch and an unbounded panel extent cost, measured, not judged (run it in
+// Release, with --measure-render-effects-cost). The tree: 25 columns of 40 rows under the root, each row a chain of six nested
+// Panels around a Button (1,000 Buttons at depth 8, 7,026 controls), laid out in view coordinates. Each figure is the minimum
+// over kRuns runs of a run's mean.
+// - Pointer dispatch: kMoves mouse moves alternating between the first row of the first column and the second row (the
+//   Buttons hit testing reaches last, past every other column and row), with no effect in the process and with one opacity
+//   on a Button outside the tree (AnyAlive: every Panel that misses the point asks for its cached subtree extent, and every
+//   position walks its target's ancestors).
+// - Extent: PaintExtentAccess::LocalExtent of the root after a moving effect's frame made one row stale (ExtentChanged of
+//   its innermost Panel), and after a change of the tree's topology made every cached extent stale, with every extent
+//   bounded and with an undeclared control (an unbounded extent) as the root's first child.
+namespace CostMeasure
+{
+class Undeclared final : public DxUi::Control
+{
+public:
+    Undeclared()                             = default;
+    Undeclared(const Undeclared&)            = delete;
+    Undeclared& operator=(const Undeclared&) = delete;
+    Undeclared(Undeclared&&)                 = delete;
+    Undeclared& operator=(Undeclared&&)      = delete;
+    ~Undeclared() override                   = default;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+};
+
+constexpr size_t kColumns = 25u;
+constexpr size_t kRows    = 40u;
+constexpr size_t kChain   = 6u;
+constexpr int kRuns       = 7;
+constexpr int kMoves      = 2'000;
+constexpr int kExtents    = 2'000;
+
+struct Tree
+{
+    DxUi::Panel* innermostFirst = nullptr; // the chain's innermost Panel of the first row of the first column
+    D2D1_POINT_2F first{};
+    D2D1_POINT_2F second{};
+};
+
+inline Tree Build(DxUi::Panel& root)
+{
+    Tree tree;
+    for (size_t column = 0u; column < kColumns; ++column)
+    {
+        auto* columnPanel = root.AddChild<DxUi::Panel>();
+        const float left  = static_cast<float>(column) * 12.0f;
+        const float right = left + 12.0f;
+        columnPanel->SetBounds(D2D1::RectF(left, 0.0f, right, static_cast<float>(kRows) * 5.0f));
+        for (size_t row = 0u; row < kRows; ++row)
+        {
+            const D2D1_RECT_F bounds = D2D1::RectF(left, static_cast<float>(row) * 5.0f, right, static_cast<float>(row + 1u) * 5.0f);
+            DxUi::Panel* parent      = columnPanel;
+            for (size_t depth = 0u; depth < kChain; ++depth)
+            {
+                auto* panel = parent->AddChild<DxUi::Panel>();
+                panel->SetBounds(bounds);
+                parent = panel;
+            }
+            parent->AddChild<DxUi::Button>(L"")->SetBounds(bounds); // no text: no ink escapes a 5 DIP row
+
+            if (column == 0u && row == 0u)
+                tree.innermostFirst = parent;
+        }
+    }
+    tree.first  = D2D1::Point2F(6.0f, 2.5f);
+    tree.second = D2D1::Point2F(6.0f, 7.5f);
+    return tree;
+}
+
+[[nodiscard]] inline double MicrosecondsPer(LONGLONG ticks, int count) noexcept
+{
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    return static_cast<double>(ticks) * 1'000'000.0 / static_cast<double>(frequency.QuadPart) / static_cast<double>(count);
+}
+
+template <typename Action> [[nodiscard]] double MinimumMean(int count, const Action& action)
+{
+    double best = 1.0e300;
+    for (int run = 0; run < kRuns; ++run)
+    {
+        LARGE_INTEGER begin{}, end{};
+        QueryPerformanceCounter(&begin);
+        for (int index = 0; index < count; ++index)
+            action(index);
+        QueryPerformanceCounter(&end);
+        best = (std::min)(best, MicrosecondsPer(end.QuadPart - begin.QuadPart, count));
+    }
+    return best;
+}
+} // namespace CostMeasure
+
+inline void MeasureRenderEffectsCost(GraphicsFixture& gpu)
+{
+    using namespace CostMeasure;
+    Check(! DxUi::RenderEffectsAccess::AnyAlive(), "W5.3 F1: no control of the process has effects before the measurement");
+    EffectsView view(gpu);
+    const Tree tree = Build(*view.root);
+    view.Frame();
+    const auto move = [&](int index)
+    {
+        const D2D1_POINT_2F at = index % 2 == 0 ? tree.first : tree.second;
+        DxUi::PointerEvent event{};
+        event.action  = DxUi::PointerAction::Move;
+        event.xPixels = at.x;
+        event.yPixels = at.y;
+        static_cast<void>(view.view.DispatchPointer(event));
+    };
+    const double dispatchWithout = MinimumMean(kMoves, move);
+    // One opacity on a Button outside the tree, off its hit path: the process now has effects.
+    std::unique_ptr<DxUi::Button> outside = std::make_unique<DxUi::Button>(L"outside");
+    outside->SetOpacity(0.5f, PropertyMotion::Immediate);
+    Check(DxUi::RenderEffectsAccess::AnyAlive(), "W5.3 F1: one effect makes AnyAlive true");
+    view.Frame();
+    const double dispatchWith = MinimumMean(kMoves, move);
+
+    // The extents, on a view of their own each: every extent bounded, then an undeclared control as the root's first child.
+    struct Extents
+    {
+        double row      = 0.0;
+        double topology = 0.0;
+        double change   = 0.0; // the add and the take alone
+        bool bounded    = false;
+    };
+    const auto measureExtents = [&gpu](bool unboundedFirst)
+    {
+        EffectsView extentView(gpu);
+        if (unboundedFirst)
+            extentView.root->AddChild<Undeclared>()->SetBounds(D2D1::RectF(0.0f, 0.0f, 10.0f, 10.0f));
+        const Tree extentTree   = Build(*extentView.root);
+        DxUi::ControlHost& host = extentView.Host();
+        DxUi::Panel& root       = *extentView.root;
+        extentView.Frame();
+        D2D1_RECT_F extent{};
+        Extents result;
+        result.bounded = DxUi::PaintExtentAccess::LocalExtent(host, root, extent);
+        // A moving effect's frame: one row's chain stale up to the root.
+        result.row = MinimumMean(kExtents,
+                                 [&](int)
+        {
+            DxUi::PaintExtentAccess::ExtentChanged(*extentTree.innermostFirst);
+            static_cast<void>(DxUi::PaintExtentAccess::LocalExtent(host, root, extent));
+        });
+        // A child added and taken back moves the topology revision: every cached extent is stale. The add and the take are in
+        // the step (the bounded figure is the reference).
+        const auto change = [&]
+        {
+            static_cast<void>(root.AddChild<DxUi::Panel>());
+            static_cast<void>(root.TakeChild(root.DebugChildCount() - 1u));
+            static_cast<void>(root.CompactChildren());
+        };
+        result.topology = MinimumMean(kExtents / 20,
+                                      [&](int)
+        {
+            change();
+            static_cast<void>(DxUi::PaintExtentAccess::LocalExtent(host, root, extent));
+        });
+        result.change   = MinimumMean(kExtents / 20, [&](int) { change(); });
+        return result;
+    };
+    const Extents bounded   = measureExtents(false);
+    const Extents unbounded = measureExtents(true);
+    outside.reset();
+    Check(bounded.bounded && ! unbounded.bounded, "W5.3 F1: the undeclared first child makes the root's extent unbounded");
+    std::cout << std::format("W5.3 F1 cost on {} Buttons at depth 8 ({} controls), minimum of {} runs' means:\n",
+                             kColumns * kRows,
+                             1u + kColumns * (1u + kRows * (kChain + 1u)),
+                             kRuns)
+              << std::format("  pointer move dispatch: {:.3f} us without effects, {:.3f} us with one effect elsewhere (difference {:.3f} us)\n",
+                             dispatchWithout,
+                             dispatchWith,
+                             dispatchWith - dispatchWithout)
+              << std::format("  root extent after one row's frame: {:.3f} us bounded, {:.3f} us unbounded\n", bounded.row, unbounded.row)
+              << std::format("  root extent after a topology change (add and take a child included): {:.3f} us bounded, {:.3f} us unbounded\n",
+                             bounded.topology,
+                             unbounded.topology)
+              << std::format("  the add and take alone: {:.3f} us bounded, {:.3f} us unbounded (the extent walk: {:.3f} us, {:.3f} us)\n",
+                             bounded.change,
+                             unbounded.change,
+                             bounded.topology - bounded.change,
+                             unbounded.topology - unbounded.change);
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     struct Entry
