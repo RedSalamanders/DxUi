@@ -226,8 +226,9 @@ struct FrameSample
     return true;
 }
 
-// F3: whether `control` is drawn whole and opaque inside `page`: inside every ScrollPanel viewport and clip effect of the
-// ancestors between it and the page, none of which has an opacity below 1, and under nothing its page paints after it. A
+// F3: whether `control` is drawn whole and opaque inside `page`: visible, inside every ScrollPanel viewport and clip effect of
+// its ancestors up to and including the page root, none of which is hidden or has an opacity below 1, and under nothing its
+// page paints after it. A
 // connected element flies only then; anything else
 // would draw it unclipped or opaque during the flight and pop at landing. One walk, at the transition's first painted frame.
 // `clipArea`, when given, receives the intersection of the viewports and clip rectangles the walk passed, in the coordinates
@@ -266,6 +267,8 @@ struct FrameSample
             }
         return true;
     };
+    if (! control.IsVisible())
+        return false;
     D2D1_RECT_F rect = control.GetBounds();
     for (const Control* node = &control; node != &page;)
     {
@@ -294,8 +297,10 @@ struct FrameSample
             if (reach.left < rect.right && rect.left < reach.right && reach.top < rect.bottom && rect.top < reach.bottom)
                 return false;
         }
-        if (parent == &page)
-            break;
+        // Review 6: a hidden ancestor (the page root included) hides it; the page root's own viewport and effects count as
+        // every ancestor's do (the walk reads them before it ends at the page).
+        if (! parent->IsVisible())
+            return false;
         if (const auto* scroll = dynamic_cast<const ScrollPanel*>(parent))
         {
             const float drawn = ScrollFeelAccess::DrawnScrollOffset(*scroll);
@@ -318,6 +323,8 @@ struct FrameSample
             if (sample.clip)
                 narrow(sample.clipRect.rect);
         }
+        if (parent == &page)
+            break;
         node = parent;
     }
     if (clipArea)

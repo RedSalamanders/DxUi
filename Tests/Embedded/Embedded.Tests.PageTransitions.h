@@ -1014,6 +1014,20 @@ inline void TestFlightFromAStackWithNoGap(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 stacked rows: a row among touching rows flies\n";
 }
 
+// Review 6: the page root's own effects count: a target in a page root at opacity 0.5 would fly opaque and pop at landing.
+inline void TestFadedPageRootDoesNotFly(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    PageView view(gpu, bounds);
+    auto page = MakePage(bounds, 1u);
+    page->SetOpacity(0.5f);
+    view.pages->SetPage(std::move(page), L"hero");
+    view.Advance(16u);
+    Check(view.pages->HasActiveTransition(), "W5.6 faded page root: the transition runs");
+    Check(! view.State().hasConnectedAnimation, "W5.6 faded page root: a target in a page root at opacity 0.5 does not fly");
+    std::cout << "PASS W5.6 faded page root: no flight\n";
+}
+
 // Review 4: at SetPage the outgoing page's input ends as a removed page's does; only its pixels stay until landing. A button of
 // page 0 that has the focus is not activated by keys sent before landing; a control of page 0 that holds the capture receives
 // its cancel once, at SetPage, and no move, release or wheel after it.
@@ -1147,6 +1161,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestSiblingOverlapAtLanding", [&] { TestSiblingOverlapAtLanding(gpu); });
     run("TestOutgoingInputEndsAtSetPage", [&] { TestOutgoingInputEndsAtSetPage(gpu); });
     run("TestFlightFromAStackWithNoGap", [&] { TestFlightFromAStackWithNoGap(gpu); });
+    run("TestFadedPageRootDoesNotFly", [&] { TestFadedPageRootDoesNotFly(gpu); });
 #endif
 }
 } // namespace PageTransitionTests
