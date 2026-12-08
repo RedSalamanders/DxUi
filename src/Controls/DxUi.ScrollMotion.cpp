@@ -639,8 +639,12 @@ void EndListAxis(ScrollFeel& feel, double offset, uint64_t nowUs) noexcept
 
 void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
 {
-    const uint64_t nowUs                = host.GetAnimationTickMs() * 1'000u;
+    // The walk on a hide or a disable calls this for every control of the subtree (W5.7 review of round four, L7): a control
+    // that is no scroller costs one read of its kind, nothing else.
     const AccessibilityControlKind kind = ControlModelQueryAccess::AccessibilityKind(control);
+    if (kind != AccessibilityControlKind::ScrollPanel && kind != AccessibilityControlKind::Grid && kind != AccessibilityControlKind::Tree)
+        return;
+    const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
     if (kind == AccessibilityControlKind::ScrollPanel)
     {
         auto& panel = static_cast<ScrollPanel&>(control);
