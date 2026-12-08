@@ -31,9 +31,18 @@ void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
 // W5.12: while enabled on the calling thread, every copy of the view for an overlay backdrop fails (as a refused
 // CopyFromBitmap would), so the pane is not ready and the overlay paints its Solid surface.
 void SetSurfaceBackdropCopyFailureForTest(bool enabled) noexcept;
-// W5.12 (review M6): while enabled on the calling thread, ApplyPopupWindowSystemBackdrop fails as a refused
-// DWMWA_SYSTEMBACKDROP_TYPE would (it sets nothing and returns false), so a menu popup resolves its material to Solid.
-void SetPopupWindowSystemBackdropFailureForTest(bool enabled) noexcept;
+// W5.12 (review M6): while set on the calling thread, the named step of ApplyPopupWindowSystemBackdrop fails as a refused DWM
+// call would (that step sets nothing; the others run), so the function returns false and a menu popup resolves its material
+// to Solid. None: every step runs.
+enum class PopupWindowBackdropStep : uint8_t
+{
+    None,
+    DarkMode, // DWMWA_USE_IMMERSIVE_DARK_MODE
+    Backdrop, // DWMWA_SYSTEMBACKDROP_TYPE
+    Corners,  // DWMWA_WINDOW_CORNER_PREFERENCE
+    Frame,    // DwmExtendFrameIntoClientArea
+};
+void SetPopupWindowSystemBackdropFailureForTest(PopupWindowBackdropStep failing) noexcept;
 // W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region (on by default,
 // process-wide). Off, a region paint releases nothing and one that turns whole releases nothing either, as before W9.5: the
 // same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.

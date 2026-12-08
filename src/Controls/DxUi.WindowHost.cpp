@@ -2530,22 +2530,26 @@ bool ControlHost::SetSystemBackdrop(BackdropType type) noexcept
 
 namespace
 {
-thread_local bool t_popupWindowSystemBackdropFails = false; // Detail::SetPopupWindowSystemBackdropFailureForTest
+thread_local Detail::PopupWindowBackdropStep t_popupWindowBackdropFailingStep =
+    Detail::PopupWindowBackdropStep::None; // Detail::SetPopupWindowSystemBackdropFailureForTest
 }
 
-void Detail::SetPopupWindowSystemBackdropFailureForTest(bool enabled) noexcept
+void Detail::SetPopupWindowSystemBackdropFailureForTest(PopupWindowBackdropStep failing) noexcept
 {
-    t_popupWindowSystemBackdropFails = enabled;
+    t_popupWindowBackdropFailingStep = failing;
 }
 
 bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept
 {
-    if (! hwnd || t_popupWindowSystemBackdropFails)
+    if (! hwnd)
         return false;
+    const Detail::PopupWindowBackdropStep failing = t_popupWindowBackdropFailingStep;
+    const auto attribute                          = [hwnd, failing](Detail::PopupWindowBackdropStep step, DWORD name, const void* value, DWORD size) noexcept
+    { return failing == step ? E_FAIL : DwmSetWindowAttribute(hwnd, name, value, size); };
     // Review M6: DWM's transient backdrop tint and its border follow the window's light or dark mode: the theme's. A popup window
     // lives for one menu session, whose theme does not change; each window is given it when it is made.
     const BOOL darkMode          = dark ? TRUE : FALSE;
-    const HRESULT darkModeResult = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
+    const HRESULT darkModeResult = attribute(Detail::PopupWindowBackdropStep::DarkMode, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
     // W5.12 (A1, A12): the DWM transient backdrop (Desktop Acrylic) behind the whole popup window, unconditionally on the
     // supported baseline; DWM draws the small rounded corners, the border and the shadow around the tight window. The frame is
     // extended over the whole client area (a "sheet of glass"), so nothing of the window's own covers the backdrop where the
@@ -2553,9 +2557,9 @@ bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept
     const DWM_SYSTEMBACKDROP_TYPE backdrop     = DWMSBT_TRANSIENTWINDOW;
     const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUNDSMALL;
     const MARGINS sheet{-1, -1, -1, -1};
-    const HRESULT backdropResult = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
-    const HRESULT cornersResult  = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-    const HRESULT frameResult    = DwmExtendFrameIntoClientArea(hwnd, &sheet);
+    const HRESULT backdropResult = attribute(Detail::PopupWindowBackdropStep::Backdrop, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    const HRESULT cornersResult  = attribute(Detail::PopupWindowBackdropStep::Corners, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    const HRESULT frameResult    = failing == Detail::PopupWindowBackdropStep::Frame ? E_FAIL : DwmExtendFrameIntoClientArea(hwnd, &sheet);
     if (FAILED(backdropResult) || FAILED(cornersResult) || FAILED(frameResult) || FAILED(darkModeResult))
     {
         Debug::Warning(L"DxUi::ApplyPopupWindowSystemBackdrop: hwnd=0x{:X} backdrop=0x{:08X} corners=0x{:08X} frame=0x{:08X} darkMode=0x{:08X}",
@@ -2565,9 +2569,10 @@ bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept
                        static_cast<uint32_t>(frameResult),
                        static_cast<uint32_t>(darkModeResult));
     }
-    return SUCCEEDED(backdropResult);
+    // Any failed step resolves the popup to Solid (review M6): without the frame's extension the window's own surface covers
+    // the backdrop, and without the theme's mode or the corners DWM draws a tint and border that do not match the popup.
+    return SUCCEEDED(backdropResult) && SUCCEEDED(cornersResult) && SUCCEEDED(frameResult) && SUCCEEDED(darkModeResult);
 }
-
 #if DXUI_ENABLE_DIAGNOSTICS
 D2D1_RECT_F ControlHost::DebugGetTooltipBoundsDip() const noexcept
 {

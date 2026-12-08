@@ -2421,15 +2421,26 @@ __declspec(noinline) inline void TestPopupWindowSystemBackdrop()
                                  darkMode);
         Check(themedApplied && SUCCEEDED(darkRead) && (darkMode != FALSE) == dark, "M6: DWM's dark mode on the popup window is the theme's");
     }
-    // Review M6: a refused backdrop (forced) reports false, and the menu's material is then the Solid one, never its
-    // translucent fill over the raw desktop. The visual result is not checked here (it needs a shown window).
+    // Review M6: a refused step (forced; any of the four: dark mode, backdrop, corners, the frame's extension) reports false,
+    // and the menu's material is then the Solid one, never its translucent fill over the raw desktop. The visual result is not
+    // checked here (it needs a shown window).
     {
-        wil::unique_hwnd refused(CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 120, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
-        DxUi::Detail::SetPopupWindowSystemBackdropFailureForTest(true);
-        const bool refusedApplied = DxUi::ApplyPopupWindowSystemBackdrop(refused.get(), true);
-        DxUi::Detail::SetPopupWindowSystemBackdropFailureForTest(false);
-        Check(! refusedApplied, "M6: a refused system backdrop reports false");
+        using Step          = DxUi::Detail::PopupWindowBackdropStep;
+        bool refusedApplied = false;
+        for (const auto& [step, name] : {std::pair{Step::DarkMode, "dark mode"},
+                                         std::pair{Step::Backdrop, "backdrop type"},
+                                         std::pair{Step::Corners, "corners"},
+                                         std::pair{Step::Frame, "frame extension"}})
+        {
+            wil::unique_hwnd refused(CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP, 0, 0, 120, 80, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+            DxUi::Detail::SetPopupWindowSystemBackdropFailureForTest(step);
+            const auto clear       = wil::scope_exit([]() noexcept { DxUi::Detail::SetPopupWindowSystemBackdropFailureForTest(Step::None); });
+            const bool stepApplied = DxUi::ApplyPopupWindowSystemBackdrop(refused.get(), true);
+            std::cout << std::format("  popup window, refused {}: applied {}\n", name, stepApplied);
+            Check(! stepApplied, "M6: any refused step of the popup window's system backdrop reports false (the popup is Solid)");
+            refusedApplied = refusedApplied || stepApplied;
+        }
         for (const bool dark : {true, false})
             for (const DxUi::OverlayMaterial material : kMaterials)
             {
