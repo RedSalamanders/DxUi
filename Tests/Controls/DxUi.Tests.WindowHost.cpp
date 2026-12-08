@@ -349,8 +349,8 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
     // each capture, so a capture shows the hover settled.
     window.Host().DebugSetAnimationClockForTest(10'000u);
     const auto releaseClock = wil::scope_exit([&window]() noexcept { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
-    auto root   = std::make_unique<Panel>();
-    auto* field = root->AddChild<TextField>(L"retained editor");
+    auto root               = std::make_unique<Panel>();
+    auto* field             = root->AddChild<TextField>(L"retained editor");
     field->SetBounds(D2D1::RectF(0, 64, 220, 108));
     std::array<Button*, 3> buttons{};
     unsigned invoked{};
