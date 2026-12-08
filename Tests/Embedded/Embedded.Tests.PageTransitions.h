@@ -15,6 +15,8 @@
 // - TestSourceDestroyedMidFlight, TestOutgoingRemovedAndHostDetachedMidFlight (rule 7).
 // - TestReduceCrossFadesAndRemoveLands (rule 9).
 // - TestSnapshotBudgetBothSides (rule 5), TestSizeDpiAndDeviceChangesLand (rule 8), TestPageTransitionParity (rule 10).
+// - TestFx11SlideKeepsTextRowsOnTheBorderRows (W5.13): in every frame of a slow FX11 slide, at 100 and 150 %, the text's first
+//   ink row is as far under its box's border row as at rest.
 // Built with DXUI_W56_BEFORE defined, it compiles against the library before W5.6 (only the checks that read W5.6's state are
 // left out): how each test was seen failing on the old code.
 #if ! defined(DXUI_W56_BEFORE)
@@ -32,6 +34,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -713,6 +716,136 @@ inline void TestSlideFramesAllocateNothing(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 FX11 slide: the transition's frames allocate nothing, with and without the Tree beside it\n";
 }
 
+// ---- W5.13: a page slide keeps the text's rows on its border's rows ------------------------------------------------------
+
+// FX11's PageHost slide (its bounds, its 480 x 360 view, its dark theme) at 100 % and 150 %, slowed down: the stopped test clock
+// advances 1 ms a frame, so every frame of the slide is drawn and read. The outgoing page is empty and the incoming one holds a
+// bordered box (a CardPanel) with a line of text, so what differs from the landed empty page is the incoming page. In every
+// frame that shows the whole box, the box's top border row and the first row of the text's ink are found, and the rows between
+// them are as many as at rest: the slide moves the page in X only, and a pure translation draws its Y on whole device pixels
+// (W5.13), so the text never moves against its border. The ink's first row is the first that differs at all from the box's
+// fill: the slide fades the page in while it shifts it, and both change how dark a faint row is, never which rows hold ink.
+inline void TestFx11SlideKeepsTextRowsOnTheBorderRows(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(8.0f, 8.0f, 232.0f, 168.0f); // FX11's PageHost
+    // The box spans less than half the page, so it shows whole however far the slide has shifted the page.
+    const D2D1_RECT_F box = D2D1::RectF(bounds.left + 8.0f, bounds.top + 36.0f, bounds.left + 104.0f, bounds.top + 68.0f);
+    const auto boxPage    = [&]()
+    {
+        auto page = std::make_unique<DxUi::Panel>();
+        page->AddChild<DxUi::CardPanel>()->SetBounds(box);
+        page->AddChild<DxUi::Label>(L"Slides in")->SetBounds(D2D1::RectF(box.left + 12.0f, box.top + 4.0f, box.right - 8.0f, box.bottom - 4.0f));
+        return page;
+    };
+    struct Rows
+    {
+        LONG border = 0;
+        LONG ink    = 0;
+        LONG run    = 0;
+    };
+    for (const float dpi : {96.0f, 144.0f})
+    {
+        const float scale   = dpi / 96.0f;
+        const auto widthPx  = static_cast<UINT>(std::ceil(480.0f * scale));
+        const auto heightPx = static_cast<UINT>(std::ceil(360.0f * scale));
+        PageView view(gpu, bounds, widthPx, heightPx, dpi);
+        view.view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(true));
+        view.pages->SetPage(std::make_unique<DxUi::Panel>());
+        for (size_t step = 0u; step < 200u && (step < 2u || view.pages->HasActiveTransition()); ++step)
+            view.Advance(16u);
+        Check(! view.pages->HasActiveTransition(), "W5.13 FX11 slide: the empty page has landed");
+        const std::vector<uint8_t> empty = view.Pixels();
+        const auto pixel                 = [&](const std::vector<uint8_t>& image, LONG x, LONG y) noexcept
+        {
+            uint32_t value = 0u;
+            std::memcpy(&value, image.data() + (static_cast<size_t>(y) * widthPx + static_cast<size_t>(x)) * 4u, sizeof(value));
+            return value;
+        };
+        const auto distance = [](uint32_t a, uint32_t b) noexcept
+        {
+            int largest = 0;
+            for (int shift = 0; shift < 32; shift += 8)
+                largest = (std::max)(largest, std::abs(static_cast<int>((a >> shift) & 0xFFu) - static_cast<int>((b >> shift) & 0xFFu)));
+            return static_cast<uint64_t>(largest);
+        };
+        const auto hostLeft   = static_cast<LONG>(std::ceil(bounds.left * scale));
+        const auto hostRight  = static_cast<LONG>(std::floor(bounds.right * scale));
+        const auto hostTop    = static_cast<LONG>(std::ceil(bounds.top * scale));
+        const auto hostBottom = static_cast<LONG>(std::floor(bounds.bottom * scale));
+        // The fill row the ink is measured against: two DIPs under the border's first row (a hairline is at most 2 pixels here).
+        const LONG reference = std::lround(2.0f * scale);
+        // Ink is summed this far in from the ends of the border row, clear of the box's rounded corners and side borders.
+        const auto margin  = static_cast<LONG>(std::ceil(12.0f * scale));
+        const LONG boxRows = std::lround((box.bottom - box.top) * scale);
+        const auto measure = [&](const std::vector<uint8_t>& image) -> std::optional<Rows>
+        {
+            for (LONG y = hostTop; y < hostBottom; ++y)
+            {
+                LONG left = hostRight, right = hostLeft - 1;
+                for (LONG x = hostLeft; x < hostRight; ++x)
+                    if (pixel(image, x, y) != pixel(empty, x, y))
+                    {
+                        left  = (std::min)(left, x);
+                        right = (std::max)(right, x);
+                    }
+                if (right < left)
+                    continue;
+                // The first row the page changes is the box's top border; the box shows whole when that row is as long as at rest.
+                const LONG run  = right - left + 1;
+                const LONG fill = y + reference;
+                std::vector<uint64_t> ink;
+                for (LONG row = fill + 1; row < (std::min)(hostBottom, y + boxRows - reference); ++row)
+                {
+                    uint64_t sum = 0u;
+                    for (LONG x = left + margin; x <= right - margin; ++x)
+                        sum += distance(pixel(image, x, row), pixel(image, x, fill));
+                    ink.push_back(sum);
+                }
+                const uint64_t inkiest = ink.empty() ? 0u : *std::max_element(ink.begin(), ink.end());
+                if (inkiest == 0u)
+                    return std::nullopt; // a sliver of the box, without its text
+                for (size_t index = 0u; index < ink.size(); ++index)
+                    if (ink[index] > 0u)
+                        return Rows{y, fill + 1 + static_cast<LONG>(index), run};
+            }
+            return std::nullopt;
+        };
+        view.pages->SetPage(boxPage());
+        Check(view.pages->HasActiveTransition(), "W5.13 FX11 slide: the page change starts a slide");
+        std::vector<Rows> frames;
+        size_t drawn = 0u;
+        for (; view.pages->HasActiveTransition() && drawn < 5'000u; ++drawn)
+        {
+            view.Advance(1u);
+            if (const auto rows = measure(view.Pixels()))
+                frames.push_back(*rows);
+        }
+        Check(! view.pages->HasActiveTransition(), "W5.13 FX11 slide: the slide lands");
+        const std::optional<Rows> rest = measure(view.Pixels());
+        Check(rest.has_value() && rest->ink > rest->border + reference, "W5.13 FX11 slide: at rest the box and its text are found");
+        const LONG restGap = rest->ink - rest->border;
+        size_t whole = 0u, apart = 0u;
+        for (const Rows& rows : frames)
+        {
+            if (rows.run < rest->run - 1)
+                continue;
+            ++whole;
+            if (rows.ink - rows.border != restGap)
+            {
+                if (apart < 5u)
+                    std::cout << "  W5.13 FX11 slide at " << dpi << " DPI: border row " << rows.border << ", first ink row " << rows.ink << " (at rest "
+                              << restGap << " rows apart)\n";
+                ++apart;
+            }
+        }
+        std::cout << "W5.13 FX11 slide at " << dpi << " DPI: " << drawn << " frames drawn, " << whole << " show the whole box; at rest the text's ink starts "
+                  << restGap << " rows under the border row (" << rest->border << "); " << apart << " frames differ\n";
+        Check(whole > 20u, "W5.13 FX11 slide: enough frames show the whole box");
+        Check(apart == 0u, "W5.13 FX11 slide: in every frame the text's first ink row is as far under the box's border row as at rest");
+    }
+    std::cout << "PASS W5.13 FX11 slide: the text keeps its rows against its border in every frame, at 100 and 150 %\n";
+}
+
 #if ! defined(DXUI_W56_BEFORE)
 [[nodiscard]] inline float LargestEdgeDifference(const D2D1_RECT_F& a, const D2D1_RECT_F& b) noexcept
 {
@@ -1334,6 +1467,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestPageTransitionParity", [&] { TestPageTransitionParity(gpu); });
     run("TestFx11SlideCreatesNoLayerAndAllocatesNothing", [] { TestFx11SlideCreatesNoLayerAndAllocatesNothing(); });
     run("TestSlideFramesAllocateNothing", [&] { TestSlideFramesAllocateNothing(gpu); });
+    run("TestFx11SlideKeepsTextRowsOnTheBorderRows", [&] { TestFx11SlideKeepsTextRowsOnTheBorderRows(gpu); });
 #if ! defined(DXUI_W56_BEFORE)
     run("TestFlightEndsAtLaidOutTarget", [&] { TestFlightEndsAtLaidOutTarget(gpu); });
     run("TestNothingRetainedAtRest", [&] { TestNothingRetainedAtRest(gpu); });
