@@ -721,13 +721,28 @@ struct PageTransitionAccess::Impl final
         wil::com_ptr_nothrow<IDWriteRenderingParams> rendering;
         dc.GetTextRenderingParams(rendering.put());
         target.SetTextRenderingParams(rendering.get());
+        // Point 6: the draw ends, its clip is popped and the target released on every path, an exception from a paint included
+        // (the host's own context is put back first, by the inner guard).
+        HRESULT drawn   = E_FAIL;
+        bool clipPushed = false;
         target.BeginDraw();
+        auto endDraw = wil::scope_exit([&]() noexcept
+        {
+            if (clipPushed)
+                target.PopAxisAlignedClip();
+            drawn = target.EndDraw();
+            target.SetTarget(nullptr);
+            target.SetTextRenderingParams(nullptr);
+        });
         target.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         target.SetTransform(*D2D1::Matrix3x2F::ReinterpretBaseType(&world) * D2D1::Matrix3x2F::Translation(-left / sx, -top / sy));
         // A page is clipped to the PageHost's bounds, as its live paint is; an element is not clipped at its own rectangle (its
         // live paint is not: a clip there would take its antialiased edges' coverage a second time), only by the bitmap.
         if (clipToRect)
+        {
             target.PushAxisAlignedClip(rectDip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            clipPushed = true;
+        }
         const std::weak_ptr<int> ownerLifetime = owner.GetLifetimeToken();
         {
             wil::com_ptr_nothrow<ID2D1DeviceContext> swapped = snapshotContext;
@@ -736,11 +751,7 @@ struct PageTransitionAccess::Impl final
             const auto swapBack = wil::scope_exit([&]() noexcept { PageHost::SwapHostPaintContext(host, swapped, clipBounded); });
             paint(owner, host, context);
         }
-        if (clipToRect)
-            target.PopAxisAlignedClip();
-        const HRESULT drawn = target.EndDraw();
-        target.SetTarget(nullptr);
-        target.SetTextRenderingParams(nullptr);
+        endDraw.reset();
         if (FAILED(drawn) || ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host))
             return false;
         out.bitmap  = std::move(bitmap);
