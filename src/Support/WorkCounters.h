@@ -16,15 +16,16 @@
 
 // Frames and hosts: what one preparation, render or composition did.
 #define DXUI_WORK_COUNTERS_FRAME(X)                                                                                                                            \
-    X(frame, brushColorReuses)       /* Transition brushes a host served again by SetColor instead of creating a brush (W2.8). */                              \
-    X(frame, brushEvictions)         /* Keyed solid brushes ControlHost::TrimCaches released, unused by the last two frames, above the bound. */               \
-    X(frame, catchUpLayoutRepeats)   /* Layout passes a frame ran again because a catch-up Tick of shown motion left layout pending (W3.4); 0 expected. */     \
-    X(frame, clipDependentMerges)    /* Clip-dependent drawings a host merged into a recorded extent because all its extents were in use (W4.9). */            \
-    X(frame, clipPushesSkipped)      /* Inner clips a ScrollPanel did not push because the paint clip already lay inside its viewport (W4.10). */              \
-    X(frame, composites)             /* EmbeddedHost::Composite calls that drew the prepared surface. */                                                       \
-    X(frame, compositionDevices)     /* DirectComposition devices a thread's shared native device stack created (DCompositionCreateDevice2). */                \
-    X(frame, d2dDevices)             /* Direct2D devices a thread's shared native device stack created (ID2D1Factory1::CreateDevice). */                       \
-    X(frame, drawCalls)              /* Direct2D draw calls seen by a test executable's counting wrappers; 0 wherever none is installed. */                    \
+    X(frame, brushColorReuses)     /* Transition brushes a host served again by SetColor instead of creating a brush (W2.8). */                                \
+    X(frame, brushEvictions)       /* Keyed solid brushes ControlHost::TrimCaches released, unused by the last two frames, above the bound. */                 \
+    X(frame, catchUpLayoutRepeats) /* Layout passes a frame ran again because a catch-up Tick of shown motion left layout pending (W3.4); 0 expected. */       \
+    X(frame, clipDependentMerges)  /* Clip-dependent drawings a host merged into a recorded extent because all its extents were in use (W4.9). */              \
+    X(frame, clipPushesSkipped)    /* Inner clips a ScrollPanel did not push because the paint clip already lay inside its viewport (W4.10). */                \
+    X(frame, composites)           /* EmbeddedHost::Composite calls that drew the prepared surface. */                                                         \
+    X(frame, compositionDevices)   /* DirectComposition devices a thread's shared native device stack created (DCompositionCreateDevice2). */                  \
+    X(frame, d2dDevices)           /* Direct2D devices a thread's shared native device stack created (ID2D1Factory1::CreateDevice). */                         \
+    X(frame, drawCalls)            /* Direct2D draw calls seen by a test executable's counting wrappers; 0 wherever none is installed. */                      \
+    X(frame, effectHoverUpdates) /* Hover updates a tick ran at the resting mouse because a transform or clip effect moved (W5.3); 0 in a tick without one. */ \
     X(frame, fullVisualPreparations) /* Preparation passes that prepared every visible control's visual content, not only the pending ones. */                 \
     X(frame, hitRevisionMoves)       /* Moves of a host's pointer hit revision (ControlHost::AdvanceHitRevision): InvalidateHitTest and the named sites. */    \
     X(frame, hitTestReuses)          /* Pointer hit tests a host answered from the hit result of the same pointer event, client point and hit revision. */     \

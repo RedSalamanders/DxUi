@@ -504,4 +504,59 @@ template <typename Port> Outcome TranslatedComboBoxPopupClicks(Port& port)
             std::string(opened ? "opened" : "NOT opened") + ", click at " + Describe(D2D1::Point2F(x, y)) + " selected " +
                 (selected ? std::to_string(*selected) : std::string("none"))};
 }
+
+// Part E (1): hover follows a moving effect. The port's `Advance` runs one animation tick (16 ms) and returns the hover updates
+// that tick ran for a moved effect (the work counter effectHoverUpdates). The mouse rests at (240, 35) over empty space; a Button
+// laid out 20 - 100 x 20 - 50 slides by (180, 0) under it and is hovered with no pointer message, slides back and is not; ticks
+// that move only its opacity run no hover update; with the mouse button held (pressed on empty space) a slide changes nothing;
+// after a touch tap there (no mouse at rest) a slide changes nothing either.
+template <typename Port> Outcome HoverFollowsAMovingEffect(Port& port)
+{
+    auto* button = port.Root().template AddChild<DxUi::Button>(L"Slides");
+    button->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 50.0f));
+    port.Settle();
+    const auto slide = [&](float x)
+    {
+        button->SetRenderTransform(D2D1::Matrix3x2F::Translation(x, 0.0f), DxUi::PropertyMotion::SpringSpatial);
+        size_t updates = 0u;
+        for (int frame = 0; frame < 120; ++frame)
+            updates += port.Advance();
+        return updates;
+    };
+    port.Pointer(DxUi::PointerAction::Move, 240.0f, 35.0f);
+    const bool before       = button->IsHovered();
+    const size_t inUpdates  = slide(180.0f);
+    const bool slidIn       = button->IsHovered();
+    const size_t outUpdates = slide(0.0f);
+    const bool slidOut      = button->IsHovered();
+    // Only the opacity moves: ticks run, no hover update.
+    button->SetOpacity(0.5f, DxUi::PropertyMotion::CurveFade);
+    size_t fadeUpdates = 0u;
+    for (int frame = 0; frame < 30; ++frame)
+        fadeUpdates += port.Advance();
+    // Held: pressed on empty space, nothing captures; a slide under the held mouse is not hovered.
+    port.Pointer(DxUi::PointerAction::Down, 240.0f, 35.0f);
+    const size_t heldUpdates = slide(180.0f);
+    const bool heldHovered   = button->IsHovered();
+    port.Pointer(DxUi::PointerAction::Up, 240.0f, 35.0f);
+    // A real move there hovers it: the slide did put it under the pointer.
+    port.Pointer(DxUi::PointerAction::Move, 240.0f, 35.0f);
+    const bool movedOnto = button->IsHovered();
+    // A touch tap leaves no mouse at rest: the Button slides away, a finger taps where the mouse rests, and a slide back under
+    // that point hovers nothing.
+    static_cast<void>(slide(0.0f));
+    port.Tap(240.0f, 35.0f);
+    const size_t touchUpdates = slide(180.0f);
+    const bool touchHovered   = button->IsHovered();
+    port.Root().ClearChildren();
+    port.Pointer(DxUi::PointerAction::Leave, -10.0f, -10.0f);
+    const bool passed = ! before && slidIn && inUpdates >= 1u && ! slidOut && outUpdates >= 1u && fadeUpdates == 0u && heldUpdates == 0u && ! heldHovered &&
+                        movedOnto && touchUpdates == 0u && ! touchHovered;
+    return {passed,
+            std::string("slid in ") + (slidIn ? "hovered" : "NOT hovered") + " (" + std::to_string(inUpdates) + " updates), slid out " +
+                (slidOut ? "STILL hovered" : "not hovered") + " (" + std::to_string(outUpdates) + "), opacity-only updates " + std::to_string(fadeUpdates) +
+                ", held " + (heldHovered ? "HOVERED" : "not hovered") + " (" + std::to_string(heldUpdates) + "), after a move " +
+                (movedOnto ? "hovered" : "NOT hovered") + ", after a tap " + (touchHovered ? "HOVERED" : "not hovered") + " (" + std::to_string(touchUpdates) +
+                ")"};
+}
 } // namespace RenderEffectsInputTest

@@ -627,11 +627,21 @@ public:
         static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONDBLCLK, MK_LBUTTON, at, handled));
         static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONUP, 0u, at, handled));
     }
+    // Part E: one animation tick 16 ms after the last, through the host's scheduled wake; the hover updates it ran for a moved
+    // effect.
+    [[nodiscard]] size_t Advance()
+    {
+        clockMs += 16u;
+        const Detail::WorkCounterScope scope;
+        static_cast<void>(host.DebugAnimationTickForTest(clockMs));
+        return static_cast<size_t>(scope.Delta().frame.effectHoverUpdates);
+    }
     WindowHost host;
 
 private:
-    Panel* root  = nullptr;
-    bool pressed = false;
+    Panel* root      = nullptr;
+    bool pressed     = false;
+    uint64_t clockMs = 1'000'000u;
 };
 } // namespace
 
@@ -662,6 +672,7 @@ void TestNativePointerPositionsUnderEffects()
     run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
     run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
     run("D10 translated ComboBox popup clicks", TranslatedComboBoxPopupClicks(port));
+    run("E1 hover follows a moving effect", HoverFollowsAMovingEffect(port));
     // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
     auto* probe = port.Root().AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));

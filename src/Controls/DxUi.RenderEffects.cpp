@@ -107,6 +107,9 @@ void RenderEffectsAccess::Assign(
         return;
     }
     NoteShownExtent(control, effects);
+    // A transform or clip moves content under a resting mouse: the next tick resolves its hover (opacity does not).
+    if (ControlHost* const host = control._host; host && HasAffects(affects, Control::Affects::Hit))
+        host->MarkEffectHoverDue();
     if (motion == PropertyMotion::Immediate || ! control._host)
     {
         field.Snap(target);
@@ -173,6 +176,8 @@ void Control::ApplyClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion) no
         RenderEffectsAccess::NoteShownExtent(*this, effects);
         effects.hasClip = true;
         effects.clip.Snap(target);
+        if (_host)
+            _host->MarkEffectHoverDue();
         RouteAffects(Affects::Paint | Affects::Hit);
         return;
     }
@@ -190,6 +195,8 @@ void Control::ClearClip() noexcept
     effects.clip.Snap({});
     effects.clipGeometry.reset();
     effects.clipGeometryFactory = nullptr;
+    if (_host)
+        _host->MarkEffectHoverDue();
     RouteAffects(Affects::Paint | Affects::Hit);
 }
 
@@ -351,13 +358,15 @@ bool RenderEffectsAccess::Tick(Control& control, ControlHost& host, uint64_t now
     if (control._parent)
         PaintExtentAccess::ExtentChanged(*control._parent);
     const bool geometry = ! effects.transform.IsAtRest() || (effects.hasClip && ! effects.clip.IsAtRest());
-    const bool moving   = Detail::AdvanceAnimatedRouting(control,
-                                                         host,
-                                                         nowTickMs,
-                                                         geometry ? Control::Affects::Paint | Control::Affects::Hit : Control::Affects::Paint,
-                                                         effects.transform,
-                                                         effects.opacity,
-                                                         effects.clip);
+    if (geometry)
+        host.MarkEffectHoverDue(); // read after the due ticks of this wake (RunScheduledTicks)
+    const bool moving = Detail::AdvanceAnimatedRouting(control,
+                                                       host,
+                                                       nowTickMs,
+                                                       geometry ? Control::Affects::Paint | Control::Affects::Hit : Control::Affects::Paint,
+                                                       effects.transform,
+                                                       effects.opacity,
+                                                       effects.clip);
     return moving || again;
 }
 } // namespace DxUi

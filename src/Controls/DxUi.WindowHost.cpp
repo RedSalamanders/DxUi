@@ -3016,6 +3016,12 @@ ControlHost::FrameScheduleWake ControlHost::GetFrameScheduleWake() const noexcep
     const std::optional<uint64_t> tooltipDue = GetTooltipWakeDueTickMs();
     bool hasDeadline                         = tooltipDue.has_value();
     uint64_t earliestDue                     = tooltipDue.value_or(0u);
+    // W5.3: an effect moved under the resting mouse: the next wake resolves its hover (at once).
+    if (_effectHoverDue && _restingMouse == RestingMouse::Free)
+    {
+        hasDeadline = true;
+        earliestDue = 0u;
+    }
     // A deferred geometry-only accessibility publication wakes at its settle or interval (W8.2).
     if (const std::optional<uint64_t> accessibilityDue = AccessibilityGeometryWakeDueTickMs(*this);
         accessibilityDue && (! hasDeadline || *accessibilityDue < earliestDue))
@@ -5334,6 +5340,7 @@ try
     }
     if (Detail::Trace::Listening()) [[unlikely]]
         TraceWindowHostInput(_trace, msg);
+    NoteRestingMouseMessage(msg, wp, lp, contactFrame);
 
     // A pointer event lasts from a client-area WM_SETCURSOR for this window to the end of the next message this host
     // handles, which is the client mouse message Windows delivers with it: any other message this host handles, and that one
@@ -11249,6 +11256,54 @@ HCURSOR ControlHost::ResolveCursorHandle(WindowHostCursorKind cursorKind) const 
     }
 }
 
+void ControlHost::NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool contactFrame) noexcept
+{
+    switch (msg)
+    {
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MBUTTONDBLCLK:
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONUP:
+        case WM_XBUTTONDBLCLK:
+            // A contact's frame (a mouse message Windows promoted, or one the host made for a contact) is no mouse at rest.
+            if (contactFrame)
+            {
+                _restingMouse = RestingMouse::Away;
+                return;
+            }
+            _restingMouse          = (LOWORD(wParam) & Detail::kMouseButtonKeys) != 0u ? RestingMouse::Held : RestingMouse::Free;
+            _restingMouseModifiers = static_cast<UINT>(wParam);
+            _restingMousePointDip = D2D1::Point2F(PixelsToDip(static_cast<float>(GET_X_LPARAM(lParam))), PixelsToDip(static_cast<float>(GET_Y_LPARAM(lParam))));
+            return;
+        case WM_MOUSELEAVE:
+        case WM_NCMOUSEMOVE:
+        case WM_NCMOUSELEAVE:
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+            // A contact's own input leaves no hover behind; the mouse's next move makes it rest again.
+            _restingMouse = RestingMouse::Away;
+            return;
+        default: return;
+    }
+}
+
+void ControlHost::MarkEffectHoverDue() noexcept
+{
+    // A bool, whatever the pointer does; only a resting, free mouse makes it wake the schedule.
+    if (std::exchange(_effectHoverDue, true) || _restingMouse != RestingMouse::Free)
+        return;
+    OnFrameScheduleChanged();
+}
+
 void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
 {
     _supplementalTooltipModifiers    = modifiers;
@@ -12523,6 +12578,18 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
         case DueTicksOutcome::Abandoned: return false;
         case DueTicksOutcome::Interrupted: return true;
         case DueTicksOutcome::Done: break;
+    }
+
+    // W5.3: a transform or clip effect moved (in these ticks, or by a change since the last wake): content moved under a mouse
+    // at rest, so its hover is resolved again there, once, as a move at that point would. Never while a button is down, a
+    // control holds the capture, or a contact is pressed or hovers; a tick in which no such effect moved does nothing here.
+    if (std::exchange(_effectHoverDue, false) && _restingMouse == RestingMouse::Free && ! _capturedControl && ! _mouseHeld &&
+        ! (_pointerContacts && (_pointerContacts->hoverOwnerId != 0u || _pointerContacts->PressedPrimary())))
+    {
+        ++Detail::Work().frame.effectHoverUpdates;
+        UpdateHover(_restingMousePointDip, _restingMouseModifiers);
+        if (frame.abandoned)
+            return false;
     }
 
     // The tooltip's deadline, read now rather than at the start of the wake: a Tick above may have dismissed, replaced or

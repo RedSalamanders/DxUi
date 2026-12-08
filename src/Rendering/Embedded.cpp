@@ -1727,6 +1727,39 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         // capture belongs to the primary contact's gesture.
         if (! contactEvent && event.action == PointerAction::Cancel && PointerContactAccess::ConsumeMouseCancel(_host))
             return true;
+        // W5.3: the mouse at rest over the view, for the hover a moved transform or clip effect resolves again in this host's
+        // own tick (AdvanceAnimation) at the position the application last sent. A touch or pen contact, and a mouse message
+        // promoted from one, leave no mouse at rest; an application's moves need not carry their buttons, so a press holds the
+        // mouse until its release.
+        {
+            using RestingMouse = ControlHost::RestingMouse;
+            if (event.pointer.device != PointerDevice::Mouse || event.action == PointerAction::Leave)
+                _host._restingMouse = RestingMouse::Away;
+            else if (event.action == PointerAction::Cancel)
+            {
+                // The press ends where the mouse was (a Cancel carries no position of its own).
+                if (_host._restingMouse == RestingMouse::Held)
+                    _host._restingMouse = RestingMouse::Free;
+            }
+            else
+            {
+                const bool wasHeld = _host._restingMouse == RestingMouse::Held;
+                switch (event.action)
+                {
+                    case PointerAction::Down:
+                    case PointerAction::MiddleDown: _host._restingMouse = RestingMouse::Held; break;
+                    case PointerAction::Up:
+                    case PointerAction::MiddleUp: _host._restingMouse = RestingMouse::Free; break;
+                    case PointerAction::Move:
+                    case PointerAction::Wheel:
+                    case PointerAction::Leave:
+                    case PointerAction::Cancel:
+                    default: _host._restingMouse = wasHeld ? RestingMouse::Held : RestingMouse::Free; break;
+                }
+                _host._restingMousePointDip  = point;
+                _host._restingMouseModifiers = event.modifiers;
+            }
+        }
         ControlHost::ContactRoute contactRoute{};
         bool contactInContact = event.action == PointerAction::Down;
         if (contactEvent)

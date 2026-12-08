@@ -8527,6 +8527,10 @@ private:
     [[nodiscard]] WindowHostCursorKind ResolveCursorKindForPoint(D2D1_POINT_2F pointDip) noexcept;
     [[nodiscard]] HCURSOR ResolveCursorHandle(WindowHostCursorKind cursorKind) const noexcept;
     void UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
+    // W5.3: a native mouse message's part in the resting mouse (a contact's frame, a leave and a non-client move forget it).
+    void NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool contactFrame) noexcept;
+    // W5.3: a transform or clip effect moved: the next tick stage resolves the hover again at the resting mouse.
+    void MarkEffectHoverDue() noexcept;
     // Pointer-move pacing (W3.7; Specs/Rendering/Rendering_Win32Host.md, "Pointer-move pacing"): a paced native host keeps
     // the latest move that arrived while no frame-latency credit was free and dispatches it at the next paced frame, or
     // first, when any other input, a tick or a synchronous render comes before that frame.
@@ -9196,6 +9200,20 @@ private:
     bool _supplementalTooltipIsRichTitle = false, _supplementalTooltipNeedsResolve = false;
     // Set by MarkTooltipTargetStale: the next wake resolves the hover again at the resting pointer.
     bool _tooltipTargetStale = false;
+    // W5.3: the mouse at rest over the host, for the hover a moved transform or clip effect resolves again at the next tick
+    // (UI_ControlsAndLayout.md, "Render effects"). A touch or pen contact's input, the mouse's leave and a non-client move make
+    // it Away; Held while a mouse button is down.
+    enum class RestingMouse : uint8_t
+    {
+        Away,
+        Free,
+        Held,
+    };
+    RestingMouse _restingMouse = RestingMouse::Away;
+    // Set when a transform or clip effect moved; the next tick stage reads and clears it.
+    bool _effectHoverDue                = false;
+    UINT _restingMouseModifiers         = 0u;
+    D2D1_POINT_2F _restingMousePointDip = D2D1::Point2F();
     // The last rich title SupplementalTooltipText resolved, with the editor, point, modifiers and the editor's hover key
     // it was resolved for. An unmoved pointer reuses it until one of them changes.
     struct RichTitleHover

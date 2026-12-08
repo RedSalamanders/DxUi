@@ -953,6 +953,13 @@ struct EmbeddedInputPort
         Pointer(DxUi::PointerAction::Down, x, y);
         Pointer(DxUi::PointerAction::Up, x, y);
     }
+    // Part E: one animation tick 16 ms after the last (and its frame); the hover updates it ran for a moved effect.
+    [[nodiscard]] size_t Advance()
+    {
+        const WorkCounterScope scope;
+        view.Advance(16u);
+        return static_cast<size_t>(scope.Delta().frame.effectHoverUpdates);
+    }
 };
 
 inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
@@ -983,6 +990,7 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
     run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
     run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
     run("D10 translated ComboBox popup clicks", TranslatedComboBoxPopupClicks(port));
+    run("E1 hover follows a moving effect", HoverFollowsAMovingEffect(port));
     // C1: a tooltip shows at the pointer in host coordinates: a Button scaled 2 and translated by (180, 0) places it as an
     // untransformed Button shown at the same place does, under the same resting pointer. D8: so does that Button in a
     // ScrollPanel scrolled by 50, laid out 50 DIP lower.
