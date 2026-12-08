@@ -410,6 +410,23 @@ form-presentation pointer, which now lives beside it).
   panel and the child, and every container asks its children whether a press dismisses their overlay at the point in
   their own coordinates. A singular transform on the way delivers nothing; a forwarded gesture's release that cannot be
   mapped reaches its child as a capture loss.
+- Cursor: a host resolves the cursor of the control under the pointer (or the one holding the capture) at the point in
+  that control's own coordinates, through the same mapping as a pointer event; a point that cannot be mapped gives the
+  default cursor. The embedded host has no cursor query.
+- Hover under a moving effect: each host keeps the last position of the mouse while it rests over the host (a touch or
+  pen contact's input, the mouse's leave and a non-client move forget it, so contacts leave no hover behind). A change of
+  a transform or a clip (an assignment, or a tick that moves one) marks the host; the next tick stage, after the due
+  ticks where motion advances and never during paint or composition, resolves the hover once at that position as a
+  pointer move there does (hover change and the hovered control's `OnMouseMove`), only when no mouse button is down, no
+  control holds the capture and no contact is pressed or hovering. A mark made outside a wake asks for a wake at once.
+  The embedded host does it in its own `AdvanceAnimation` tick with the position the application last sent, with no
+  clock or timer of its own. A tick in which no transform or clip changed (an opacity alone included) runs no hover
+  update (work counter `effectHoverUpdates`). Content moved by a scroll is not covered by this rule.
+- Limit (decided): under a rotation or a skew, the library's axis-aligned clips (a `ScrollPanel` viewport, the text
+  editors, `Grid`, `Tree`, and an effect's rectangle clip when no geometry is made for it) clip to the bounding box of
+  the rotated rectangle, and an anchor rectangle (caret, popup room) is the bounding box of the mapped rectangle.
+  Clipping containers under a rotation or a skew are not supported in this version; no geometry-mask clip is made for
+  them.
 
 ### Page transitions
 

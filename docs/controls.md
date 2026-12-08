@@ -230,9 +230,14 @@ A faded control is drawn as one group, so overlapping parts (a fill under a bord
 other. At opacity 0 nothing of the control is drawn, but it can still be clicked; hide it with `SetVisible(false)` when
 it must not be. A `PopupLayer` inside a faded or clipped control is the exception: its content is drawn above everything,
 turned with the control but neither faded nor clipped by it. Clicks, hover and UI Automation follow the transform and the clip, and screen readers get the box around the
-turned control. Known limitation: the position a control receives in its pointer events, the caret and IME position of a
-text field, tooltips, `ComboBox` popups and context menus are not turned with it, so use transforms on text input and
-popup controls for presentation only. The [contract](../Specs/UI/UI_ControlsAndLayout.md#render-effects) has the details.
+turned control. The position a control receives in its pointer events, the caret and IME position of a text field,
+tooltips, `ComboBox` popups and context menus follow the transform, also for controls inside a `ScrollPanel`. When an
+effect moves a control under a mouse that is not moving, hover follows it at the next frame (only the mouse, and not
+while a button is held), and the mouse cursor is the one the control gives where it is drawn. Limit: under a rotation or a
+skew, the library's axis-aligned clips (a `ScrollPanel` viewport, the text editors, `Grid`, `Tree`, and an effect's
+rectangle clip when no geometry is made for it) clip to the box around the turned rectangle, and a caret or popup anchor
+is the box around the turned rectangle; clipping containers under a rotation or a skew are not supported in this
+version. The [contract](../Specs/UI/UI_ControlsAndLayout.md#render-effects) has the details.
 
 ## Editable values
 

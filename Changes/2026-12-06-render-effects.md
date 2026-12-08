@@ -13,3 +13,9 @@
   `ScrollPanel` now follow its scroll offset as well.
   A `ScrollPanel` hands its children pointer positions in their own coordinates, and an open `ComboBox` that is
   transformed keeps its popup open for a click on the popup where it is drawn.
+  When a transform or clip moves a control under a resting mouse, hover follows it at the next tick in both hosts (the
+  mouse only, never with a button held or a capture, and no work in a tick without such a change).
+  The mouse cursor is resolved where a transformed control is drawn, so a moved `TextField` or `Splitter` shows its own
+  cursor there.
+  Under a rotation or a skew, axis-aligned clips (a `ScrollPanel` viewport, text editors, `Grid`, `Tree`) and anchor
+  rectangles are the bounding box of the turned rectangle; clipping containers under rotation or skew are not supported.
