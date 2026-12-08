@@ -15,6 +15,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <optional>
 
 namespace SelectionMotionTests
 {
@@ -51,12 +52,15 @@ inline void TwoFrames(Scene& scene)
     }
 }
 
-// The last start recorded for `control`, if any.
-[[nodiscard]] inline const DxUi::Detail::MotionProbe::Start* LastStart(const DxUi::Detail::MotionProbe& probe, const DxUi::Control& control) noexcept
+// The last start recorded for `control`, if any; with a token, the last under that token (the selection position's, not the
+// focus ring's a keyboard selection of an unfocused control also starts).
+[[nodiscard]] inline const DxUi::Detail::MotionProbe::Start* LastStart(const DxUi::Detail::MotionProbe& probe,
+                                                                      const DxUi::Control& control,
+                                                                      std::optional<MotionToken> token = std::nullopt) noexcept
 {
     const DxUi::Detail::MotionProbe::Start* last = nullptr;
     for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
-        if (probe.starts[index].control == &control && ! probe.starts[index].landed)
+        if (probe.starts[index].control == &control && ! probe.starts[index].landed && (! token || probe.starts[index].token == token.value()))
             last = &probe.starts[index];
     return last;
 }
@@ -245,7 +249,7 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
         require(tabs->OnKeyDown(ControlMotionCatalog::View(scene).Controls(), VK_LEFT, 0u) && tabs->GetSelectedIndex() == std::optional<size_t>{1u} &&
                     tabs->GetSelectedPage() == second,
                 "the keyboard selects tab 1 and its page at once");
-        const DxUi::Detail::MotionProbe::Start* const retargeted = LastStart(probe, *tabs);
+        const DxUi::Detail::MotionProbe::Start* const retargeted = LastStart(probe, *tabs, MotionToken::SpringSpatial);
         require(retargeted && retargeted != started && retargeted->scalar == field && field && field->Target() == 1.0f,
                 "the keyboard retargets the same field toward 1.0");
         if (field && started->scalar)
@@ -296,11 +300,70 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
     return held;
 }
 
+// The spring.spatial starts (not landed) recorded for `control`: the selection position's, apart from the focus ring's.
+[[nodiscard]] inline size_t SpatialStarts(const DxUi::Detail::MotionProbe& probe, const DxUi::Control& control) noexcept
+{
+    size_t count = 0u;
+    for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+        count += probe.starts[index].control == &control && ! probe.starts[index].landed && probe.starts[index].token == MotionToken::SpringSpatial ? 1u : 0u;
+    return count;
+}
+
+// W5.4 review B, M-1: a press on a tab of an unfocused, settled TabControl selects it and takes the focus; the chrome moves
+// from the tab it showed on, in one spring.spatial start, and does not snap because the focus change made the block first.
+inline bool TestTabControlUnfocusedPressMoves(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  TabControl unfocused press: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 tab press graphics");
+    scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock()), "W5.4 tab press attach");
+    ControlMotionCatalog::SetReducedMotion(scene, false);
+    auto root        = std::make_unique<DxUi::Panel>();
+    auto* const tabs = root->AddChild<DxUi::TabControl>();
+    scene.control    = tabs;
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"A much longer title"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Six"));
+    tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kTabsWidth), static_cast<float>(kTabsHeight)));
+    ControlMotionCatalog::View(scene).Controls().SetRoot(std::move(root));
+    Hr(ControlMotionCatalog::View(scene).Prepare(kTabsWidth, kTabsHeight), "W5.4 tab press prepare");
+    static_cast<void>(ControlMotionCatalog::View(scene).AdvanceAnimation(scene.clockMs));
+    TabsFrames(scene, 60u);
+    require(! tabs->HasFocus() && tabs->GetSelectedIndex() == std::optional<size_t>{0u}, "the tab control is unfocused, on tab 0");
+
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    const D2D1_RECT_F tab2 = tabs->DebugGetTabRect(2u);
+    const D2D1_POINT_2F at = D2D1::Point2F((tab2.left + tab2.right) * 0.5f, (tab2.top + tab2.bottom) * 0.5f);
+    static_cast<void>(tabs->OnMouseDown(ControlMotionCatalog::View(scene).Controls(), at, false, 0u));
+    require(tabs->GetSelectedIndex() == std::optional<size_t>{2u} && tabs->HasFocus(), "the press selects tab 2 and focuses the control");
+    require(SpatialStarts(probe, *tabs) == 1u, "the press makes exactly one spring.spatial start");
+    const DxUi::Detail::MotionProbe::Start* const spatial = LastStart(probe, *tabs, MotionToken::SpringSpatial);
+    require(spatial && spatial->scalar && spatial->scalar->Sample(spatial->nowUs).value == 0.0f && spatial->scalar->Target() == 2.0f,
+            "the position moves from 0.0 (tab 0) toward 2.0 (tab 2)");
+    static_cast<void>(tabs->OnMouseUp(ControlMotionCatalog::View(scene).Controls(), at, false, 0u));
+
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
     const bool pageIndicator = TestPageIndicatorSelectionPosition(gpu);
     const bool tabControl    = TestTabControlSelectionPosition(gpu);
+    const bool tabPress      = TestTabControlUnfocusedPressMoves(gpu);
+    Check(tabPress, "W5.4 TabControl: a press on a tab of an unfocused tab control moves the chrome from the tab it showed on (review B, M-1)");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

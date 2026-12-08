@@ -9976,6 +9976,13 @@ void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
         EnsureSelectionMotionBlock(_motion, from.value(), HasFocus());
         _motion->painted = from.value();
     }
+    else if (_motion->position.IsAtRest() && _motion->position.Target() != from.value() && ! land)
+    {
+        // A block at rest elsewhere than where the chrome showed (review B, M-1: a block the focus ring's change made, at rest
+        // on the new selection): the motion starts from where the chrome showed.
+        _motion->position.Snap(from.value());
+        _motion->painted = from.value();
+    }
     // The tab the motion starts on, if it starts exactly on one (the chrome at rest there, or a motion that already reached it).
     const float start = from.value();
     _motion->fromTab  = start == std::floor(start) && start >= 0.0f && static_cast<size_t>(start) < _tabs.size()
@@ -11009,9 +11016,12 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     Control* const requestedPage             = initialChildren[index].get();
     const std::weak_ptr<int> pageLifetime    = GetControlLifetimeToken(*requestedPage);
     const std::weak_ptr<int> controlLifetime = GetLifetimeToken();
-    // The tab, its page and the focus change at once; the selected tab chrome moves there from where it shows (W5.4).
+    // The tab, its page and the focus change at once; the selected tab chrome moves there from where it shows (W5.4). The move
+    // is asked for before the focus changes (review B, M-1): the focus change of an unfocused control makes the motion block,
+    // which must then hold the motion from the tab the chrome showed on, not a block at rest on the new tab.
     const std::optional<float> from = GetShownSelectionPosition();
     _selectedIndex                  = index;
+    MoveSelectionPosition(from);
     if (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired()))
     {
         return false;
@@ -11021,8 +11031,13 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     {
         return true;
     }
-    _selectedIndex = currentIndex;
-    MoveSelectionPosition(from);
+    if (_selectedIndex != currentIndex)
+    {
+        // The focus callbacks moved the tabs: the chrome moves on to where the page is now, from where it shows.
+        const std::optional<float> shown = GetShownSelectionPosition();
+        _selectedIndex                   = currentIndex;
+        MoveSelectionPosition(shown);
+    }
     if (! SyncLayout() || controlLifetime.expired())
     {
         return false;
