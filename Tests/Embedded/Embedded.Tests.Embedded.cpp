@@ -2687,6 +2687,9 @@ __declspec(noinline) static int RunFunctionalTests()
     // Plan W5.12 receipt: GPU time of the overlay backdrop on the hardware adapter or on WARP.
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--measure-surface-backdrop")
         return PopupSurfaceTests::MeasureSurfaceBackdrop(std::wstring_view(__wargv[2]) == L"Hardware");
+    // Review N8 receipt: the cost of a pyramid build's edge padding on the hardware adapter or on WARP.
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--measure-surface-backdrop-padding")
+        return PopupSurfaceTests::MeasureSurfaceBackdropPadding(std::wstring_view(__wargv[2]) == L"Hardware");
     GraphicsFixture gpu;
     Hr(gpu.Create(), "supplied WARP device");
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-combobox-popup-layout")

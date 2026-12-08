@@ -146,6 +146,7 @@
     X(popups, backdropBlurPasses)            /* Gaussian blur passes drawn over a popup's captured backdrop (Menu, ComboBox, transient surfaces). */           \
     X(popups, backdropCapturePixels)         /* Screen pixels copied by GDI backdrop captures. */                                                              \
     X(popups, backdropCaptures)              /* Synchronous GDI BitBlt captures of the screen behind a popup. */                                               \
+    X(popups, backdropPaddingCopies)         /* W5.12 (review N8): copy commands padding a pyramid build with the view's edge pixels. */                       \
     X(popups, backdropPyramidBuilds)         /* W5.12: copies of one pane's read extent of the view's surface, downsampled into the backdrop pyramid. */       \
     X(popups, backdropPyramidPixels)         /* Device pixels of the view's surface those pyramid builds copied. */                                            \
     X(popups, backdropSurfaceBlurs)          /* W5.12: blur passes of one pane over its own pyramid (one per blurred pane drawn). */                           \

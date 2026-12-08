@@ -614,9 +614,12 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     if (FAILED(copy->CopyFromBitmap(&origin, target.get(), &source)))
         return false;
     // The padding (at most factor - 1 columns and rows, at the view's right and bottom edges) repeats the edge pixels: transparent
-    // padding read as opaque black on a target that ignores alpha and darkened the blur there (review L3).
+    // padding read as opaque black on a target that ignores alpha and darkened the blur there (review L3). Each copy command counts
+    // popups.backdropPaddingCopies (review N8: up to 63 per build at a factor of 8).
+    auto& popups = Detail::Work().popups;
     for (UINT32 x = copiedWidth; x < width; ++x)
     {
+        ++popups.backdropPaddingCopies;
         const D2D1_POINT_2U at = D2D1::Point2U(x, 0u);
         const D2D1_RECT_U edge = D2D1::RectU(UINT32(regionPx.right) - 1u, UINT32(regionPx.top), UINT32(regionPx.right), UINT32(regionPx.bottom));
         if (FAILED(copy->CopyFromBitmap(&at, target.get(), &edge)))
@@ -624,19 +627,20 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     }
     for (UINT32 y = copiedHeight; y < height; ++y)
     {
+        ++popups.backdropPaddingCopies;
         const D2D1_POINT_2U at = D2D1::Point2U(0u, y);
         const D2D1_RECT_U edge = D2D1::RectU(UINT32(regionPx.left), UINT32(regionPx.bottom) - 1u, UINT32(regionPx.right), UINT32(regionPx.bottom));
         if (FAILED(copy->CopyFromBitmap(&at, target.get(), &edge)))
             return false;
         for (UINT32 x = copiedWidth; x < width; ++x)
         {
+            ++popups.backdropPaddingCopies;
             const D2D1_POINT_2U corner = D2D1::Point2U(x, y);
             const D2D1_RECT_U pixel = D2D1::RectU(UINT32(regionPx.right) - 1u, UINT32(regionPx.bottom) - 1u, UINT32(regionPx.right), UINT32(regionPx.bottom));
             if (FAILED(copy->CopyFromBitmap(&corner, target.get(), &pixel)))
                 return false;
         }
     }
-    auto& popups = Detail::Work().popups;
     ++popups.backdropPyramidBuilds;
     popups.backdropPyramidPixels += uint64_t(copiedWidth) * copiedHeight;
 

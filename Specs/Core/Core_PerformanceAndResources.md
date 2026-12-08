@@ -351,7 +351,9 @@ snapshot, delta and receipt.
   and destroyed. GDI backdrop captures count `popups.backdropCaptures` and their pixels, and each blur drawn over such a
   capture counts `popups.backdropBlurPasses` (since W5.12 DxUi captures nothing, so `popups.backdropCaptures` stays 0; a
   blur pass is counted only over a capture an application supplied); each copy and downsampling of the view's own surface for [overlay backdrops](#overlay-backdrops) counts
-  `popups.backdropPyramidBuilds` and its copied pixels `popups.backdropPyramidPixels`, and each pane blurred from it
+  `popups.backdropPyramidBuilds` and its copied pixels `popups.backdropPyramidPixels`, each copy command that pads such a
+  copy with the view's edge pixels `popups.backdropPaddingCopies` (one per padding column, row and corner pixel at the
+  view's right and bottom edges: at most 63 per build at a factor of 8), and each pane blurred from it
   `popups.backdropSurfaceBlurs`; each filter of an editable `ComboBox`'s popup items counts
   `popups.comboBoxPopupRebuilds`, each popup text width a `ComboBox` measures counts `popups.comboBoxItemWidthMeasurements`
   (one per item when its retained widths are stale, the no-matches text once) and each popup placement it computes because
@@ -2072,7 +2074,8 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
   device loss and surface release, and by the registry. The frame verifier's reference paint (test programs) uses a cache
   of its own, made for that paint and released at its end: the frame's cache is neither read nor written, so the resident
   bytes and the frame's picture do not depend on whether the verifier runs.
-- Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropSurfaceBlurs`; a steady frame,
+- Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropPaddingCopies`,
+  `popups.backdropSurfaceBlurs`; a steady frame,
   and a frame that repaints an overlay culled by region frames elsewhere, makes no bitmap, effect or context.
 
 ### Page transition snapshots

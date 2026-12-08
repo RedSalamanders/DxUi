@@ -2551,6 +2551,170 @@ inline int MeasureSurfaceBackdrop(bool hardware)
     return 0;
 }
 
+// Review N8: one Acrylic pane (blur 40 DIP at 96 DPI, so a factor of 8 and a reach of 136 pixels) of 200 by 120 DIP in a view
+// whose sides leave 1 pixel past the factor's grid, so a read extent clamped at the right or bottom edge pads 7 columns or rows.
+struct PaddingCase
+{
+    const char* name;
+    UINT widthPx;
+    UINT heightPx;
+    D2D1_RECT_F pane;
+    uint64_t copies; // today's padding copy commands per build: 7 per column, 7 per row, 49 corner pixels
+};
+inline constexpr std::array<PaddingCase, 4u> kPaddingCases{{
+    {"(a) no edge", 801u, 601u, {300.0f, 240.0f, 500.0f, 360.0f}, 0u},
+    {"(b) right edge", 801u, 601u, {601.0f, 240.0f, 801.0f, 360.0f}, 7u},
+    {"(c) right and bottom edges", 801u, 601u, {601.0f, 481.0f, 801.0f, 601.0f}, 63u},
+    {"(c0) right and bottom edges on the grid", 800u, 600u, {600.0f, 480.0f, 800.0f, 600.0f}, 0u},
+}};
+
+struct PaddingView
+{
+    PaddingView(ID3D11Device* device, const PaddingCase& scene) : widthPx(scene.widthPx), heightPx(scene.heightPx)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(device, graphics), "padding graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "padding view");
+        view.Controls().SetTheme(MakeTheme(DxUi::OverlayMaterial::Acrylic, true));
+        auto root          = std::make_unique<DxUi::Panel>();
+        DxUi::Label* label = root->AddChild<DxUi::Label>(L"Content under the pane, up to the view's corner");
+        label->SetBounds(D2D1::RectF(0.0f, 0.0f, float(widthPx), float(heightPx)));
+        TransientProbe* const probe = root->AddChild<TransientProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, float(widthPx), float(heightPx)));
+        probe->surfaceRect = scene.pane;
+        view.Controls().SetRoot(std::move(root));
+    }
+    PaddingView(const PaddingView&)            = delete;
+    PaddingView& operator=(const PaddingView&) = delete;
+    ~PaddingView()
+    {
+        view.Detach();
+    }
+    DxUi::EmbeddedHost view;
+    UINT widthPx;
+    UINT heightPx;
+};
+
+// Review N8, pinned: the copy commands a build's padding issues per case (see MeasureSurfaceBackdropPadding for their cost). A
+// later change cannot raise the count unseen.
+__declspec(noinline) inline void TestSurfaceBackdropEdgePaddingCopies(GraphicsFixture& gpu)
+{
+    for (const PaddingCase& scene : kPaddingCases)
+    {
+        PaddingView padding(gpu.device.get(), scene);
+        const WorkCounterScope scope;
+        Hr(padding.view.Prepare(scene.widthPx, scene.heightPx, 96.0f), "padding frame");
+        const WorkCounters work = scope.Delta();
+        std::cout << std::format("  surface backdrop {}: {} build(s), {} blur(s), {} padding copies\n",
+                                 scene.name,
+                                 work.popups.backdropPyramidBuilds,
+                                 work.popups.backdropSurfaceBlurs,
+                                 work.popups.backdropPaddingCopies);
+        Check(work.popups.backdropPyramidBuilds == 1u && work.popups.backdropSurfaceBlurs == 1u, "the pane is blurred from one build");
+        Check(work.popups.backdropPaddingCopies == scene.copies, "N8: the padding of a build issues today's copy commands, no more");
+    }
+    std::cout << "PASS surface backdrop edge padding: 0, 7 and 63 copy commands per build (no edge, right, right and bottom)\n";
+}
+
+// Review N8 receipt, not a gate: the time of one frame with one blurred pane per case of kPaddingCases, Release, run alone:
+// DxUi.EmbeddedTests.exe --measure-surface-backdrop-padding Hardware|Warp. Each frame repaints whole and builds one pyramid. The
+// GPU work counts: each frame is timed on the CPU from before Prepare until the GPU has passed a timestamp issued after it (the
+// frame's D2D work, its pyramid copies included, is submitted at the frame's EndDraw and retired before that timestamp), and by
+// the GPU's own timestamps around it. Each round times kFrames frames per case, cases interleaved round by round; the result per
+// case is the smallest mean over the rounds.
+inline int MeasureSurfaceBackdropPadding(bool hardware)
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(! hardware), "padding measurement device");
+    {
+        wil::com_ptr_nothrow<IDXGIDevice> dxgi;
+        wil::com_ptr_nothrow<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC description{};
+        if (SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(dxgi.put()))) && SUCCEEDED(dxgi->GetAdapter(adapter.put())) &&
+            SUCCEEDED(adapter->GetDesc(&description)))
+            std::wcout << L"adapter: " << description.Description << L"\n";
+    }
+    constexpr size_t kWarmup = 20u, kFrames = 200u, kRounds = 7u;
+    wil::com_ptr_nothrow<ID3D11Query> disjoint, begin, end;
+    D3D11_QUERY_DESC query{D3D11_QUERY_TIMESTAMP_DISJOINT, 0u};
+    Hr(gpu.device->CreateQuery(&query, disjoint.put()), "disjoint query");
+    query.Query = D3D11_QUERY_TIMESTAMP;
+    Hr(gpu.device->CreateQuery(&query, begin.put()), "begin timestamp");
+    Hr(gpu.device->CreateQuery(&query, end.put()), "end timestamp");
+    std::vector<std::unique_ptr<PaddingView>> views;
+    for (const PaddingCase& scene : kPaddingCases)
+        views.push_back(std::make_unique<PaddingView>(gpu.device.get(), scene));
+    std::array<double, kPaddingCases.size()> bestWall{}, bestGpu{}, bestCpu{};
+    bestWall.fill(1.0e300);
+    bestGpu.fill(1.0e300);
+    bestCpu.fill(1.0e300);
+    std::array<uint64_t, kPaddingCases.size()> copies{}, builds{}, pixels{};
+    for (size_t round = 0u; round < kRounds; ++round)
+        for (size_t index = 0u; index < kPaddingCases.size(); ++index)
+        {
+            PaddingView& padding = *views[index];
+            double wallSum = 0.0, gpuSum = 0.0, cpuSum = 0.0;
+            size_t samples = 0u;
+            copies[index] = builds[index] = pixels[index] = 0u;
+            for (size_t frame = 0u; frame < kWarmup + kFrames; ++frame)
+            {
+                padding.view.Controls().Invalidate();
+                const WorkCounterScope scope;
+                gpu.context->Begin(disjoint.get());
+                gpu.context->End(begin.get());
+                const auto start = std::chrono::steady_clock::now();
+                Hr(padding.view.Prepare(padding.widthPx, padding.heightPx, 96.0f), "padding measured frame");
+                const auto prepared = std::chrono::steady_clock::now();
+                gpu.context->End(end.get());
+                gpu.context->End(disjoint.get());
+                UINT64 t0 = 0u, t1 = 0u;
+                while (gpu.context->GetData(end.get(), &t1, sizeof(t1), 0u) == S_FALSE)
+                    static_cast<void>(SwitchToThread());
+                const auto retired = std::chrono::steady_clock::now();
+                D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data{};
+                while (gpu.context->GetData(disjoint.get(), &data, sizeof(data), 0u) == S_FALSE)
+                    static_cast<void>(SwitchToThread());
+                while (gpu.context->GetData(begin.get(), &t0, sizeof(t0), 0u) == S_FALSE)
+                    static_cast<void>(SwitchToThread());
+                const WorkCounters work = scope.Delta();
+                if (frame < kWarmup || data.Disjoint || data.Frequency == 0u)
+                    continue;
+                wallSum += std::chrono::duration<double, std::micro>(retired - start).count();
+                cpuSum += std::chrono::duration<double, std::micro>(prepared - start).count();
+                gpuSum += static_cast<double>(t1 - t0) * 1.0e6 / static_cast<double>(data.Frequency);
+                ++samples;
+                copies[index] += work.popups.backdropPaddingCopies;
+                builds[index] += work.popups.backdropPyramidBuilds;
+                pixels[index] += work.popups.backdropPyramidPixels;
+            }
+            Check(samples != 0u && builds[index] == samples, "each measured frame builds one pyramid");
+            bestWall[index] = (std::min)(bestWall[index], wallSum / static_cast<double>(samples));
+            bestGpu[index]  = (std::min)(bestGpu[index], gpuSum / static_cast<double>(samples));
+            bestCpu[index]  = (std::min)(bestCpu[index], cpuSum / static_cast<double>(samples));
+            if (round + 1u == kRounds)
+                std::cout << std::format("{}: {} frames x {} rounds, {:.2f} padding copies and {} copied pixels per build; smallest mean per "
+                                         "frame: until retired {:.1f} us, GPU {:.1f} us, CPU (Prepare) {:.1f} us\n",
+                                         kPaddingCases[index].name,
+                                         samples,
+                                         kRounds,
+                                         static_cast<double>(copies[index]) / static_cast<double>(builds[index]),
+                                         pixels[index] / builds[index],
+                                         bestWall[index],
+                                         bestGpu[index],
+                                         bestCpu[index]);
+        }
+    std::cout << std::format("(c) minus (a): until retired {:+.1f} us, GPU {:+.1f} us, CPU {:+.1f} us\n",
+                             bestWall[2] - bestWall[0],
+                             bestGpu[2] - bestGpu[0],
+                             bestCpu[2] - bestCpu[0]);
+    std::cout << std::format("(c) minus (c0), the padding alone: until retired {:+.1f} us, GPU {:+.1f} us, CPU {:+.1f} us\n",
+                             bestWall[2] - bestWall[3],
+                             bestGpu[2] - bestGpu[3],
+                             bestCpu[2] - bestCpu[3]);
+    views.clear();
+    return 0;
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     std::cout << std::unitbuf; // a fail-fast loses buffered output
@@ -2580,6 +2744,7 @@ inline void Run(GraphicsFixture& gpu)
     TestSurfaceBackdropInsideALayerIsSolid(gpu);
     TestSurfaceBackdropInsidePageTransitionIsSolid(gpu);
     TestSurfaceBackdropVerifierKeepsNothing(gpu);
+    TestSurfaceBackdropEdgePaddingCopies(gpu);
     TestSurfaceBackdropReleasedAfterRegionFrames(gpu);
     TestCaptureTransientSurfaceBackdropCapturesNothing(gpu);
     TestPopupWindowSystemBackdrop();
