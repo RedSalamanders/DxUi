@@ -1116,8 +1116,6 @@ void PageHost::StartTransitionMotion(ControlHost& host, const Control* source, c
     state.landRequested               = false;
     state.lastTickUs                  = nowUs;
     _transition.hasConnectedAnimation = state.current.hasFlight;
-    _transition.sourceRectDip         = state.current.sourceRect;
-    _transition.targetRectDip         = state.current.targetRect;
 }
 
 void PageHost::PaintTransition(ControlHost& host) const

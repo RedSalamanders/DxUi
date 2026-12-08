@@ -249,11 +249,13 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
     // Frames that lay out no string new to the host's text table, the landing frame among them, and what they allocate. A
     // string new to the table is laid out and its glyph runs captured where it is first drawn: FX11 gives each page it slides
     // in a title of its own ("Page N"), first drawn when the incoming page first shows (its opacity is 0 until then).
-    uint64_t quietFrames = 0u, quietAllocated = 0u, newTextFrames = 0u;
+    uint64_t quietFrames = 0u, quietAllocated = 0u, newTextFrames = 0u, mostNewTextFramesInASlide = 0u;
     for (size_t rate = 0u; rate < Fx11::kRates.size(); ++rate)
     {
         const size_t phase = Fx11::PhaseIndex(rate, Fx11::Transition::PageSlide);
         const auto& steps  = run.phases[phase].steps;
+        const uint64_t newTextFramesBefore = newTextFrames;
+        const auto noteSlide = wil::scope_exit([&]() noexcept { mostNewTextFramesInASlide = (std::max)(mostNewTextFramesInASlide, newTextFrames - newTextFramesBefore); });
         for (size_t step = 0u; step < steps.size(); ++step)
         {
             const uint64_t created = PerformanceFixtures::CounterValue(steps[step], "resources.layer.created").value_or(0u);
@@ -290,6 +292,8 @@ inline void TestFx11SlideCreatesNoLayerAndAllocatesNothing()
     Check(layers == 0u, "W5.6 FX11: a page slide creates no layer in any frame after its first");
     Check(quietFrames > 0u && quietAllocated == 0u,
           "W5.6 FX11: a page slide allocates nothing in any frame after its first that lays out no new string, its landing frame included");
+    // Review 9: the frames left out of the zero check are bounded: the incoming page's one new title is laid out in one frame.
+    Check(mostNewTextFramesInASlide <= 1u, "W5.6 FX11: at most one frame of each slide lays out a new string");
 #if ! defined(DXUI_W56_BEFORE)
     Check(snapshotBytes > 0u, "W5.6 FX11: each slide's first frame snapshots its outgoing page");
 #endif
@@ -649,9 +653,9 @@ inline void TestPageTransitionParity(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 rule 10: page transitions in the incremental-versus-fresh oracle\n";
 }
 
-// The FX11 gate's allocation clause, attributed: FX11's view repaints whole in every transition frame (a PageHost in transition
-// has an unbounded reach, W4.10) and its Tree allocates in each repaint, so FX11's step counts hold the Tree's cost. Here a slide
-// of FX11's page beside FX11's other controls, without and with its Tree: every tick and paint after the first frame.
+// The FX11 gate's allocation clause, attributed: a slide of FX11's page beside FX11's other controls, without and with its Tree.
+// A transition frame repaints the PageHost's bounds alone (rule 10), so the controls beside it are not repainted; whatever
+// they are, every tick and paint after the first frame allocates nothing, in both cases.
 inline void TestSlideFramesAllocateNothing(GraphicsFixture& gpu)
 {
     static PerformanceFixtures::Fx11::MotionTreeModel model;
@@ -703,10 +707,9 @@ inline void TestSlideFramesAllocateNothing(GraphicsFixture& gpu)
         std::cout << "W5.6 FX11 slide " << (withTree ? "with" : "without") << " FX11's Tree: " << frames << " frames after the first, " << made
                   << " allocations\n";
         Check(frames > 5u && ! view.pages->HasActiveTransition(), "W5.6 FX11 slide: the slide runs and lands");
-        if (! withTree)
-            Check(made == 0u, "W5.6 FX11: a page slide's ticks and paints allocate nothing after its first frame");
+        Check(made == 0u, "W5.6 FX11: a page slide's ticks and paints allocate nothing after its first frame, with or without the Tree");
     }
-    std::cout << "PASS W5.6 FX11 slide: the transition's frames allocate nothing (the Tree's repaint measured beside it)\n";
+    std::cout << "PASS W5.6 FX11 slide: the transition's frames allocate nothing, with and without the Tree beside it\n";
 }
 
 #if ! defined(DXUI_W56_BEFORE)
@@ -803,7 +806,29 @@ inline void TestHiddenAndRetargetResizeLand(GraphicsFixture& gpu)
         std::cout << "W5.6 F7: the frame after the resize differs from the page at rest in " << difference.pixels << " pixels\n";
         Check(difference.pixels == 0u, "W5.6 F7: the frame after the resize is the incoming page at rest");
     }
-    std::cout << "PASS W5.6 F6, F7: hidden, and a retarget then a resize, land the transition\n";
+    // Review 9: a flow direction change mid-flight, and a DPI change between a retarget and its composite, land it too.
+    for (const bool flow : {true, false})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Change(1u, true);
+        view.Advance(16u);
+        if (flow)
+            view.root->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+        else
+        {
+            view.Change(2u, true); // a retarget: its composite is pending until the next paint
+            view.dpi = 120.0f;
+        }
+        const char* const name            = flow ? "a flow direction change" : "a retarget then a DPI change";
+        const std::vector<uint8_t> landed = view.Pixels();
+        view.Advance(16u);
+        Check(! view.pages->HasActiveTransition(), "W5.6 F7: a flow direction change, or a retarget then a DPI change, lands the transition");
+        const PixelDifference difference = Compare(landed, view.Pixels());
+        std::cout << "W5.6 F7: the frame after " << name << " differs from the page at rest in " << difference.pixels << " pixels\n";
+        Check(difference.pixels == 0u, "W5.6 F7: the frame after the change is the incoming page at rest");
+        Check(view.view.GetStatistics().pageSnapshotBytes == 0u, "W5.6 F7: nothing of the transition is held after it lands");
+    }
+    std::cout << "PASS W5.6 F6, F7: hidden, a retarget then a resize or a DPI change, and a flow direction change land the transition\n";
 }
 
 // F3: a page whose connected button sits in a ScrollPanel scrolled by `offset`, inside a panel at `opacity`; `fullWidth`

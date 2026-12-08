@@ -2556,8 +2556,6 @@ private:
         bool hasConnectedAnimation = false;
         uint64_t startTickMs       = 0u;
         float linearProgress       = 1.0f;
-        D2D1_RECT_F sourceRectDip  = D2D1::RectF();
-        D2D1_RECT_F targetRectDip  = D2D1::RectF();
         // Keep test-only transition state in the layout for all builds so
         // DxUi static-library consumers cannot diverge on PageHost storage.
         bool debugFrozen          = false;
