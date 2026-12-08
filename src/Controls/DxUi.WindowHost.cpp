@@ -2908,7 +2908,15 @@ void ControlHost::RestoreTickRequest(const TickRequest& request) noexcept
 {
     if (! request.control || request.lifetime.expired() || request.control->GetHost() != this)
         return;
-    AddScheduleRequest(*request.control, request.kind, request.dueTickMs, request.motion, request.motionLoop, request.motionSettleTickMs, &request.motionHeld);
+    // W5.6 review 8: `request` may be an element of _tickDue, which AddScheduleRequest may reallocate: copied first.
+    const Control& control            = *request.control;
+    const TickRequestKind kind        = request.kind;
+    const uint64_t dueTickMs          = request.dueTickMs;
+    const bool motion                 = request.motion;
+    const bool motionLoop             = request.motionLoop;
+    const uint64_t motionSettleTickMs = request.motionSettleTickMs;
+    const bool motionHeld             = request.motionHeld;
+    AddScheduleRequest(control, kind, dueTickMs, motion, motionLoop, motionSettleTickMs, &motionHeld);
 }
 
 bool ControlHost::ForgetControl(const Control& control) noexcept

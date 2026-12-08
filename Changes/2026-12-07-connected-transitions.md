@@ -9,7 +9,8 @@
   view. A `Tree` reuses its row record from paint to paint (a model that assigns into its
   strings lets a repaint allocate nothing); before each `GetVisibleItem` call every field of the record is back at its
   declared default (strings empty, no parent), so a model may set only the fields it uses and rely on the others being
-  defaults, never on values of an earlier row or another tree; and a wake of the frame schedule no longer grows its list of due controls. The first frame equals
+  defaults, never on values of an earlier row or another tree; and the frame schedule's list of due controls now grows together with its list of requests, so a wake allocates only when a
+  tick inside it adds a request beyond the most the schedule has held at once (bounded and amortised). The first frame equals
   the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
   window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
   (until the W9.8 cap; up to twice that during the one paint that makes a retarget's composite, which is drawn from the
