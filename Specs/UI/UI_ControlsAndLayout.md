@@ -283,9 +283,17 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
 - A control that keeps its fields in a lazily allocated motion block (W5.4) frees the block in one place only: its own
   `Tick`, after the advance returned, once every field rests (`Detail::ReleaseMotionAtRest`). Every other path that lands
   the fields (disabled, a structural change, a host change, a landing move) leaves the block and asks its host for one
-  tick (`Detail::ReleaseMotionAtNextTick`), which frees it. A control that leaves its host in mid-motion lands at once and
-  keeps its small, still block until it ticks again on a host or is destroyed; a hidden control's tick request is dropped,
-  so it keeps it until it is shown and ticks.
+  tick (`Detail::ReleaseMotionAtNextTick`), which frees it. A control that leaves its host in mid-motion: a TabControl
+  lands its selection indicator and focus ring, and a ProgressBar's sweep keeps the phase the old host's clock gives it and
+  starts again on the new host's clock; each keeps its small, still block until it ticks again on a host or is destroyed.
+  Every other control (the Button family, Slider, PageIndicator, ThroughputGraph, Splitter, ColorSwatch, ColorPicker) keeps
+  its block in mid-motion: on its next host its fields go on from where they were on that host's clock, and land at its
+  first tick there when that clock is behind the one the motion started on. A hidden control's tick request is held, not
+  dropped, and served once the control is shown: that tick frees a block at rest.
+- Code that can run the application's code (a routing, the wake request of a motion start, which on an embedded host may
+  call the application's preparation callback) may destroy the control: a helper takes the control's lifetime before it
+  and reads nothing of a destroyed control afterwards (`Detail::ReleaseMotionAtNextTick(control, lifetime, block)` after
+  such a call; W5.4 fixes 2).
 - `Detail::LandAnimated(fields...)` lands every field on its target at once, for a control whose motion must not survive
   (it leaves its host, or is hidden or disabled for good).
 - `Paint` reads `field.Value(host)`: the sample at the host's animation clock, exactly the target at rest. It draws an
@@ -1268,8 +1276,9 @@ Reduced motion snaps every visual. Keyboard steps still use `SetStep` / `SetLarg
 fat-finger target size the control to at least the 48 DIP hit band; they do not enlarge the chrome disc to match. Give the
 Slider 48 DIP of cross-axis room to show the full touch halo and keep neighboring content outside its bounds; a scrolled
 viewport or host edge clips both the halo and the control's rendering. Popup and menu overlay layers paint above the halo.
-`SetValue` with the value the Slider already has changes nothing, so an application that echoes the value back from its
-change handler (two-way binding) keeps the thumb's motion toward it; a different value snaps.
+`SetValue` with the value the Slider already has does nothing, so an application that echoes the value back from its
+change handler (two-way binding) keeps the thumb's motion toward it; a different value snaps. This changed in W5.4: the
+same value used to stop a pending thumb animation, and no public call stops a running thumb motion in this version.
 Non-finite values, range limits and steps leave the previous valid state unchanged. A range whose span overflows
 also leaves the prior range intact. A release that invokes a preview callback revalidates its drag generation, host and capture owner before committing. A callback that transfers capture cancels only the old draft; a canceled and restarted drag retains its own capture and release.
 

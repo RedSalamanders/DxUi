@@ -95,9 +95,9 @@ template <typename Block, typename Deleter> bool ReleaseMotionAtRest(const Contr
     block.reset();
     return true;
 }
-// A block whose every field rests asks the control's host for one tick, whose ReleaseMotionAtRest frees it. Without a host,
-// or on a hidden control (whose requests the host drops), it stays, small and still, until the control ticks again or is
-// destroyed: a stated, accepted cost (W5.4 review A, L-A3; review B, L-1).
+// A block whose every field rests asks the control's host for one tick, whose ReleaseMotionAtRest frees it. Without a host it
+// stays, small and still, until the control ticks again on a host or is destroyed; on a hidden control the host holds the
+// request and serves it once the control is shown: a stated, accepted cost (W5.4 review A, L-A3; review B, L-1).
 template <typename Block, typename Deleter> void ReleaseMotionAtNextTick(const Control& control, const std::unique_ptr<Block, Deleter>& block) noexcept
 {
     if (! block || block->Apply([](const auto&... fields) noexcept { return AnyAnimated(fields...); }))

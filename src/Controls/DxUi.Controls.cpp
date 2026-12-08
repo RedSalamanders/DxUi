@@ -8010,8 +8010,8 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     const auto position  = static_cast<size_t>(MotionField::Position);
     if (IsSameValueTarget(clamped))
     {
-        // A model acknowledgement can match the accepted target while the painted thumb is still moving.
-        // SetValue is silent and immediate even for that same target; it must also retire animation work.
+        // The same target while the thumb still moves. SetValue never gets here with it (the same value changes nothing and
+        // keeps the motion); a drag that follows the pointer exactly (no animation) lands a jump still in flight here.
         if (! animatePosition && _motion && ! _motion->fields[position].IsAtRest())
         {
             SnapDisplayedValue();

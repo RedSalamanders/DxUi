@@ -1,8 +1,9 @@
 - Move the controls' state changes onto the motion core (plan item W5.4, first slice): each moves under a shared design
   token (spring.micro for hover, focus and press, spring.control for values and state, spring.spatial for a selection's
   position), retargets in flight from the value and velocity it shows, asks for no frame at rest and lands at once under
-  reduced motion, before the control's first paint through the library's paint walk, and while it is hidden or
-  disabled. The motion lives in a block allocated on a control's first animated change and freed by its
+  reduced motion, before the control's first paint through the library's paint walk, while its own visibility flag is
+  off and while it is disabled (under a hidden ancestor a control still moves, unseen, and shows where the host's clock
+  puts it once shown). The motion lives in a block allocated on a control's first animated change and freed by its
   next tick at rest, so a Button, Toggle, Checkbox or RadioButton is 80 bytes smaller at rest. A shared motion probe
   counts every control's motion starts and landings and freezes paint at a chosen progress for tests and captures,
   replacing the per-control progress probes (their public Debug readers remain and now say what they return).
@@ -15,8 +16,9 @@
     toggled button's border fades in with hover and focus instead of appearing at once.
   - Slider: the thumb's hover and press look, the touch halo and the value move. A press on the track eases the thumb to
     the pointer, and from the first pointer move with the button held the thumb follows the pointer exactly; a release
-    without a move lets the jump finish. `SetValue` with the value the slider already has changes nothing, so a change
-    handler that echoes the value keeps the keyboard motion. A touch press and its release never show the hover look:
+    without a move lets the jump finish. `SetValue` with the value the slider already has does nothing, so a change
+    handler that echoes the value keeps the keyboard motion. This is a change: that call used to stop a pending thumb
+    animation, and in this version no public call stops a running thumb motion. A touch press and its release never show the hover look:
     the thumb goes between its rest and pressed sizes directly, and a mouse arriving while it returns takes it on to the
     hover look from the size it shows, without a jump.
   - ProgressBar: the determinate value now moves; the indeterminate sweep runs on the host's clock, in phase after being

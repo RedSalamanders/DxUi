@@ -257,6 +257,9 @@ slider->SetOnChange([&model](DxUi::SliderChange change) {
 
 Keep preview separate from durable application commands. An asynchronous backend acknowledgement is separate from
 local intent. Keep model/callback captures alive, and do not reuse borrowed control pointers after root replacement.
+`SetValue` with the value the slider already has does nothing, so echoing the value back from the change handler keeps
+the thumb's motion; a different value snaps. This is a change: the same value used to stop a pending thumb animation,
+and no public call stops a running thumb motion in this version.
 The [embedded scene](../Samples/EmbeddedControls/EmbeddedScene.h) is a complete typed event example;
 [embedded tests](../Tests/Embedded/Embedded.Tests.Embedded.cpp) cover drag cancellation and root changes during callbacks.
 
