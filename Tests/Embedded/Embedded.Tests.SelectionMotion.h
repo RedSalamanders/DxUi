@@ -55,8 +55,8 @@ inline void TwoFrames(Scene& scene)
 // The last start recorded for `control`, if any; with a token, the last under that token (the selection position's, not the
 // focus ring's a keyboard selection of an unfocused control also starts).
 [[nodiscard]] inline const DxUi::Detail::MotionProbe::Start* LastStart(const DxUi::Detail::MotionProbe& probe,
-                                                                      const DxUi::Control& control,
-                                                                      std::optional<MotionToken> token = std::nullopt) noexcept
+                                                                       const DxUi::Control& control,
+                                                                       std::optional<MotionToken> token = std::nullopt) noexcept
 {
     const DxUi::Detail::MotionProbe::Start* last = nullptr;
     for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
@@ -351,8 +351,8 @@ inline bool TestTabControlUnfocusedPressMoves(GraphicsFixture& gpu)
 
     DxUi::Detail::MotionProbe probe;
     DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
-    const D2D1_RECT_F tab2 = tabs->DebugGetTabRect(2u);
-    const D2D1_POINT_2F at = D2D1::Point2F((tab2.left + tab2.right) * 0.5f, (tab2.top + tab2.bottom) * 0.5f);
+    const D2D1_RECT_F tab2                    = tabs->DebugGetTabRect(2u);
+    const D2D1_POINT_2F at                    = D2D1::Point2F((tab2.left + tab2.right) * 0.5f, (tab2.top + tab2.bottom) * 0.5f);
     static_cast<void>(tabs->OnMouseDown(ControlMotionCatalog::View(scene).Controls(), at, false, 0u));
     require(tabs->GetSelectedIndex() == std::optional<size_t>{2u} && tabs->HasFocus(), "the press selects tab 2 and focuses the control");
     require(SpatialStarts(probe, *tabs) == 1u, "the press makes exactly one spring.spatial start");
@@ -399,9 +399,9 @@ inline bool TestSliderDragFollowsAfterTrackPress(GraphicsFixture& gpu)
     DxUi::Slider& slider = BuildSlider(scene, gpu);
     DxUi::Detail::MotionProbe probe;
     DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
-    const D2D1_RECT_F track = slider.DebugGetTrackRect();
-    const float y           = (track.top + track.bottom) * 0.5f;
-    float x                 = track.left + (track.right - track.left) * 0.3f;
+    const D2D1_RECT_F track                   = slider.DebugGetTrackRect();
+    const float y                             = (track.top + track.bottom) * 0.5f;
+    float x                                   = track.left + (track.right - track.left) * 0.3f;
     scene.port->DispatchPointer({DxUi::PointerAction::Down, x, y});
     const DxUi::Detail::MotionProbe::Start* const jump = LastStart(probe, slider, MotionToken::SpringControl);
     require(jump && jump->scalar && slider.DebugGetDisplayedValue() != slider.GetValue(), "the press on the track jumps the thumb under spring.control");
@@ -511,11 +511,11 @@ inline bool TestSliderTouchSkipsHover(GraphicsFixture& gpu)
 // that runs inside the routing of a motion start. It notes whether the control's motion had started when it ran.
 struct DisableOnInvalidation final
 {
-    DxUi::Control* control                  = nullptr;
-    const DxUi::Detail::MotionProbe* probe  = nullptr;
-    bool armed                              = false;
-    size_t fired                            = 0u;
-    bool startedBefore                      = false;
+    DxUi::Control* control                 = nullptr;
+    const DxUi::Detail::MotionProbe* probe = nullptr;
+    bool armed                             = false;
+    size_t fired                           = 0u;
+    bool startedBefore                     = false;
     static void Request(void* context) noexcept
     {
         auto* const self = static_cast<DisableOnInvalidation*>(context);
@@ -566,9 +566,9 @@ inline bool TestMotionBlockOutlivesApplicationCodeInRouting(GraphicsFixture& gpu
 
     DxUi::Detail::MotionProbe probe;
     DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
-    hook.control = button;
-    hook.probe   = &probe;
-    hook.armed   = true;
+    hook.control                              = button;
+    hook.probe                                = &probe;
+    hook.armed                                = true;
     ControlMotionCatalog::Focus(scene, true);
     require(hook.fired == 1u && ! button->IsEnabled(), "the application disabled the button at the first invalidation");
     require(hook.startedBefore, "the first invalidation is the focus ring start's own routing");
@@ -595,7 +595,7 @@ inline bool TestDisabledMidMotionFreesAtNextTick(GraphicsFixture& gpu)
         DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
         row.apply(scene, true);
         const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*scene.control);
-        bool held = started && started->scalar;
+        bool held                                             = started && started->scalar;
         if (held)
         {
             scene.clockMs += 16u;
@@ -647,8 +647,7 @@ inline bool TestHiddenPanelCheckboxLands(GraphicsFixture& gpu)
     for (const DxUi::Detail::MotionProbe::Start& start : probe.starts)
         held = held && start.scalar == nullptr;
     if (! held)
-        std::cout << "  hidden panel: SetChecked made " << started << " motion starts and " << landed
-                  << " landings; every change lands with no block\n";
+        std::cout << "  hidden panel: SetChecked made " << started << " motion starts and " << landed << " landings; every change lands with no block\n";
     return held;
 }
 

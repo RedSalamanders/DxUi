@@ -1735,7 +1735,8 @@ void TestSliderAcknowledgementKeepsPendingAnimation()
             "acknowledgement of the same accepted target keeps the painted thumb's motion");
     Require(commits == 1, "silent acknowledgement emits no extra commit");
     static_cast<void>(slider->Tick(host, GetTickCount64() + 2'000));
-    Require(slider->DebugGetDisplayedValue() == 80 && ! slider->Tick(host, GetTickCount64() + 2'500), "the motion lands on the value and leaves no slider animation work");
+    Require(slider->DebugGetDisplayedValue() == 80 && ! slider->Tick(host, GetTickCount64() + 2'500),
+            "the motion lands on the value and leaves no slider animation work");
 }
 
 void TestSliderRejectsNonFiniteRangeAndSteps()

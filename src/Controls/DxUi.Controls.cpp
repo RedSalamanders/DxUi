@@ -3731,8 +3731,8 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
     // and tint do not fade (ResolveFocusAnimationProgress).
     // (the shared rule, Detail::StateChangeLandsAtOnce).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const bool land    = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest        = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     const float target = on ? 1.0f : 0.0f;
     if (! _motion)
     {
@@ -7830,8 +7830,8 @@ void Slider::ReleaseMotionAtNextTick() noexcept
 
 void Slider::SnapMotion() noexcept
 {
-    _motionRest =
-        static_cast<uint8_t>(_dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed) : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
+    _motionRest = static_cast<uint8_t>(_dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed)
+                                                 : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
     if (! _motion)
         return;
     _motion->fields[static_cast<size_t>(MotionField::Thumb)].Snap(MotionRest(MotionField::Thumb));
@@ -7878,7 +7878,8 @@ void Slider::SyncInteractionVisuals(ControlHost& host) noexcept
     const auto lifetime             = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
     MoveMotion(MotionField::Thumb,
-               _dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed) : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
+               _dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed)
+                         : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
     if (lifetime.expired() || GetHost() != originalHost)
         return;
     Invalidate(host);

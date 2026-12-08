@@ -598,7 +598,8 @@ struct AskedWake final
     bool loop             = false;
     uint64_t settleTickMs = 0u;
 };
-template <typename... Fields> [[nodiscard]] AskedWake RequestWakeBefore(ControlHost& host, const Control& control, uint64_t nowUs, const Fields&... fields) noexcept
+template <typename... Fields>
+[[nodiscard]] AskedWake RequestWakeBefore(ControlHost& host, const Control& control, uint64_t nowUs, const Fields&... fields) noexcept
 {
     AskedWake asked{};
     if (! (! fields.IsAtRest() || ...))
