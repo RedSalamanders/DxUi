@@ -2066,8 +2066,9 @@ fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
 
 A `PageHost` transition (plan item `W5.6`; Specs/UI/UI_ControlsAndLayout.md, "Page transitions") holds at most two bitmaps:
 the outgoing page and, with a connected element, its source, both premultiplied BGRA at device scale (4 bytes per device
-pixel of the rectangle they cover), made at the transition's first painted frame on one device context the `PageHost`
-keeps across transitions (released on detach and when the device changes). After that frame a transition creates no layer,
+pixel of the rectangle they cover), made at the transition's first painted frame on a device context of the `PageHost`'s own,
+made then from the frame's device and released with the snapshots: nothing of a transition, the context included, is
+held at rest, so no old device is kept alive after a device loss or an embedded `ReplaceDevice`. After that frame a transition creates no layer,
 bitmap or context and its ticks and paints allocate nothing; the incoming page uses Direct2D's pooled layer
 (`PushLayer(parameters, nullptr)`). Each transition frame repaints the `PageHost`'s bounds only (a region frame), and its
 landing frame repaints the whole view once (the outgoing page leaves the host). On `FX11`'s page slide at 30, 60, 144 and
@@ -2085,10 +2086,12 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
 - **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s hold now (0 outside a
   transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work counter
   `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike).
-- **Lifetime.** Released when the transition ends (its last motion lands, or it lands at once on a size, DPI or device
-  change), when the `PageHost` leaves its host, and when the device they were made on is lost or replaced. A retarget
-  replaces the outgoing bitmap with one picture of what was shown (the old ones go at that paint), so a chain of retargets
-  holds no more than one transition does.
+- **Lifetime.** The snapshots and their context are released when the transition ends (its last motion lands, or it
+  lands at once on a size, DPI or device change), when the `PageHost` leaves its host, and when the device they were made
+  on is lost or replaced; a transition that has ended holds nothing. A retarget replaces the outgoing bitmap with one
+  picture of what was shown (the old ones go at that paint), so a chain of retargets holds no more than one transition
+  does. They are not a retained cache: nothing rebuilds them and no frame at rest reads them. The retained-cache registry
+  (`src/Controls/DxUi.RetainedCaches.cpp`) exempts them as `PageHost._transitionState`, with that reason.
 
 ### Retained native device stack
 

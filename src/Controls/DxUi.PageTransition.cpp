@@ -1043,6 +1043,8 @@ void PageHost::ReleaseTransitionSnapshots() noexcept
     _transitionState->previous         = PageTransitionFrame{};
     _transitionState->compositePending = false;
     _transitionState->landRequested    = false;
+    // F2: nothing of a transition outlives it, its device context included (it holds the device it was made on).
+    _transitionState->context.reset();
 }
 
 void PageHost::RequestTransitionLanding() noexcept

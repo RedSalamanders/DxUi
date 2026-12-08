@@ -9,7 +9,8 @@
   the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
   window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
   (until the W9.8 cap): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes
-  held are reported in the new `EmbeddedStatistics::pageSnapshotBytes`. A `SetPage` during a transition continues from
+  held are reported in the new `EmbeddedStatistics::pageSnapshotBytes`. Nothing of a transition, its device context
+  included, is kept once it has ended. A `SetPage` during a transition continues from
   what is shown, with the interrupted page's position and velocity; on a view larger than the budget allows, the fading
   content is then shown at a reduced resolution. A size, DPI or device change during a transition lands it at once on the
   incoming page. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages

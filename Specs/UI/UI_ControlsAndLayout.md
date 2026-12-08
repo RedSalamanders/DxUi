@@ -369,7 +369,8 @@ the flight ends where the target is drawn at rest.
 - **Snapshots.** At the transition's first painted frame the `PageHost` renders the outgoing page into one bitmap and, with a
   connected element, the source into a second: premultiplied BGRA at the frame's DPI, covering the whole device pixels
   under the page's bounds (or the source's) at the screen's sub-pixel phase, the page's own pixels over transparent, on a
-  device context of the `PageHost`'s own (made once from the frame's device, so no clip or layer of the frame applies).
+  device context of the `PageHost`'s own (made at that frame from the frame's device and released with the snapshots, so
+  no clip or layer of the frame applies, and no device is held at rest).
   From then on the outgoing page is drawn from its bitmap with `DrawBitmap` opacity (nearest neighbour while its pixels
   fall one to one on device pixels, linear while it is between pixels): it is not painted and not ticked again. The page
   object is kept, and detached and destroyed once, at the end as before. The snapshots are released when the transition

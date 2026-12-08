@@ -670,7 +670,7 @@ std::span<const std::string_view> RetainedCacheAccess::Names() noexcept
 
 std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexcept
 {
-    static constexpr std::array<RetainedCacheExemption, 15u> exemptions{{
+    static constexpr std::array<RetainedCacheExemption, 16u> exemptions{{
         {"ControlHost._pointerHitCache",
          "The hit result of one pointer event (W2.9): kept from a cursor query to the mouse message it announces (a move a paced "
          "host holds carries it to its dispatch, W3.7), or within one embedded DispatchPointer, and dropped when that event ends; "
@@ -705,6 +705,12 @@ std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexce
          "clip and blurred capture (cachedClipGeometry, cachedBlurredBitmap with cachedBlurDip, made from cachedBlurSource; W2.4) are "
          "released by its own ReleaseRetainedBlur, SetCapture and Reset, and replaced when the device, DPI, blur or shape changes."},
         {"MenuFlyoutItem.BitmapIcon.cachedBitmap", "Bitmap made from an application HBITMAP for a native menu popup; see MenuPopup."},
+        {"PageHost._transitionState",
+         "A page transition's snapshots (outgoing page, connected source, a retarget's composite) and the device context they are "
+         "made on (W5.6): the pictures one transition shows, never rebuilt and never read by a frame at rest. All of it is released "
+         "when the transition ends (it lands, lands at once on a size, DPI or device change, or the PageHost is hidden or leaves "
+         "its host), so a drop between frames has nothing to drop at rest; the oracle compares the transition's frames "
+         "(TestPageTransitionParity)."},
     }};
     return exemptions;
 }
