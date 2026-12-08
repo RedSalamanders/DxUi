@@ -122,7 +122,9 @@ inline bool TestPageIndicatorSelectionPosition(GraphicsFixture& gpu)
 
         // A structural change while moving lands the position at once on the selected page and releases the block.
         indicator.SetPageCount(4u);
-        require(started->scalar == nullptr, "a page count change while moving lands the position and releases the motion block");
+        require(started->scalar && started->scalar->IsAtRest(), "a page count change while moving lands the position at once");
+        TwoFrames(scene);
+        require(started->scalar == nullptr, "the next tick releases the motion block (review A, M-A1: a block is freed only in Tick)");
     }
 
     // Disabled while moving: lands at once.
@@ -133,7 +135,9 @@ inline bool TestPageIndicatorSelectionPosition(GraphicsFixture& gpu)
     require(moving && moving->scalar, "a new selection starts the position again");
     TwoFrames(scene);
     indicator.SetEnabled(false);
-    require(! moving || moving->scalar == nullptr, "disabling the control while moving lands the position and releases the motion block");
+    require(! moving || (moving->scalar && moving->scalar->IsAtRest()), "disabling the control while moving lands the position at once");
+    TwoFrames(scene);
+    require(! moving || moving->scalar == nullptr, "the disabled control's next tick releases the motion block");
     probe.Clear();
     indicator.SetSelectedIndex(2u);
     require(probe.CountFor(indicator) == 0u && probe.CountFor(indicator, true) == 1u, "a disabled control's selection lands at once");
@@ -262,7 +266,9 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
 
         // A structural change while moving (a title that changes a tab's width) lands the position and releases the block.
         tabs->SetTabTitle(0u, L"Renamed");
-        require(started->scalar == nullptr, "a title change while moving lands the position and releases the motion block");
+        require(started->scalar && started->scalar->IsAtRest(), "a title change while moving lands the position at once");
+        TabsFrames(scene, 1u);
+        require(started->scalar == nullptr, "the next tick releases the motion block (review A, M-A1)");
     }
 
     // Each of these lands a moving position at once: removing a tab, the control resized, no selection, disabled.
@@ -279,18 +285,20 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
         }
         TabsFrames(scene, 2u);
         change();
-        require(moving->scalar == nullptr, what);
+        require(moving->scalar && moving->scalar->IsAtRest(), what);
+        TabsFrames(scene, 1u);
+        require(moving->scalar == nullptr, "the next tick releases the motion block (review A, M-A1)");
     };
-    landsAtOnce(0u, [&] { tabs->RemoveTab(2u); }, "removing a tab while moving lands the position and releases the motion block");
+    landsAtOnce(0u, [&] { tabs->RemoveTab(2u); }, "removing a tab while moving lands the position at once");
     landsAtOnce(1u, [&] {
         tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kTabsWidth) - 40.0f, static_cast<float>(kTabsHeight)));
-    }, "resizing the control while moving lands the position and releases the motion block");
-    landsAtOnce(0u, [&] { tabs->SetSelectedIndex(std::nullopt); }, "a selection that becomes none lands the position and releases the motion block");
+    }, "resizing the control while moving lands the position at once");
+    landsAtOnce(0u, [&] { tabs->SetSelectedIndex(std::nullopt); }, "a selection that becomes none lands the position at once");
     require(! tabs->GetSelectedIndex().has_value(), "the selection is none");
     probe.Clear();
     tabs->SetSelectedIndex(0u);
     require(probe.CountFor(*tabs) == 0u && probe.CountFor(*tabs, true) == 1u, "a selection from none lands at once (nothing to move from)");
-    landsAtOnce(1u, [&] { tabs->SetEnabled(false); }, "disabling the control while moving lands the position and releases the motion block");
+    landsAtOnce(1u, [&] { tabs->SetEnabled(false); }, "disabling the control while moving lands the position at once");
     probe.Clear();
     tabs->SetSelectedIndex(0u);
     require(probe.CountFor(*tabs) == 0u && probe.CountFor(*tabs, true) == 1u, "a disabled control's selection lands at once");
@@ -497,6 +505,119 @@ inline bool TestSliderTouchSkipsHover(GraphicsFixture& gpu)
     return held;
 }
 
+// ---- The motion block's lifetime (W5.4 review A, M-A1) ---------------------------------------------------------------------
+
+// An application whose invalidation callback disables a control at the first invalidation after it is armed: application code
+// that runs inside the routing of a motion start. It notes whether the control's motion had started when it ran.
+struct DisableOnInvalidation final
+{
+    DxUi::Control* control                  = nullptr;
+    const DxUi::Detail::MotionProbe* probe  = nullptr;
+    bool armed                              = false;
+    size_t fired                            = 0u;
+    bool startedBefore                      = false;
+    static void Request(void* context) noexcept
+    {
+        auto* const self = static_cast<DisableOnInvalidation*>(context);
+        if (! self->armed || ! self->control)
+            return;
+        self->armed         = false;
+        self->startedBefore = self->probe && self->probe->CountFor(*self->control) > 0u;
+        ++self->fired;
+        self->control->SetEnabled(false);
+    }
+};
+
+// A hovered Button that the application focuses: the focus ring's motion start routes its repaint, the embedded host's
+// invalidation callback disables the button there, and the start must not touch the button's motion block afterwards (ASan
+// Debug reports a use after free otherwise). The disabled button keeps its landed block until its next tick, which frees it.
+inline bool TestMotionBlockOutlivesApplicationCodeInRouting(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  motion block lifetime: " << what << '\n';
+            held = false;
+        }
+    };
+    DisableOnInvalidation hook;
+    Scene scene;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 block lifetime graphics");
+    scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+    DxUi::EmbeddedCallbacks callbacks;
+    callbacks.context            = &hook;
+    callbacks.requestPreparation = &DisableOnInvalidation::Request;
+    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock(callbacks)), "W5.4 block lifetime attach");
+    ControlMotionCatalog::SetReducedMotion(scene, false);
+    auto root          = std::make_unique<DxUi::Panel>();
+    auto* const button = root->AddChild<DxUi::Button>(L"Busy");
+    button->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+    scene.control = button;
+    scene.centre  = D2D1::Point2F(90.0f, 28.0f);
+    ControlMotionCatalog::View(scene).Controls().SetRoot(std::move(root));
+    ControlMotionCatalog::Frame(scene, "W5.4 block lifetime first frame");
+    ControlMotionCatalog::Hover(scene, true);
+    ControlMotionCatalog::KeyboardModality(scene);
+    ControlMotionCatalog::Settle(scene, 1'000u);
+    require(button->IsHovered(), "the button is hovered");
+
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    hook.control = button;
+    hook.probe   = &probe;
+    hook.armed   = true;
+    ControlMotionCatalog::Focus(scene, true);
+    require(hook.fired == 1u && ! button->IsEnabled(), "the application disabled the button at the first invalidation");
+    require(hook.startedBefore, "the first invalidation is the focus ring start's own routing");
+    const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*button);
+    require(started && started->scalar && started->scalar->IsAtRest(), "the disabled button's fields landed; its block stays until its next tick");
+    ControlMotionCatalog::Settle(scene, 32u);
+    require(! started || started->scalar == nullptr, "the next tick frees the disabled button's block");
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+// Every catalog row (W5.4 review A, M-A1): the control disabled in mid-motion lands the moving field at once and keeps its
+// block until its next tick, which frees it; the block is freed nowhere else.
+inline bool TestDisabledMidMotionFreesAtNextTick(GraphicsFixture& gpu)
+{
+    size_t failed = 0u;
+    size_t runs   = 0u;
+    for (const ControlMotionCatalog::Row& row : ControlMotionCatalog::kRows)
+    {
+        if (row.starts == 0u)
+            continue;
+        Scene scene;
+        ControlMotionCatalog::Build(scene, row, gpu);
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        row.apply(scene, true);
+        const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*scene.control);
+        bool held = started && started->scalar;
+        if (held)
+        {
+            scene.clockMs += 16u;
+            ControlMotionCatalog::Frame(scene, "W5.4 disabled mid-motion frame");
+            scene.control->SetEnabled(false);
+            held = started->scalar && started->scalar->IsAtRest();
+            scene.clockMs += 16u;
+            ControlMotionCatalog::Frame(scene, "W5.4 disabled mid-motion tick");
+            held = held && started->scalar == nullptr;
+        }
+        DxUi::Detail::InstallMotionProbe(previous);
+        ++runs;
+        if (! held)
+        {
+            ++failed;
+            std::cout << "  row \"" << row.name << "\": disabled in mid-motion, the field lands at once and the next tick frees the block\n";
+        }
+    }
+    std::cout << "  disabled mid-motion: " << runs << " rows, " << failed << " failed\n";
+    return failed == 0u;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -504,6 +625,9 @@ inline void RunAll(GraphicsFixture& gpu)
     const bool tabControl    = TestTabControlSelectionPosition(gpu);
     const bool tabPress      = TestTabControlUnfocusedPressMoves(gpu);
     Check(tabPress, "W5.4 TabControl: a press on a tab of an unfocused tab control moves the chrome from the tab it showed on (review B, M-1)");
+    Check(TestDisabledMidMotionFreesAtNextTick(gpu), "W5.4: every catalog row disabled in mid-motion lands at once and frees its block at its next tick");
+    Check(TestMotionBlockOutlivesApplicationCodeInRouting(gpu),
+          "W5.4: application code inside a motion start's routing that disables the control frees no block in use; the next tick frees it (review A, M-A1)");
     Check(TestSliderDragFollowsAfterTrackPress(gpu), "W5.4 Slider: after a press on the track the drag follows the pointer exactly (review B, M-2)");
     Check(TestSliderEchoedValueKeepsMotion(gpu), "W5.4 Slider: a change handler that echoes the value keeps the keyboard motion");
     Check(TestSliderTouchSkipsHover(gpu), "W5.4 Slider: a touch press and release never show the hover look (review B, L-4)");

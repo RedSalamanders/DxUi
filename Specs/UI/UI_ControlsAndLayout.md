@@ -236,9 +236,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   host's lands on that target instead, routes `affects` once and returns `true`.
 - A target with a non-finite component changes nothing at rest (`false`, no paint, no request); a field in flight lands on
   its last finite target once (one routing, `true`).
-- A changed target retargets the field from its value and velocity at the host's animation clock under `token`, routes
-  `affects` once (a defaulted parameter, `Affects::Paint`; never `Layout`: geometry moves through a transform, and W5.3
-  passes what a transform field moves), then asks the host for the field's next wake. A moving field given a looping,
+- A changed target retargets the field from its value and velocity at the host's animation clock under `token`, asks the
+  host for the field's next wake, then routes `affects` once (a defaulted parameter, `Affects::Paint`; never `Layout`:
+  geometry moves through a transform, and W5.3 passes what a transform field moves). A moving field given a looping,
   repeating, alternating or steps token restarts that curve from where it is, with no velocity (a scalar as a colour
   does), so it loops or steps instead of gliding once to its target. A motion that started on a clock
   ahead of the host's (a control moved to a host whose clock is behind) lands first; so does a field at or after its
@@ -249,8 +249,11 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   verifier's reference paint and its render effects (opacity 0, an empty clip) do not hide it, and joining another host
   clears it. A loop (`curve.loop`, `curve.blink`) and a render effect assigned with a `PropertyMotion` move also before the
   first paint: a loop has no end state to show, and sliding a control in from out of view, where it was never painted, is
-  what a render-effect motion is for. The Button family's fields follow the same rule. Routing can destroy the control, or move it to another host; the wake is asked only
-  while it lives, of the host it has then.
+  what a render-effect motion is for. The Button family's fields follow the same rule. Routing can run the application's
+  code (an embedded host's invalidation callback), which can destroy the control, move it to another host, or land its
+  fields (W5.4 review A, M-A1): the wake is asked before the routing, and neither the field nor the block that holds it is
+  touched after it. A control that the code moved to another host, while it lives, asks that host for the next frame,
+  whose tick works out the wake on that host's clock.
 - Wakes follow the unseen-motion schedule ([Rendering_Win32Host.md](../Rendering/Rendering_Win32Host.md), "Unseen motion"):
   frames are asked through `MotionScheduleAccess::RequestMotion` with whether a field loops and the finite fields' settle
   tick (rounded up, at least 1), so a stated class's request is held while it cannot be seen and a held control wakes once
@@ -265,9 +268,16 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   more is put back with the fields' settle time.
 - The control's `Tick` makes one `Detail::AdvanceAnimated(control, host, nowTickMs, fields...)` call for all its animated
   fields: each advances (landing at its settle instant, at once when its motion started on a clock ahead of this one), the
-  control is repainted once if any of them was moving (`RequestInvalidate`, an attested paint invalidation like the Ticks it
-  replaces: no accessibility geometry mark), the fields' next wake is asked, and the call returns whether that is the next
-  frame. A settled control is not repainted, requests nothing and is ticked no more.
+  fields' next wake is asked, the control is repainted once if any of them was moving (`RequestInvalidate`, an attested
+  paint invalidation like the Ticks it replaces: no accessibility geometry mark; the repaint comes after the wake, since it
+  can run application code), and the call returns whether that is the next frame. A settled control is not repainted,
+  requests nothing and is ticked no more.
+- A control that keeps its fields in a lazily allocated motion block (W5.4) frees the block in one place only: its own
+  `Tick`, after the advance returned, once every field rests (`Detail::ReleaseMotionAtRest`). Every other path that lands
+  the fields (disabled, a structural change, a host change, a landing move) leaves the block and asks its host for one
+  tick (`Detail::ReleaseMotionAtNextTick`), which frees it. A control that leaves its host in mid-motion lands at once and
+  keeps its small, still block until it ticks again on a host or is destroyed; a hidden control's tick request is dropped,
+  so it keeps it until it is shown and ticks.
 - `Detail::LandAnimated(fields...)` lands every field on its target at once, for a control whose motion must not survive
   (it leaves its host, or is hidden or disabled for good).
 - `Paint` reads `field.Value(host)`: the sample at the host's animation clock, exactly the target at rest. It draws an

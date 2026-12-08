@@ -395,7 +395,10 @@ void Splitter::MoveMotion(MotionField field, bool on) noexcept
         for (size_t other = 0u; other < _motion->fields.size(); ++other)
             _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    if (! lifetime.expired())
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 bool Splitter::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -430,7 +433,7 @@ void Splitter::OnEnabledChanged(bool enabled) noexcept
     {
         if (_motion)
             _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     }
 }
 
@@ -2320,7 +2323,7 @@ void ColorPicker::OnEnabledChanged(bool enabled) noexcept
     {
         if (_motion)
             _motion->focus.Land();
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     }
     for (Control* child : {static_cast<Control*>(_red),
                            static_cast<Control*>(_green),

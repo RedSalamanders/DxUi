@@ -83,6 +83,10 @@ inline void NoteMovingColor(const D2D1_COLOR_F& shown, const D2D1_COLOR_F& rest)
 // Releases a control's lazily held motion block once every field in it is at rest (W5.4): a control at rest costs its pointer
 // and its rest bits only, what G13 measures, and one change from rest costs one allocation, none per frame. The control's
 // rest state (its rest bits, its value) must already hold each field's target. Returns whether it released the block.
+// Called in ONE place only: the control's own Tick, after its advance returned (W5.4 review A, M-A1). Everywhere else a
+// change that may leave every field at rest (a landing, a structural change, a disabled control, a host change) lands the
+// fields and calls ReleaseMotionAtNextTick: application code can run inside the routing of a motion start (an embedded
+// host's invalidation callback), and a block freed there would be freed under the start that still uses it.
 template <typename Block, typename Deleter> bool ReleaseMotionAtRest(const Control& control, std::unique_ptr<Block, Deleter>& block) noexcept
 {
     if (! block || block->Apply([](const auto&... fields) noexcept { return AnyAnimated(fields...); }))
@@ -90,6 +94,16 @@ template <typename Block, typename Deleter> bool ReleaseMotionAtRest(const Contr
     ForgetMotion(control);
     block.reset();
     return true;
+}
+// A block whose every field rests asks the control's host for one tick, whose ReleaseMotionAtRest frees it. Without a host,
+// or on a hidden control (whose requests the host drops), it stays, small and still, until the control ticks again or is
+// destroyed: a stated, accepted cost (W5.4 review A, L-A3; review B, L-1).
+template <typename Block, typename Deleter> void ReleaseMotionAtNextTick(const Control& control, const std::unique_ptr<Block, Deleter>& block) noexcept
+{
+    if (! block || block->Apply([](const auto&... fields) noexcept { return AnyAnimated(fields...); }))
+        return;
+    if (ControlHost* const host = AssignAccess::Host(control))
+        MotionScheduleAccess::RequestOnce(*host, control);
 }
 
 // The helpers of the controls that keep their own motion block outside the Button family (W5.4: ProgressBar, ThroughputGraph,
@@ -206,12 +220,11 @@ inline bool MoveAnimated(
         value.Snap(value.Target()); // started on a clock ahead of this host's: it lands first
     value.Retarget(target, nowUs, HostMotionPolicy(*host), token);
     NoteMotion(control, &value, nullptr, token, nowUs, value.IsAtRest(), MotionFieldKind::Value);
-    const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(control);
+    // The wake before the routing, which can run the application's code (W5.4 review A, M-A1): `value` is not touched after it.
+    const AnimatedAssignmentDetail::AskedWake asked = AnimatedAssignmentDetail::RequestWakeBefore(*host, control, nowUs, value);
+    const std::weak_ptr<int> lifetime               = AssignAccess::Lifetime(control);
     AssignAccess::Route(control, affects);
-    if (lifetime.expired())
-        return true;
-    if (ControlHost* const current = AssignAccess::Host(control); current && ! value.IsAtRest())
-        static_cast<void>(AnimatedAssignmentDetail::RequestWake(*current, control, AnimationClockUs(current->GetAnimationTickMs()), value));
+    static_cast<void>(AnimatedAssignmentDetail::FollowWakeToHost(*host, control, lifetime, asked));
     return true;
 }
 

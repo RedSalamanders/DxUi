@@ -852,6 +852,9 @@ struct MotionScheduleAccess final
     // one, is kept: a wake that comes early is harmless (the Tick computes the next one from all its fields), a late one
     // paints a jump late.
     static void RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, bool loop, uint64_t settleTickMs) noexcept;
+    // One tick on the next frame for a motion block whose fields all rest (W5.4 review A, M-A1: a block is freed only in its
+    // control's Tick, so a change that lands it outside Tick asks for that tick). A hidden control's request is dropped.
+    static void RequestOnce(ControlHost& host, const Control& control) noexcept;
     // What a control's motion is now, as the control itself states it (W3.4): whether it loops, and when the transition
     // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph,
     // PageIndicator, TabControl, the Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain, except the one

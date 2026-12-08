@@ -2982,6 +2982,11 @@ void MotionScheduleAccess::RequestAt(ControlHost& host, const Control& control, 
     host.AddScheduleRequest(control, ControlHost::TickRequestKind::Deadline, dueTickMs, true, loop, settleTickMs);
 }
 
+void MotionScheduleAccess::RequestOnce(ControlHost& host, const Control& control) noexcept
+{
+    host.RequestAnimationOnce(control);
+}
+
 #if DXUI_ENABLE_DIAGNOSTICS
 namespace Detail
 {

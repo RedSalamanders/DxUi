@@ -3758,7 +3758,10 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
             _motion->fields[other] =
                 Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), kButtonMotionTokens[other]);
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, kButtonMotionTokens[index], land, affects));
+    if (! lifetime.expired())
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Button::SnapMotion(MotionField field, bool on) noexcept
@@ -5140,12 +5143,12 @@ void Button::OnHoverChanged(ControlHost& host, bool hovered)
 void Button::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
-    // Nothing keeps ticking on a disabled button (W5.4): its fields land on their targets.
+    // Nothing keeps ticking on a disabled button (W5.4): its fields land on their targets; its next tick frees the block.
     if (! enabled)
     {
         if (_motion)
             _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     }
 }
 
@@ -6005,9 +6008,9 @@ void ProgressBar::SyncSweep() noexcept
         return;
     }
     // A sweep that stops (paused, disabled, hidden, out of motion or of size) keeps the phase the clock gives it now.
+    // Its caller frees the block: Tick after its advance, any other caller at the next tick (ReleaseMotionAtNextTick).
     _sweepPhase = GetShownSweepPhase();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->sweep, 0.0f, Detail::MotionToken::CurveLoop, true));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
 }
 
 void ProgressBar::MoveFraction(double from) noexcept
@@ -6028,7 +6031,7 @@ void ProgressBar::MoveFraction(double from) noexcept
     }
     // Retargeted in flight from its value and velocity (W5.4); the block goes once both fields rest.
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fraction, target, Detail::MotionToken::SpringControl, land, Affects::None));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void ProgressBar::SetValue(double value) noexcept
@@ -6060,7 +6063,7 @@ void ProgressBar::SetMinimum(double minimum) noexcept
     {
         if (_motion)
             _motion->fraction.Snap(static_cast<float>(GetRestFraction()));
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     });
 }
 
@@ -6080,7 +6083,7 @@ void ProgressBar::SetMaximum(double maximum) noexcept
     {
         if (_motion)
             _motion->fraction.Snap(static_cast<float>(GetRestFraction()));
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     });
 }
 
@@ -6101,6 +6104,7 @@ void ProgressBar::SetIndeterminate(bool indeterminate) noexcept
         _sweepPhase = 0.0f;
         if (indeterminate && ! ShouldSweep())
             Detail::NoteMotionLanding(*this, Detail::MotionToken::CurveLoop);
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     });
 }
 
@@ -6120,7 +6124,7 @@ void ProgressBar::OnEnabledChanged(bool enabled) noexcept
     if (! enabled && _motion)
         _motion->fraction.Land();
     SyncSweep();
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 bool ProgressBar::IsIndeterminate() const noexcept
@@ -6131,7 +6135,14 @@ bool ProgressBar::IsIndeterminate() const noexcept
 void ProgressBar::SetAnimationPaused(bool paused) noexcept
 {
     // A pause keeps the phase the clock gives it at the pause; the sweep resumes from it.
-    Assign(_animationPaused, paused, Affects::Paint, [this]() noexcept { SyncSweep(); });
+    Assign(_animationPaused,
+           paused,
+           Affects::Paint,
+           [this]() noexcept
+    {
+        SyncSweep();
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    });
 }
 
 bool ProgressBar::IsAnimationPaused() const noexcept
@@ -6304,13 +6315,14 @@ void ProgressBar::PropagateHost(ControlHost* host) noexcept
     }
     Control::PropagateHost(host);
     SyncSweep();
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void ProgressBar::OnBoundsChanged() noexcept
 {
     Control::OnBoundsChanged();
     SyncSweep();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -6390,7 +6402,7 @@ void PageIndicator::MoveSelectionPosition(float from) noexcept
     }
     // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void PageIndicator::LandSelectionPosition() noexcept
@@ -6401,7 +6413,7 @@ void PageIndicator::LandSelectionPosition() noexcept
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
     static_cast<void>(
         Detail::MoveAnimated(*this, _motion->position, static_cast<float>(_selectedIndex), Detail::MotionToken::SpringSpatial, true, Affects::Paint));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 float PageIndicator::GetShownFocusRing(const ControlHost& host) const noexcept
@@ -6433,7 +6445,7 @@ void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
         EnsureSelectionMotionBlock(_motion, static_cast<float>(_selectedIndex), was);
     }
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 bool PageIndicator::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -7178,7 +7190,7 @@ void ThroughputGraph::MoveValue(bool latest, double previousTarget, bool land) n
     // From where it shows, its velocity kept in flight (W5.4); Assign has routed the paint.
     static_cast<void>(Detail::MoveAnimated(
         *this, latest ? _motion->latest : _motion->current, static_cast<float>(target), Detail::MotionToken::SpringControl, land, Affects::None));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void ThroughputGraph::SetSamples(std::span<const ThroughputGraphSample> samples)
@@ -7480,7 +7492,7 @@ void ThroughputGraph::OnEnabledChanged(bool enabled) noexcept
     // Nothing keeps moving on a disabled graph (W5.4): its values land on their targets.
     if (! enabled && _motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 // Slider's motion (W5.4): the thumb's state as one level (Thumb, spring.micro), the touch halo inside it, the thumb's place
@@ -7815,12 +7827,12 @@ void Slider::MoveMotion(MotionField field, float target) noexcept
     if (field == MotionField::Thumb)
         _motion->direct = SliderThumbDirect(_motion->direct, shown, rest, target);
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[static_cast<size_t>(field)], target, Detail::MotionToken::SpringMicro, land));
-    ReleaseMotionAtRest();
+    ReleaseMotionAtNextTick();
 }
 
-void Slider::ReleaseMotionAtRest() noexcept
+void Slider::ReleaseMotionAtNextTick() noexcept
 {
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Slider::SnapMotion() noexcept
@@ -7865,7 +7877,7 @@ void Slider::SnapDisplayedValue() noexcept
     if (! _motion)
         return;
     _motion->fields[static_cast<size_t>(MotionField::Position)].Snap(MotionRest(MotionField::Position));
-    ReleaseMotionAtRest();
+    ReleaseMotionAtNextTick();
 }
 
 void Slider::SyncInteractionVisuals(ControlHost& host) noexcept
@@ -8260,7 +8272,7 @@ bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released: _motionRest and the value hold each field's target.
     if (! lifetime.expired())
-        ReleaseMotionAtRest();
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     return more;
 }
 
@@ -10026,7 +10038,7 @@ void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
                             : std::nullopt;
     // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void TabControl::LandSelectionPosition() noexcept
@@ -10037,7 +10049,7 @@ void TabControl::LandSelectionPosition() noexcept
     // The focus ring around the chrome lands with it (its place jumps with the structure).
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
     static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -10152,7 +10164,7 @@ void TabControl::OnFocusChanged(ControlHost& host, bool focused)
         _motion->painted = position;
     }
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
-    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void TabControl::RemoveTab(size_t index) noexcept
@@ -12318,7 +12330,10 @@ void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
         for (size_t other = 0u; other < _motion->fields.size(); ++other)
             _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    if (! lifetime.expired())
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void ColorSwatch::SetPressed(bool pressed) noexcept
@@ -12359,7 +12374,7 @@ void ColorSwatch::OnEnabledChanged(bool enabled) noexcept
     {
         if (_motion)
             _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     }
 }
 

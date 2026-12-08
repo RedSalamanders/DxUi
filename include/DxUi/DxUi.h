@@ -3488,9 +3488,10 @@ private:
     // without a host, before the first paint on it, on a hidden or disabled slider, under reduced motion, and for focus in High
     // Contrast.
     void MoveMotion(MotionField field, float target) noexcept;
-    // Every field on the slider's state at once (a cancelled or disabled slider); releases the block.
+    // Every field on the slider's state at once (a cancelled or disabled slider); its next tick releases the block.
     void SnapMotion() noexcept;
-    void ReleaseMotionAtRest() noexcept;
+    // A block whose fields all rest asks for one tick, which frees it (a block is freed only in Tick, W5.4 review A, M-A1).
+    void ReleaseMotionAtNextTick() noexcept;
 
     [[nodiscard]] double ClampValue(double value) const noexcept;
     [[nodiscard]] double GetRestNormalizedValue() const noexcept;
