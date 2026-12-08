@@ -12,9 +12,12 @@
   touch or pen contact on any window of the thread goes to the menu as the mouse would (a press outside it dismisses
   it) and never reaches the controls behind it, while a contact's lift and leave on a window no DxUi host serves still
   reach that window. The contact whose press opened a menu, in either host whatever window owns the menu, is held as a
-  mouse button would be: the menu stays open at its lift, and that lift is not delivered to the application. A contact that presses while a mouse press a control handled is held is secondary, so the mouse's
-  release still reaches its control (a press on empty space holds nothing, and a window host forgets a held press at
-  deactivation, at its own loss of capture and when the mouse leaves without a capture); a mouse `Cancel` or a reset
+  mouse button would be: the menu stays open at its lift, which invokes and dismisses nothing even while another finger
+  holds a row, and that lift is not delivered to the application. While a control is still handling a mouse press (the
+  button is held), a touch or pen that presses is secondary, so the mouse's release still reaches its control (a press
+  on empty space holds nothing, and a window host forgets a held press at deactivation, at its own loss of capture and
+  when the mouse leaves without a capture); a mouse press whose handler opened a menu or a dialog no longer leaves later
+  touch and pen presses secondary once the menu or dialog has closed; a mouse `Cancel` or a reset
   frees a consumed mouse press; and an embedded application must end every contact, and every handled mouse `Down`,
   with its `Up` or `Cancel` (a `Down` or `Cancel` for that id, `Detach` or a reset recovers a host whose contact never
   ended). The mouse wheel, touchpad, menu popups and non-client pointer messages

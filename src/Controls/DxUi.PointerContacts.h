@@ -322,10 +322,13 @@ namespace DxUi::Detail
 {
 // What a host of this thread is delivering now, published for the duration of each delivery (a native host's message, an
 // embedded host's input call, a secondary contact's dispatch): the host, and the touch or pen contact whose event it is (0:
-// none, so a mouse or keyboard message pumped inside a contact's handler never counts as that contact), and whether the
-// event is that contact's own end. A DxUi menu's modal loop names its opening contact from it (MenuLoopOpeningContact),
-// whichever window owns the menu. A thread-local stack of scope guards on the owner thread's stack: no allocation, no lock;
-// a host's destructor withdraws its records (Abandon).
+// none, so a mouse or keyboard message a host delivers inside a contact's handler never counts as that contact), and
+// whether the event is that contact's own end. A DxUi menu's modal loop names its opening contact from it
+// (MenuLoopOpeningContact), whichever window owns the menu. Limit (W5.8 review 6): only a delivery a host makes publishes a
+// record, so code that runs inside a contact's handler without one (a timer procedure, a COM or UI Automation call, a
+// message to a window no host serves) still counts as that contact: a menu opened there names it as its opening contact.
+// A thread-local stack of scope guards on the owner thread's stack: no allocation, no lock; a host's destructor withdraws
+// its records (Abandon).
 class ContactDelivery final
 {
 public:

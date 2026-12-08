@@ -1240,9 +1240,17 @@ native or embedded and whatever its window, was delivering when the menu opened;
 contact's own end, as a long press or a release-opened menu does), or of a contact whose press the loop routed, is such a
 release and may be the ignored initial release; another contact that was already down when the menu opened only ends its
 own gesture at its lift. The contact whose press opened the menu is held as a mouse button would be: its lift is the
-ignored initial release, so the menu stays open at that lift (it invokes no row and dismisses nothing), and that lift is
-not delivered to the application (no window procedure and no control receives it; the contact's host learns silently
-that it lifted), as the application never sees the release of a mouse press that opened a menu. The
+initial release, recognised by its id, so the menu stays open at that lift (it invokes no row and dismisses nothing, even
+while another press that began in a popup is held), and that lift is not delivered to the application (no window
+procedure and no control receives it; the contact's host learns that it lifted, silently, or as a capture loss for a
+contact that already held a gesture), as the application never sees the release of a mouse press that opened a menu. It
+uses up the ignored initial release of the button its press decided, which the menu keeps from the loop's start, so a
+host that no longer knows the contact (a capture change or a cancel ended it) or a barrel released before the lift
+changes nothing. That contact's `WM_POINTERLEAVE` on a window no DxUi host serves is still delivered, so an embedding
+application sees its Leave without its Up. The opening contact is the one a host was delivering when the menu opened;
+code that runs inside a contact's handler outside any host's delivery (a timer procedure, a COM or UI Automation call, a
+message to a window no host serves) still counts as that contact, so a menu it opens names that contact as its opening
+contact. The
 lift of a contact the window's host tracks as pressed (a pen's barrel press whose handler opened the menu) is handed to
 that host silently, so the press takes no capture after the loop; a contact that
 already held a gesture ends it as a capture loss. A hovering pen's messages during the loop are eaten (no hover, no
@@ -1267,11 +1275,16 @@ began there before the menu opened ends there too; a press there still dismisses
   is the primary contact: its messages become the mouse messages promotion would have made (press, move, release at its
   point), with its details, and use the host's own capture, hover, focus, overlay dismissal, click counting and the
   mouse's control callbacks. Any other press is secondary, so a held mouse press's release still reaches its control. Only
-  a mouse press a control handled is held: one on empty space, a refused press and a consumed press hold nothing. It is
-  held until a mouse release leaves no button down (a window host: also a client `WM_MOUSEMOVE` with no button down),
-  a mouse `Cancel` (embedded) or a reset; a window host also forgets it at its deactivation (`WM_ACTIVATE` inactive,
-  `WM_ACTIVATEAPP`), at its own loss of capture (`WM_CAPTURECHANGED` with no window gaining it) and at `WM_MOUSELEAVE`
-  while it holds no capture. The host keeps that state itself, so a host that never sees a contact allocates no contact table. A pen that lifts keeps
+  a mouse press a control handled is held: one on empty space, a refused press and a consumed press hold nothing. The
+  press is marked held before its control's handler runs, so a clear inside the handler (a deactivation, the end of a
+  menu loop it ran) sticks; a press its control did not handle, whose control is gone, or (window host, left and right
+  press) that no longer owns the pointer after its handler puts back what was held before it, so an earlier held button
+  stays held. It is held until a mouse release leaves no button down (a window host: also a client `WM_MOUSEMOVE` with no
+  button down, except a move during tooltip inspection), a mouse `Cancel` (embedded) or a reset; a window host also
+  forgets it at its deactivation (`WM_ACTIVATE` inactive, `WM_ACTIVATEAPP`), at its own loss of capture
+  (`WM_CAPTURECHANGED` with no window gaining it) and at `WM_MOUSELEAVE` while it holds no capture, including the leave the
+  host sends itself at a non-client move. A DxUi menu loop that ends clears it in the host that was delivering when the
+  loop began (whatever it delivered), otherwise in the owner window's host, since the popup's capture took the release. The host keeps that state itself, so a host that never sees a contact allocates no contact table. A pen that lifts keeps
   hovering, as any hovering pen, even when its press was refused; its next press is decided afresh. A hovering pen gives
   the host's hover only while no primary contact is pressed and no capture is held. A contact does not move the cursor, so the host arms no mouse-leave tracking for it.
 - **Button and keys.** A contact's button is decided at its press: the pen's barrel button makes it the secondary
@@ -1345,8 +1358,10 @@ mouse press that was consumed, whose release may never come: the mouse hovers an
 application dispatches inside a contact's handler names no contact: a press there that a control handles takes the
 host's capture, as in a window host. A DxUi menu opened inside a contact's `Down` handler has that contact as its
 opening contact, as in a window host: the menu stays open at its lift, and that lift is not delivered to the application
-(the menu loop takes it from the application's window); the host learns silently that the contact lifted, so it tracks
-no contact and holds no capture after the loop, and an `Up` for that id afterwards reaches no control.
+(the menu loop takes it from the application's window); the host learns that the contact lifted (silently, or as a
+capture loss for a contact that already held a gesture, for example a menu opened from a `Move` handler), so it tracks
+no contact and holds no capture after the loop, and an `Up` for that id afterwards reaches no control. The contact's
+`Leave` on the application's window still reaches it during the loop, so the application sees a Leave without its Up.
 The application ends a contact's gesture with that contact's own `Cancel`. It must end every contact it routes with that
 contact's `Up` or `Cancel`: a contact whose end never arrives stays tracked, and pressed as primary it keeps the mouse
 consumed and makes every later press secondary. What recovers the host is a `Down` for the same id (the old contact ends
