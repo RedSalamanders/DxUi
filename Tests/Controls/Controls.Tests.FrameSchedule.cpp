@@ -1367,13 +1367,11 @@ void TestFrameScheduleEffectHoverWakeSurvivesADestroyingCallback()
         selected = std::atoi(only);
         std::free(only);
     }
-    // A setter with motion runs only when named: Detail::AssignAnimated asks its own wake (RequestWakeBefore) before it takes
-    // the control's lifetime token, so a callback that destroys the control there is read after it (part F report; that
-    // header is outside this change).
+    // Every setter runs, the ones with motion too: Detail::AssignAnimated takes the control's lifetime before it asks its own
+    // wake (WakeThenRoute), so a callback that destroys the control there is followed by no read of it.
     const auto runIf = [&](Setter setter, const char* name)
     {
-        const bool moving = setter == Setter::TransformMoving || setter == Setter::ClipMoving;
-        if (selected < 0 ? ! moving : selected == static_cast<int>(setter))
+        if (selected < 0 || selected == static_cast<int>(setter))
             run(setter, name);
     };
     runIf(Setter::TransformAtOnce, "SetRenderTransform at once");
