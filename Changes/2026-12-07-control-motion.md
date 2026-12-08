@@ -1,12 +1,29 @@
-- Move the Button family onto the motion core (plan item W5.4, first slice): a Button's hover and focus tint, press and
-  disclosure chevron, a Toggle's knob position and diameter and its track fill and border, a Checkbox's check mark,
-  indicator fill and indeterminate dash and a RadioButton's selected dot now follow spring.micro (hover, focus, press) and
-  spring.control (state), one motion start per change, with no frame at rest and an immediate landing under reduced
-  motion. The focus ring fades with the focus. The motion lives in a block allocated on a control's first animated change,
-  so a Button, Toggle, Checkbox or RadioButton is 80 bytes smaller at rest. A shared motion probe counts every control's
-  motion starts and freezes paint at a chosen progress for tests and captures, replacing the per-control progress probes
-  (their public Debug readers remain). In-between colours drawn inside a transition no longer add an entry to the host's
-  brush cache.
+- Move the controls' state changes onto the motion core (plan item W5.4, first slice): each moves under a shared design
+  token (spring.micro for hover, focus and press, spring.control for values and state, spring.spatial for a selection's
+  position), retargets in flight from the value and velocity it shows, asks for no frame at rest and lands at once under
+  reduced motion, before the control's first paint through the library's paint walk, and while it or an ancestor is
+  hidden or it is disabled. The motion lives in a block allocated on a control's first animated change and freed by its
+  next tick at rest, so a Button, Toggle, Checkbox or RadioButton is 80 bytes smaller at rest. A shared motion probe
+  counts every control's motion starts and landings and freezes paint at a chosen progress for tests and captures,
+  replacing the per-control progress probes (their public Debug readers remain and now say what they return).
+  In-between colours drawn inside a transition no longer add an entry to the host's brush cache, and the pool of
+  transition brushes returns to its rest size a few frames after a transition ends, also when only regions repaint.
+  - Button family: a Button's hover and focus tint, press and disclosure chevron, a Toggle's knob position and diameter
+    and its track fill and border, a Checkbox's check mark, indicator fill and indeterminate dash and a RadioButton's
+    selected dot move; the focus ring fades with the focus. A caption button's hover wash now fades in and out, and a
+    toggled button's border fades in with hover and focus instead of appearing at once.
+  - Slider: the thumb's hover and press look, the touch halo and the value move. A press on the track eases the thumb to
+    the pointer, and from the first pointer move with the button held the thumb follows the pointer exactly; a release
+    without a move lets the jump finish. `SetValue` with the value the slider already has changes nothing, so a change
+    handler that echoes the value keeps the keyboard motion. A touch press and its release never show the hover look:
+    the thumb goes between its rest and pressed sizes directly.
+  - ProgressBar: the determinate value now moves; the indeterminate sweep runs on the host's clock, in phase after being
+    held unseen, and stops when determinate, paused, hidden, disabled or under reduced motion.
+  - ThroughputGraph: the newest value and the current-value marker move; `SetTransitionDuration` is kept for source
+    compatibility and has no effect.
+  - PageIndicator: the selected dot moves between pages and its focus ring fades.
+  - TabControl: the selected tab's chrome moves between tabs, repainting only the header strip it crosses, and its focus
+    ring fades; a press on a tab of an unfocused tab control moves the chrome from the tab it showed.
   - Splitter: hover, drag and the focus ring move on spring.micro; a subtle separator's handle fades in.
   - NumericStepper: the step buttons' hover and press move on the Button family's spring.micro fields.
   - ColorSwatch: hover, press and the focus border and ring move on spring.micro.

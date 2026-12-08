@@ -285,8 +285,8 @@ constexpr std::array kRows{
         Focus,
         0u,
         CatalogTheme::HighContrast},
-    // W5.4 rows of Slider, ProgressBar and ThroughputGraph (the indeterminate sweep never lands: TestProgressBarSweepLoop at
-    // the end of this file checks it). The slider's thumb is put under the pointer (at 50), so a press grabs it and changes
+    // W5.4 rows of Slider, ProgressBar and ThroughputGraph (the indeterminate sweep never lands: TestProgressBarSweepLoop in
+    // Embedded.Tests.ControlMotionCatalog.h checks it). The slider's thumb is put under the pointer (at 50), so a press grabs it and changes
     // no value; the keyboard row moves the value alone.
     Row{"Slider thumb hover",
         MotionToken::SpringMicro,

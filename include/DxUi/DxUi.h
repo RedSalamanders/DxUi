@@ -2031,6 +2031,10 @@ public:
     void ClearClip() noexcept;
     [[nodiscard]] std::optional<D2D1_ROUNDED_RECT> GetClip() const noexcept;
 
+    // A library control animates its state changes (W5.4) only once it has been painted through the library's own paint walk:
+    // the host painting its root, and Panel::Paint painting a panel's children. Until then, a change lands at once. A control
+    // whose Paint an application calls itself is never painted through that walk, so its changes always land at once: put it
+    // in a Panel whose Paint (Panel::Paint, from a derived Paint) paints it; no other call marks a control painted.
     virtual void Paint(ControlHost& host) const = 0;
     virtual void PaintOverlay(ControlHost& host) const;
     // nowTickMs is the host's animation clock (ControlHost::GetAnimationTickMs) at this tick: stamp a transition's start with
@@ -2769,7 +2773,8 @@ public:
     bool Invoke(ControlHost& host, bool focusSelf);
     void SetPressedVisual(bool pressed) noexcept;
     // Superseded by the library's shared motion probe (W5.4); kept for source compatibility. The hover, focus and chevron
-    // progress at the host's animation clock (the target without a host), and whether the chevron still moves.
+    // progress (0 to 1) as the button's last Tick showed it: the target at rest, the value where the motion started before its
+    // first Tick; not the sample at the host's clock that Paint draws. And whether the chevron still moves.
     [[nodiscard]] float DebugGetHoverAnimationProgress() const noexcept;
     [[nodiscard]] float DebugGetFocusAnimationProgress() const noexcept;
     [[nodiscard]] float DebugGetDisclosureAnimationProgress() const noexcept;
@@ -3331,6 +3336,8 @@ public:
     void SetOverlayText(std::wstring text);
     void SetRainbowMode(bool enabled) noexcept;
     void SetPerStreamBands(bool enabled) noexcept;
+    // Kept for source compatibility; it has no effect. The newest value and the marker move under the library's motion token
+    // spring.control (W5.4), not over a set duration.
     void SetTransitionDuration(uint64_t durationMs) noexcept;
     [[nodiscard]] ThroughputGraphDebugState GetDebugState() const noexcept;
 
@@ -3447,6 +3454,9 @@ public:
     [[nodiscard]] D2D1_RECT_F DebugGetInnerThumbRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetHaloRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetFillRect() const noexcept;
+    // The thumb's hover and press look (0 to 1), both read from its one thumb field (W5.4) as the slider's last Tick showed it:
+    // the target at rest, the value where the motion started before its first Tick. A touch press moves between rest and
+    // pressed directly, so its hover follows its press there.
     [[nodiscard]] float DebugGetHoverAnimationProgress() const noexcept;
     [[nodiscard]] float DebugGetPressAnimationProgress() const noexcept;
     // The touch halo, shown while a touch contact drags the slider: its painted rectangle and transition progress.
