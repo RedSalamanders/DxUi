@@ -2087,7 +2087,8 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work counter
   `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike).
 - **Lifetime.** The snapshots and their context are released when the transition ends (its last motion lands, or it
-  lands at once on a size, DPI or device change), when the `PageHost` leaves its host, and when the device they were made
+  lands at once on a size, DPI, flow direction or device change), when the `PageHost` is hidden (it lands then), when it
+  leaves its host, and when the device they were made
   on is lost or replaced; a transition that has ended holds nothing. A retarget replaces the outgoing bitmap with one
   picture of what was shown (the old ones go at that paint), so a chain of retargets holds no more than one transition
   does. They are not a retained cache: nothing rebuilds them and no frame at rest reads them. The retained-cache registry

@@ -88,8 +88,8 @@ struct PageTransitionState
     uint64_t lastTickUs   = 0u; // the instant of the transition's last tick (its start before any): what the debug state reads
     float snapshotDpi     = 0.0f;
     D2D1_SIZE_F snapshotBoundsSize{};
-    // The context snapshots are rendered on: made once per PageHost from the frame's device, kept across transitions, released
-    // on detach or when the host's device changes.
+    // The context snapshots are rendered on: made at a transition's first painted frame from the frame's device, released with
+    // the snapshots when the transition ends (F2), on detach, or when the host's device changes.
     wil::com_ptr_nothrow<ID2D1DeviceContext> context;
 };
 
@@ -1049,7 +1049,9 @@ void PageHost::ReleaseTransitionSnapshots() noexcept
 
 void PageHost::RequestTransitionLanding() noexcept
 {
-    if (! _transition.active || ! TransitionPainted())
+    // F7: a retarget's composite still pending (the next paint makes it) lands too: the retired page it would draw keeps its
+    // old bounds, DPI and flow direction.
+    if (! _transition.active || ! _transitionState || (! TransitionPainted() && ! _transitionState->compositePending))
         return;
     _transitionState->landRequested = true;
     if (ControlHost* const host = GetHost())

@@ -416,9 +416,16 @@ the flight ends where the target is drawn at rest.
   that cannot be created), the transition lands at once on the incoming page. A second retarget during the first does
   the same. A retarget starts no new flight. `SetPage` before the transition painted anything replaces the incoming page
   only.
-- **Size, DPI, device.** A change of the `PageHost`'s bounds or of the DPI, or a device lost or replaced, during a
+- **Size, DPI, device.** A change of the `PageHost`'s bounds, of the DPI or of its flow direction, or a device lost or replaced, during a
   transition makes the snapshots wrong: the transition lands at once on the incoming page (the next frame shows it at
-  rest, the next tick ends the transition), never a stretched or stale picture.
+  rest, the next tick ends the transition), never a stretched or stale picture. This holds too between a retarget and
+  the paint that makes its composite (a resize, a DPI or flow direction change there lands the transition; the retired
+  page is never drawn at its old bounds). A `PageHost` hidden during a transition (itself or an ancestor) lands it at
+  once: its outgoing page is detached and its snapshots and their context are released, so a hidden `PageHost` holds
+  nothing of a transition, and shown again it shows its page at rest. A window occluded or minimised in mid-flight
+  sends its controls no notification: the snapshots are held until the window paints again; that frame draws the
+  transition at the time elapsed since it started (its end, after a long absence) and the tick after it lands the
+  transition.
 - **Reduced motion.** The transition takes one of three forms, one parameter of it: remove (`theme.reducedMotion`, today's
   only reduced form) lands at once and makes no snapshot; reduce (a cross-fade in place: no offset and no flight; selected
   by the reduced-motion policy of W5.14, reachable today only through a diagnostics seam) and full (above).

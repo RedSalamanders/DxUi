@@ -2325,6 +2325,7 @@ void PageHost::OnFlowDirectionChanged() noexcept
     Control* const outgoing                   = _outgoingPage.get();
     const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
     const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    RequestTransitionLanding(); // F7: snapshots (and a pending composite's retired page) laid out in the old direction
     Control::OnFlowDirectionChanged();
     if (ownerLifetime.expired())
     {
@@ -2373,6 +2374,10 @@ void PageHost::OnDensityChanged() noexcept
 
 void PageHost::OnHidden() noexcept
 {
+    // F6: a hidden PageHost is not ticked; its transition lands now and releases its snapshots, its context and its outgoing
+    // page, so nothing of it is held while hidden. Shown again, it shows its page at rest.
+    if (_transition.active && ! FinishTransition())
+        return;
     const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
     Control* const current                    = _currentPage.get();
     Control* const outgoing                   = _outgoingPage.get();

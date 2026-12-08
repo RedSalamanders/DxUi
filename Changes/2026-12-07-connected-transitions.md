@@ -12,6 +12,7 @@
   held are reported in the new `EmbeddedStatistics::pageSnapshotBytes`. Nothing of a transition, its device context
   included, is kept once it has ended. A `SetPage` during a transition continues from
   what is shown, with the interrupted page's position and velocity; on a view larger than the budget allows, the fading
-  content is then shown at a reduced resolution. A size, DPI or device change during a transition lands it at once on the
-  incoming page. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
+  content is then shown at a reduced resolution. A size, DPI, flow direction or device change during a transition lands it at once
+  on the incoming page, also between a retarget and its next paint, and hiding the `PageHost` lands it and releases its
+  snapshots. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
   receive input again only then.
