@@ -18,9 +18,17 @@ W0.8 trace's late present intervals beside them; the embedded host has no
 swap chain, so it reports frames over the 8.33 ms budget, a stated proxy, never missed frames. UI-thread CPU is
 QueryThreadCycleTime per frame (W0.2's clock), memory is private bytes, working set and IDXGIAdapter3::QueryVideoMemoryInfo
 (W0.3's method), plus the prototype's own surface bytes.
-Nothing on the machine is changed, in any mode: the power scheme and the display refresh rate are read, never set; windows are
-the non-activating test windows of the W0.6 capture and W3.6's hardware test, off every monitor at the bottom of the z-order;
-nothing takes focus or moves the pointer. A judged run refuses unless the High performance scheme is already active, a display
+Nothing on the machine is changed, in any mode: the power scheme and the display refresh rate are read, never set; nothing takes
+focus or moves the pointer. Where the timed window sits matters: a window off every monitor (the W0.6 capture placement) is
+displayed by the Windows compositor only while the compositor runs for another reason, so on an idle desktop its presents are not
+displayed and the run is not composed. Therefore a JUDGED run (and a dry run given -OnScreen) shows the timed window, still
+non-activating, topmost, with its whole client area on a 120 Hz monitor, in the corner of that monitor's work area farthest from the
+pointer (DXUI_W010_PLACEMENT=onscreen for the child). Because a window then appears on the user's screen, the run starts only if the
+user has given no input for -IdleMinutes (default 10; read with GetLastInputInfo, nothing is simulated or changed) or -OnScreenNow
+says the person at the machine agreed; it reads the last input again after every window run and marks a run during which the user
+gave input (a judged receipt is refused when any run has the mark); and it records the foreground window before the first and after
+the last window run (it must be the same window: the proof that nothing took focus). Without -OnScreen a dry run keeps the
+off-screen placement and shows no window. The pixel check and the embedded runs always keep their placement. A judged run refuses unless the High performance scheme is already active, a display
 runs at 120 Hz, the build is x64 Release on a clean tree and the hardware adapter renders; it then refuses to publish a receipt
 whose runs show the window was not composed at 120 Hz (frame statistics missing, a compositor clock other than 120 Hz, an
 occluded or failed present) or whose pixel check failed. -DryRun runs the same path on the machine as it is and marks every
@@ -29,7 +37,8 @@ The run writes its record of these checks (run-record.json) into its raw directo
 report beside it; the receipt is built from that directory alone. -SummarizeFrom <raw directory> rebuilds a receipt from such a
 directory without measuring (receipt.rebuilt.json beside the raw directory, or in -ReceiptDirectory): it is labelled rebuilt from
 raw reports and is never judged unless the directory holds the run record of a judged run.
-.EXAMPLE ./performance-scroll.ps1                       # the judged run (about 9 minutes after the build)
+.EXAMPLE ./performance-scroll.ps1                       # the judged run (about 9 minutes after the build; needs the user idle for 10 minutes)
+.EXAMPLE ./performance-scroll.ps1 -DryRun -SkipBuild -OnScreen -Runs 1 -Frames 600 -SkipPixels -SkipLargeStep -SkipEmbedded
 .EXAMPLE ./performance-scroll.ps1 -DryRun -SkipBuild -Runs 2
 .EXAMPLE ./performance-scroll.ps1 -SummarizeFrom .build/w0-10/judged-20261207T082707Z/raw
 #>
@@ -47,7 +56,14 @@ param(
     [switch] $SkipLargeStep,
     [switch] $SkipEmbedded,
     [switch] $SkipBuild,
-    [string] $SummarizeFrom = ''
+    [string] $SummarizeFrom = '',
+    # Show the timed window on the 120 Hz monitor (a judged run always does); refuses unless the user gave no input for -IdleMinutes.
+    [switch] $OnScreen,
+    # The person at the machine agreed to a window appearing on their screen now: skips the idle rule at the start only.
+    [switch] $OnScreenNow,
+    [ValidateRange(1,1440)][double] $IdleMinutes = 10,
+    # Tests only: replaces the start reading of GetLastInputInfo (seconds). Never used by a measurement.
+    [double] $LastInputIdleSecondsForTest = -1
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -107,6 +123,10 @@ function ConvertTo-W010WindowEntry([string] $ReportPath, [Collections.IDictionar
     $field = { param([string] $Path) [double](Get-W010Field $data $Path 0.0) }
     $entry = [ordered]@{ case = $Case.id; variant = $Case.variant; presentation = (Get-W010Field $data 'presentation' $Case.presentation); step = $Step; round = $Round
         sequence = (Get-W010Field $Observations 'sequence')
+        # Where the window was shown (the test's report names it; the runner's observation backs it) and whether the user gave input
+        # during the run (GetLastInputInfo read before and after it).
+        placement = [string](Get-W010Field $data 'window.placementMode' (Get-W010Field $Observations 'placement' 'off-screen'))
+        userInputDuringRun = [bool](Get-W010Field $Observations 'userInputDuringRun' $false)
         missedFrames = [int64](Get-W010Field $data 'missedFrames' 0)
         # Reports written before the repair of 7 December 2026 carry no method: their first sample was the preamble's present.
         missedFramesMethod = [string](Get-W010Field $data 'missedFramesMethod' 'v1 (first sample before the grid phase)'); refreshes = [int64](Get-W010Field $data 'refreshes' 0); displayedPresents = $displayed
@@ -136,7 +156,7 @@ function Format-W010WindowLine([Collections.IDictionary] $Entry) {
     return ("  {0,-14} {1,-5} round {2}: missed {3,4} of {4} refreshes at {5:N2} Hz (late present intervals {12}), UI {6:N3} ms median / {7:N3} ms p95, render {10:N0} us, present {11:N0} us, scroll frames {8}; {13}{9}" -f `
         $Entry.case, $Entry.step, $Entry.round, $Entry.missedFrames, $Entry.refreshes, $Entry.refreshHz, $Entry.uiCpuMsMedian, $Entry.uiCpuMsP95, $Entry.prototypeScrollFrames,
         $(if (-not $Entry.composed) { " NOT COMPOSED: $($Entry.notComposedReasons -join ', ')" } else { '' }), $Entry.renderUsMedian, $Entry.presentUsMedian, $Entry.latePresentIntervals,
-        (Format-W010Observations $Entry))
+        ((Format-W010Observations $Entry) + $(if ($Entry.userInputDuringRun) { '; USER INPUT DURING THE RUN' } else { '' }) + "; placement $($Entry.placement)"))
 }
 
 function Format-W010Observations([Collections.IDictionary] $Entry) {
@@ -242,6 +262,14 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
     $notComposed = @($windowRuns | Where-Object { -not $_.composed })
     if ($notComposed.Count) { $notJudged.Add("$($notComposed.Count) window runs were not composed at $targetHz Hz") }
     if ($pixelCheck['run'] -and -not $pixelCheck['passed']) { $notJudged.Add('the pixel check failed') }
+    $withInput = @($windowRuns | Where-Object { $_.userInputDuringRun })
+    if ($withInput.Count) { $notJudged.Add("$($withInput.Count) window runs had user input during the run (the window was on the user's screen: the numbers may carry the user's own activity)") }
+    $placement = [string](Get-W010Field $record 'placement' 'off-screen')
+    $foreground = Get-W010Field $record 'foreground'
+    if ($null -ne $record -and $placement -eq 'on-screen') {
+        if ($null -eq $foreground) { $notJudged.Add('the foreground window was not recorded before the first and after the last window run (the proof that nothing took focus)') }
+        elseif (-not (Get-W010Field $foreground 'unchanged' $false)) { $notJudged.Add("the foreground window changed during the runs (before: $(Get-W010Field $foreground 'before' 'not recorded'); after: $(Get-W010Field $foreground 'after' 'not recorded'))") }
+    }
     $oldMethod = @($windowRuns | Where-Object { $_.missedFramesMethod -notlike 'dxui-w010-missed-v2*' })
     if ($oldMethod.Count) { $notJudged.Add("$($oldMethod.Count) window runs counted missed frames from a sample before the grid phase (reports older than dxui-w010-missed-v2)") }
     if ($null -ne $record) {
@@ -281,7 +309,11 @@ function New-W010Receipt([string] $RawDirectory, [bool] $Rebuilt) {
         powerScheme = (Get-W010Field $record 'powerScheme')
         highPerformance = (Get-W010Field $record 'highPerformance')
         os = (Get-W010Field $record 'os')
-        window = 'non-activating test window off every monitor at the bottom of the z-order (W0.6 capture placement; W3.6 hardware test windows sit there too)'
+        placement = $placement
+        foreground = $foreground
+        idle = [ordered]@{ idleMinutes = (Get-W010Field $record 'idleMinutes'); idleSecondsAtStart = (Get-W010Field $record 'idleSecondsAtStart'); onScreenNow = (Get-W010Field $record 'onScreenNow' $false) }
+        window = $(if ($placement -eq 'on-screen') { 'non-activating, topmost test window with its whole client area on a 120 Hz monitor, in the corner of the work area farthest from the pointer (DWM composes it there; nothing took focus, the pointer was never moved)' }
+                   else { 'non-activating test window off every monitor at the bottom of the z-order (W0.6 capture placement; W3.6 hardware test windows sit there too); DWM displays its presents only while the compositor runs for another reason' })
         presentationModes = @('HwndSwapChain','CompositionSwapChain')
         runsPerCase = $runsPerCase; framesPerRun = $framesPerRun
         measured = [ordered]@{
@@ -339,10 +371,14 @@ W0.10 scroll prototype measurement. A judged run needs, and this script checks t
   2. a display at 120 Hz, the compositor clock the windows are paced by (each run measures it from DXGI frame statistics);
   3. an x64 Release build of a clean tree (no uncommitted change), measured on the hardware adapter (the default adapter);
   4. -Runs of at least 5 and -Frames of at least 1200 (10 s of FX9's grid phase at 120 Hz per run);
-  5. no hidden test window occluded: the windows sit off every monitor at the bottom of the z-order and are composed by DWM like
-     any window; the runner refuses to judge a run whose presents report occlusion or whose statistics stop advancing;
+  5. a window DWM composes: an off-screen window is composed only while the compositor runs for another reason, so a judged run
+     shows its window on the 120 Hz monitor (non-activating, topmost, in the corner farthest from the pointer); the runner
+     refuses to judge a run whose presents report occlusion or whose statistics stop advancing, or that was not composed at 120 Hz;
   6. a quiet machine: no build, test or other GPU/CPU-heavy work while it runs (not checked; recorded as an observation);
-  7. nobody needs the window positions: nothing takes focus or moves the pointer, nothing appears on screen.
+  7. the user is away: the run starts only after -IdleMinutes without input (or with -OnScreenNow, the person at the machine
+     agreed), a window run during which the user gave input is marked and refuses the receipt, and the foreground window must be
+     the same before the first and after the last window run. Nothing takes focus or moves the pointer; the window is visible
+     on the screen during the run.
 "@
 
 $native = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
@@ -365,6 +401,56 @@ $judged = -not $DryRun
 if ($judged -and $refusals.Count) { throw "A judged W0.10 run requires $($refusals -join '; '). Use -DryRun to run the pipeline with every number marked not judged." }
 Write-Host ("Mode: {0}. Power scheme: {1}. Displays: {2}. Source {3}{4}." -f $(if ($judged) { 'judged' } else { 'DRY RUN, every number not judged' }), $powerScheme.text,
     (@($displays | ForEach-Object { "$($_['name']) $($_['refreshRateHz']) Hz" }) -join ', '), $commit, $(if ($dirty) { ' (uncommitted changes)' } else { '' }))
+# Where the timed window sits: a window off every monitor is displayed only while the compositor runs for another reason, so a
+# judged run (and a dry run given -OnScreen) shows it on the 120 Hz monitor. That needs the user away: GetLastInputInfo (read only)
+# says how long ago the user last gave input. A failure to read it counts as "active".
+if (-not ('DxUiW010.Input' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace DxUiW010 {
+    public static class Input {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LastInputInfo { public uint Size; public uint Time; }
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetLastInputInfo(ref LastInputInfo info);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+        // The tick count of the user's last input in this session, or -1 when it cannot be read.
+        public static long LastInputTick() {
+            LastInputInfo info = new LastInputInfo();
+            info.Size = (uint)Marshal.SizeOf(typeof(LastInputInfo));
+            return GetLastInputInfo(ref info) ? (long)info.Time : -1L;
+        }
+        // Seconds since the user's last input; 0 when it cannot be read.
+        public static double IdleSeconds() {
+            long last = LastInputTick();
+            if (last < 0) return 0.0;
+            return unchecked((uint)Environment.TickCount - (uint)last) / 1000.0;
+        }
+        // The foreground window as text (handle and process id), or "none".
+        public static string Foreground() {
+            IntPtr window = GetForegroundWindow();
+            if (window == IntPtr.Zero) return "none";
+            uint processId;
+            GetWindowThreadProcessId(window, out processId);
+            return String.Format("0x{0:X8} (process {1})", window.ToInt64(), processId);
+        }
+    }
+}
+'@
+}
+$onScreenRun = $judged -or [bool]$OnScreen
+$idleSecondsAtStart = $null
+if ($onScreenRun) {
+    $idleSecondsAtStart = if ($LastInputIdleSecondsForTest -ge 0) { $LastInputIdleSecondsForTest } else { [DxUiW010.Input]::IdleSeconds() }
+    if (-not $OnScreenNow -and $idleSecondsAtStart -lt $IdleMinutes * 60.0) {
+        throw ("This run shows its timed window on the screen, and the user gave input within the last {0:G} minutes (idle for {1:N0} s). Nothing was started. Run it when the user has been away that long, or pass -OnScreenNow only when the person at the machine agreed to a window appearing now." -f $IdleMinutes, $idleSecondsAtStart)
+    }
+}
 $perRun = [double]$Frames / $targetHz + 5.0
 $cases = 5 * $Runs + $(if ($SkipLargeStep) { 0 } else { 5 })
 Write-Host ("Expected duration after the build: about {0:N0} minutes ({1} window runs of about {2:N0} s, the pixel check about 2 min, the embedded runs about {3:N0} min)." -f `
@@ -417,6 +503,8 @@ $record = [ordered]@{ schema = 1; kind = 'dxui-w010-run-record'; mode = $(if ($j
     command = $MyInvocation.Line
     source = [ordered]@{ commit = $commit; dirty = $dirty }; buildProfile = "$Platform $Configuration"; adapterRequested = $Adapter
     powerScheme = $powerScheme; highPerformance = $highPerformance; displays = $displays; os = Get-PerformanceFixtureOsRecord
+    placement = $(if ($onScreenRun) { 'on-screen' } else { 'off-screen' }); onScreen = $onScreenRun; onScreenNow = [bool]$OnScreenNow; idleMinutes = $IdleMinutes
+    idleSecondsAtStart = $idleSecondsAtStart; foreground = $null
     runs = $Runs; frames = $Frames; skipPixels = [bool]$SkipPixels; skipLargeStep = [bool]$SkipLargeStep; skipEmbedded = [bool]$SkipEmbedded; skipBuild = [bool]$SkipBuild
     executablesSha256 = $null }
 Write-W010Json $recordPath $record
@@ -435,7 +523,7 @@ Write-W010Json $recordPath $record
 
 # One child process with the given environment; the variables are removed again whatever happens.
 function Invoke-W010Child([string] $Executable, [string[]] $Arguments, [hashtable] $Environment, [string] $LogPath) {
-    $names = @('DXUI_SCROLL_PROTOTYPE','DXUI_W010_PIXELS','DXUI_W010_RUN','DXUI_W010_PRESENTATION','DXUI_W010_ADAPTER','DXUI_W010_STEP','DXUI_W010_FRAMES')
+    $names = @('DXUI_SCROLL_PROTOTYPE','DXUI_W010_PIXELS','DXUI_W010_RUN','DXUI_W010_PRESENTATION','DXUI_W010_ADAPTER','DXUI_W010_STEP','DXUI_W010_FRAMES','DXUI_W010_PLACEMENT')
     $saved = @{}; foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process'); [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     try {
         foreach ($key in $Environment.Keys) { [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key], 'Process') }
@@ -471,16 +559,23 @@ function Invoke-WindowRun([Collections.IDictionary] $Case, [int] $Round, [string
     $report = Join-Path $raw "$name.json"
     $environment = @{ DXUI_W010_RUN = $report; DXUI_W010_PRESENTATION = $Case.presentation; DXUI_W010_ADAPTER = $Adapter.ToLowerInvariant(); DXUI_W010_STEP = $Step; DXUI_W010_FRAMES = [string]$Frames }
     if ($Case.prototype) { $environment['DXUI_SCROLL_PROTOTYPE'] = $Case.prototype }
-    $observations = [ordered]@{ sequence = ++$script:sequence; hostBusyPercentBefore = Get-HostBusyPercent; secondsSinceBoot = Get-W010SecondsSinceBoot }
+    if ($onScreenRun) { $environment['DXUI_W010_PLACEMENT'] = 'onscreen' }
+    $observations = [ordered]@{ sequence = ++$script:sequence; hostBusyPercentBefore = Get-HostBusyPercent; secondsSinceBoot = Get-W010SecondsSinceBoot
+        placement = $(if ($onScreenRun) { 'on-screen' } else { 'off-screen' }) }
     $times = Get-W010SystemTimes
+    $inputBefore = [DxUiW010.Input]::LastInputTick()
     $result = Invoke-W010Child $controlTests @('--no-activate','--suite=WindowHost','--test=TestScrollPrototypeTimedRun','--test-timeout=900') $environment (Join-Path $raw "$name.log")
+    $inputAfter = [DxUiW010.Input]::LastInputTick()
+    # Any change of the last input time is the user's input (the runner simulates none); an unreadable time counts as input.
+    $observations['userInputDuringRun'] = $onScreenRun -and ($inputBefore -lt 0 -or $inputAfter -lt 0 -or $inputAfter -ne $inputBefore)
     $observations['processorBusyPercent'] = Get-W010BusyPercent $times (Get-W010SystemTimes)
     $observations['exitCode'] = $result.ExitCode
     Write-W010Json (Join-Path $raw "$name.host.json") $observations
     if ($result.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) { throw "W0.10 run $name failed (exit $($result.ExitCode)); see $(Join-Path $raw "$name.log")" }
     Write-Host (Format-W010WindowLine (ConvertTo-W010WindowEntry $report $Case $Step $Round $observations))
 }
-Write-Host "Window host: $Runs rounds of $($windowCases.Count) cases, $Frames frames each ..."
+Write-Host "Window host: $Runs rounds of $($windowCases.Count) cases, $Frames frames each$(if ($onScreenRun) { ', the window shown on the 120 Hz monitor' }) ..."
+$foregroundBefore = [DxUiW010.Input]::Foreground()
 for ($round = 1; $round -le $Runs; $round++) {
     $offset = ($round - 1) % $windowCases.Count
     for ($index = 0; $index -lt $windowCases.Count; $index++) { Invoke-WindowRun $windowCases[($index + $offset) % $windowCases.Count] $round 'fx9' }
@@ -489,6 +584,11 @@ if (-not $SkipLargeStep) {
     Write-Host 'Window host, outside the gate: one run per case of ten notches per frame (more than the viewport) ...'
     foreach ($case in $windowCases) { Invoke-WindowRun $case 1 'large' }
 }
+# The proof that nothing took focus: the same foreground window before the first and after the last window run.
+$foregroundAfter = [DxUiW010.Input]::Foreground()
+$record['foreground'] = [ordered]@{ before = $foregroundBefore; after = $foregroundAfter; unchanged = ($foregroundBefore -eq $foregroundAfter) }
+Write-W010Json $recordPath $record
+Write-Host ("Foreground window before the first and after the last window run: {0} / {1}: {2}." -f $foregroundBefore, $foregroundAfter, $(if ($record['foreground'].unchanged) { 'the same window' } else { 'CHANGED' }))
 
 # 3. Embedded host: W0.2's timing method on FX9's grid phase.
 if (-not $SkipEmbedded) {

@@ -25,14 +25,26 @@ function New-WindowReport([string] $Case, [int64] $Missed = 0, [double] $Refresh
         prototypeStatistics = [ordered]@{ scrollFrames = $(if ($Case -like 'a-*') { 0 } else { $Frames }); wholeFrames = 0; fallbacks = 0; presentFailures = 0; bandPixels = 0; layerBuilds = 0 } }
 }
 
-function New-RunRecord([string] $Mode = 'judged', [string[]] $Refusals = @()) {
+function New-RunRecord([string] $Mode = 'judged', [string[]] $Refusals = @(), [hashtable] $Extra = @{}) {
+    $record = New-BaseRunRecord $Mode $Refusals
+    foreach ($key in $Extra.Keys) { $record[$key] = $Extra[$key] }
+    return $record
+}
+
+# The record of a judged run that showed its window on the 120 Hz monitor: the placement, the idle rule and the foreground proof.
+function New-OnScreenExtra([bool] $ForegroundUnchanged = $true) {
+    return @{ placement = 'on-screen'; onScreen = $true; onScreenNow = $false; idleMinutes = 10; idleSecondsAtStart = 900.0
+        foreground = [ordered]@{ before = '0x00010203 (process 4242)'; after = $(if ($ForegroundUnchanged) { '0x00010203 (process 4242)' } else { '0x00040506 (process 77)' }); unchanged = $ForegroundUnchanged } }
+}
+
+function New-BaseRunRecord([string] $Mode = 'judged', [string[]] $Refusals = @()) {
     return [ordered]@{ schema = 1; kind = 'dxui-w010-run-record'; mode = $Mode; refusals = @($Refusals); source = [ordered]@{ commit = ('a' * 40); dirty = $false }
         buildProfile = 'x64 Release'; adapterRequested = 'Hardware'; highPerformance = $true; runs = 1; frames = 100; secondsSinceBoot = 360.5; logicalProcessors = 32
         skipPixels = $false; skipLargeStep = $true; skipEmbedded = $true; executablesSha256 = [ordered]@{ controlTests = ('A' * 64); embeddedTests = ('B' * 64) } }
 }
 
 # One round of the five window cases, the pixel check passed, and the run record unless -NoRecord.
-function New-RawDirectory([string] $Root, [Collections.IDictionary] $Record, [hashtable] $Missed = @{}, [string] $NotComposedCase = '') {
+function New-RawDirectory([string] $Root, [Collections.IDictionary] $Record, [hashtable] $Missed = @{}, [string] $NotComposedCase = '', [string] $UserInputCase = '') {
     $raw = Join-Path $Root 'raw'
     New-Item -ItemType Directory -Force -Path $raw | Out-Null
     if ($null -ne $Record) { Set-FixtureJson $raw 'run-record.json' $Record }
@@ -41,7 +53,8 @@ function New-RawDirectory([string] $Root, [Collections.IDictionary] $Record, [ha
     for ($index = 0; $index -lt $cases.Count; $index++) {
         $case = $cases[$index]
         Set-FixtureJson $raw "window-$case-fx9-round1.host.json" ([ordered]@{ sequence = $index + 1; hostBusyPercentBefore = 2.0; secondsSinceBoot = 400.0 + 15 * $index
-            processorBusyPercent = 3.0 + $index; exitCode = 0 })
+            processorBusyPercent = 3.0 + $index; exitCode = 0; userInputDuringRun = ($case -eq $UserInputCase)
+            placement = $(if ($null -ne $Record -and $Record.Contains('placement')) { $Record['placement'] } else { 'off-screen' }) })
         $caseMissed = if ($Missed.ContainsKey($case)) { [int64]$Missed[$case] } else { 0 }
         $hz = if ($case -eq $NotComposedCase) { 60.0 } else { 120.0 }
         Set-FixtureJson $raw "window-$case-fx9-round1.json" (New-WindowReport $case $caseMissed $hz)
@@ -137,6 +150,66 @@ Invoke-FixtureCase 'a rebuilt receipt never overwrites an existing one' {
     $raw = New-RawDirectory $fixture (New-RunRecord)
     $null = Invoke-Summary $raw
     Assert-Throws { Invoke-Summary $raw } 'the second rebuild refuses'
+}
+
+Invoke-FixtureCase 'a judged on-screen run says so in the receipt and in every window run, and is judged' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord 'judged' @() (New-OnScreenExtra)))
+    Assert-Equal $true $receipt['judged'] "judged: $(@($receipt['notJudgedReasons']) -join '; ')"
+    Assert-Equal 'on-screen' $receipt['placement'] 'the receipt names the placement'
+    Assert-Equal 'on-screen' @($receipt['windowRuns'])[0]['placement'] 'the window run names the placement'
+    Assert-Equal $true $receipt['foreground']['unchanged'] 'the foreground proof is carried'
+    Assert-True ($receipt['window'] -like '*non-activating*120 Hz monitor*') "the window sentence is true for the placement: $($receipt['window'])"
+    Assert-True ($receipt['window'] -notlike '*off every monitor*') 'the window sentence does not claim the off-screen placement'
+}
+
+Invoke-FixtureCase 'a record without an on-screen placement still says off-screen' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord))
+    Assert-Equal 'off-screen' $receipt['placement'] 'the placement of an older record'
+    Assert-True ($receipt['window'] -like '*off every monitor*') 'the old sentence'
+}
+
+Invoke-FixtureCase 'a window run during which the user gave input makes the receipt not judged' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord 'judged' @() (New-OnScreenExtra)) -UserInputCase 'b-hwnd')
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-True (@($receipt['notJudgedReasons'] | Where-Object { $_ -like '1 window runs had user input during the run*' }).Count -eq 1) "the input is named: $(@($receipt['notJudgedReasons']) -join '; ')"
+    $run = @($receipt['windowRuns'] | Where-Object { $_['case'] -eq 'b-hwnd' })[0]
+    Assert-Equal $true $run['userInputDuringRun'] 'the run carries the mark'
+}
+
+Invoke-FixtureCase 'a foreground window that changed during the runs makes the receipt not judged' {
+    param($fixture)
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord 'judged' @() (New-OnScreenExtra $false)))
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-True (@($receipt['notJudgedReasons'] | Where-Object { $_ -like 'the foreground window changed*' }).Count -eq 1) "the focus change is named: $(@($receipt['notJudgedReasons']) -join '; ')"
+}
+
+Invoke-FixtureCase 'an on-screen run whose record lacks the foreground proof is not judged' {
+    param($fixture)
+    $extra = New-OnScreenExtra; $extra.Remove('foreground')
+    $receipt = Invoke-Summary (New-RawDirectory $fixture (New-RunRecord 'judged' @() $extra))
+    Assert-Equal $false $receipt['judged'] 'not judged'
+    Assert-True (@($receipt['notJudgedReasons'] | Where-Object { $_ -like 'the foreground window was not recorded*' }).Count -eq 1) "the missing proof is named: $(@($receipt['notJudgedReasons']) -join '; ')"
+}
+
+Invoke-FixtureCase 'an on-screen run started while the user is active refuses before it creates anything' {
+    param($fixture)
+    $output = Join-Path $fixture 'refused-output'
+    $message = ''
+    try { & $runner -DryRun -SkipBuild -OnScreen -Runs 1 -Frames 600 -SkipPixels -SkipLargeStep -SkipEmbedded -LastInputIdleSecondsForTest 5 -OutputDirectory $output 6>$null | Out-Null }
+    catch { $message = $_.Exception.Message }
+    Assert-True ($message -like '*input*within the last 10 minutes*') "the refusal says the user was active: <$message>"
+    Assert-True ($message -like '*-OnScreenNow*') 'the refusal names the way past it'
+    Assert-True (-not (Test-Path -LiteralPath $output)) 'nothing was written'
+}
+
+Invoke-FixtureCase 'the script text no longer says nothing appears on screen and names the placement rules' {
+    param($fixture)
+    $text = [IO.File]::ReadAllText($runner)
+    Assert-True ($text -notmatch 'nothing appears on screen') 'the false sentence is gone'
+    foreach ($needle in @('-OnScreen', '-OnScreenNow', '-IdleMinutes', 'GetLastInputInfo', 'compositor runs')) { Assert-True ($text.Contains($needle)) "the script mentions $needle" }
 }
 
 Complete-TestRun 'Test-ScrollPrototypeReceipt'

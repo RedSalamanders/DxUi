@@ -16,4 +16,7 @@ void TestScrollPrototypeMissedFrameWindow();
 // DXUI_W010_RUN=<report.json>: one timed run of FX9's grid phase on a window host, one wheel notch (or, with DXUI_W010_STEP=large,
 // more than the viewport) per paced frame, with the prototype DXUI_SCROLL_PROTOTYPE selected (unset: whole repaint, as today).
 // DXUI_W010_PRESENTATION=hwnd|composition, DXUI_W010_ADAPTER=hardware|warp, DXUI_W010_FRAMES=<count> (default 1200).
+// DXUI_W010_PLACEMENT=onscreen: the window is shown topmost, without activation, with its whole client area on a 120 Hz monitor in the
+// corner of its work area farthest from the pointer (an off-screen window is displayed only while the compositor runs for another
+// reason); unset, it sits off every monitor at the bottom of the z-order. The test fails with a sentence when no such place exists.
 void TestScrollPrototypeTimedRun();

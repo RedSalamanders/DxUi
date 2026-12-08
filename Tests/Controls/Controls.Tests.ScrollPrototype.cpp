@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -51,6 +52,132 @@ namespace Trace = DxUi::Detail::Trace;
     std::array<wchar_t, 1024u> buffer{};
     const DWORD length = GetEnvironmentVariableW(name, buffer.data(), static_cast<DWORD>(buffer.size()));
     return length != 0u && length < buffer.size() ? std::wstring(buffer.data(), length) : std::wstring();
+}
+
+// DXUI_W010_PLACEMENT=onscreen (the timed run only): an off-screen window's presents are displayed only while the compositor runs
+// for another reason, which an idle desktop does not give. Shows the window, still without activation, topmost, with its whole
+// client area on a monitor that runs at 120 Hz, in the corner of that monitor's work area farthest from the pointer. Nothing takes
+// focus and the pointer is never moved. Returns an empty string, or the sentence that says why the window cannot be placed.
+[[nodiscard]] std::string PlaceWindowOnScreen(HWND hwnd, SIZE clientSizePx)
+{
+    if (! hwnd || clientSizePx.cx <= 0 || clientSizePx.cy <= 0)
+        return "the on-screen placement needs a window and a client size";
+    const DxUi::TestSupport::ScopedWindowDpiContext context(hwnd);
+    const auto style   = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    const auto exStyle = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    RECT outer{0, 0, clientSizePx.cx, clientSizePx.cy};
+    if (AdjustWindowRectExForDpi(&outer, style, FALSE, exStyle, GetDpiForWindow(hwnd)) == FALSE)
+        return "the on-screen placement could not compute the window's frame";
+    const LONG width  = outer.right - outer.left;
+    const LONG height = outer.bottom - outer.top;
+    POINT pointer{};
+    if (GetCursorPos(&pointer) == FALSE)
+        return "the on-screen placement could not read the pointer position";
+
+    struct Search
+    {
+        LONG width          = 0;
+        LONG height         = 0;
+        POINT pointer       = {};
+        size_t monitors     = 0u;
+        size_t at120        = 0u;
+        bool found          = false;
+        RECT best           = {};
+        double bestDistance = -1.0;
+    } search{width, height, pointer};
+    // The distance from the pointer to the nearest point of a rectangle; 0 when the pointer is inside it.
+    const auto distanceTo = [](const RECT& rect, POINT point) noexcept
+    {
+        const double dx = std::max({static_cast<double>(rect.left - point.x), 0.0, static_cast<double>(point.x - (rect.right - 1))});
+        const double dy = std::max({static_cast<double>(rect.top - point.y), 0.0, static_cast<double>(point.y - (rect.bottom - 1))});
+        return std::sqrt(dx * dx + dy * dy);
+    };
+    struct Callback
+    {
+        Search* search;
+        decltype(distanceTo)* distance;
+    } callback{&search, &distanceTo};
+    EnumDisplayMonitors(nullptr,
+                        nullptr,
+                        [](HMONITOR monitor, HDC, LPRECT, LPARAM data) noexcept -> BOOL
+    {
+        auto& state = *reinterpret_cast<Callback*>(data);
+        auto& s     = *state.search;
+        ++s.monitors;
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(monitor, &info) == FALSE)
+            return TRUE;
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) == FALSE || mode.dmDisplayFrequency != 120u)
+            return TRUE;
+        ++s.at120;
+        const RECT& work = info.rcWork;
+        if (work.right - work.left < s.width || work.bottom - work.top < s.height)
+            return TRUE;
+        for (int corner = 0; corner < 4; ++corner)
+        {
+            const LONG left = (corner & 1) != 0 ? work.right - s.width : work.left;
+            const LONG top  = (corner & 2) != 0 ? work.bottom - s.height : work.top;
+            const RECT candidate{left, top, left + s.width, top + s.height};
+            const double distance = (*state.distance)(candidate, s.pointer);
+            if (distance > s.bestDistance)
+            {
+                s.bestDistance = distance;
+                s.best         = candidate;
+                s.found        = true;
+            }
+        }
+        return TRUE;
+    },
+                        reinterpret_cast<LPARAM>(&callback));
+    if (! search.found)
+        return std::format("the on-screen placement found no monitor at 120 Hz that can hold the {}x{} client area ({} monitors, {} at 120 Hz)",
+                           clientSizePx.cx,
+                           clientSizePx.cy,
+                           search.monitors,
+                           search.at120);
+    if (search.bestDistance <= 0.0)
+        return "the on-screen placement found the pointer inside every rectangle that could hold the window on a 120 Hz monitor";
+    if (SetWindowPos(
+            hwnd, HWND_TOPMOST, search.best.left, search.best.top, width, height, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_SHOWWINDOW) ==
+        FALSE)
+        return "the on-screen placement could not show the window";
+    // The frame the system actually applies can differ from the estimate; correct by the measured difference (bounded), keeping the
+    // top left corner.
+    RECT client{};
+    for (int attempt = 0; attempt < 3 && GetClientRect(hwnd, &client) != FALSE && (client.right != clientSizePx.cx || client.bottom != clientSizePx.cy);
+         ++attempt)
+    {
+        RECT window{};
+        if (GetWindowRect(hwnd, &window) == FALSE)
+            return "the on-screen placement could not read the window rectangle";
+        if (SetWindowPos(hwnd,
+                         nullptr,
+                         0,
+                         0,
+                         (window.right - window.left) + (clientSizePx.cx - client.right),
+                         (window.bottom - window.top) + (clientSizePx.cy - client.bottom),
+                         SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_NOMOVE | SWP_NOZORDER) == FALSE)
+            return "the on-screen placement could not correct the window size";
+    }
+    if (GetClientRect(hwnd, &client) == FALSE || client.right != clientSizePx.cx || client.bottom != clientSizePx.cy)
+        return "the on-screen placement did not give the window the requested client size";
+    POINT origin{0, 0};
+    ClientToScreen(hwnd, &origin);
+    const RECT clientOnScreen{origin.x, origin.y, origin.x + client.right, origin.y + client.bottom};
+    HMONITOR monitor = MonitorFromRect(&clientOnScreen, MONITOR_DEFAULTTONULL);
+    MONITORINFO monitorInfo{};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    if (monitor == nullptr || GetMonitorInfoW(monitor, &monitorInfo) == FALSE || clientOnScreen.left < monitorInfo.rcMonitor.left ||
+        clientOnScreen.top < monitorInfo.rcMonitor.top || clientOnScreen.right > monitorInfo.rcMonitor.right ||
+        clientOnScreen.bottom > monitorInfo.rcMonitor.bottom)
+        return "the on-screen placement left part of the client area off the monitor";
+    POINT after{};
+    if (GetCursorPos(&after) == FALSE || distanceTo(clientOnScreen, after) <= 0.0)
+        return "the pointer is inside the client area of the on-screen window";
+    return {};
 }
 
 [[nodiscard]] const char* PrototypeName(ScrollPrototypeForTest prototype) noexcept
@@ -90,7 +217,7 @@ private:
 class ScrollWindow final : public HostPort
 {
 public:
-    ScrollWindow(DxUi::WindowHost::PresentationMode mode, bool forceWarp) : _window(mode, forceWarp)
+    ScrollWindow(DxUi::WindowHost::PresentationMode mode, bool forceWarp, bool onScreen = false) : _window(mode, forceWarp)
     {
         _window.SetMessageObserver(&ScrollWindow::ObserveMessage, this);
         auto& host = _window.Host();
@@ -101,8 +228,15 @@ public:
         _window.AllowOuterSizeBeyondDesktop(SIZE{8192, 8192});
         const Variant& variant = Fx9::kVariants[0];
         Resize(variant.width, variant.height, variant.dpi);
-        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(Hwnd(), SIZE{static_cast<LONG>(variant.width), static_cast<LONG>(variant.height)}),
-                "the W0.10 window shows without activation, off-screen, with the variant's client size");
+        const SIZE client{static_cast<LONG>(variant.width), static_cast<LONG>(variant.height)};
+        if (onScreen)
+        {
+            const std::string refusal = PlaceWindowOnScreen(Hwnd(), client);
+            Require(refusal.empty(), refusal.c_str());
+        }
+        else
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(Hwnd(), client),
+                    "the W0.10 window shows without activation, off-screen, with the variant's client size");
         _scenario = Fx9::kDefinition.create();
         _context.emplace(Context{Host::Window, variant, host, *this});
         RequireSucceeded(_scenario->Build(*_context), "FX9 builds on the window host");
@@ -625,7 +759,10 @@ void RunTimed(const std::filesystem::path& output)
 
     const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
     Require(awareness.Applied(), "the W0.10 window is per-monitor DPI aware");
-    ScrollWindow window(mode, forceWarp);
+    const std::wstring placement = EnvironmentValue(L"DXUI_W010_PLACEMENT");
+    Require(placement.empty() || placement == L"onscreen", "DXUI_W010_PLACEMENT is onscreen or unset");
+    const bool onScreen = placement == L"onscreen";
+    ScrollWindow window(mode, forceWarp, onScreen);
     auto& host            = window.Host();
     const auto adapter    = PresentedFrameTests::ReadAdapterIdentity(host);
     const bool pacedChain = host.DebugGetFramePacerStateForTest().paced;
@@ -801,9 +938,12 @@ void RunTimed(const std::filesystem::path& output)
                         adapter.software,
                         adapter.driverVersion,
                         forceWarp ? "warp" : "hardware (the default adapter)");
-    json += std::format(",\"window\":{{\"left\":{},\"top\":{},\"placement\":\"off every monitor at the bottom of the z-order, shown without activation\"}}",
+    json += std::format(",\"window\":{{\"left\":{},\"top\":{},\"placementMode\":\"{}\",\"placement\":\"{}\"}}",
                         windowRect.left,
-                        windowRect.top);
+                        windowRect.top,
+                        onScreen ? "on-screen" : "off-screen",
+                        onScreen ? "topmost on a 120 Hz monitor, in the work-area corner farthest from the pointer, shown without activation"
+                                 : "off every monitor at the bottom of the z-order, shown without activation");
     json += std::format(",\"pacedChain\":{},\"frames\":{},\"elapsedSeconds\":{}", pacedChain, frames, elapsedSeconds);
     json += std::format(",\"statistics\":{{\"available\":{},\"failures\":{},\"firstPresentCount\":{},\"lastPresentCount\":{},\"firstPresentRefreshCount\":{},"
                         "\"lastPresentRefreshCount\":{},\"syncRefreshDelta\":{},\"syncQpcDelta\":{},\"qpcFrequency\":{},\"firstPresentCallCount\":{},"
