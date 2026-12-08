@@ -2971,6 +2971,85 @@ void TestContextMenuChildHostOpeningContactsLiftReachesNoWindow()
             "W5.8 review 5 M-a: after the loop the child host holds no capture and tracks no contact");
 }
 
+// W5.8 review 6 L3: a pen's barrel press opens the menu; inside the loop its host forgets the pen (a replayed
+// WM_POINTERCAPTURECHANGED to the owner), and the pen lifts without the barrel over the first row: the lift keeps the button
+// chosen at the press (the ignored initial right release), so no command is invoked and the menu stays open. Needs the
+// interactive desktop.
+void TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt()
+{
+    using namespace DxUi;
+    using namespace PointerContactsTest;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for a pen its host forgets inside the menu loop");
+        return;
+    }
+    auto& host = ownerWindow.Host();
+    ContactLog log;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<ContactProbe>(log)->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 260.0f));
+    host.SetRoot(std::move(root));
+    ownerWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Barrel One", .enabled = true, .commandId = 4231},
+        {.text = L"Barrel Two", .enabled = true, .commandId = 4232},
+    };
+    const POINT pressPoint = host.DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
+    FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DebugClearMenuLoopMessagesForTest(); });
+    std::optional<int> result;
+    std::string driverFailure;
+    log.onDown = [&](ControlHost&)
+    {
+        log.onDown = nullptr;
+        std::thread driver([&]
+        {
+            const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+            const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+            const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Barrel One");
+            ContextMenuPopupDebugState popupState{};
+            D2D1_RECT_F rowDip{};
+            if (! popupHwnd || ! DebugGetContextMenuPopupState(popupHwnd, popupState) || popupState.dpi == 0u ||
+                ! WaitForContextMenuPopupItemRect(popupHwnd, 0u, rowDip))
+            {
+                driverFailure = "the pen's barrel press opens the context menu";
+                return;
+            }
+            const float scale = static_cast<float>(popupState.dpi) / 96.0f;
+            POINT overRow{static_cast<LONG>(std::lround(((rowDip.left + rowDip.right) * 0.5f) * scale)),
+                          static_cast<LONG>(std::lround(((rowDip.top + rowDip.bottom) * 0.5f) * scale))};
+            if (ClientToScreen(popupHwnd, &overRow) == FALSE)
+            {
+                driverFailure = "the first row's centre converts to screen coordinates";
+                return;
+            }
+            fake.Pen(4u, overRow, kPenUp);
+            if (! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERCAPTURECHANGED, 4u, pressPoint) ||
+                ! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 4u, overRow))
+            {
+                driverFailure = "the capture change and the lift are queued for the menu loop";
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            if (IsWindow(popupHwnd) == FALSE)
+                driverFailure = "W5.8 review 6 L3: the menu stays open at the opening pen's barrel-less lift over a row";
+        });
+        result = ContextMenu::Show(ownerWindow.Hwnd(), pressPoint, items, host.GetTheme());
+        driver.join();
+    };
+    fake.Pen(4u, pressPoint, kPenDown, 300u, 0, 0, PEN_FLAG_BARREL);
+    static_cast<void>(DeliverPointerMessageForTest(
+        ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(4u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+    ownerWindow.PumpMessages();
+
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(log.rightDown == 1u, "the pen's barrel press reached the control and opened the menu");
+    Require(! result.has_value(), "W5.8 review 6 L3: the opening pen's lift invokes no row though its host forgot it and the barrel was released");
+}
+
 // W5.8 review 6 L1: a mouse right press whose handler opens a context menu holds nothing after the loop (the popup's
 // capture took its release and the dismissing click): a touch pressed on the host afterwards is primary. Needs the
 // interactive desktop.
@@ -13610,6 +13689,7 @@ void RunMenuTests()
     runTest("TestContextMenuEmbeddedOpeningContactsLiftReachesNoWindow", TestContextMenuEmbeddedOpeningContactsLiftReachesNoWindow);
     runTest("TestContextMenuChildHostOpeningContactsLiftReachesNoWindow", TestContextMenuChildHostOpeningContactsLiftReachesNoWindow);
     runTest("TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing", TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing);
+    runTest("TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt", TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.

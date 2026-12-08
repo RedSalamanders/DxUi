@@ -1389,7 +1389,10 @@ struct MenuController
     // menu, and the latest one the loop routed a press for. Any other contact's lift only ends its own gesture.
     uint32_t openingContactId = 0u;
     uint32_t loopContactId    = 0u;
-    bool cursorChosen         = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
+    // Whether the opening contact presses the secondary button, as its host decided at its press (W5.8 review 6): its lift
+    // keeps that button when the host no longer knows it, whatever the barrel state at the lift.
+    bool openingSecondButton = false;
+    bool cursorChosen        = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
     std::optional<POINT> cursorForwardPoint;
     std::optional<POINT> lastPointerScreenPoint;
     std::optional<POINT> lastRootSwitchPointerScreenPoint;
@@ -5890,11 +5893,11 @@ void RunMenuModalLoop(MenuController& controller)
     controller.rightButtonDownInPopup     = false;
     // W5.8 review 5 M-a: the contact whose press opened the menu is still down, as a mouse button would be: its lift is the
     // initial release, ignored (the menu stays open), and reaches no window.
-    bool openingSecondButton    = false;
-    controller.openingContactId = MenuLoopOpeningContact(controller.ownerHwnd, &openingSecondButton);
-    controller.loopContactId    = 0u;
+    controller.openingSecondButton = false;
+    controller.openingContactId    = MenuLoopOpeningContact(controller.ownerHwnd, &controller.openingSecondButton);
+    controller.loopContactId       = 0u;
     if (controller.openingContactId != 0u)
-        (openingSecondButton ? controller.ignoreInitialRightButtonUp : controller.ignoreInitialLeftButtonUp) = true;
+        (controller.openingSecondButton ? controller.ignoreInitialRightButtonUp : controller.ignoreInitialLeftButtonUp) = true;
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup loop-initial-up-filter left={} right={} asyncLeft={} asyncRight={}",
                     controller.ignoreInitialLeftButtonUp ? L"true" : L"false",
                     controller.ignoreInitialRightButtonUp ? L"true" : L"false",
@@ -6165,10 +6168,12 @@ void RunMenuModalLoop(MenuController& controller)
                 if (msg.message == WM_POINTERDOWN)
                     controller.loopContactId = pointerId;
                 bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
-                if (msg.message == WM_POINTERUP)
-                    secondButton =
-                        (openingLift ? TakeMenuLoopOpeningContactLift(controller.ownerHwnd, pointerId) : TakeMenuLoopContactLift(msg.hwnd, pointerId))
-                            .value_or(secondButton);
+                // W5.8 review 6 L3: the opening contact's lift keeps the button taken at the loop's start when its host no longer
+                // knows it (a capture change or a cancel ended it there), not the barrel state at the lift.
+                if (openingLift)
+                    secondButton = TakeMenuLoopOpeningContactLift(controller.ownerHwnd, pointerId).value_or(controller.openingSecondButton);
+                else if (msg.message == WM_POINTERUP)
+                    secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
                 const MenuPointerKind kind = msg.message == WM_POINTERDOWN ? (secondButton ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown)
                                              : msg.message == WM_POINTERUP ? (secondButton ? MenuPointerKind::RightUp : MenuPointerKind::LeftUp)
                                                                            : MenuPointerKind::Move;
