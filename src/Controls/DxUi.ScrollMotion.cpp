@@ -637,18 +637,20 @@ void EndListAxis(ScrollFeel& feel, double offset, uint64_t nowUs) noexcept
 }
 } // namespace
 
-void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
+void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host, EndScope scope) noexcept
 {
     // The walk on a hide or a disable calls this for every control of the subtree (W5.7 review of round four, L7): a control
     // that is no scroller costs one read of its kind, nothing else.
     const AccessibilityControlKind kind = ControlModelQueryAccess::AccessibilityKind(control);
     if (kind != AccessibilityControlKind::ScrollPanel && kind != AccessibilityControlKind::Grid && kind != AccessibilityControlKind::Tree)
         return;
+    const auto toEnd = [scope](const ScrollFeel* feel) noexcept
+    { return HasGestureToEnd(feel) || (scope == EndScope::EveryMotion && feel && feel->vertical.IsMoving()); };
     const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
     if (kind == AccessibilityControlKind::ScrollPanel)
     {
         auto& panel = static_cast<ScrollPanel&>(control);
-        if (! HasGestureToEnd(panel._scrollFeel.get()))
+        if (! toEnd(panel._scrollFeel.get()))
             return;
         ScrollFeel& feel = *panel._scrollFeel;
         if (feel.pan.IsActive())
@@ -665,7 +667,7 @@ void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
     else if (kind == AccessibilityControlKind::Grid)
     {
         auto& grid = static_cast<Grid&>(control);
-        if (! HasGestureToEnd(grid._scrollFeel.get()))
+        if (! toEnd(grid._scrollFeel.get()))
             return;
         EndListAxis(*grid._scrollFeel, grid._verticalScrollDip, nowUs);
         grid.ApplyScrollMotion(host, nowUs);
@@ -673,7 +675,7 @@ void ScrollFeelAccess::EndGesture(Control& control, ControlHost& host) noexcept
     else if (kind == AccessibilityControlKind::Tree)
     {
         auto& tree = static_cast<Tree&>(control);
-        if (! HasGestureToEnd(tree._scrollFeel.get()))
+        if (! toEnd(tree._scrollFeel.get()))
             return;
         EndListAxis(*tree._scrollFeel, tree._verticalScrollDip, nowUs);
         tree.ApplyScrollMotion(host, nowUs);
@@ -696,14 +698,14 @@ bool ScrollFeelAccess::AdvanceScrollPanel(ScrollPanel& panel, ControlHost& host,
     return ! lifetime.expired() && panel._scrollFeel && panel._scrollFeel->vertical.IsMoving();
 }
 
-void ScrollFeelAccess::EndGesturesIn(Control& subtree, ControlHost& host) noexcept
+void ScrollFeelAccess::EndGesturesIn(Control& subtree, ControlHost& host, EndScope scope) noexcept
 {
     const std::weak_ptr<int> lifetime = GetControlLifetimeToken(subtree);
-    EndGesture(subtree, host);
+    EndGesture(subtree, host, scope);
     for (size_t index = 0u; ! lifetime.expired() && index < subtree.GetLogicalChildCount(); ++index)
     {
         if (Control* const child = subtree.GetLogicalChild(index))
-            EndGesturesIn(*child, host);
+            EndGesturesIn(*child, host, scope);
     }
 }
 

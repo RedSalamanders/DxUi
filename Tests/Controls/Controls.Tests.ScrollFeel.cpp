@@ -831,28 +831,34 @@ enum class ScrollerKind : uint8_t
 };
 
 // A host without a window, motion on, whose root panel holds one 300 x 200 scroller at its top left: a ScrollPanel over
-// 1000 DIP, a Grid of 200 rows or a Tree of 500 items.
+// 1000 DIP, a Grid of 200 rows or a Tree of 500 items. `inPageHost`: the scroller is the page of a PageHost of that size
+// (at rest), the root's only child.
 class ScrollerScene final
 {
 public:
-    explicit ScrollerScene(ScrollerKind scrollerKind) : kind(scrollerKind)
+    explicit ScrollerScene(ScrollerKind scrollerKind, bool inPageHost = false) : kind(scrollerKind)
     {
         auto theme          = DxUi::MakeDefaultThemePalette(false);
         theme.reducedMotion = false;
         host.SetTheme(theme);
         auto rootPanel = std::make_unique<DxUi::Panel>();
+        if (inPageHost)
+        {
+            pages = rootPanel->AddChild<DxUi::PageHost>();
+            pages->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+        }
         switch (kind)
         {
             case ScrollerKind::Panel:
             {
-                auto* panel = rootPanel->AddChild<DxUi::ScrollPanel>();
+                auto* panel = Place<DxUi::ScrollPanel>(*rootPanel);
                 panel->SetContentHeight(1'000.0f);
                 scroller = panel;
                 break;
             }
             case ScrollerKind::Grid:
             {
-                auto* grid = rootPanel->AddChild<DxUi::Grid>();
+                auto* grid = Place<DxUi::Grid>(*rootPanel);
                 grid->SetRowHeightDip(24.0f);
                 grid->SetHeaderHeightDip(32.0f);
                 grid->SetModel(&gridModel);
@@ -861,7 +867,7 @@ public:
             }
             case ScrollerKind::Tree:
             {
-                auto* tree = rootPanel->AddChild<DxUi::Tree>();
+                auto* tree = Place<DxUi::Tree>(*rootPanel);
                 tree->SetModel(&treeModel);
                 scroller = tree;
                 break;
@@ -934,8 +940,20 @@ public:
     DxUi::WindowHost host;
     MultiRowGridModel gridModel{200u};
     FlatTreeModel treeModel;
+    DxUi::PageHost* pages   = nullptr;
     DxUi::Control* scroller = nullptr;
     uint64_t tickMs         = 50'000u;
+
+private:
+    template <typename TControl> TControl* Place(DxUi::Panel& root)
+    {
+        if (! pages)
+            return root.AddChild<TControl>();
+        auto page           = std::make_unique<TControl>();
+        TControl* const raw = page.get();
+        pages->SetPage(std::move(page));
+        return raw;
+    }
 };
 
 enum class LeaveKind : uint8_t
@@ -1163,6 +1181,56 @@ void TestScrollFeelPageSwitchMidPanEndsThePan()
             std::format(
                 "W5.7 review: once the switch is over the old page is gone and the host asks for no frame (asking {}, alive {})", asking, ! lifetime.expired())
                 .c_str());
+}
+
+// W5.6 review 3, finding 4: a ScrollPanel page flinging when the PageHost changes pages (animated) stops at SetPage: one frame
+// later it has not moved and the host holds no frame request from it, although the outgoing page stays hosted until landing.
+void TestScrollFeelPageSwitchStopsAFling()
+{
+    ScrollerScene scene(ScrollerKind::Panel, true);
+    FakePointers fake;
+    // The fake pointer reader knows ids below FakePointers::kIds (16) only.
+    fake.SetTimeMs(10'000u);
+    fake.Touch(11u, POINT{100, 190}, kTouchDown);
+    scene.Send(WM_POINTERDOWN, 11u);
+    DWORD at = 10'000u;
+    for (LONG y = 182; y >= 126; y -= 8)
+    {
+        at += 8u;
+        fake.SetTimeMs(at);
+        fake.Touch(11u, POINT{100, y}, kTouchMove);
+        scene.Send(WM_POINTERUPDATE, 11u);
+    }
+    fake.Touch(11u, POINT{100, 126}, kTouchUp);
+    scene.Send(WM_POINTERUP, 11u);
+    const double atLift = scene.Drawn();
+    static_cast<void>(scene.Frame());
+    Require(scene.Drawn() > atLift,
+            std::format("a 1000 DIP/s lift flings the ScrollPanel page ({:.3f} after a frame from {:.3f})", scene.Drawn(), atLift).c_str());
+    scene.pages->SetPage(std::make_unique<DxUi::Panel>());
+    Require(scene.pages->HasActiveTransition(), "the page change is animated");
+    const double atSwitch = scene.Drawn();
+    static_cast<void>(scene.Frame());
+    Require(scene.Drawn() == atSwitch,
+            std::format("W5.6 review 3: a fling of the outgoing page stops at SetPage (drawn {:.3f} a frame later, {:.3f} at SetPage)", scene.Drawn(), atSwitch)
+                .c_str());
+    Require(! scene.host.DebugScheduleHoldsControlForTest(scene.scroller), "W5.6 review 3: the host holds no frame request from the outgoing ScrollPanel");
+}
+
+// W5.6 review 3, finding 4: a Grid page in a touch pan (delivered through the host's HandleMessage) pulled past its top when
+// the PageHost changes pages: the pan ends at SetPage (the Grid is drawn at its resting offset and holds no gesture), not at
+// landing.
+void TestScrollFeelPageSwitchEndsATouchPanAtSetPage()
+{
+    ScrollerScene scene(ScrollerKind::Grid, true);
+    FakePointers fake;
+    PullPastTheTop(fake, scene.host, 12u);
+    Require(scene.Drawn() < -1.0 && DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+            std::format("the touch pan pulls the Grid page past its top (drawn {:.3f})", scene.Drawn()).c_str());
+    scene.pages->SetPage(std::make_unique<DxUi::Panel>());
+    Require(scene.pages->HasActiveTransition(), "the page change is animated");
+    Require(scene.InRange() && ! DxUi::HeldPressAccess::PressIsHeldGesture(scene.scroller),
+            std::format("W5.6 review 3: the pan of the outgoing Grid ends at SetPage (drawn {:.3f})", scene.Drawn()).c_str());
 }
 
 // W5.7 re-review (L7, not checked by the review): a ScrollPanel hidden while it bounces back from an overscroll rests inside

@@ -2170,6 +2170,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestScrollFeelTextFieldSubclassKeepsAVerticalPenDrag);
     DXUI_RUN_TEST(TestScrollFeelScrollerMovedToAnotherHostMidPanEndsThePan);
     DXUI_RUN_TEST(TestScrollFeelPageSwitchMidPanEndsThePan);
+    DXUI_RUN_TEST(TestScrollFeelPageSwitchStopsAFling);
+    DXUI_RUN_TEST(TestScrollFeelPageSwitchEndsATouchPanAtSetPage);
     DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
     DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
     DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);

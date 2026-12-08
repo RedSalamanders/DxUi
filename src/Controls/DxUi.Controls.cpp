@@ -2010,6 +2010,19 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
             host->SetFocusControl(nullptr);
         if (! unchanged())
             return;
+        // Review 3, finding 4: the page stays hosted until landing, so what ends when a control leaves its host
+        // (Control::PropagateHost) is ended here: its scrollers' pans, flings and wheel springs stop where they are drawn, and
+        // a tooltip shown or pending for one of its controls is resolved again at the next frame (the PageHost in transition
+        // hits nothing, so it ends).
+        Detail::ScrollFeelAccess::EndGesturesIn(*leaving, *host, Detail::ScrollFeelAccess::EndScope::EveryMotion);
+        if (! unchanged())
+            return;
+        if (host->MarkTooltipTargetStale())
+        {
+            host->OnTooltipScheduleChanged();
+            if (! unchanged())
+                return;
+        }
     }
 
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing

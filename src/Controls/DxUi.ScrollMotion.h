@@ -292,8 +292,15 @@ struct ScrollFeelAccess final
     // pan, pending or started, at once and without animation, and lands an overscroll (a pan's, a bounce's) inside its range:
     // the capture that carried the pan is dropped later without telling it. EndGesture handles `control` alone (a subtree
     // that leaves its host reaches each of its controls through Control::PropagateHost); EndGesturesIn walks `subtree`.
-    static void EndGesture(Control& control, ControlHost& host) noexcept;
-    static void EndGesturesIn(Control& subtree, ControlHost& host) noexcept;
+    // `scope` EveryMotion also stops a fling or a wheel spring where it is (W5.6: a page leaving through PageHost::SetPage stays
+    // hosted until landing, so nothing else stops its motion).
+    enum class EndScope : uint8_t
+    {
+        Gesture,
+        EveryMotion,
+    };
+    static void EndGesture(Control& control, ControlHost& host, EndScope scope = EndScope::Gesture) noexcept;
+    static void EndGesturesIn(Control& subtree, ControlHost& host, EndScope scope = EndScope::Gesture) noexcept;
     // Advances a ScrollPanel's wheel spring, fling or bounce at nowTickMs and writes its offset; whether it still moves. Called
     // from Panel::Tick (W5.7 re-review M-b), so a subclass whose Tick override chains to Panel::Tick keeps its scroll motion.
     [[nodiscard]] static bool AdvanceScrollPanel(ScrollPanel& panel, ControlHost& host, uint64_t nowTickMs) noexcept;

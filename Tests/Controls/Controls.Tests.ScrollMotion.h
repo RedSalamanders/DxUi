@@ -49,3 +49,5 @@ void TestScrollFeelWheelSpringStaysInsideARangeThatShrank();
 void TestScrollFeelTextFieldSubclassKeepsAVerticalPenDrag();
 void TestScrollFeelScrollerMovedToAnotherHostMidPanEndsThePan();
 void TestScrollFeelPageSwitchMidPanEndsThePan();
+void TestScrollFeelPageSwitchStopsAFling();
+void TestScrollFeelPageSwitchEndsATouchPanAtSetPage();
