@@ -60,8 +60,9 @@ public:
         Note(host, point);
         _log->downDetails   = _log->lastDetails;
         _log->downModifiers = modifiers;
-        if (_log->onDown)
-            _log->onDown(host);
+        // A handler may clear or replace itself (several tests do): the call runs on a copy, so its closure outlives it.
+        if (const auto handler = _log->onDown)
+            handler(host);
         return true;
     }
 
@@ -90,8 +91,8 @@ public:
     {
         ++_log->middleDown;
         Note(host, point);
-        if (_log->onMiddleDown)
-            _log->onMiddleDown(host);
+        if (const auto handler = _log->onMiddleDown)
+            handler(host);
         return true;
     }
 
