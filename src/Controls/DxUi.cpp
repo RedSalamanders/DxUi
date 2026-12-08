@@ -2677,25 +2677,106 @@ bool PaintExtentAccess::OwnExtent(const ControlHost& host, const Control& contro
 
 bool PaintExtentAccess::CoverOverSibling(const ControlHost& host, const Control& control, D2D1_RECT_F& cover) noexcept
 {
+    // W5.6 review 3, finding 1: a later panel covers by its descendants too (a floating button in a group panel left at empty
+    // bounds). The walk runs once per transition, at its first painted frame (FullyVisibleInPage), over the visible subtree of
+    // each later sibling: no allocation, one visit per visible descendant.
+    bool any = false;
+    cover    = D2D1::RectF();
+    if (! AddSubtreeCover(host, control, 0.0f, nullptr, cover, any))
+        return false;
+    if (! any)
+        cover = control._bounds; // empty: overlaps nothing
+    return true;
+}
+
+bool PaintExtentAccess::AddSubtreeCover(
+    const ControlHost& host, const Control& control, float shift, const D2D1_RECT_F* clip, D2D1_RECT_F& cover, bool& any) noexcept
+{
+    const auto include = [shift, clip, &cover, &any](D2D1_RECT_F rect) noexcept
+    {
+        rect.top -= shift;
+        rect.bottom -= shift;
+        if (clip)
+            rect = D2D1::RectF(
+                (std::max)(rect.left, clip->left), (std::max)(rect.top, clip->top), (std::min)(rect.right, clip->right), (std::min)(rect.bottom, clip->bottom));
+        if (IsEmptyExtent(rect))
+            return;
+        cover = any ? UnionRect(cover, rect) : rect;
+        any   = true;
+    };
+    // A control moved by a render transform is taken by its painted extent under that transform, its subtree included.
+    if (RenderEffectsAccess::Has(control) && RenderEffectsAccess::Current(control).transformed)
+    {
+        D2D1_RECT_F extent{};
+        if (! Extent(host, control, extent))
+            return false;
+        include(extent);
+        return true;
+    }
     // W5.6 review 2: the library's reach (a focus ring a control draws only while focused) is not counted, nor is anything of
     // a control that declared nothing: its bounds. An overhang a class outside the library declared counts; an unbounded
-    // reach (an open ComboBox's list, a TooltipLayer with text, an infinite overhang) covers everything.
+    // reach (an open ComboBox's list, a TooltipLayer with text, an infinite overhang) covers everything. A panel's own bounds
+    // always count (whether it paints a background is not known here: counting them refuses a flight, the safe side).
     const D2D1_RECT_F bounds   = control._bounds;
-    cover                      = bounds;
     const std::type_info& type = typeid(control);
     const bool library         = IsLibraryControlType(type);
-    if (Kind(control) == PaintKind::Unresolved || (! library && ! IsDeclaredPaintType(type)))
+    const PaintKind kind       = Kind(control);
+    if (kind != PaintKind::Unresolved && (library || IsDeclaredPaintType(type)))
+    {
+        const PaintOverhang overhang = control.GetPaintOverhang(host);
+        if (IsUnboundedOverhang(overhang))
+            return false;
+        if (library)
+            include(bounds);
+        else
+        {
+            const D2D1_RECT_F reach = D2D1::RectF(bounds.left - (std::max)(0.0f, overhang.left),
+                                                  bounds.top - (std::max)(0.0f, overhang.top),
+                                                  bounds.right + (std::max)(0.0f, overhang.right),
+                                                  bounds.bottom + (std::max)(0.0f, overhang.bottom));
+            if (! IsFiniteExtent(reach))
+                return false;
+            include(reach);
+        }
+    }
+    else
+        include(bounds);
+    if (kind == PaintKind::PageHost)
+    {
+        // In transition it draws inside its bounds alone; at rest its page is drawn as a panel's children are.
+        const auto& pageHost      = static_cast<const PageHost&>(control);
+        const Control* const page = pageHost.GetPage();
+        if (pageHost.HasActiveTransition() || ! page || ! page->_visible)
+            return true;
+        return AddSubtreeCover(host, *page, shift, clip, cover, any);
+    }
+    if (kind != PaintKind::Panel && kind != PaintKind::ScrollPanel && kind != PaintKind::PopupLayer)
         return true;
-    const PaintOverhang overhang = control.GetPaintOverhang(host);
-    if (IsUnboundedOverhang(overhang))
-        return false;
-    if (library)
-        return true;
-    cover = D2D1::RectF(bounds.left - (std::max)(0.0f, overhang.left),
-                        bounds.top - (std::max)(0.0f, overhang.top),
-                        bounds.right + (std::max)(0.0f, overhang.right),
-                        bounds.bottom + (std::max)(0.0f, overhang.bottom));
-    return IsFiniteExtent(cover);
+    // A ScrollPanel draws its content moved by its offset and cut to its viewport; a PopupLayer's children are overlay
+    // content, which no viewport cuts (they keep the offset, as LocalExtent maps them).
+    float childShift = shift;
+    D2D1_RECT_F viewport{};
+    const D2D1_RECT_F* childClip = kind == PaintKind::PopupLayer ? nullptr : clip;
+    if (kind == PaintKind::ScrollPanel)
+    {
+        const auto& scroll = static_cast<const ScrollPanel&>(control);
+        viewport           = scroll.GetViewportRect();
+        viewport.top -= shift;
+        viewport.bottom -= shift;
+        if (clip)
+            viewport = D2D1::RectF((std::max)(viewport.left, clip->left),
+                                   (std::max)(viewport.top, clip->top),
+                                   (std::min)(viewport.right, clip->right),
+                                   (std::min)(viewport.bottom, clip->bottom));
+        childClip  = &viewport;
+        childShift = shift + Detail::ScrollFeelAccess::DrawnScrollOffset(scroll);
+    }
+    for (const std::unique_ptr<Control>& child : static_cast<const Panel&>(control)._children)
+    {
+        if (child && child->_visible && ! AddSubtreeCover(host, *child, childShift, childClip, cover, any))
+            return false;
+    }
+    return true;
 }
 
 bool PaintExtentAccess::Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept

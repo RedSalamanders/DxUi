@@ -1095,8 +1095,13 @@ struct PaintExtentAccess final
     // The control's own extent (bounds plus reach) in its coordinates; false when unbounded or undeclared.
     [[nodiscard]] static bool OwnExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
     // What the control, painted after a connected element, covers of it (W5.6): its bounds, grown only by an overhang its
-    // class declared itself (DeclarePaintOverhang); false when its reach is unbounded.
+    // class declared itself (DeclarePaintOverhang); for a panel (Panel and its kinds, ScrollPanel, PopupLayer, PageHost at
+    // rest) also what its visible descendants cover, a ScrollPanel's cut to its viewport. False when a reach is unbounded.
     [[nodiscard]] static bool CoverOverSibling(const ControlHost& host, const Control& control, D2D1_RECT_F& cover) noexcept;
+    // CoverOverSibling's walk: adds what `control` and its subtree cover, moved up by `shift` and cut to `clip` (none when
+    // null), to `cover` (`any`: whether it holds anything yet).
+    [[nodiscard]] static bool AddSubtreeCover(
+        const ControlHost& host, const Control& control, float shift, const D2D1_RECT_F* clip, D2D1_RECT_F& cover, bool& any) noexcept;
     // The extent of the control and what it paints below it, in the coordinates its parent draws it in: its local extent under
     // its render effects (W5.3); false when unbounded.
     [[nodiscard]] static bool Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;

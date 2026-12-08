@@ -1040,6 +1040,71 @@ inline void TestFlightFromAStackWithNoGap(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 stacked rows: a row among touching rows flies\n";
 }
 
+// Review 3, finding 1: a later sibling that is a panel covers the element by its descendants too. After the list comes a Panel
+// with empty bounds whose child Button lies over the second row: that row neither flies from nor lands under that button.
+inline void TestPanelChildOverElementDoesNotFly(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    const auto makeList      = []
+    {
+        auto list   = std::make_unique<DxUi::Panel>();
+        auto* stack = list->AddChild<DxUi::StackPanel>();
+        stack->SetBounds(D2D1::RectF(10.0f, 10.0f, 200.0f, 170.0f));
+        stack->SetGap(0.0f);
+        for (size_t row = 0u; row < 5u; ++row)
+        {
+            auto* button = stack->AddChild<DxUi::Button>(L"Row " + std::to_wstring(row));
+            stack->SetChildExtent(button, 30.0f);
+            if (row == 1u)
+                button->SetConnectedAnimationKey(L"hero");
+        }
+        stack->ApplyLayout();
+        // A group panel left at its default (empty) bounds; its floating button covers the middle of row 1 (y 40 to 70).
+        auto* group = list->AddChild<DxUi::Panel>();
+        group->AddChild<DxUi::Button>(L"Float")->SetBounds(D2D1::RectF(120.0f, 44.0f, 190.0f, 66.0f));
+        return list;
+    };
+    const auto makeDetail = []
+    {
+        auto detail  = std::make_unique<DxUi::Panel>();
+        auto* header = detail->AddChild<DxUi::Button>(L"Row 1");
+        header->SetBounds(D2D1::RectF(10.0f, 10.0f, 290.0f, 50.0f));
+        header->SetConnectedAnimationKey(L"hero");
+        return detail;
+    };
+    {
+        // The covered row is the source.
+        PageView view(gpu, bounds);
+        view.pages->SetPage(makeList());
+        view.Advance(16u);
+        view.Advance(2000u);
+        view.pages->SetPage(makeDetail(), L"hero");
+        view.Advance(16u);
+        Check(! view.State().hasConnectedAnimation, "W5.6 panel child over the source: a row a later panel's child covers does not fly");
+    }
+    {
+        // The covered row is the target: a flight would end above the floating button and drop under it at landing.
+        PageView view(gpu, bounds);
+        view.pages->SetPage(makeDetail());
+        view.Advance(16u);
+        view.Advance(2000u);
+        view.pages->SetPage(makeList(), L"hero");
+        view.pages->DebugFreezeTransitionProgress(1.0f);
+        const std::vector<uint8_t> last = view.Pixels();
+        const bool flew                 = view.State().hasConnectedAnimation;
+        view.pages->DebugUnfreezeTransitionProgress();
+        view.Advance(16u);
+        view.Advance(2000u);
+        const std::vector<uint8_t> rest     = view.Pixels();
+        const CoverageDifference difference = CompareCoverage(rest, last, view.width, view.height);
+        std::cout << "W5.6 panel child over the target: flies " << flew << "; the last transition frame differs from the frame at rest in " << difference.pixels
+                  << " pixels, largest channel " << difference.largestChannel << '\n';
+        Check(! flew, "W5.6 panel child over the target: a row a later panel's child covers does not fly");
+        Check(difference.pixels == 0u, "W5.6 panel child over the target: the last transition frame equals the frame at rest");
+    }
+    std::cout << "PASS W5.6 panel child over the element: no flight, no pop at landing\n";
+}
+
 // Review 6: the page root's own effects count: a target in a page root at opacity 0.5 would fly opaque and pop at landing.
 inline void TestFadedPageRootDoesNotFly(GraphicsFixture& gpu)
 {
@@ -1188,6 +1253,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestOutgoingInputEndsAtSetPage", [&] { TestOutgoingInputEndsAtSetPage(gpu); });
     run("TestFlightFromAStackWithNoGap", [&] { TestFlightFromAStackWithNoGap(gpu); });
     run("TestFadedPageRootDoesNotFly", [&] { TestFadedPageRootDoesNotFly(gpu); });
+    run("TestPanelChildOverElementDoesNotFly", [&] { TestPanelChildOverElementDoesNotFly(gpu); });
 #endif
 }
 } // namespace PageTransitionTests
