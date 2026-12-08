@@ -9,7 +9,8 @@
   placed in the host from it is placed where the control is shown: context menus (from a right click or the keyboard),
   tooltips, the caret and IME rectangles, the text extents of the TSF and embedded text services and the embedded text
   hit test,
-  `ComboBox` popups and `MenuBar` menu anchors. The caret, IME and text-service rectangles of a control inside a scrolled
+  `ComboBox` popups and `MenuBar` menu anchors. UI Automation's text range rectangles and its text `RangeFromPoint` follow
+  a moved text control too. The caret, IME and text-service rectangles of a control inside a scrolled
   `ScrollPanel` now follow its scroll offset as well.
   A `ScrollPanel` hands its children pointer positions in their own coordinates, and an open `ComboBox` that is
   transformed keeps its popup open for a click on the popup where it is drawn.

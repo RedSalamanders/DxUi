@@ -2715,6 +2715,109 @@ void TestAccessibilityTextFieldMultilineRangeFromPointUsesNativeHitTest()
             "multiline RangeFromPoint maps the second-line point to the native logical ACP");
 }
 
+// W5.3 part F (point 3): a translated TextField's TextPattern geometry is where the field is shown. A range's rectangles (the
+// selection's from the snapshot, the document's on the window thread and dispatched from another thread) are mapped out of
+// the field's own coordinates, and RangeFromPoint maps the screen point into them (Specs/UI/UI_ControlsAndLayout.md, "Render
+// effects", positions and anchors).
+void TestAccessibilityTextFieldRangeGeometryFollowsRenderTransform()
+{
+    using namespace DxUi;
+
+    AttachedHostWindow window;
+    window.Host().SetTextInputBackend(TextInputBackend::Native);
+
+    constexpr float kDx = 30.0f;
+    constexpr float kDy = 50.0f;
+    auto root           = std::make_unique<Panel>();
+    auto* field         = root->AddChild<TextField>(L"one\ntwo three\nfour");
+    field->SetMultiline(true);
+    field->SetBounds(D2D1::RectF(20.0f, 18.0f, 280.0f, 112.0f));
+    field->SetSelectionRange(4u, 7u);
+    window.Host().SetRoot(std::move(root));
+    field->SetRenderTransform(D2D1::Matrix3x2F::Translation(kDx, kDy), PropertyMotion::Immediate);
+    const auto shown = [&](D2D1_RECT_F rect) noexcept { return D2D1::RectF(rect.left + kDx, rect.top + kDy, rect.right + kDx, rect.bottom + kDy); };
+
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "translated text geometry test creates a root provider");
+    wil::com_ptr_nothrow<IRawElementProviderFragment> fieldProvider = GetProviderAtDipPoint(
+        window.Hwnd(), window.Host(), *rootProvider.get(), 70.0f, 100.0f, "translated text field provider is resolved by point where shown");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> fieldSimple;
+    RequireSucceeded(fieldProvider.query_to(fieldSimple.put()), "translated text field provider exposes simple provider");
+    wil::com_ptr_nothrow<IUnknown> textPatternUnknown;
+    RequireSucceeded(fieldSimple->GetPatternProvider(UIA_TextPatternId, textPatternUnknown.put()), "translated text field TextPattern lookup succeeds");
+    wil::com_ptr_nothrow<ITextProvider> textPattern;
+    RequireSucceeded(textPatternUnknown.query_to(textPattern.put()), "translated text field TextPattern supports ITextProvider");
+
+    const auto requireFirstRectangle = [](SAFEARRAY* rectangles, const RECT& expected, const char* context)
+    {
+        const std::vector<double> values = ReadDoubleArray(rectangles, context);
+        Require(values.size() >= 4u, context);
+        std::cout << "  W5.3 F3a " << context << ": (" << values[0] << ", " << values[1] << ") expected (" << expected.left << ", " << expected.top << ")\n";
+        RequireFloatNear(static_cast<float>(values[0]), static_cast<float>(expected.left), 1.0f, context);
+        RequireFloatNear(static_cast<float>(values[1]), static_cast<float>(expected.top), 1.0f, context);
+    };
+
+    // The selection's rectangle (the snapshot's).
+    D2D1_RECT_F startRectDip{};
+    D2D1_RECT_F endRectDip{};
+    Require(field->DebugGetCaretRect(window.Host(), 4u, startRectDip) && field->DebugGetCaretRect(window.Host(), 7u, endRectDip),
+            "translated selected range measures its carets");
+    SAFEARRAY* selectionRanges = nullptr;
+    RequireSucceeded(textPattern->GetSelection(&selectionRanges), "translated text field selection lookup succeeds");
+    const auto destroySelectionRanges                      = wil::scope_exit([&] { SafeArrayDestroy(selectionRanges); });
+    wil::com_ptr_nothrow<ITextRangeProvider> selectedRange = GetSingleTextRangeFromArray(selectionRanges, "translated text field exposes one selected range");
+    SAFEARRAY* selectedRectangles                          = nullptr;
+    RequireSucceeded(selectedRange->GetBoundingRectangles(&selectedRectangles), "translated selected range rectangles lookup succeeds");
+    const auto destroySelectedRectangles = wil::scope_exit([&] { SafeArrayDestroy(selectedRectangles); });
+    requireFirstRectangle(
+        selectedRectangles, DipRectToScreenRect(window, shown(UnionRects(startRectDip, endRectDip))), "the selected range's rectangle is where it is shown");
+
+    // The document's first rectangle, on the window thread.
+    D2D1_RECT_F firstCaretDip{};
+    Require(field->DebugGetCaretRect(window.Host(), 0u, firstCaretDip), "translated document range measures its first caret");
+    const RECT expectedFirst = DipRectToScreenRect(window, shown(firstCaretDip));
+    wil::com_ptr_nothrow<ITextRangeProvider> documentRange;
+    RequireSucceeded(textPattern->get_DocumentRange(documentRange.put()), "translated text field exposes a document range");
+    SAFEARRAY* documentRectangles = nullptr;
+    RequireSucceeded(documentRange->GetBoundingRectangles(&documentRectangles), "translated document range rectangles lookup succeeds");
+    const auto destroyDocumentRectangles = wil::scope_exit([&] { SafeArrayDestroy(documentRectangles); });
+    requireFirstRectangle(documentRectangles, expectedFirst, "the document range's first rectangle is where it is shown");
+
+    // The same, asked from another thread (dispatched to the window thread).
+    std::atomic<HRESULT> workerResult{E_PENDING};
+    SAFEARRAY* workerRectangles = nullptr;
+    std::thread worker([&] { workerResult.store(documentRange->GetBoundingRectangles(&workerRectangles), std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (workerResult.load(std::memory_order_acquire) == E_PENDING && std::chrono::steady_clock::now() < deadline)
+    {
+        window.PumpMessages();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    worker.join();
+    const auto destroyWorkerRectangles = wil::scope_exit([&]
+    {
+        if (workerRectangles)
+            SafeArrayDestroy(workerRectangles);
+    });
+    RequireSucceeded(workerResult.load(std::memory_order_acquire), "translated document range rectangles from another thread succeed");
+    requireFirstRectangle(workerRectangles, expectedFirst, "the dispatched document range's first rectangle is where it is shown");
+
+    // RangeFromPoint at the shown caret before "three".
+    D2D1_RECT_F caretRectDip{};
+    Require(field->DebugGetCaretRect(window.Host(), 8u, caretRectDip), "translated RangeFromPoint test measures the target caret");
+    const D2D1_RECT_F shownCaret = shown(caretRectDip);
+    const POINT queryPoint       = window.Host().DipPointToScreenPoint(D2D1::Point2F(shownCaret.left, (shownCaret.top + shownCaret.bottom) * 0.5f));
+    wil::com_ptr_nothrow<ITextRangeProvider> pointRange;
+    RequireSucceeded(textPattern->RangeFromPoint(UiaPoint{static_cast<double>(queryPoint.x), static_cast<double>(queryPoint.y)}, pointRange.put()),
+                     "translated text field RangeFromPoint succeeds");
+    int moved = 0;
+    RequireSucceeded(pointRange->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 1, &moved), "translated RangeFromPoint range expands");
+    const std::wstring hit = ReadTextRangeText(*pointRange.get(), -1, "translated RangeFromPoint range exposes text");
+    std::wcout << L"  W5.3 F3b UIA RangeFromPoint at the shown caret 8 reads \"" << hit << L"\"\n";
+    Require(hit == L"t", "RangeFromPoint maps the shown point into the field's own coordinates");
+}
+
 void ExerciseAccessibilityTextRangeFromPointWindowThread(bool withholdReadiness)
 {
     using namespace DxUi;
@@ -12100,6 +12203,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityProviderExposesTextPatternForTextField);
     DXUI_RUN_TEST(TestAccessibilityTextFieldSimpleRangeBoundingRectanglesUseCaretGeometry);
     DXUI_RUN_TEST(TestAccessibilityTextFieldMultilineRangeFromPointUsesNativeHitTest);
+    DXUI_RUN_TEST(TestAccessibilityTextFieldRangeGeometryFollowsRenderTransform);
     DXUI_RUN_TEST(TestAccessibilityTextRangeFromPointDispatchesToWindowThread);
     DXUI_RUN_TEST(TestAccessibilityTextRangeFromPointReadinessRefusalRetiresWorker);
     DXUI_RUN_TEST(TestAccessibilityTextFieldMultilineSameLineRangeBoundingRectanglesUseCaretGeometry);

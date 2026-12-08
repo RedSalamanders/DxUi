@@ -404,7 +404,8 @@ form-presentation pointer, which now lives beside it).
   opened by a right click at the clicked point, one opened from the keyboard at the reading-order start of the control's
   rectangle as shown, a tooltip at the pointer, the caret and IME composition rectangles and the text extents reported to
   TSF and to an embedded host's text service (and an embedded text hit test's point, mapped in), a `ComboBox` popup's
-  room and backdrop, and a `MenuBar` item's menu anchor. UI Automation's scopes use the same box. A `ScrollPanel`, which
+  room and backdrop, and a `MenuBar` item's menu anchor. UI Automation's scopes use the same box, and so do its text
+  range rectangles; a text pattern's `RangeFromPoint` maps its point in. A `ScrollPanel`, which
   receives the pointer for its content and forwards it, hands every child position (press, double and triple click,
   middle press and release, move, release, wheel) in that child's own coordinates, through the transforms between the
   panel and the child, and every container asks its children whether a press dismisses their overlay at the point in

@@ -1839,6 +1839,12 @@ struct AccessibilitySnapshotBuild;
                                                                                     const Control& control,
                                                                                     std::wstring_view text,
                                                                                     const TextRangeSpan& range);
+// W5.3: a TextPattern range's rectangles, resolved in the control's own coordinates, placed where the control is shown.
+void MapTextRangeRectsOut(const Control& control, std::vector<D2D1_RECT_F>& rects) noexcept
+{
+    for (D2D1_RECT_F& rect : rects)
+        rect = RenderEffectsAccess::MapRectOut(control, rect);
+}
 [[nodiscard]] std::wstring BuildGridCellAccessibleText(const GridCellData& cellData);
 [[nodiscard]] std::wstring_view GetGridHeaderAccessibleName(const GridColumnDesc& columnDesc) noexcept;
 [[nodiscard]] CONTROLTYPEID GetGridCellControlTypeId(const GridCellData& cellData) noexcept;
@@ -4840,6 +4846,7 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                 {
                     record.BuildingText().controlTextSelectionBoundsDip.push_back(ResolveTextPatternViewportRect(current));
                 }
+                MapTextRangeRectsOut(*current, record.BuildingText().controlTextSelectionBoundsDip);
             }
         }
         if (const auto* toggle = AccessibilityAs<Toggle>(current))
@@ -9540,6 +9547,7 @@ try
         boundsDip.swap(resolved.value());
     else
         boundsDip.push_back(ResolveTextPatternViewportRect(control));
+    MapTextRangeRectsOut(*control, boundsDip);
     const float dipToPixelScale = static_cast<float>(host->GetDpi()) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
     const HRESULT hr            = SetScreenRectDoubleArray(outRectangles, _target, _hwnd, boundsDip, dipToPixelScale);
     Debug::Perf::Emit(L"dxui.uia.text_range_us", L"bounding-rectangles", Debug::Perf::ElapsedUs(startedAt), boundsDip.size(), range.end - range.start, hr);
@@ -10264,6 +10272,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteResolveBoundsOnWindowThread(size_
             return S_OK; // Output was cleared; never fabricate pending geometry.
     }
     outBoundsDip = resolved.value_or(std::vector<D2D1_RECT_F>{ResolveTextPatternViewportRect(control)});
+    MapTextRangeRectsOut(*control, outBoundsDip);
     return S_OK;
 }
 
@@ -12372,7 +12381,8 @@ HRESULT AccessibilityProvider::ExecuteResolveTextRangeFromPointOnWindowThread(Ui
         return E_INVALIDARG;
     }
 
-    const D2D1_POINT_2F hitPoint = D2D1::Point2F(pointDip->x, pointDip->y);
+    // W5.3: the point as shown, in the control's own coordinates (every hit test below reads them).
+    const D2D1_POINT_2F hitPoint = RenderEffectsAccess::MapPointIn(*control, D2D1::Point2F(pointDip->x, pointDip->y));
     size_t caretIndex            = 0u;
     if (const std::optional<size_t> hitIndex = control->TryHitTestTextInputPoint(*host, hitPoint); hitIndex.has_value())
     {
