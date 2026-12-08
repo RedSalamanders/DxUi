@@ -163,6 +163,7 @@
     X(lists, gridGroupLayoutRebuilds)   /* Grid group-layout cache fills: one collection and its collapsed-row prefix. */                                      \
     X(lists, gridGroupsVisited)         /* Groups a Grid's visible-body walk (paint, hit test, metrics) stepped through, one per group (W5.7 review L-h). */   \
     X(lists, gridSelectionCopies)       /* Copies of a Grid's whole ordered selection (Ctrl+C, a Ctrl+Shift range, data-path verification). */                 \
+    X(lists, listExtentsSteps)          /* Search steps of the list extents (W10.1): binary-search halvings over exceptions and boundary corrections. */       \
     X(lists, treeExpansionRecordCopies) /* Tree row records copied to start an expand or collapse animation (copy, not the model's read). */                   \
     X(lists, treeExpansionRecords)      /* Whole Tree row records an expand or collapse animation keeps to draw rows the model no longer has. */               \
     X(lists, treeIdIndexBuilds)         /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                         \

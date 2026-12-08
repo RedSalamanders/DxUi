@@ -1380,7 +1380,11 @@ geometry and input use the replacement. Unexpected C++ allocation/callback failu
 [fatal policy](../Core/Core_FailureHandling.md) and cannot return with an uninstalled replacement.
 ### Tree refresh and input routing
 
-A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus. Typeahead cycles after the current row on a fresh one-character search and retains the current match as the prefix grows. A first keyboard action that selects the first row reports that selection; movement reports its final landing once. Ctrl and Shift row-selection gestures do not trigger single-click invocation. Replacing the model or delegate, or disabling single-click invocation while a row pointer gesture is armed or active, cancels that gesture and releases host capture before the next pointer release. A wheel event directed outward at a scroll extent bubbles to an enclosing scroller, including partial detents.
+A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus.
+It also keeps the rows in view where they were when rows were inserted or removed above the viewport: the tree looks up
+once, by id, the first row its last paint drew and moves the offset by the distance that row moved, then clamps. When
+that row is gone, or a wheel spring, fling, bounce or pan is moving the list, the offset is only clamped; an expand or
+collapse the tree asked for anchors nothing. Typeahead cycles after the current row on a fresh one-character search and retains the current match as the prefix grows. A first keyboard action that selects the first row reports that selection; movement reports its final landing once. Ctrl and Shift row-selection gestures do not trigger single-click invocation. Replacing the model or delegate, or disabling single-click invocation while a row pointer gesture is armed or active, cancels that gesture and releases host capture before the next pointer release. A wheel event directed outward at a scroll extent bubbles to an enclosing scroller, including partial detents.
 
 ### Tree item lookup and model notifications
 

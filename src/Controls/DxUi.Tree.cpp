@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
@@ -33,24 +34,41 @@ constexpr float kTreeBadgeHorizontalPaddingDip  = 16.0f;
 constexpr float kTreeContentInsetDip            = 2.0f;
 constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
 
-// A row's top on screen: its offset in the content (index times the row height) less the scroll, both in double so content
-// beyond 2^24 DIP keeps every pixel (W5.7), and only the on-screen difference narrowed to float.
-[[nodiscard]] float TreeRowTopDip(float viewportTopDip, size_t visibleIndex, float rowHeightDip, double scrollDip) noexcept
+// The Tree's rows on the list extents (W10.1): uniform, no state, built on the stack for each call and allocating nothing.
+// A row's top does not depend on the count (the extents continue past it with rows of the same height), so a caller with no
+// count at hand gives none; extents, hit tests and spans give the model's count.
+[[nodiscard]] Detail::ListExtents TreeRows(float rowHeightDip, uint64_t itemCount = Detail::kListExtentsMaxCount) noexcept
 {
-    return viewportTopDip + static_cast<float>((static_cast<double>(visibleIndex) * static_cast<double>(rowHeightDip)) - scrollDip);
+    return Detail::ListExtents(itemCount, static_cast<double>(rowHeightDip));
 }
 
-// ComputeVisibleSpan with the scroll in double.
-[[nodiscard]] VisibleSpan TreeVisibleSpan(uint64_t totalItems, float rowHeightDip, double scrollDip, float viewportDip) noexcept
+// A row's top on screen: its offset in the content (the list's TopOf, exactly index times the row height) less the scroll,
+// both in double so content beyond 2^24 DIP keeps every pixel (W5.7), and only the on-screen difference narrowed to float.
+[[nodiscard]] float TreeRowTopDip(float viewportTopDip, const Detail::ListExtents& rows, uint64_t visibleIndex, double scrollDip) noexcept
+{
+    return viewportTopDip + static_cast<float>(rows.TopOf(visibleIndex) - scrollDip);
+}
+
+// The rows Paint visits: from the row at the scroll offset, those that meet the viewport laid from that row's top, and one
+// row more (as before W10.1: the span paints one row past the viewport). Nothing at or past the end.
+[[nodiscard]] VisibleSpan TreeVisibleSpan(const Detail::ListExtents& rows, double scrollDip, float viewportDip) noexcept
 {
     VisibleSpan span{};
-    if (totalItems == 0u || rowHeightDip <= 0.0f || viewportDip <= 0.0f)
+    if (rows.Count() == 0u || rows.DefaultExtent() <= 0.0 || viewportDip <= 0.0f)
         return span;
-    const double clamped    = (std::max)(0.0, scrollDip);
-    span.beginIndex         = (std::min)(static_cast<uint64_t>(clamped / static_cast<double>(rowHeightDip)), totalItems);
-    const float visibleRows = std::ceil(viewportDip / rowHeightDip) + 1.0f;
-    span.endIndex           = (std::min)(totalItems, span.beginIndex + static_cast<uint64_t>((std::max)(0.0f, visibleRows)));
-    span.offsetDip          = static_cast<float>(std::fmod(clamped, static_cast<double>(rowHeightDip)));
+    const double clamped = (std::max)(0.0, scrollDip);
+    if (clamped >= rows.Total())
+    {
+        span.beginIndex = rows.Count();
+        span.endIndex   = rows.Count();
+        return span;
+    }
+    const uint64_t first                   = rows.ItemAt(clamped).index;
+    const double firstTop                  = rows.TopOf(first);
+    const Detail::ListExtents::Range range = rows.ItemsIn(firstTop, static_cast<double>(viewportDip), 0.0, rows.DefaultExtent());
+    span.beginIndex                        = range.first;
+    span.endIndex                          = range.end;
+    span.offsetDip                         = static_cast<float>(clamped - firstTop);
     return span;
 }
 
@@ -66,11 +84,6 @@ struct TreeResolvedRowVisuals final
     bool showFocus         = false;
     bool usesRainbow       = false;
 };
-
-[[nodiscard]] double ClampScroll(double value, double extent) noexcept
-{
-    return extent <= 0.0 ? 0.0 : (std::clamp)(value, 0.0, extent);
-}
 
 [[nodiscard]] float ResolveDensityScaledTreeMetricDip(float baseDip, float minimumDip, Density density) noexcept
 {
@@ -844,6 +857,30 @@ void Tree::NotifyDataChanged()
     }
     if (! modelGuard.IsCurrent())
         return;
+    // W10.1 scroll anchoring: rows inserted or removed above the viewport leave the rows in view where they were. The first
+    // row the last Paint drew is looked up once by id; when it moved, the offset moves by the distance between its old and
+    // new tops (so a scroll since that paint is kept). Not found: only the clamp, as before. Only at rest: a wheel spring,
+    // fling, bounce or pan owns the offset (its next frame would overwrite the move or stop on it), so then only the clamp.
+    // The tree's own expand and collapse clear the anchor before their delegate call (RequestExpandedState).
+    if (const std::optional<ScrollAnchor> anchor = std::exchange(_scrollAnchor, std::nullopt);
+        anchor && model && anchor->bindingRevision == _modelBindingRevision &&
+        (! _scrollFeel || _scrollFeel->vertical.GetPhase() == Detail::ScrollAxisMotion::Phase::Rest))
+    {
+        const std::optional<size_t> anchorIndex = LookupVisibleIndex(anchor->itemId);
+        if (! modelGuard.IsCurrent())
+            return;
+        if (anchorIndex)
+        {
+            if (*anchorIndex != anchor->visibleIndex)
+            {
+                const Detail::ListExtents rows = TreeRows(_rowHeightDip);
+                _verticalScrollDip             = Detail::ListOffsetForAnchor(
+                    rows,
+                    Detail::ListAnchor{static_cast<uint64_t>(*anchorIndex), _verticalScrollDip - rows.TopOf(static_cast<uint64_t>(anchor->visibleIndex))});
+            }
+            _scrollAnchor = ScrollAnchor{anchor->itemId, *anchorIndex, anchor->bindingRevision};
+        }
+    }
     ClampScrollOffset();
     if (! modelGuard.IsCurrent())
         return;
@@ -1256,6 +1293,8 @@ try
     }
     if (selfLifetime.expired() || ! guard.IsCurrent())
         return false;
+    // The tree's own expand and collapse keep their behaviour from before W10.1: the publication they cause anchors nothing.
+    _scrollAnchor.reset();
     ITreeDelegate* const delegate       = _delegate;
     const uint64_t revisionBeforeToggle = _modelRevision;
     const bool toggled                  = TryControlCallback([&] { delegate->OnTreeToggleExpanded(item.id, expanded); });
@@ -1549,8 +1588,9 @@ void Tree::Paint(ControlHost& host) const
         record.badgeTone   = AdornmentTone::Accent;
         record.badgeIsDot  = false;
     };
-    const VisibleSpan span =
-        TreeVisibleSpan(static_cast<uint64_t>(itemCount), _rowHeightDip, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    const VisibleSpan span         = TreeVisibleSpan(rows, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+    _scrollAnchor.reset(); // the first row read below becomes the anchor
     // Rows sit at whole-row positions offset by the scroll, so after a thumb drag the first and last visible rows straddle
     // the viewport's edges: the rows, and those an expansion moves, are clipped to it so none paints over the frame or
     // outside the tree. A wholly visible row, focus ring included, lies inside the viewport and is unchanged.
@@ -1574,7 +1614,9 @@ void Tree::Paint(ControlHost& host) const
                 dc->PopAxisAlignedClip();
             return;
         }
-        float rowTopDip = TreeRowTopDip(contentRect.top, visibleIndex, _rowHeightDip, _verticalScrollDip);
+        if (visibleIndex == span.beginIndex)
+            _scrollAnchor = ScrollAnchor{item.id, static_cast<size_t>(visibleIndex), _modelBindingRevision}; // W10.1: read anyway, kept
+        float rowTopDip = TreeRowTopDip(contentRect.top, rows, visibleIndex, _verticalScrollDip);
         float rowAlpha  = 1.0f;
 
         if (animateTreeExpansion)
@@ -1586,12 +1628,12 @@ void Tree::Paint(ControlHost& host) const
             const auto beforeParentIndex = animation.beforeParent;
             if (beforeIndex.has_value())
             {
-                const float beforeTopDip = TreeRowTopDip(contentRect.top, beforeIndex.value(), _rowHeightDip, _verticalScrollDip);
+                const float beforeTopDip = TreeRowTopDip(contentRect.top, rows, beforeIndex.value(), _verticalScrollDip);
                 rowTopDip                = Lerp(beforeTopDip, rowTopDip, progress);
             }
             else if (animation.toExpanded && beforeParentIndex.has_value() && afterParentIndex.has_value())
             {
-                const float collapsedTopDip = TreeRowTopDip(contentRect.top, beforeParentIndex.value() + 1u, _rowHeightDip, _verticalScrollDip);
+                const float collapsedTopDip = TreeRowTopDip(contentRect.top, rows, beforeParentIndex.value() + 1u, _verticalScrollDip);
                 rowTopDip                   = Lerp(collapsedTopDip, rowTopDip, progress);
                 rowAlpha                    = progress;
             }
@@ -1642,7 +1684,7 @@ void Tree::Paint(ControlHost& host) const
         {
             const float progress             = GetTreeExpansionProgress(nowTickMs);
             const size_t descendantCount     = animation.removedItems.size();
-            const float collapseTargetTopDip = TreeRowTopDip(contentRect.top, afterParentIndex.value() + 1u, _rowHeightDip, _verticalScrollDip);
+            const float collapseTargetTopDip = TreeRowTopDip(contentRect.top, rows, afterParentIndex.value() + 1u, _verticalScrollDip);
             for (size_t offset = 0u; offset < descendantCount; ++offset)
             {
                 const size_t beforeIndex        = beforeParentIndex.value() + 1u + offset;
@@ -1652,7 +1694,7 @@ void Tree::Paint(ControlHost& host) const
                     continue;
                 }
 
-                const float beforeTopDip = TreeRowTopDip(contentRect.top, beforeIndex, _rowHeightDip, _verticalScrollDip);
+                const float beforeTopDip = TreeRowTopDip(contentRect.top, rows, beforeIndex, _verticalScrollDip);
                 const float rowTopDip    = Lerp(beforeTopDip, collapseTargetTopDip, progress);
                 if (rowTopDip + _rowHeightDip <= contentRect.top || rowTopDip >= contentRect.bottom)
                     continue;
@@ -2483,7 +2525,8 @@ bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta
     if (! guard.IsCurrent())
         return false;
     const float viewportDip = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    const size_t pageRows   = (std::max<size_t>)(1u, static_cast<size_t>(std::floor(viewportDip / _rowHeightDip)));
+    // One page from the first row (W10.1): the rows are uniform, so a page holds the same rows wherever it starts.
+    const size_t pageRows   = static_cast<size_t>(Detail::ListPageTarget(TreeRows(_rowHeightDip), 0u, static_cast<double>(viewportDip), true));
     const size_t wheelLines = ResolveWheelScrollLineCount(pageRows);
     if (wheelLines == 0u)
     {
@@ -2820,10 +2863,13 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     const size_t itemCount = model->GetVisibleItemCount();
     if (! guard.IsCurrent())
         return true;
-    const size_t pageRows =
-        (std::max<size_t>)(1u, static_cast<size_t>(std::floor((std::max)(1.0f, GetContentRect().bottom - GetContentRect().top) / _rowHeightDip)));
+    // A page away (W10.1): at least one row, exactly floor(viewport / row height) rows, clamped to the list.
+    const double pageViewportDip = static_cast<double>((std::max)(1.0f, GetContentRect().bottom - GetContentRect().top));
     if (! guard.IsCurrent())
         return true;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    const auto pageTarget          = [&](bool forward) noexcept
+    { return static_cast<size_t>(Detail::ListPageTarget(rows, static_cast<uint64_t>(currentIndex.value()), pageViewportDip, forward)); };
 
     switch (virtualKey)
     {
@@ -2831,8 +2877,8 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         case VK_DOWN: return currentIndex.value() + 1u < itemCount ? selectAndInvalidate(currentIndex.value() + 1u) : true;
         case VK_HOME: return selectAndInvalidate(0u);
         case VK_END: return selectAndInvalidate(itemCount - 1u);
-        case VK_PRIOR: return selectAndInvalidate((currentIndex.value() > pageRows) ? (currentIndex.value() - pageRows) : 0u);
-        case VK_NEXT: return selectAndInvalidate((std::min)(itemCount - 1u, currentIndex.value() + pageRows));
+        case VK_PRIOR: return selectAndInvalidate(pageTarget(false));
+        case VK_NEXT: return selectAndInvalidate(pageTarget(true));
         case VK_LEFT:
             if (item.hasChildren && item.expanded)
             {
@@ -2995,7 +3041,7 @@ bool Tree::OnContextMenu(ControlHost& host, bool keyboardInvocation, D2D1_POINT_
         const D2D1_RECT_F contentRect = GetContentRect();
         if (! guard.IsCurrent())
             return true;
-        const float rowTop    = TreeRowTopDip(contentRect.top, visibleIndex, _rowHeightDip, _verticalScrollDip);
+        const float rowTop    = TreeRowTopDip(contentRect.top, TreeRows(_rowHeightDip), visibleIndex, _verticalScrollDip);
         const float rowBottom = rowTop + _rowHeightDip;
         const float minX      = contentRect.left + 4.0f;
         const float maxX      = (std::max)(minX, contentRect.right - 4.0f);
@@ -3160,7 +3206,7 @@ std::wstring Tree::ResolveCachedTreeTooltipText(const ControlHost& host,
 TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host, size_t visibleIndex, const TreeItemData& item) const noexcept
 {
     // Paint, input, tooltip and accessibility geometry share exactly one row layout.
-    const float rowTop = TreeRowTopDip(GetBounds().top + kTreeContentInsetDip, visibleIndex, _rowHeightDip, _verticalScrollDip);
+    const float rowTop = TreeRowTopDip(GetBounds().top + kTreeContentInsetDip, TreeRows(_rowHeightDip), visibleIndex, _verticalScrollDip);
     return ComputeItemLayoutMetrics(host, rowTop, item);
 }
 
@@ -3292,23 +3338,22 @@ Tree::HitInfo Tree::HitTestPoint(const ControlHost& /*host*/, PointDip pointDip)
         return {};
     }
 
-    const double offsetDip = static_cast<double>(point.y - contentRect.top) + _verticalScrollDip;
-    if (offsetDip < 0.0)
+    // The row under the point is the list's ItemAt, the inverse of the TopOf that placed it, so paint and hit test agree at
+    // every row boundary (W10.1).
+    const double offsetDip         = static_cast<double>(point.y - contentRect.top) + _verticalScrollDip;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    if (offsetDip < 0.0 || offsetDip >= rows.Total())
     {
         return {};
     }
 
-    const size_t visibleIndex = static_cast<size_t>(offsetDip / _rowHeightDip);
-    if (visibleIndex >= itemCount)
-    {
-        return {};
-    }
+    const size_t visibleIndex = static_cast<size_t>(rows.ItemAt(offsetDip).index);
 
     TreeItemData item;
     if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex, item); }) || ! guard.IsCurrent())
         return {};
 
-    const float rowTop = TreeRowTopDip(contentRect.top, visibleIndex, _rowHeightDip, _verticalScrollDip);
+    const float rowTop = TreeRowTopDip(contentRect.top, rows, visibleIndex, _verticalScrollDip);
     HitInfo hit;
     hit.zone         = HitZone::Item;
     hit.visibleIndex = visibleIndex;
@@ -3345,8 +3390,8 @@ size_t Tree::GetFirstVisibleItemIndex() const noexcept
         return 0u;
     }
 
-    const size_t firstVisibleIndex = static_cast<size_t>((std::max)(0.0, _verticalScrollDip) / static_cast<double>(_rowHeightDip));
-    return (std::min)(firstVisibleIndex, itemCount - 1u);
+    // The row at the offset, the last one at or past the end (W10.1).
+    return static_cast<size_t>(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)).ItemAt((std::max)(0.0, _verticalScrollDip)).index);
 }
 
 std::optional<D2D1_RECT_F> Tree::GetVisibleItemHitRect(size_t visibleIndex) const noexcept
@@ -3370,7 +3415,7 @@ std::optional<D2D1_RECT_F> Tree::GetVisibleItemHitRect(size_t visibleIndex) cons
         return std::nullopt;
     }
 
-    const float rowTop = TreeRowTopDip(contentRect.top, visibleIndex, _rowHeightDip, _verticalScrollDip);
+    const float rowTop = TreeRowTopDip(contentRect.top, TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)), visibleIndex, _verticalScrollDip);
     const D2D1_RECT_F rowRect =
         D2D1::RectF(contentRect.left + 2.0f, rowTop, (std::max)(contentRect.left + 2.0f, contentRect.right - 2.0f), rowTop + _rowHeightDip);
     return (rowRect.bottom >= contentRect.top && rowRect.top <= contentRect.bottom) ? std::optional<D2D1_RECT_F>{rowRect} : std::nullopt;
@@ -3411,14 +3456,13 @@ std::optional<size_t> Tree::FindVisibleItemAtPoint(D2D1_POINT_2F pointDip) const
         return std::nullopt;
     }
 
-    const double offsetDip = static_cast<double>(pointDip.y - contentRect.top) + _verticalScrollDip;
-    if (offsetDip < 0.0)
+    const double offsetDip         = static_cast<double>(pointDip.y - contentRect.top) + _verticalScrollDip;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    if (offsetDip < 0.0 || offsetDip >= rows.Total())
     {
         return std::nullopt;
     }
-
-    const size_t visibleIndex = static_cast<size_t>(offsetDip / _rowHeightDip);
-    return visibleIndex < itemCount ? std::optional<size_t>{visibleIndex} : std::nullopt;
+    return static_cast<size_t>(rows.ItemAt(offsetDip).index);
 }
 
 double Tree::GetVerticalScrollableExtent() const noexcept
@@ -3436,9 +3480,10 @@ double Tree::GetVerticalScrollableExtent() const noexcept
         return 0.0;
     }
 
-    const D2D1_RECT_F bounds   = GetBounds();
+    const D2D1_RECT_F bounds = GetBounds();
+    // The inset is outside the viewport, not a padding that scrolls with the rows.
     const float viewportHeight = (std::max)(0.0f, (bounds.bottom - bounds.top) - (2.0f * kTreeContentInsetDip));
-    return (std::max)(0.0, (static_cast<double>(itemCount) * static_cast<double>(_rowHeightDip)) - static_cast<double>(viewportHeight));
+    return Detail::ListScrollableExtent(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)), static_cast<double>(viewportHeight));
 }
 
 D2D1_RECT_F Tree::GetContentRect() const noexcept
@@ -3500,7 +3545,7 @@ D2D1_RECT_F Tree::GetVerticalThumbRect() const noexcept
         return D2D1::RectF();
     }
     const float viewportHeight = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(static_cast<double>(itemCount) * static_cast<double>(_rowHeightDip)));
+    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)).Total()));
     const float extent         = static_cast<float>(GetVerticalScrollableExtent());
     return guard.IsCurrent() ? ComputeScrollbarThumbRect(track,
                                                          ScrollbarOrientation::Vertical,
@@ -3531,7 +3576,7 @@ D2D1_RECT_F Tree::GetVerticalThumbHitRect() const noexcept
         return D2D1::RectF();
     }
     const float viewportHeight = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(static_cast<double>(itemCount) * static_cast<double>(_rowHeightDip)));
+    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)).Total()));
     const float extent         = static_cast<float>(GetVerticalScrollableExtent());
     return guard.IsCurrent() ? ComputeScrollbarThumbHitRect(track,
                                                             ScrollbarOrientation::Vertical,
@@ -3554,7 +3599,7 @@ void Tree::ClampScrollOffset() noexcept
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const double extent = GetVerticalScrollableExtent();
     if (guard.IsCurrent())
-        _verticalScrollDip = ClampScroll(_verticalScrollDip, extent);
+        _verticalScrollDip = Detail::ClampListOffset(_verticalScrollDip, extent);
 }
 
 void Tree::UpdateScrollbarHotState(const HitInfo& hit) noexcept
@@ -3726,17 +3771,9 @@ void Tree::EnsureVisibleIndex(size_t visibleIndex) noexcept
     const D2D1_RECT_F contentRect = GetContentRect();
     if (! guard.IsCurrent())
         return;
+    // The smallest movement that shows the whole row (W10.1); a row taller than the viewport shows its top.
     const double viewportHeight = static_cast<double>((std::max)(1.0f, contentRect.bottom - contentRect.top));
-    const double rowTop         = static_cast<double>(visibleIndex) * static_cast<double>(_rowHeightDip);
-    const double rowBottom      = rowTop + static_cast<double>(_rowHeightDip);
-    if (rowTop < _verticalScrollDip)
-    {
-        _verticalScrollDip = rowTop;
-    }
-    else if (rowBottom > _verticalScrollDip + viewportHeight)
-    {
-        _verticalScrollDip = rowBottom - viewportHeight;
-    }
+    _verticalScrollDip          = Detail::ListOffsetToReveal(TreeRows(_rowHeightDip), static_cast<uint64_t>(visibleIndex), _verticalScrollDip, viewportHeight);
     ClampScrollOffset();
 }
 

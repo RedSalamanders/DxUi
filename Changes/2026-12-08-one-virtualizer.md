@@ -1,0 +1,11 @@
+- One virtualizer, first slice (plan W10.1): a private list-extents primitive (`src/Support/ListExtents.h`) holds the
+  vertical extents of a list of any length as one default extent and sparse exceptions, in `double` with 64-bit
+  indices; its memory follows the exceptions, never the row count, and every query (a row's top, the row at an offset,
+  the rows in a viewport with overscan, paging, bringing a row into view, scroll anchoring) costs a logarithm of the
+  exceptions. `Tree` now does all its row arithmetic through it with no change of pixels or behaviour: a million-row tree
+  scrolls, hit tests, pages and reveals reading only the rows in view and builds no id index when its model answers
+  lookups. New: when the application calls `Tree::NotifyDataChanged` after rows were inserted or removed above the
+  viewport, the rows in view stay where they were (the first row painted is looked up once by id and the offset moves by
+  the distance it moved), unless that row is gone, the tree's own expand or collapse made the change, or a wheel spring,
+  fling or pan is moving the list. New counter `lists.listExtentsSteps`. The menu popup, `ComboBox` popup and `Grid`
+  move onto the primitive in later slices.

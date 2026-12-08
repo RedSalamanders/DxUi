@@ -377,7 +377,9 @@ snapshot, delta and receipt.
   those it copied (`treeExpansionRecordCopies`). On `FX9` each of the 24 navigation keys of its `tree-keys` phase reads one
   row, the one that takes the focus, and builds no index (its model answers lookups itself); on `FX11` every expand keeps
   no record and every collapse the six rows it removes, and none copies a record (`Embedded.Tests.TreeDataPaths.h`;
-  receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6`).
+  receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6`). `listExtentsSteps` counts the search steps of the private
+  list extents a `Tree` places its rows with (W10.1): binary-search halvings over its exceptions and boundary
+  corrections; a query over a million exceptions takes about 20.
 - **Rich documents.** `hoveredTitleCalls` counts each `RichTextEditor::HoveredTitle` resolution (the hover title under a
   point, asked for by the host's supplemental tooltip), and `hoverScanElements` each semantic element a pointer-hover
   lookup tests one by one. Hover lookups go through the prepared hover index, so the latter stays 0.

@@ -6360,6 +6360,15 @@ private:
     float _rowHeightDip       = 28.0f;
     float _indentDip          = 16.0f;
     double _verticalScrollDip = 0.0; // double: content beyond 2^24 DIP keeps every pixel (W5.7)
+    // Scroll anchoring (W10.1): the first row Paint drew, by id and row, under the model binding it was read from.
+    // NotifyDataChanged looks the id up once and moves the offset by the distance the row moved.
+    struct ScrollAnchor
+    {
+        uint64_t itemId          = 0u;
+        size_t visibleIndex      = 0u;
+        uint64_t bindingRevision = 0u;
+    };
+    mutable std::optional<ScrollAnchor> _scrollAnchor;
     float _dragThumbOffsetDip = 0.0f;
     std::wstring _typeaheadBuffer;
     uint64_t _lastTypeaheadTickMs                               = 0u;
