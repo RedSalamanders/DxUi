@@ -607,6 +607,26 @@ public:
         static_cast<void>(host.HandleMessage(nullptr, WM_RBUTTONDOWN, MK_RBUTTON, at, handled));
         static_cast<void>(host.HandleMessage(nullptr, WM_RBUTTONUP, 0u, at, handled));
     }
+    // Part D: one touch contact down and up at the same point, through the pointer seam.
+    void Tap(float x, float y)
+    {
+        const POINT at{static_cast<LONG>(std::lround(x)), static_cast<LONG>(std::lround(y))};
+        PointerContactsTest::FakePointers fake;
+        bool handled = false;
+        fake.Touch(8u, at, PointerContactsTest::kTouchDown);
+        static_cast<void>(host.HandleMessage(nullptr, WM_POINTERDOWN, MAKEWPARAM(8u, 0u), 0, handled));
+        fake.Touch(8u, at, PointerContactsTest::kTouchUp);
+        static_cast<void>(host.HandleMessage(nullptr, WM_POINTERUP, MAKEWPARAM(8u, 0u), 0, handled));
+    }
+    // Part D: the second click of a double click, right after a click at the same point: the window's double-click message
+    // and its release.
+    void DoubleClick(float x, float y)
+    {
+        const LPARAM at = MAKELPARAM(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        bool handled    = false;
+        static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONDBLCLK, MK_LBUTTON, at, handled));
+        static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONUP, 0u, at, handled));
+    }
     WindowHost host;
 
 private:
@@ -632,6 +652,15 @@ void TestNativePointerPositionsUnderEffects()
     run("M2 hit outside the parent", HitOutsideTheParent(port));
     run("C1 context menu opens where clicked", ContextMenuOpensWhereClicked(port));
     run("C2 keyboard menu opens at the shown rectangle", KeyboardMenuOpensAtTheShownRectangle(port));
+    run("D1 translated Button in a scrolled panel clicks where drawn", ScrolledTranslatedButtonClicks(port));
+    run("D2 scaled Slider in a scrolled panel follows the pointer", ScrolledScaledSliderFollows(port));
+    run("D3 translated TextField in a scrolled panel: caret and word", ScrolledTranslatedTextFieldEdits(port));
+    run("D4 rotated probe in a scrolled panel", ScrolledRotatedProbeGetsItsOwnPoint(port));
+    run("D5 transformed inner ScrollPanel takes the wheel", ScrolledInnerPanelTakesTheWheel(port));
+    run("D6 probe under a transformed panel in a scrolled panel", ScrolledProbeUnderATransformedPanel(port));
+    run("D7 touch tap on a translated Button in a scrolled panel", ScrolledTranslatedButtonTaps(port));
+    run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
+    run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
     // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
     auto* probe = port.Root().AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));

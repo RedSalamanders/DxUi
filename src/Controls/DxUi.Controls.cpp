@@ -13421,8 +13421,10 @@ bool ScrollPanel::OnMouseMiddleUp(ControlHost& host, D2D1_POINT_2F point, UINT m
     {
         // The release reaches the child that owns the forwarded gesture, as its press did. As in a host, the middle
         // release ends no gesture by itself: the gesture stays the child's until its own button is up or it releases it.
+        // W5.3: in the child's own coordinates. A middle release ends no gesture, so a singular transform drops it.
         Control* const capturedChild = LiveInnerCaptured();
-        return capturedChild && capturedChild->OnMouseMiddleUp(host, contentPoint, modifiers);
+        const auto local             = RenderEffectsAccess::PointFor(capturedChild, contentPoint, this);
+        return capturedChild && local && capturedChild->OnMouseMiddleUp(host, *local, modifiers);
     }
     if (_dragThumb)
         return false;
@@ -13432,26 +13434,36 @@ bool ScrollPanel::OnMouseMiddleUp(ControlHost& host, D2D1_POINT_2F point, UINT m
     if (queryLifetime.expired())
         return false;
     if (overlayChild)
-        return overlayChild->OnMouseMiddleUp(host, contentPoint, modifiers);
+    {
+        const auto local = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this);
+        return local && overlayChild->OnMouseMiddleUp(host, *local, modifiers);
+    }
     if (PointInRect(GetViewportRect(), point))
     {
         Control* const child = FindChildAtContent(contentPoint);
         if (queryLifetime.expired())
             return false;
         if (child)
-            return child->OnMouseMiddleUp(host, contentPoint, modifiers);
+        {
+            const auto local = RenderEffectsAccess::PointFor(child, contentPoint, this);
+            return local && child->OnMouseMiddleUp(host, *local, modifiers);
+        }
     }
     return false;
 }
 
 bool ScrollPanel::DispatchPress(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers, unsigned clickCount)
 {
+    // W5.3: every press reaches the child in its own coordinates; a singular transform on the way delivers nothing.
     const auto forward = [&](Control& child, D2D1_POINT_2F contentPoint)
     {
-        return clickCount == 4u   ? child.OnMouseMiddleDown(host, contentPoint, modifiers)
-               : clickCount == 3u ? child.OnMouseTripleClick(host, contentPoint, rightButton, modifiers)
-               : clickCount == 2u ? child.OnMouseDoubleClick(host, contentPoint, rightButton, modifiers)
-                                  : child.OnMouseDown(host, contentPoint, rightButton, modifiers);
+        const std::optional<D2D1_POINT_2F> local = RenderEffectsAccess::PointFor(&child, contentPoint, this);
+        if (! local)
+            return false;
+        return clickCount == 4u   ? child.OnMouseMiddleDown(host, *local, modifiers)
+               : clickCount == 3u ? child.OnMouseTripleClick(host, *local, rightButton, modifiers)
+               : clickCount == 2u ? child.OnMouseDoubleClick(host, *local, rightButton, modifiers)
+                                  : child.OnMouseDown(host, *local, rightButton, modifiers);
     };
     // A host takes no capture for a middle press: the panel forwards one as a gesture only when the child captured itself.
     const auto takesGesture = [&](Control& liveChild) noexcept
@@ -13590,8 +13602,10 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
     if (_innerCapturedChild)
     {
         // The gesture continues to its release even when the pressed child has left the panel meanwhile.
+        // W5.3: in the child's own coordinates; a singular transform on the way delivers nothing.
         if (Control* const capturedChild = LiveInnerCaptured())
-            capturedChild->OnMouseMove(host, ToContentSpace(point), modifiers);
+            if (const auto local = RenderEffectsAccess::PointFor(capturedChild, ToContentSpace(point), this))
+                capturedChild->OnMouseMove(host, *local, modifiers);
         return true;
     }
 
@@ -13660,7 +13674,8 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
         if (overlayChild)
         {
             overlayLifetime = overlayChild->GetLifetimeToken();
-            overlayChild->OnMouseMove(host, contentPoint, modifiers);
+            if (const auto local = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this)) // W5.3: its own coordinates
+                overlayChild->OnMouseMove(host, *local, modifiers);
             if (selfLifetime.expired())
             {
                 return true;
@@ -13699,7 +13714,8 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
     if (Control* const hoveredChild = LiveInnerHovered())
     {
         const std::weak_ptr<int> childLifetime = _innerHoveredLifetime;
-        hoveredChild->OnMouseMove(host, contentPoint, modifiers);
+        if (const auto local = RenderEffectsAccess::PointFor(hoveredChild, contentPoint, this)) // W5.3: its own coordinates
+            hoveredChild->OnMouseMove(host, *local, modifiers);
         if (selfLifetime.expired())
         {
             return true;
@@ -13723,7 +13739,23 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
         const bool gestureEnds                = rightButton == _innerCaptureRightButton;
         const uint64_t captureRevision        = _innerCaptureRevision;
         ControlHost* const originalHost       = GetHost();
-        const bool handled                    = capturedChild ? capturedChild->OnMouseUp(host, ToContentSpace(point), rightButton, modifiers) : true;
+        // W5.3: in the child's own coordinates. When a transform on the way has become singular there is no such position: a
+        // release that ends the gesture reaches the child as a capture loss instead (it cancels, activating nothing), and
+        // the release of a second button is dropped.
+        const auto local = RenderEffectsAccess::PointFor(capturedChild, ToContentSpace(point), this);
+        if (capturedChild && ! local)
+        {
+            if (gestureEnds)
+            {
+                SetInnerCaptured(nullptr);
+                capturedChild->OnCaptureLost(host);
+                if (selfLifetime.expired())
+                    return true;
+                UpdateInnerHover(host, point);
+            }
+            return true;
+        }
+        const bool handled = capturedChild ? capturedChild->OnMouseUp(host, *local, rightButton, modifiers) : true;
         if (selfLifetime.expired() || ! gestureEnds || GetHost() != originalHost || _innerCaptureRevision != captureRevision)
             return handled;
         // Keep the forwarded owner visible during its release; a callback may have replaced the gesture.
@@ -13768,7 +13800,8 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     }
     if (overlayChild)
     {
-        return overlayChild->OnMouseUp(host, contentPoint, rightButton, modifiers);
+        const auto local = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this); // W5.3: its own coordinates
+        return local && overlayChild->OnMouseUp(host, *local, rightButton, modifiers);
     }
 
     // Dispatch to child
@@ -13782,7 +13815,8 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
         }
         if (child)
         {
-            return child->OnMouseUp(host, contentPoint, rightButton, modifiers);
+            const auto local = RenderEffectsAccess::PointFor(child, contentPoint, this); // W5.3: its own coordinates
+            return local && child->OnMouseUp(host, *local, rightButton, modifiers);
         }
     }
 
@@ -13801,7 +13835,8 @@ bool ScrollPanel::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whe
     if (overlayChild)
     {
         const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
-        const bool childHandled               = overlayChild->OnMouseWheel(host, contentPoint, wheelDelta, modifiers);
+        const auto local                      = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this); // W5.3: its own coordinates
+        const bool childHandled               = local && overlayChild->OnMouseWheel(host, *local, wheelDelta, modifiers);
         if (selfLifetime.expired())
         {
             return childHandled;
@@ -13823,7 +13858,8 @@ bool ScrollPanel::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whe
         if (child)
         {
             const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
-            const bool childHandled               = child->OnMouseWheel(host, contentPoint, wheelDelta, modifiers);
+            const auto local                      = RenderEffectsAccess::PointFor(child, contentPoint, this); // W5.3: its own coordinates
+            const bool childHandled               = local && child->OnMouseWheel(host, *local, wheelDelta, modifiers);
             if (selfLifetime.expired())
             {
                 return childHandled;

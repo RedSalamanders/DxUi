@@ -8,6 +8,7 @@
 #include <cmath>
 #include <functional>
 #include <string>
+#include <utility>
 
 namespace RenderEffectsInputTest
 {
@@ -54,10 +55,22 @@ public:
         last = point;
         return true;
     }
+    void OnHoverChanged(DxUi::ControlHost& host, bool isHovered) override
+    {
+        hovered = isHovered;
+        Control::OnHoverChanged(host, isHovered);
+    }
+    void OnCaptureLost(DxUi::ControlHost& host) override
+    {
+        ++losses;
+        Control::OnCaptureLost(host);
+    }
     size_t downs  = 0u;
     size_t moves  = 0u;
     size_t ups    = 0u;
     size_t wheels = 0u;
+    size_t losses = 0u;
+    bool hovered  = false;
     D2D1_POINT_2F last{-1.0f, -1.0f};
 };
 
@@ -242,5 +255,227 @@ template <typename Port> Outcome KeyboardMenuOpensAtTheShownRectangle(Port& port
     const bool passed    = opened && anchor.x == expected.x && anchor.y == expected.y;
     port.Root().ClearChildren();
     return {passed, "anchor " + Describe(anchor) + ", expected " + Describe(expected)};
+}
+
+// Part D: a ScrollPanel returns itself from HitTest and forwards the pointer to its children. The scenes below sit in a
+// ScrollPanel filling 320 x 200 DIP of the root, its content 1000 DIP high and scrolled by 50: a child laid out at content y is
+// drawn at y - 50 before its effects. Transforms apply about the control's centre. The port also gives `Tap` (one touch contact
+// down and up) and `DoubleClick` (the second click of a double click, right after a `Click` at the same point).
+inline constexpr float kScrolledBy = 50.0f;
+
+template <typename Port> DxUi::ScrollPanel& ScrolledPanel(Port& port)
+{
+    auto* scroll = port.Root().template AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    scroll->SetContentHeight(1000.0f);
+    scroll->SetScrollOffset(kScrolledBy);
+    return *scroll;
+}
+
+[[nodiscard]] inline std::string Describe(D2D1_POINT_2F point)
+{
+    return "(" + std::to_string(point.x) + ", " + std::to_string(point.y) + ")";
+}
+
+// D1: a Button translated by (100, 0) in the scrolled panel (laid out 20 - 100 x 100 - 130, drawn 120 - 200 x 50 - 80) is
+// clicked where it is drawn, and not where it was laid out (drawn 20 - 100 x 50 - 80 without the translation).
+template <typename Port> Outcome ScrolledTranslatedButtonClicks(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* button              = scroll.AddChild<DxUi::Button>(L"Moved");
+    button->SetBounds(D2D1::RectF(20.0f, 100.0f, 100.0f, 130.0f));
+    size_t clicks = 0u;
+    button->SetOnClick([&clicks] { ++clicks; });
+    button->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    port.Settle();
+    const float offset = scroll.GetScrollOffset();
+    Click(port, 160.0f, 65.0f);
+    const size_t drawnClicks = clicks;
+    Click(port, 60.0f, 65.0f);
+    port.Root().ClearChildren();
+    return {offset == kScrolledBy && drawnClicks == 1u && clicks == 1u,
+            "offset " + std::to_string(offset) + ", clicks where drawn " + std::to_string(drawnClicks) + ", where laid out " +
+                std::to_string(clicks - drawnClicks)};
+}
+
+// D2: a Slider scaled 2 in the scrolled panel, pressed on its thumb where it is drawn and dragged: while captured (move, release)
+// its value follows the drawn position. Own x 170 (three quarters of its track) is drawn at 200; its end, own 200, at 260.
+template <typename Port> Outcome ScrolledScaledSliderFollows(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* slider              = scroll.AddChild<DxUi::Slider>();
+    slider->SetBounds(D2D1::RectF(80.0f, 120.0f, 200.0f, 150.0f)); // centre (140, 135)
+    slider->SetMinimum(0.0);
+    slider->SetMaximum(100.0);
+    slider->SetValue(0.0);
+    slider->SetRenderTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f));
+    port.Settle();
+    const auto drawn          = [](float x, float y) { return D2D1::Point2F((x - 140.0f) * 2.0f + 140.0f, (y - 135.0f) * 2.0f + 135.0f - kScrolledBy); };
+    const D2D1_RECT_F thumb   = slider->DebugGetThumbRect();
+    const D2D1_POINT_2F press = drawn((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
+    const D2D1_POINT_2F three = drawn(170.0f, 135.0f);
+    const D2D1_POINT_2F end   = drawn(200.0f, 135.0f);
+    port.Pointer(DxUi::PointerAction::Move, press.x, press.y);
+    port.Pointer(DxUi::PointerAction::Down, press.x, press.y);
+    port.Pointer(DxUi::PointerAction::Move, three.x, three.y);
+    const double atThree = slider->GetValue();
+    port.Pointer(DxUi::PointerAction::Move, end.x, end.y);
+    port.Pointer(DxUi::PointerAction::Up, end.x, end.y);
+    const double released = slider->GetValue();
+    port.Root().ClearChildren();
+    return {atThree > 60.0 && atThree < 90.0 && released > 97.0,
+            "value at the drawn three quarters " + std::to_string(atThree) + ", released at the drawn end " + std::to_string(released)};
+}
+
+// D3: a TextField translated by (80, 0) in the scrolled panel takes the caret and the double-clicked word that an untransformed
+// TextField laid out where the first is drawn takes under the same pointer.
+template <typename Port> Outcome ScrolledTranslatedTextFieldEdits(Port& port)
+{
+    const auto edit = [&port](bool transformed)
+    {
+        DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+        auto* field               = scroll.AddChild<DxUi::TextField>(L"alpha beta gamma delta");
+        field->SetBounds(transformed ? D2D1::RectF(20.0f, 160.0f, 200.0f, 190.0f) : D2D1::RectF(100.0f, 160.0f, 280.0f, 190.0f));
+        if (transformed)
+            field->SetRenderTransform(D2D1::Matrix3x2F::Translation(80.0f, 0.0f));
+        port.Settle();
+        Click(port, 150.0f, 125.0f);
+        const size_t caret = field->GetCaretIndex();
+        port.DoubleClick(150.0f, 125.0f);
+        const auto word = field->GetSelectionRange();
+        port.Root().ClearChildren();
+        return std::make_pair(caret, word ? *word : std::pair<size_t, size_t>{0u, 0u});
+    };
+    const auto reference = edit(false);
+    const auto moved     = edit(true);
+    const bool passed    = reference.first > 0u && reference.first < 22u && reference.second.second > reference.second.first && moved == reference;
+    return {passed,
+            "caret " + std::to_string(moved.first) + " (reference " + std::to_string(reference.first) + "), word " + std::to_string(moved.second.first) +
+                " - " + std::to_string(moved.second.second) + " (reference " + std::to_string(reference.second.first) + " - " +
+                std::to_string(reference.second.second) + ")"};
+}
+
+// D4: a probe rotated by 90 degrees in the scrolled panel (laid out 100 - 140 x 200 - 240, centre (120, 220)): own (130, 210) is
+// drawn at content (130, 230), the panel's (130, 180). A press and its release there reach it at its own point.
+template <typename Port> Outcome ScrolledRotatedProbeGetsItsOwnPoint(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* probe               = scroll.AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(100.0f, 200.0f, 140.0f, 240.0f));
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Rotation(90.0f));
+    port.Settle();
+    port.Pointer(DxUi::PointerAction::Move, 130.0f, 180.0f);
+    port.Pointer(DxUi::PointerAction::Down, 130.0f, 180.0f);
+    const D2D1_POINT_2F pressed = probe->last;
+    port.Pointer(DxUi::PointerAction::Up, 130.0f, 180.0f);
+    const D2D1_POINT_2F released = probe->last;
+    const bool passed =
+        probe->downs == 1u && probe->ups == 1u && Near(pressed.x, 130.0f) && Near(pressed.y, 210.0f) && Near(released.x, 130.0f) && Near(released.y, 210.0f);
+    port.Root().ClearChildren();
+    return {passed, "press " + Describe(pressed) + ", release " + Describe(released) + ", expected (130, 210)"};
+}
+
+// D5: an inner ScrollPanel translated by (120, 0) in the scrolled panel (laid out 20 - 160 x 140 - 240, drawn 140 - 280 x 90 - 190)
+// with a probe at its own 30 - 80 x 150 - 190 (drawn 150 - 200 x 100 - 140): the wheel over the drawn probe reaches the probe
+// at its own point, and the wheel over the drawn inner panel, away from the probe, scrolls the inner panel and not the outer.
+template <typename Port> Outcome ScrolledInnerPanelTakesTheWheel(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* inner               = scroll.AddChild<DxUi::ScrollPanel>();
+    inner->SetBounds(D2D1::RectF(20.0f, 140.0f, 160.0f, 240.0f));
+    inner->SetContentHeight(400.0f);
+    auto* probe = inner->AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(30.0f, 150.0f, 80.0f, 190.0f));
+    inner->SetRenderTransform(D2D1::Matrix3x2F::Translation(120.0f, 0.0f));
+    port.Settle();
+    port.Pointer(DxUi::PointerAction::Move, 170.0f, 120.0f);
+    port.Pointer(DxUi::PointerAction::Wheel, 170.0f, 120.0f); // own (50, 170)
+    const D2D1_POINT_2F wheeled = probe->last;
+    const size_t probeWheels    = probe->wheels;
+    port.Pointer(DxUi::PointerAction::Move, 250.0f, 170.0f);
+    port.Pointer(DxUi::PointerAction::Wheel, 250.0f, 170.0f);
+    port.Settle();
+    const float innerOffset = inner->GetScrollOffset();
+    const float outerOffset = scroll.GetScrollOffset();
+    const bool passed       = probeWheels == 1u && probe->wheels == 1u && Near(wheeled.x, 50.0f) && Near(wheeled.y, 170.0f) && outerOffset == kScrolledBy;
+    port.Root().ClearChildren();
+    return {passed,
+            "probe wheels " + std::to_string(probeWheels) + " at " + Describe(wheeled) + " (expected (50, 170)), inner offset " + std::to_string(innerOffset) +
+                ", outer offset " + std::to_string(outerOffset)};
+}
+
+// D6: the transform is on an ancestor between the ScrollPanel and the control: a panel translated by (60, 0) holds a probe laid
+// out 20 - 80 x 120 - 160 (drawn 80 - 140 x 70 - 110). A click at (100, 90) reaches it at its own (40, 140).
+template <typename Port> Outcome ScrolledProbeUnderATransformedPanel(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* panel               = scroll.AddChild<DxUi::Panel>();
+    panel->SetBounds(D2D1::RectF(0.0f, 100.0f, 320.0f, 200.0f));
+    auto* probe = panel->AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 120.0f, 80.0f, 160.0f));
+    panel->SetRenderTransform(D2D1::Matrix3x2F::Translation(60.0f, 0.0f));
+    port.Settle();
+    port.Pointer(DxUi::PointerAction::Move, 100.0f, 90.0f);
+    port.Pointer(DxUi::PointerAction::Down, 100.0f, 90.0f);
+    const D2D1_POINT_2F pressed = probe->last;
+    port.Pointer(DxUi::PointerAction::Up, 100.0f, 90.0f);
+    const bool passed = probe->downs == 1u && Near(pressed.x, 40.0f) && Near(pressed.y, 140.0f) && Near(probe->last.x, 40.0f);
+    port.Root().ClearChildren();
+    return {passed, "press " + Describe(pressed) + ", release " + Describe(probe->last) + ", expected (40, 140)"};
+}
+
+// D7: a touch tap on the Button of D1 where it is drawn activates it.
+template <typename Port> Outcome ScrolledTranslatedButtonTaps(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* button              = scroll.AddChild<DxUi::Button>(L"Tapped");
+    button->SetBounds(D2D1::RectF(20.0f, 100.0f, 100.0f, 130.0f));
+    size_t clicks = 0u;
+    button->SetOnClick([&clicks] { ++clicks; });
+    button->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    port.Settle();
+    port.Tap(160.0f, 65.0f);
+    port.Root().ClearChildren();
+    return {clicks == 1u, "taps " + std::to_string(clicks)};
+}
+
+// D8: hover. A probe translated by (100, 0) in the scrolled panel (laid out 20 - 80 x 100 - 140, drawn 120 - 180 x 50 - 90) is
+// hovered by the pointer at (150, 70) and reads its own (50, 120).
+template <typename Port> Outcome ScrolledProbeHovered(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* probe               = scroll.AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 100.0f, 80.0f, 140.0f));
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    port.Settle();
+    port.Pointer(DxUi::PointerAction::Move, 150.0f, 70.0f);
+    const bool hovered     = probe->hovered;
+    const D2D1_POINT_2F at = probe->last;
+    port.Pointer(DxUi::PointerAction::Leave, -10.0f, -10.0f);
+    port.Root().ClearChildren();
+    return {hovered && probe->moves >= 1u && Near(at.x, 50.0f) && Near(at.y, 120.0f),
+            std::string(hovered ? "hovered" : "NOT hovered") + " at " + Describe(at) + ", expected (50, 120)"};
+}
+
+// D9: the probe of D8, pressed (the panel forwards the gesture to it), then scaled to 0: its moves are not delivered and the
+// release that ends the gesture reaches it as a capture loss (it has no position in the probe's coordinates).
+template <typename Port> Outcome ScrolledSingularProbeLosesTheCapture(Port& port)
+{
+    DxUi::ScrollPanel& scroll = ScrolledPanel(port);
+    auto* probe               = scroll.AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 100.0f, 80.0f, 140.0f));
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    port.Settle();
+    port.Pointer(DxUi::PointerAction::Move, 150.0f, 70.0f);
+    port.Pointer(DxUi::PointerAction::Down, 150.0f, 70.0f);
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Scale(0.0f, 0.0f));
+    const size_t movesBefore = probe->moves;
+    port.Pointer(DxUi::PointerAction::Move, 160.0f, 70.0f);
+    port.Pointer(DxUi::PointerAction::Up, 160.0f, 70.0f);
+    const bool passed        = probe->downs == 1u && probe->moves == movesBefore && probe->ups == 0u && probe->losses == 1u && std::isfinite(probe->last.x);
+    const std::string detail = "moves after " + std::to_string(probe->moves - movesBefore) + ", releases " + std::to_string(probe->ups) + ", capture losses " +
+                               std::to_string(probe->losses);
+    port.Root().ClearChildren();
+    return {passed, detail};
 }
 } // namespace RenderEffectsInputTest

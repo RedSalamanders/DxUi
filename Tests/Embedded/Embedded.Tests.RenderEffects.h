@@ -933,6 +933,26 @@ struct EmbeddedInputPort
         pen.pointer.pressure = 0.0f;
         static_cast<void>(view.view.DispatchPointer(pen));
     }
+    // Part D: one touch contact down and up at the same point.
+    void Tap(float x, float y)
+    {
+        DxUi::PointerEvent touch{};
+        touch.pointer.device = DxUi::PointerDevice::Touch;
+        touch.pointer.id     = 6u;
+        touch.xPixels        = x;
+        touch.yPixels        = y;
+        touch.action         = DxUi::PointerAction::Down;
+        static_cast<void>(view.view.DispatchPointer(touch));
+        touch.action = DxUi::PointerAction::Up;
+        static_cast<void>(view.view.DispatchPointer(touch));
+    }
+    // Part D: the second click of a double click, right after a click at the same point. The embedded host makes a double
+    // click of a second press at the same place within the system's double-click time (its only way): it follows at once.
+    void DoubleClick(float x, float y)
+    {
+        Pointer(DxUi::PointerAction::Down, x, y);
+        Pointer(DxUi::PointerAction::Up, x, y);
+    }
 };
 
 inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
@@ -953,13 +973,27 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
     run("M2 hit outside the parent", HitOutsideTheParent(port));
     run("C1 context menu opens where clicked", ContextMenuOpensWhereClicked(port));
     run("C2 keyboard menu opens at the shown rectangle", KeyboardMenuOpensAtTheShownRectangle(port));
+    run("D1 translated Button in a scrolled panel clicks where drawn", ScrolledTranslatedButtonClicks(port));
+    run("D2 scaled Slider in a scrolled panel follows the pointer", ScrolledScaledSliderFollows(port));
+    run("D3 translated TextField in a scrolled panel: caret and word", ScrolledTranslatedTextFieldEdits(port));
+    run("D4 rotated probe in a scrolled panel", ScrolledRotatedProbeGetsItsOwnPoint(port));
+    run("D5 transformed inner ScrollPanel takes the wheel", ScrolledInnerPanelTakesTheWheel(port));
+    run("D6 probe under a transformed panel in a scrolled panel", ScrolledProbeUnderATransformedPanel(port));
+    run("D7 touch tap on a translated Button in a scrolled panel", ScrolledTranslatedButtonTaps(port));
+    run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
+    run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
     // C1: a tooltip shows at the pointer in host coordinates: a Button scaled 2 and translated by (180, 0) places it as an
-    // untransformed Button shown at the same place does, under the same resting pointer.
-    const auto tooltipAt = [&](bool transformed)
+    // untransformed Button shown at the same place does, under the same resting pointer. D8: so does that Button in a
+    // ScrollPanel scrolled by 50, laid out 50 DIP lower.
+    const auto tooltipAt = [&](bool transformed, bool scrolled = false)
     {
-        auto* tip = view.root->AddChild<DxUi::Button>(L"Tip");
+        DxUi::Panel* parent = view.root;
+        if (scrolled)
+            parent = &ScrolledPanel(port);
+        auto* tip = parent->AddChild<DxUi::Button>(L"Tip");
         tip->SetTooltipText(L"Tip text");
-        tip->SetBounds(transformed ? D2D1::RectF(20.0f, 20.0f, 100.0f, 50.0f) : D2D1::RectF(160.0f, 5.0f, 320.0f, 65.0f));
+        tip->SetBounds(transformed ? D2D1::RectF(20.0f, scrolled ? 70.0f : 20.0f, 100.0f, scrolled ? 100.0f : 50.0f)
+                                   : D2D1::RectF(160.0f, 5.0f, 320.0f, 65.0f));
         if (transformed)
             tip->SetRenderTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f) * D2D1::Matrix3x2F::Translation(180.0f, 0.0f));
         view.Frame();
@@ -981,7 +1015,14 @@ inline void TestPointerPositionsUnderEffects(GraphicsFixture& gpu)
                                        RenderEffectsInputTest::Near(tipReference.right, tipTransformed.right);
     std::cout << "W5.3 C1 embedded tooltip: reference (" << tipReference.left << ", " << tipReference.top << "), transformed (" << tipTransformed.left << ", "
               << tipTransformed.top << ")\n";
-    all = all && tooltipPlaced;
+    all                              = all && tooltipPlaced;
+    const D2D1_RECT_F tipScrolled    = tooltipAt(true, true);
+    const bool scrolledTooltipPlaced = RenderEffectsInputTest::Near(tipReference.left, tipScrolled.left) &&
+                                       RenderEffectsInputTest::Near(tipReference.top, tipScrolled.top) &&
+                                       RenderEffectsInputTest::Near(tipReference.right, tipScrolled.right);
+    std::cout << "W5.3 D8 embedded tooltip in a scrolled panel: reference (" << tipReference.left << ", " << tipReference.top << "), scrolled ("
+              << tipScrolled.left << ", " << tipScrolled.top << ")\n";
+    all = all && scrolledTooltipPlaced;
     // One touch contact: a probe translated by (100, 0) pressed and released by contact 5 at (160, 40) reads (60, 40).
     auto* probe = view.root->AddChild<PositionProbe>();
     probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));
