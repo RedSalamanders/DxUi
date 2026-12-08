@@ -698,9 +698,11 @@ thread_local bool t_surfaceBackdropCopyFails = false; // Detail::SetSurfaceBackd
     const UINT32 inputWidth = UINT32(right), inputHeight = UINT32(bottom);
     // The blur reads the extent's level pixels copied exactly (CopyFromBitmap) to the origin of a scratch of its own, `input`,
     // with a hard-border crop at the extent's size: what else `input` holds (it is grow-only, so its size depends on earlier
-    // panes) is never read. Its size stays a power of two on each side (BackdropSide), which keeps Direct2D's sampling of it
-    // exact whatever that size is (the parity script "combo-popup-acrylic" differed by a level of alpha when the Gaussian read
-    // the level at an offset from a bitmap whose size depended on what the pyramid had copied).
+    // panes) is never read. Its size, which depends on that history, stays a power of two on each side (BackdropSide); the pane's
+    // picture equals one made in a fresh cache only because that keeps Direct2D's sampling of it exact whatever the size is (review
+    // N10: shown by the region-against-whole and verifier tests, not by Direct2D's documentation; the parity script
+    // "combo-popup-acrylic" differed by a level of alpha when the Gaussian read the level at an offset from a bitmap whose size
+    // depended on what the pyramid had copied).
     const D2D1_PIXEL_FORMAT levelFormat = level->GetPixelFormat();
     ID2D1Bitmap1* const input           = EnsureBackdropScratch(context,
                                                                 cache.input,

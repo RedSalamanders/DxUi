@@ -146,9 +146,9 @@
     X(popups, backdropBlurPasses)            /* Gaussian blur passes drawn over a popup's captured backdrop (Menu, ComboBox, transient surfaces). */           \
     X(popups, backdropCapturePixels)         /* Screen pixels copied by GDI backdrop captures. */                                                              \
     X(popups, backdropCaptures)              /* Synchronous GDI BitBlt captures of the screen behind a popup. */                                               \
-    X(popups, backdropPyramidBuilds)         /* W5.12: copies of a view's own surface downsampled into the shared backdrop pyramid (one per paint pass). */    \
+    X(popups, backdropPyramidBuilds)         /* W5.12: copies of one pane's read extent of the view's surface, downsampled into the backdrop pyramid. */       \
     X(popups, backdropPyramidPixels)         /* Device pixels of the view's surface those pyramid builds copied. */                                            \
-    X(popups, backdropSurfaceBlurs)          /* W5.12: blur passes of one pane over the shared pyramid (one per blurred pane drawn). */                        \
+    X(popups, backdropSurfaceBlurs)          /* W5.12: blur passes of one pane over its own pyramid (one per blurred pane drawn). */                           \
     X(popups, comboBoxItemWidthMeasurements) /* ComboBox popup text widths measured: one per item when its widths are stale, the no-matches text once. */      \
     X(popups, comboBoxPopupLayouts)          /* ComboBox popup placements computed: UpdatePopupLayout calls whose inputs changed since the last placement. */  \
     X(popups, comboBoxPopupRebuilds)         /* ComboBox::RebuildPopupItems calls: one filter of the items by the editable text. */                            \

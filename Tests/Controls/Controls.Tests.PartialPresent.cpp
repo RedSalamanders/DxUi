@@ -972,6 +972,7 @@ struct PopupPresentedCheck
     PresentedCaptureStatus status = PresentedCaptureStatus::Captured;
     size_t differences            = SIZE_MAX;
     uint64_t presents = 0u, presentsPartial = 0u, renders = 0u;
+    uint64_t wholePresents                      = 0u; // the presents of phase 3's whole frame (review N9: at least one before its image is read)
     const DxUi::Detail::WorkCounterScope* scope = nullptr;
 };
 
@@ -1023,17 +1024,17 @@ void PopupPresentedCheckHook(void* context, HWND popupHwnd, UINT) noexcept
     }
     else if (phase == 3)
     {
-        // The same state, presented as one whole frame.
-        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        // The same state, presented as one whole frame. Review N9: the whole frame must have been presented (the presents counter
+        // advanced) and the image read must be steady after it, so the comparison never takes the image phase 2 left on screen.
+        const bool regions          = DxUi::Detail::PaintRegionsEnabled();
+        const uint64_t presentsWere = DxUi::Detail::Work().frame.presents;
         DxUi::Detail::SetPaintRegionsEnabledForTest(false);
         static_cast<void>(InvalidateRect(popupHwnd, nullptr, FALSE));
         static_cast<void>(UpdateWindow(popupHwnd));
         DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        check.wholePresents = DxUi::Detail::Work().frame.presents - presentsWere;
         PresentedWindowImage image;
-        check.status       = check.status != PresentedCaptureStatus::Captured
-                                 ? check.status
-                                 : DxUi::TestSupport::WaitForPresentedFrame(
-                                       popupHwnd, [&](const PresentedWindowImage& shown) { return CountDifferences(shown, check.presented) == 0u; }, image);
+        check.status       = check.status != PresentedCaptureStatus::Captured ? check.status : ReadSteadyPresentedImage(popupHwnd, image);
         check.presentedAll = image;
         check.differences  = CountDifferences(image, check.presented);
         check.done.SetEvent();
@@ -1144,18 +1145,20 @@ Outcome RunPopupRowHighlightCase(bool forceWarp, std::vector<ForegroundSample>& 
                 return false;
             }
             const size_t changedFromPrevious = previousExpected.bgraPixels.empty() ? SIZE_MAX : CountDifferences(previousExpected, check.expected);
-            lines.push_back(std::format("{}: hovered {} keyboard {}; presented image {} ({} differences from the same state presented whole); whole "
-                                        "frame differs from the previous state's at {} pixels; since the open {} renders, {} presents, {} partial",
-                                        what,
-                                        now.hoveredIndex ? static_cast<int>(*now.hoveredIndex) : -1,
-                                        now.keyboardIndex ? static_cast<int>(*now.keyboardIndex) : -1,
-                                        DxUi::TestSupport::DescribePresentedCaptureStatus(check.status),
-                                        check.differences,
-                                        changedFromPrevious == SIZE_MAX ? std::string("(first)") : std::to_string(changedFromPrevious),
-                                        check.renders,
-                                        check.presents,
-                                        check.presentsPartial));
-            if (check.status != PresentedCaptureStatus::Captured || check.differences != 0u)
+            lines.push_back(std::format(
+                "{}: hovered {} keyboard {}; presented image {} ({} differences from the same state presented whole); whole "
+                "frame differs from the previous state's at {} pixels; since the open {} renders, {} presents, {} partial; {} present(s) of the whole frame",
+                what,
+                now.hoveredIndex ? static_cast<int>(*now.hoveredIndex) : -1,
+                now.keyboardIndex ? static_cast<int>(*now.keyboardIndex) : -1,
+                DxUi::TestSupport::DescribePresentedCaptureStatus(check.status),
+                check.differences,
+                changedFromPrevious == SIZE_MAX ? std::string("(first)") : std::to_string(changedFromPrevious),
+                check.renders,
+                check.presents,
+                check.presentsPartial,
+                check.wholePresents));
+            if (check.status != PresentedCaptureStatus::Captured || check.wholePresents == 0u || check.differences != 0u)
             {
                 failure = std::string("the presented popup equals the same state presented whole: ") + what;
                 return false;

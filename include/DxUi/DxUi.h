@@ -4974,7 +4974,7 @@ struct PopupSurfaceCacheDeleter
 };
 } // namespace Detail
 
-// The view's shared backdrop pyramid (W5.12; src/Controls/DxUi.Internal.h): private to the library.
+// The view's overlay backdrop scratch (W5.12; src/Controls/DxUi.Internal.h): private to the library.
 struct SurfaceBackdropCache;
 namespace Detail
 {
@@ -8353,9 +8353,10 @@ private:
     RECT _paintAreaPx{};
     bool _paintAreaBounded      = false;
     bool _paintClipDependentCut = false;
-    // W5.12: the view's own surface copied and downsampled once per paint pass for the blurred backdrops of in-window and
-    // embedded overlays (SurfaceBackdropAccess, DxUi.Internal.h). Made at the first blurred pane, released after a whole pass
-    // that drew none, and with the device.
+    // W5.12: the scratch in which each blurred pane of an in-window or embedded overlay copies, downsamples and blurs its own read
+    // extent of the view's surface at its own paint (SurfaceBackdropAccess, DxUi.Internal.h). Made at the first blurred pane;
+    // released at the end of a frame that leaves no pane that asked for it unpainted-over, when a native host is hidden or
+    // minimised, at device loss and surface release.
     std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter> _surfaceBackdropCache;
     // How many layers the library pushed are open on the target while a frame paints (W5.3 render effects, a PageHost's
     // transition, a popup's backdrop; SurfaceBackdropAccess::PushLayer): a blurred pane painted inside one cannot read the
