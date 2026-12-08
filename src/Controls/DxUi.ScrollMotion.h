@@ -9,7 +9,8 @@
 // Phases and transitions:
 // - Rest: the value stands still. Snap moves it at once (keys, a scroll bar thumb, the application) from any phase.
 // - Wheel: a notch retargets a SpringSpatial motion toward the accumulated target (target + notch distance, clamped to
-//   [0, maximum]); a notch in flight keeps the value and velocity continuous (MotionValue's retarget rules), a notch during a
+//   [0, maximum]); a notch in flight re-anchors the spring at its current value and launches it again from there with the
+//   velocity it had, toward the new target kept in double (value and velocity stay continuous), a notch during a
 //   fling or a bounce continues from that motion's value and velocity. The value is clamped to [0, maximum]: the wheel never
 //   overscrolls; a notch during a bounce starts from the overscroll drawn and is drawn between it and the far bound, so the
 //   picture moves on from there (no jump to the edge). A fractional delta (a precision touchpad, a high-resolution wheel) moves the value at once by exactly

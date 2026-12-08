@@ -1369,7 +1369,9 @@ reports the `double` offset.
 - **Fraction of a notch.** Any other delta (a precision touchpad, a high-resolution wheel) moves the offset at once by
   exactly `-delta / WHEEL_DELTA * lines * line`, so a run of fractions sums to the distance of their total to within float
   rounding; during a notch's spring it shifts the whole motion (drawn value and target) by that distance. A fraction that
-  arrives during a bounce lands the content at the bound at once and applies its distance from there.
+  arrives during a bounce and points into the range lands the content at the bound at once and applies its distance
+  from there; one that points outward (past the bound the content bounces back to) moves nothing: the bounce runs on and
+  the wheel goes to an enclosing scroller.
 - **Grid by pixel.** `Grid` scrolls by pixel under the wheel and a pan; an offset they placed is kept as it is through a
   resize, a refresh or a fling. Keys, the scroll bar's track and the application still land on a row boundary, and a key
   that moves the focus brings the focused row fully into view. A key or a thumb drag moves at once and stops any motion.
