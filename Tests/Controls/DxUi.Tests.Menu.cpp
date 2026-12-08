@@ -3050,6 +3050,100 @@ void TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt()
     Require(! result.has_value(), "W5.8 review 6 L3: the opening pen's lift invokes no row though its host forgot it and the barrel was released");
 }
 
+// W5.8 review 6 (section D): the opening finger's lift does nothing in the menu whatever else is pressed. The opening finger
+// stays down while a second finger presses the first row and holds; the opening finger then lifts outside every popup: the
+// menu is still open and nothing is invoked. The second finger lifts over its row: that row's command is the result. Needs
+// the interactive desktop.
+void TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow()
+{
+    using namespace DxUi;
+    using namespace PointerContactsTest;
+
+    AttachedHostWindow ownerWindow;
+    SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 260, SWP_NOZORDER);
+    if (! TryActivateDxUiTestWindow(ownerWindow.Hwnd()))
+    {
+        SkipDxUiTest("DxUi menu popup requires an interactive desktop for two fingers inside the menu loop");
+        return;
+    }
+    auto& host = ownerWindow.Host();
+    ContactLog log;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<ContactProbe>(log)->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 260.0f));
+    host.SetRoot(std::move(root));
+    ownerWindow.PumpMessages();
+    const std::vector<MenuFlyoutItem> items{
+        {.text = L"Hold One", .enabled = true, .commandId = 4241},
+        {.text = L"Hold Two", .enabled = true, .commandId = 4242},
+    };
+    const POINT pressPoint   = host.DipPointToScreenPoint(D2D1::Point2F(40.0f, 40.0f));
+    const POINT outsidePoint = host.DipPointToScreenPoint(D2D1::Point2F(410.0f, 250.0f));
+    FakePointers fake;
+    const auto clearReplay = wil::scope_exit([]() noexcept { DebugClearMenuLoopMessagesForTest(); });
+    std::optional<int> result;
+    std::string driverFailure;
+    log.onDown = [&](ControlHost&)
+    {
+        log.onDown = nullptr;
+        std::thread driver([&]
+        {
+            const DismissMenusIfDriverFails dismissOnFailure(ownerWindow.Hwnd(), driverFailure);
+            const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissOwnedContextMenuPopupChain(ownerWindow.Hwnd()); });
+            const HWND popupHwnd    = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), L"Hold One");
+            ContextMenuPopupDebugState popupState{};
+            D2D1_RECT_F rowDip{};
+            if (! popupHwnd || ! DebugGetContextMenuPopupState(popupHwnd, popupState) || popupState.dpi == 0u ||
+                ! WaitForContextMenuPopupItemRect(popupHwnd, 0u, rowDip))
+            {
+                driverFailure = "the opening finger's press handler opens the context menu";
+                return;
+            }
+            const float scale = static_cast<float>(popupState.dpi) / 96.0f;
+            POINT overRow{static_cast<LONG>(std::lround(((rowDip.left + rowDip.right) * 0.5f) * scale)),
+                          static_cast<LONG>(std::lround(((rowDip.top + rowDip.bottom) * 0.5f) * scale))};
+            RECT popupRect{};
+            if (ClientToScreen(popupHwnd, &overRow) == FALSE || GetWindowRect(popupHwnd, &popupRect) == FALSE || PtInRect(&popupRect, outsidePoint) != FALSE)
+            {
+                driverFailure = "the first row's centre converts to screen coordinates, and the outside point is outside the popup";
+                return;
+            }
+            fake.Touch(2u, overRow, kTouchDown);
+            fake.Touch(1u, outsidePoint, kTouchUp);
+            if (! PostPointerMessageToMenuLoop(popupHwnd, WM_POINTERDOWN, 2u, overRow) ||
+                ! PostPointerMessageToMenuLoop(ownerWindow.Hwnd(), WM_POINTERUP, 1u, outsidePoint))
+            {
+                driverFailure = "the second finger's press and the opening finger's lift are queued for the menu loop";
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            if (IsWindow(popupHwnd) == FALSE)
+            {
+                driverFailure = "W5.8 review 6: the opening finger's lift outside the menu dismisses nothing while a second finger holds a row";
+                return;
+            }
+            fake.Touch(2u, overRow, kTouchUp);
+            if (! PostPointerMessageToMenuLoop(popupHwnd, WM_POINTERUP, 2u, overRow))
+            {
+                driverFailure = "the second finger's lift is queued for the menu loop";
+                return;
+            }
+            if (! WaitForWindowDestroyed(popupHwnd))
+                driverFailure = "the second finger's lift over its row closes the menu";
+        });
+        result = ContextMenu::Show(ownerWindow.Hwnd(), pressPoint, items, host.GetTheme());
+        driver.join();
+    };
+    fake.Touch(1u, pressPoint, kTouchDown);
+    static_cast<void>(DeliverPointerMessageForTest(
+        ownerWindow.Hwnd(), WM_POINTERDOWN, MAKEWPARAM(1u, 0u), MAKELPARAM(static_cast<short>(pressPoint.x), static_cast<short>(pressPoint.y))));
+    ownerWindow.PumpMessages();
+
+    Require(driverFailure.empty(), driverFailure.c_str());
+    Require(log.down == 1u, "the opening finger's press reached the control and opened the menu");
+    Require(result == 4241, "W5.8 review 6: the second finger's lift over its row invokes that row; the opening lift invoked nothing");
+    Require(log.up == 0u, "the opening finger's lift reaches no control");
+}
+
 // W5.8 review 6 L1: a mouse right press whose handler opens a context menu holds nothing after the loop (the popup's
 // capture took its release and the dismissing click): a touch pressed on the host afterwards is primary. Needs the
 // interactive desktop.
@@ -13690,6 +13784,7 @@ void RunMenuTests()
     runTest("TestContextMenuChildHostOpeningContactsLiftReachesNoWindow", TestContextMenuChildHostOpeningContactsLiftReachesNoWindow);
     runTest("TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing", TestContextMenuMousePressThatRanTheMenuLoopHoldsNothing);
     runTest("TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt", TestContextMenuOpeningPenKeepsItsButtonWhenItsHostForgetsIt);
+    runTest("TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow", TestContextMenuOpeningLiftDoesNothingWhileAnotherFingerHoldsARow);
     runTest("TestContextMenuPopupRelayoutsOnDpiChanged", TestContextMenuPopupRelayoutsOnDpiChanged);
     runTest("TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea", TestContextMenuDpiRelayoutConstrainsOversizedContentToWorkArea);
     // Performance fixture FX4 (plan W0.4): interactive only, so its determinism gate lives in this suite.

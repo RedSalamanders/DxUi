@@ -1385,8 +1385,9 @@ struct MenuController
     bool ignoreInitialRightButtonUp = false;
     bool leftButtonDownInPopup      = false;
     bool rightButtonDownInPopup     = false;
-    // W5.8: the touch or pen contacts whose lift the modal loop routes as a button release: the one whose press opened the
-    // menu, and the latest one the loop routed a press for. Any other contact's lift only ends its own gesture.
+    // W5.8: the touch or pen contact whose press opened the menu (its lift is the initial release: it uses up that ignored
+    // release and does nothing else, W5.8 review 6), and the latest one the loop routed a press for (its lift is routed as a
+    // button release). Any other contact's lift only ends its own gesture.
     uint32_t openingContactId = 0u;
     uint32_t loopContactId    = 0u;
     // Whether the opening contact presses the secondary button, as its host decided at its press (W5.8 review 6): its lift
@@ -6154,11 +6155,20 @@ void RunMenuModalLoop(MenuController& controller)
                 // W5.8 review 4: only the lift of the contact whose press opened the menu, or of one whose press this loop
                 // routed, is a button release here (it may use up the ignored initial release). Another contact that was down
                 // before the menu opened ends its own gesture at its lift and is not routed.
-                // W5.8 review 5 M-a: the opening contact's lift is routed as the initial release, told to its host silently
-                // (whichever host delivered its press) and reaches no window: the application never sees the release of the
-                // press that opened the menu, as with the mouse.
-                const bool openingLift = msg.message == WM_POINTERUP && pointerId != 0u && pointerId == controller.openingContactId;
-                if (msg.message == WM_POINTERUP && ! openingLift && pointerId != controller.loopContactId)
+                // W5.8 review 5 M-a: the opening contact's lift is the initial release, told to its host silently (whichever
+                // host delivered its press) and reaches no window: the application never sees the release of the press that
+                // opened the menu, as with the mouse. W5.8 review 6: it is recognised by its id and does nothing else in the
+                // menu (no row invoked, nothing dismissed), even while another press began in a popup; it uses up the ignored
+                // release of its button, which keeps the button taken at the loop's start when its host no longer knows it (a
+                // capture change or a cancel ended it there), not the barrel state at the lift (L3).
+                if (msg.message == WM_POINTERUP && pointerId != 0u && pointerId == controller.openingContactId)
+                {
+                    const bool openingSecond = TakeMenuLoopOpeningContactLift(controller.ownerHwnd, pointerId).value_or(controller.openingSecondButton);
+                    (openingSecond ? controller.ignoreInitialRightButtonUp : controller.ignoreInitialLeftButtonUp) = false;
+                    controller.openingContactId                                                                    = 0u;
+                    continue;
+                }
+                if (msg.message == WM_POINTERUP && pointerId != controller.loopContactId)
                 {
                     static_cast<void>(TakeMenuLoopContactLift(msg.hwnd, pointerId));
                     if (foreignWindow && IsWindow(msg.hwnd) != FALSE)
@@ -6168,11 +6178,7 @@ void RunMenuModalLoop(MenuController& controller)
                 if (msg.message == WM_POINTERDOWN)
                     controller.loopContactId = pointerId;
                 bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
-                // W5.8 review 6 L3: the opening contact's lift keeps the button taken at the loop's start when its host no longer
-                // knows it (a capture change or a cancel ended it there), not the barrel state at the lift.
-                if (openingLift)
-                    secondButton = TakeMenuLoopOpeningContactLift(controller.ownerHwnd, pointerId).value_or(controller.openingSecondButton);
-                else if (msg.message == WM_POINTERUP)
+                if (msg.message == WM_POINTERUP)
                     secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
                 const MenuPointerKind kind = msg.message == WM_POINTERDOWN ? (secondButton ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown)
                                              : msg.message == WM_POINTERUP ? (secondButton ? MenuPointerKind::RightUp : MenuPointerKind::LeftUp)
@@ -6194,9 +6200,7 @@ void RunMenuModalLoop(MenuController& controller)
                     .mayTakeKeyboardFocus = true,
                 };
                 const MenuInputDisposition disposition = RouteMenuPointerEvent(controller, event);
-                if (openingLift)
-                    controller.openingContactId = 0u;
-                else if (msg.message == WM_POINTERUP && foreignWindow && IsWindow(msg.hwnd) != FALSE)
+                if (msg.message == WM_POINTERUP && foreignWindow && IsWindow(msg.hwnd) != FALSE)
                     DispatchMessageW(&msg);
                 if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
                 {
