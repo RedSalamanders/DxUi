@@ -3014,13 +3014,21 @@ std::optional<size_t> ComboBox::GetPopupItemIndexAt(size_t popupListIndex) const
         return std::nullopt;
     }
 
+    ++Detail::Work().popups.comboBoxPopupRowsRead;
     return _popupItemIndices[popupListIndex];
 }
 
 std::optional<size_t> ComboBox::FindPopupListIndexForItem(size_t itemIndex) const noexcept
 {
     // RebuildPopupItems fills the rows in item order, so the rows are sorted: a binary search, not a scan (W10.1).
-    const auto found = std::lower_bound(_popupItemIndices.begin(), _popupItemIndices.end(), itemIndex);
+    const auto found = std::lower_bound(_popupItemIndices.begin(),
+                                        _popupItemIndices.end(),
+                                        itemIndex,
+                                        [](size_t row, size_t item) noexcept
+    {
+        ++Detail::Work().popups.comboBoxPopupRowsRead;
+        return row < item;
+    });
     if (found == _popupItemIndices.end() || *found != itemIndex)
     {
         return std::nullopt;

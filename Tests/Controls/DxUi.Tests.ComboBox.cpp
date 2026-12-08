@@ -1,5 +1,8 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Support/WorkCounters.h"
 
+#include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <limits>
 
@@ -1539,6 +1542,121 @@ void TestComboBoxEditableSurrogateDecoupledFromTypeahead()
             "DXUI-SM-04 stray trail surrogate after mouse down does not reuse cleared lead surrogate");
 }
 
+// W10.1: the popup's rows on the list extents. What a paint, a hover hit test, Page Down and bringing a far item into view
+// (End) read from the filtered list (popups.comboBoxPopupRowsRead), on a popup opened at its middle item.
+struct PopupRowWork
+{
+    uint64_t open   = 0u;
+    uint64_t paint  = 0u;
+    uint64_t hit    = 0u;
+    uint64_t page   = 0u;
+    uint64_t reveal = 0u;
+};
+
+PopupRowWork MeasureComboBoxPopupRowWork(size_t itemCount)
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    bool handled = false;
+    static_cast<void>(host.HandleMessage(nullptr, WM_SIZE, 0, MAKELPARAM(360, 400), handled));
+    Require(handled, "host size update handled for the large popup test");
+
+    ComboBox combo;
+    combo.SetBounds(D2D1::RectF(10.0f, 10.0f, 150.0f, 38.0f));
+    std::vector<ComboBox::Item> items(itemCount);
+    for (size_t index = 0u; index < itemCount; ++index)
+    {
+        items[index] = ComboBox::Item{std::to_wstring(index), std::to_wstring(index)}; // short: no heap block per string
+    }
+    combo.SetItems(std::move(items));
+    const size_t middle = itemCount / 2u;
+    combo.SetSelectedIndex(middle);
+
+    PopupRowWork work;
+    const auto shown = [&](size_t index)
+    {
+        const D2D1_RECT_F rect = combo.DebugGetPopupItemRect(index, &host);
+        return rect.bottom > rect.top && rect.right > rect.left;
+    };
+    {
+        const Detail::WorkCounterScope scope;
+        Require(combo.OnMouseDown(host, D2D1::Point2F(142.0f, 24.0f), false, 0), "the large popup opens");
+        work.open = scope.Delta().popups.comboBoxPopupRowsRead;
+    }
+    Require(shown(middle) && ! shown(middle + 8u), "opening scrolls the selected middle item to the bottom row");
+    {
+        const Detail::WorkCounterScope scope;
+        combo.PaintOverlay(host);
+        work.paint = scope.Delta().popups.comboBoxPopupRowsRead;
+    }
+    const D2D1_RECT_F above = combo.DebugGetPopupItemRect(middle - 1u, &host);
+    Require(above.bottom > above.top, "the row above the middle is shown");
+    {
+        const Detail::WorkCounterScope scope;
+        static_cast<void>(combo.OnMouseMove(host, D2D1::Point2F((above.left + above.right) * 0.5f, (above.top + above.bottom) * 0.5f), 0));
+        work.hit = scope.Delta().popups.comboBoxPopupRowsRead;
+    }
+    Require(combo.DebugGetHoveredPopupIndex() == std::optional<size_t>{middle - 1u}, "the hit test finds the row above the middle");
+    {
+        const Detail::WorkCounterScope scope;
+        Require(combo.OnKeyDown(host, VK_NEXT, 0), "Page Down is handled in the large popup");
+        work.page = scope.Delta().popups.comboBoxPopupRowsRead;
+    }
+    Require(combo.GetSelectedIndex().has_value() && combo.GetSelectedIndex().value() > middle - 1u && shown(combo.GetSelectedIndex().value()),
+            "Page Down moves forward and keeps the row in view");
+    {
+        const Detail::WorkCounterScope scope;
+        Require(combo.OnKeyDown(host, VK_END, 0), "End is handled in the large popup");
+        work.reveal = scope.Delta().popups.comboBoxPopupRowsRead;
+    }
+    Require(combo.GetSelectedIndex() == std::optional<size_t>{itemCount - 1u} && shown(itemCount - 1u), "End brings the last item into view");
+    return work;
+}
+
+void TestComboBoxLargePopupReadsOnlyTheRowsItShows()
+{
+    // Opening measures every item's width once (one DirectWrite layout each, popups.comboBoxItemWidthMeasurements), and
+    // the items are a vector of strings: that, not the row arithmetic, bounds the count a Debug run affords.
+    constexpr size_t kSmallItems = 1'000u;
+    constexpr size_t kLargeItems = 250'000u;
+    const auto started           = std::chrono::steady_clock::now();
+    const PopupRowWork fewRows   = MeasureComboBoxPopupRowWork(kSmallItems);
+    const auto between           = std::chrono::steady_clock::now();
+    const PopupRowWork manyRows  = MeasureComboBoxPopupRowWork(kLargeItems);
+    const auto finished          = std::chrono::steady_clock::now();
+    const auto milliseconds = [](auto duration) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(duration).count()); };
+    std::printf("ComboBox popup rows read at %zu / %zu items: open %llu / %llu, paint %llu / %llu, hit %llu / %llu, page %llu / %llu, reveal %llu / %llu "
+                "(%lld ms / %lld ms)\n",
+                kSmallItems,
+                kLargeItems,
+                static_cast<unsigned long long>(fewRows.open),
+                static_cast<unsigned long long>(manyRows.open),
+                static_cast<unsigned long long>(fewRows.paint),
+                static_cast<unsigned long long>(manyRows.paint),
+                static_cast<unsigned long long>(fewRows.hit),
+                static_cast<unsigned long long>(manyRows.hit),
+                static_cast<unsigned long long>(fewRows.page),
+                static_cast<unsigned long long>(manyRows.page),
+                static_cast<unsigned long long>(fewRows.reveal),
+                static_cast<unsigned long long>(manyRows.reveal),
+                milliseconds(between - started),
+                milliseconds(finished - between));
+
+    // A binary search over n rows compares about log2(n) of them; an action makes a few. Everything else is the rows shown.
+    uint64_t growth = 0u;
+    for (size_t ratio = kLargeItems / kSmallItems; ratio > 1u; ratio /= 2u)
+    {
+        ++growth;
+    }
+    const uint64_t allowed = 4u * (growth + 1u);
+    Require(fewRows.paint <= 64u && fewRows.hit <= 64u && fewRows.page <= 64u && fewRows.reveal <= 64u, "an action reads a handful of rows");
+    Require(manyRows.paint <= fewRows.paint + allowed, "a paint reads the rows it shows, whatever the item count");
+    Require(manyRows.hit <= fewRows.hit + allowed, "a hit test reads no row beyond the one it finds and a search");
+    Require(manyRows.page <= fewRows.page + allowed, "Page Down reads no row beyond the target and a search");
+    Require(manyRows.reveal <= fewRows.reveal + allowed, "bringing a far item into view reads no row beyond the target and a search");
+}
+
 } // namespace
 
 void RunComboBoxTests()
@@ -1569,6 +1687,7 @@ void RunComboBoxTests()
     DXUI_RUN_TEST(TestComboBoxPopupFlipsAboveWhenBelowSpaceIsInsufficient);
     DXUI_RUN_TEST(TestAttachedComboBoxFlippedPopupItemRectsStayInsidePopupBounds);
     DXUI_RUN_TEST(TestComboBoxPageDownUsesClampedVisiblePopupRows);
+    DXUI_RUN_TEST(TestComboBoxLargePopupReadsOnlyTheRowsItShows);
     DXUI_RUN_TEST(TestComboBoxPopupWidensForLongVisibleEntries);
     DXUI_RUN_TEST(TestComboBoxPopupWidthRemainsStableAcrossPopupScroll);
     DXUI_RUN_TEST(TestComboBoxPopupScrollbarPagesLongLists);

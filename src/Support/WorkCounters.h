@@ -153,6 +153,7 @@
     X(popups, comboBoxItemWidthMeasurements) /* ComboBox popup text widths measured: one per item when its widths are stale, the no-matches text once. */      \
     X(popups, comboBoxPopupLayouts)          /* ComboBox popup placements computed: UpdatePopupLayout calls whose inputs changed since the last placement. */  \
     X(popups, comboBoxPopupRebuilds)         /* ComboBox::RebuildPopupItems calls: one filter of the items by the editable text. */                            \
+    X(popups, comboBoxPopupRowsRead)         /* W10.1: ComboBox popup rows read from its filtered list: drawn, hit, keyed, or compared by a search. */         \
     X(popups, menuPopupPaints)               /* MenuPopup content paints: one per render pass of a menu popup window. */                                       \
     X(popups, menuRowsPainted)               /* Menu rows those paints drew (each paint draws every row it finds visible). */
 
