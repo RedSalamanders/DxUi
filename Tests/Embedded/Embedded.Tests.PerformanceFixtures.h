@@ -448,6 +448,9 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     run.hardware              = options.hardware;
     run.cppAllocationsCounted = true;
     run.entryPrivateBytes     = ComplexUiBenchmark::Memory().PrivateUsage;
+    // A fixture model's own allocations (ModelAllocationTally) read this executable's count.
+    allocationsSoFar                    = []() noexcept { return allocations; };
+    const auto stopModelAllocationTally = wil::scope_exit([]() noexcept { allocationsSoFar = nullptr; });
     GraphicsFixture gpu;
     gpu.width  = variant.width;
     gpu.height = variant.height;
@@ -532,6 +535,7 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 allocations                 = 0u;
                 largeAllocations            = 0u;
                 largeAllocationMinimumBytes = definition.largeAllocationBytes != 0u ? definition.largeAllocationBytes : std::numeric_limits<size_t>::max();
+                modelCellDataAllocations    = 0u;
                 countAllocations            = true;
                 instance.Step(phase, step);
                 HRESULT framed = instance.Frame(gpu);
@@ -553,7 +557,7 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 const std::optional<DxUi::TestSupport::HeapWalkFigures> unswept =
                     lastStep ? std::optional<DxUi::TestSupport::HeapWalkFigures>(heapScratch->total) : std::nullopt;
                 static_cast<void>(tracker.Sweep());
-                steps.push_back(StepRecord{scope.Delta(), counted, large});
+                steps.push_back(StepRecord{scope.Delta(), counted, large, definition.countsModelAllocations ? modelCellDataAllocations : 0u});
                 if (unswept)
                 {
                     sample("phase", definition.phases[phase].name, true);

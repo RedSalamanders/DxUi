@@ -157,6 +157,9 @@ struct Definition
     // Nonzero: the embedded runner also counts, per step, the C++ allocations of at least this many bytes
     // ("cppLargeAllocations"), such as copies of a document of that size; 0 leaves that counter out of the receipt.
     size_t largeAllocationBytes = 0u;
+    // The fixture's model tallies its own allocations (ModelAllocationTally): the embedded runner then also reports, per
+    // step, "model.cellDataAllocations", the part of cppAllocations made inside the model's callbacks (FX9's Grid model).
+    bool countsModelAllocations = false;
     // Each step's frame repeats, within the same step, until the host needs no further preparation: one step is then one
     // action with every owner turn of cooperative preparation it causes (FX8's rich document). Honored by the embedded
     // runner; a fixture that sets it runs on the embedded host only.
@@ -231,6 +234,35 @@ struct StepRecord
     DxUi::Detail::WorkCounters work{};
     uint64_t cppAllocations      = 0u;
     uint64_t cppLargeAllocations = 0u; // of at least Definition::largeAllocationBytes; 0 where not counted
+    // Of cppAllocations, those made inside the fixture model's GetCellData (Definition::countsModelAllocations): the share
+    // that is application code, not the library's. 0 where not counted.
+    uint64_t modelCellDataAllocations = 0u;
+};
+
+// The allocations a fixture model makes in its own callbacks (W10.1). The embedded runner, whose executable counts every
+// C++ allocation, points `allocationsSoFar` at that count; a model wraps a callback in a ModelAllocationTally, which adds
+// the callback's allocations to `modelCellDataAllocations`, read and reset per step by the runner. Elsewhere (the window
+// runner does not count allocations) the pointer is null and the tally does nothing.
+inline size_t (*allocationsSoFar)() noexcept          = nullptr;
+inline thread_local uint64_t modelCellDataAllocations = 0u;
+class ModelAllocationTally
+{
+public:
+    ModelAllocationTally() noexcept : _before(allocationsSoFar ? allocationsSoFar() : 0u)
+    {
+    }
+    ~ModelAllocationTally()
+    {
+        if (allocationsSoFar)
+            modelCellDataAllocations += allocationsSoFar() - _before;
+    }
+    ModelAllocationTally(const ModelAllocationTally&)            = delete;
+    ModelAllocationTally& operator=(const ModelAllocationTally&) = delete;
+    ModelAllocationTally(ModelAllocationTally&&)                 = delete;
+    ModelAllocationTally& operator=(ModelAllocationTally&&)      = delete;
+
+private:
+    size_t _before = 0u;
 };
 
 // Process and host memory at one point of a run (the W0.3 fields). Absent parts are not measurable on that host or adapter.
@@ -359,6 +391,7 @@ template <typename Visitor> void ForEachCounter(const StepRecord& step, Visitor&
 {
     visit(std::string_view("cppAllocations"), step.cppAllocations);
     visit(std::string_view("cppLargeAllocations"), step.cppLargeAllocations);
+    visit(std::string_view("model.cellDataAllocations"), step.modelCellDataAllocations);
     visit(std::string_view("created"), DxUi::Detail::TotalCreated(step.work));
     visit(std::string_view("churn"), DxUi::Detail::Churn(step.work));
     DxUi::Detail::ForEachWorkCounter(step.work,
@@ -1076,9 +1109,10 @@ inline void WritePhasesJson(std::ostream& output, const RunRecord& run)
             ForEachCounter(steps.front(),
                            [&](std::string_view name, uint64_t)
             {
-                const bool counted = name == "cppAllocations"        ? run.cppAllocationsCounted
-                                     : name == "cppLargeAllocations" ? run.cppAllocationsCounted && run.definition->largeAllocationBytes != 0u
-                                                                     : true;
+                const bool counted = name == "cppAllocations"              ? run.cppAllocationsCounted
+                                     : name == "cppLargeAllocations"       ? run.cppAllocationsCounted && run.definition->largeAllocationBytes != 0u
+                                     : name == "model.cellDataAllocations" ? run.cppAllocationsCounted && run.definition->countsModelAllocations
+                                                                           : true;
                 if (counted)
                     names.emplace_back(name);
             });

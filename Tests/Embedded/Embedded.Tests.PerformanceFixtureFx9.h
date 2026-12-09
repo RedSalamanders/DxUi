@@ -82,6 +82,7 @@ public:
     }
     void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
     {
+        const ModelAllocationTally tally; // W10.1: the receipt's model.cellDataAllocations
         static constexpr std::array<const wchar_t*, 7> kKinds{L"Document", L"Image", L"Archive", L"Spreadsheet", L"Video", L"Folder", L"Text"};
         static constexpr std::array<const wchar_t*, 5> kOwners{L"Ana", L"Bao", L"Chidi", L"Dana", L"Emil"};
         switch (column)
@@ -242,5 +243,7 @@ inline constexpr Definition kDefinition{
     .timedPhase = "grid",
     .sources    = kSources,
     .create     = []() -> std::unique_ptr<Scenario> { return std::make_unique<Scene>(); },
+    // W10.1: the Grid model's own allocations are reported beside cppAllocations, so the library's share is the rest.
+    .countsModelAllocations = true,
 };
 } // namespace PerformanceFixtures::Fx9
