@@ -873,6 +873,29 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
     return play;
 }
 
+// W5.5 (review M5): when a glide from rest lands, at `rate`. A linear spring's first arrival does not depend on its distance:
+// every band of spring.spatial arrives about 283 ms after the toggle, and comes within half a device pixel of its place a
+// little before (the farther it travels, the closer to its arrival). The window starts there (280 ms) and ends two frame
+// periods after 283 ms: the first frame sampled at or after that moment draws the rows at their place, and the tick of the
+// frame after it lands the glide (seen: 333 ms at 30 Hz, 300 at 60, 292 at 144, 283 to 288 at 240). So it is as wide as two
+// frames at that rate, and the same at any row count.
+struct LandingWindow
+{
+    uint64_t earliestMs = 0u, latestMs = 0u;
+};
+[[nodiscard]] constexpr LandingWindow GlideLandingWindow(unsigned rate) noexcept
+{
+    return LandingWindow{280u, 283u + (2u * ((1'000u + rate - 1u) / rate))};
+}
+inline void CheckLandingWindow(uint64_t settleMs, unsigned rate, const char* what)
+{
+    const LandingWindow window = GlideLandingWindow(rate);
+    if (settleMs < window.earliestMs || settleMs > window.latestMs)
+        std::cerr << "W5.5: " << what << " at " << rate << " Hz landed after " << settleMs << " ms, outside [" << window.earliestMs << ", " << window.latestMs
+                  << "]\n";
+    Check(settleMs >= window.earliestMs && settleMs <= window.latestMs, "W5.5 gate: a glide lands about 283 ms after its toggle, at any row count");
+}
+
 inline void CheckDrawerGeometry(const GlidePlay& play)
 {
     Check(play.worstSnapPx <= 1e-3f, "W5.5 drawer: every drawn row offset is a whole number of device pixels");
@@ -913,6 +936,7 @@ inline void TestTreeGlideGateOnFx11()
                 // picture shows (H1: at most a viewport's and one more per band, twice), never the folder's or the model's rows,
                 // and its own frame's allocations do not grow with the model (TestTreeGlideBytesDoNotGrowWithTheModel).
                 Check(play.toggleReads <= toggleReadBound, "W5.5 gate: a toggle reads no more rows than the viewport shows");
+                CheckLandingWindow(play.settleMs, rate, expand ? "an expand of 49 rows" : "a collapse of 49 rows");
                 Check(play.allocatingLayoutFree == 0u, "W5.5 gate: an animated frame that lays out no row new to the view allocates nothing");
                 Check(play.layoutCalls == 0u, "W5.5 gate: no Measure and no Arrange during the glide");
                 Check(play.ticksAfterSettle == 0u, "W5.5 gate: no tick after the glide settles");
@@ -1026,7 +1050,16 @@ inline void TestTreeGlideRetargetKeepsPlaceAndVelocity()
         {
             // A collapse whose removed rows run past the viewport: its picture ends at the viewport's bottom edge, and the
             // rows below, hidden under that edge before, start there (rather than further down, which would part them from
-            // the picture). Seen: they start exactly at the picture's bottom, so they were and stay hidden.
+            // the picture). M7: the row below was below the viewport's bottom edge before and is at that edge after, within
+            // half a device pixel; the picture's bottom meets it. The viewport in content coordinates: the tree's bounds less
+            // its content inset at the top and the bottom (the same, Tree::GetContentRect).
+            const D2D1_RECT_F bounds   = glide.Tree().GetBounds();
+            const float inset          = glide.Tree().GetVisibleItemHitRect(kRow)->top - bounds.top;
+            const float viewportBottom = (bounds.bottom - bounds.top) - (2.0f * inset);
+            const float halfPixel      = 0.5f / glide.PixelsPerDip();
+            std::cout << "W5.5 gate: retarget expand then collapse: viewport bottom " << viewportBottom << " DIP\n";
+            Check(placeBefore >= viewportBottom - halfPixel, "W5.5 gate: the row below a collapse whose rows run past the viewport was hidden below it");
+            Check(std::fabs(placeAfter - viewportBottom) <= halfPixel, "W5.5 gate: that row starts at the viewport's bottom edge after the retarget");
             const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), nowUs);
             Check(geometry.ghostSegment != 0u && std::fabs(geometry.ghostDest.bottom - geometry.ghostRowsBelowTop) <= 1.0f,
                   "W5.5 gate: rows below the viewport start at the bottom of the collapse's picture");
@@ -1285,6 +1318,30 @@ inline void TestTreeLargeFolderCollapseReadsOnlyTheViewport()
     }
     Check(withinBound[0], "W5.5 H1 a: a collapse mid-expansion reads the removed rows the viewport shows, not the folder's rows");
     Check(withinBound[1], "W5.5 H1 b: a collapse of a folder scrolled above the viewport reads the rows the viewport shows");
+    // M5: the same folder expanded and collapsed again from rest lands in the window of FX9's 49-row folder
+    // (TestTreeGlideGateOnFx11), at 30 and 60 Hz.
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    for (const unsigned rate : {30u, 60u})
+    {
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = kChildren}}, size_t{5u});
+        for (const bool expand : {true, false})
+        {
+            Check(glide.Tree().RequestExpandedState(0u, expand), "M5: the large folder toggles");
+            glide.Frame();
+            Check(glide.Moving(), "M5: the large toggle glides");
+            uint64_t settleMs = 0u;
+            for (size_t step = 1u; step < 200u && settleMs == 0u; ++step)
+            {
+                static_cast<void>(glide.Advance(Fx11::FrameTimeMs(rate, step) - Fx11::FrameTimeMs(rate, step - 1u)));
+                glide.Frame();
+                if (! glide.Moving())
+                    settleMs = Fx11::FrameTimeMs(rate, step);
+            }
+            std::cout << "W5.5 M5: " << (expand ? "expand" : "collapse") << " of 100,000 rows at " << rate << " Hz lands after " << settleMs << " ms\n";
+            CheckLandingWindow(settleMs, rate, expand ? "an expand of 100,000 rows" : "a collapse of 100,000 rows");
+            PlayFor(glide, 100u);
+        }
+    }
 }
 
 // H1 c: the picture of the ordinary case (FX9's 49-row folder at the top) shows what was drawn: the frame at the collapse's
