@@ -269,7 +269,8 @@
     X(memory, direct2dClears)           /* ID2D1Device::ClearResources calls: the native stack's unseen trim and GraphicsDevice::ClearCachedResources. */      \
     X(memory, immediateContextFlushes)  /* ClearState and Flush pairs DxUi issued on a D3D11 immediate context (native swap-chain retirement, W9.2). */        \
     X(memory, pageSnapshotBytes)        /* Pixel bytes of the transition snapshots made (PageHost outgoing page and source, W5.6; Tree collapse, W5.5). */     \
-    X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */
+    X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */                                 \
+    X(memory, compositionLayerBytes)    /* Pixel bytes of the compositor layer surfaces made (width * height * 4 each; W5.9). */
 
 // Intrinsic layout: Control::Measure and its measure cache.
 #define DXUI_WORK_COUNTERS_LAYOUT(X)                                                                                                                           \

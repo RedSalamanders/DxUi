@@ -1,3 +1,4 @@
+#include "DxUi.CompositionLayers.h"
 #include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.PageTransition.h"
@@ -1816,6 +1817,8 @@ void Panel::Paint(ControlHost& host) const
         ++Detail::Work().frame.treeVisitsPaint;
         if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
+            if (CompositionLayersAccess::Divert(host, child)) [[unlikely]]
+                return; // W5.9: the child is painted into its compositor layer, not into this surface
             D2D1_RECT_F extent{};
             if (cull && PaintExtentAccess::Extent(host, child, extent) && PaintExtentAccess::MissesClip(host, transform, extent))
             {

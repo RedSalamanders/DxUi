@@ -1,5 +1,6 @@
 #include <DxUi/Failure.h>
 
+#include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
 #include "DxUi.RetainedCaches.h"
 #include "TextClipboard.h"
@@ -10005,6 +10006,12 @@ try
     if (! _nativePresentationVisible)
         return;
     const NativeHostCall hostCall(*this);
+    // W5.9: what the frame changed in the compositor layers is committed once, after its present (one null test without layers).
+    const auto endLayerFrame        = wil::scope_exit([&]() noexcept
+    {
+        if (hostCall.IsAlive())
+            CompositionLayersAccess::EndFrame(*this);
+    });
     const uint64_t attachment       = _nativeAttachmentRevision;
     const auto presentationRevision = _nativePresentationRevision;
     const auto frameStillCurrent    = [&]() noexcept

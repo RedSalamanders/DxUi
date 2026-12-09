@@ -1,0 +1,540 @@
+#include "DxUi.CompositionLayers.h"
+
+#include "DxUi.Internal.h"
+#include "Support/CountedCreation.h"
+#include "Support/LiveResourceCount.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/WorkCounters.h"
+
+#include <d3d11.h>
+#include <dcomp.h>
+#include <dxgi1_2.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <new>
+#include <utility>
+
+// Compositor layers, slice 1 (W5.9; design .build/conductor/w5-9-DESIGN.md sections 2, 3 and 5). One layer per promoted
+// subtree: a DirectComposition surface (B8G8R8A8, premultiplied) as the content of a child visual of the host's root visual,
+// painted inside the main frame on a device context of the layers' own, with the host context's DPI, unit mode, antialiasing
+// and text settings, under the main world shifted by the layer's origin; the main surface no longer paints the subtree.
+namespace DxUi
+{
+namespace
+{
+thread_local bool t_layersEnabled = true;
+thread_local bool t_layerRecords  = false;
+
+// As PageTransition's ExactOrigin: a pixel at or before `px` whose DIP is whole (within 32 px), so the layer's world is shifted
+// by whole DIPs and every coordinate the paint rounds rounds as in the main surface.
+[[nodiscard]] float ExactOrigin(float worldOffsetDip, float scale, float px) noexcept
+{
+    for (float candidate = px; candidate > px - 32.0f; candidate -= 1.0f)
+    {
+        const float dip = candidate / scale;
+        if (dip == std::round(dip) && dip * scale == candidate)
+            return candidate;
+    }
+    for (float candidate = px; candidate > px - 32.0f; candidate -= 1.0f)
+        if ((worldOffsetDip - (candidate / scale)) * scale == (worldOffsetDip * scale) - candidate)
+            return candidate;
+    return px;
+}
+} // namespace
+
+// One promoted subtree. Slice 1 writes neither offset, opacity nor clip: the visual sits at the layer's origin, opacity 1.
+struct CompositionLayer final
+{
+    CompositionLayer()                                   = default;
+    ~CompositionLayer()                                  = default;
+    CompositionLayer(const CompositionLayer&)            = delete;
+    CompositionLayer& operator=(const CompositionLayer&) = delete;
+    CompositionLayer(CompositionLayer&&)                 = delete;
+    CompositionLayer& operator=(CompositionLayer&&)      = delete;
+    const Control* owner                                 = nullptr;
+    std::weak_ptr<int> ownerLifetime;
+    wil::com_ptr_nothrow<IDCompositionVisual2> visual;
+    wil::com_ptr_nothrow<IDCompositionSurface> content;
+    SIZE sizePx{};
+    POINT originPx{};
+    POINT surfaceOffsetPx{};
+    uint64_t bytes        = 0u;
+    uint64_t paints       = 0u;
+    uint64_t paintedFrame = 0u;
+    bool visualAdded      = false;
+    Detail::LiveResourceCount live;
+    WindowHostBitmapCapture record;
+};
+
+struct CompositionLayers final
+{
+    CompositionLayers()                                    = default;
+    ~CompositionLayers()                                   = default;
+    CompositionLayers(const CompositionLayers&)            = delete;
+    CompositionLayers& operator=(const CompositionLayers&) = delete;
+    CompositionLayers(CompositionLayers&&)                 = delete;
+    CompositionLayers& operator=(CompositionLayers&&)      = delete;
+    std::vector<std::unique_ptr<CompositionLayer>> layers;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context; // the layers' own, on the host's Direct2D device
+    uint64_t frame     = 1u;
+    bool commitPending = false;
+};
+
+namespace Detail
+{
+void CompositionLayersDeleter::operator()(CompositionLayers* layers) const noexcept
+{
+    delete layers;
+}
+} // namespace Detail
+
+namespace
+{
+// Takes the layer's visual out of the root visual (the commit is the caller's) and drops it.
+void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* root) noexcept
+{
+    CompositionLayer& layer = *layers.layers[index];
+    if (layer.visual)
+    {
+        if (layer.visualAdded && root)
+            static_cast<void>(root->RemoveVisual(layer.visual.get()));
+        static_cast<void>(layer.visual->SetContent(nullptr));
+        layers.commitPending = true;
+    }
+    layers.layers.erase(layers.layers.begin() + static_cast<std::ptrdiff_t>(index));
+}
+
+// Copies the update rectangle of the surface DirectComposition handed out, after Direct2D's EndDraw and before the surface's
+// own EndDraw, into the layer's record (test programs only, DebugSetLayerRecordsForTest).
+void RecordLayer(IDXGISurface& surface, POINT offset, CompositionLayer& layer) noexcept
+try
+{
+    layer.record = {};
+    wil::com_ptr_nothrow<ID3D11Texture2D> texture;
+    UINT subresource = 0u;
+    // The surface may be one slice of a texture DirectComposition shares: its resource and subresource index, where DXGI says.
+    const auto surface2 = wil::try_com_query_nothrow<IDXGISurface2>(&surface);
+    if (! surface2 || FAILED(surface2->GetResource(IID_PPV_ARGS(texture.put()), &subresource)) || ! texture)
+    {
+        texture     = wil::try_com_query_nothrow<ID3D11Texture2D>(&surface);
+        subresource = 0u;
+    }
+    if (! texture)
+        return;
+    wil::com_ptr_nothrow<ID3D11Device> device;
+    texture->GetDevice(device.put());
+    wil::com_ptr_nothrow<ID3D11DeviceContext> immediate;
+    device->GetImmediateContext(immediate.put());
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    const auto width  = static_cast<UINT>(layer.sizePx.cx);
+    const auto height = static_cast<UINT>(layer.sizePx.cy);
+    D3D11_TEXTURE2D_DESC staging{};
+    staging.Width            = width;
+    staging.Height           = height;
+    staging.MipLevels        = 1u;
+    staging.ArraySize        = 1u;
+    staging.Format           = desc.Format;
+    staging.SampleDesc.Count = 1u;
+    staging.Usage            = D3D11_USAGE_STAGING;
+    staging.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
+    wil::com_ptr_nothrow<ID3D11Texture2D> copy;
+    if (FAILED(device->CreateTexture2D(&staging, nullptr, copy.put())) || ! copy)
+        return;
+    const D3D11_BOX box{
+        static_cast<UINT>(offset.x), static_cast<UINT>(offset.y), 0u, static_cast<UINT>(offset.x) + width, static_cast<UINT>(offset.y) + height, 1u};
+    immediate->CopySubresourceRegion(copy.get(), 0u, 0u, 0u, 0u, texture.get(), subresource, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(immediate->Map(copy.get(), 0u, D3D11_MAP_READ, 0u, &mapped)))
+        return;
+    layer.record.widthPx  = width;
+    layer.record.heightPx = height;
+    layer.record.bgraPixels.resize(static_cast<size_t>(width) * height * 4u);
+    for (UINT row = 0u; row < height; ++row)
+        std::copy_n(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
+                    static_cast<size_t>(width) * 4u,
+                    layer.record.bgraPixels.data() + static_cast<size_t>(row) * width * 4u);
+    immediate->Unmap(copy.get(), 0u);
+}
+catch (...)
+{
+    layer.record = {};
+}
+} // namespace
+
+bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& child)
+{
+    CompositionLayers& layers = *host._compositionLayers;
+    if (! t_layersEnabled)
+        return false;
+    const auto found = std::find_if(layers.layers.begin(), layers.layers.end(), [&child](const auto& layer) { return layer->owner == &child; });
+    if (found == layers.layers.end())
+        return false;
+    CompositionLayer& layer = **found;
+    const auto index        = static_cast<size_t>(found - layers.layers.begin());
+    // A verifier's reference paint reads: it draws no layer (the subtree is not in the main surface it compares either).
+    if (Detail::VerifierPaintDropsRequests() || layer.paintedFrame == layers.frame)
+        return true;
+    ID2D1DeviceContext* const dc = host._d2dContext.get();
+    if (! dc || ! host._dcompDevice || ! host._dcompVisual)
+        return true;
+
+    // The layer's rectangle in device pixels of the view: the subtree's extent under the frame's world, or the whole view.
+    D2D1_MATRIX_3X2_F world{};
+    dc->GetTransform(&world);
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    const float sx    = dpiX / 96.0f;
+    const float sy    = dpiY / 96.0f;
+    const float viewW = static_cast<float>(host._swapChainWidthPx);
+    const float viewH = static_cast<float>(host._swapChainHeightPx);
+    float left        = 0.0f;
+    float top         = 0.0f;
+    float right       = viewW;
+    float bottom      = viewH;
+    D2D1_RECT_F extent{};
+    if (PaintExtentAccess::Extent(host, child, extent))
+    {
+        const D2D1_POINT_2F corners[4] = {{extent.left, extent.top}, {extent.right, extent.top}, {extent.left, extent.bottom}, {extent.right, extent.bottom}};
+        float minX = INFINITY, minY = INFINITY, maxX = -INFINITY, maxY = -INFINITY;
+        for (const D2D1_POINT_2F& corner : corners)
+        {
+            const float x = ((corner.x * world._11) + (corner.y * world._21) + world._31) * sx;
+            const float y = ((corner.x * world._12) + (corner.y * world._22) + world._32) * sy;
+            minX          = (std::min)(minX, x);
+            minY          = (std::min)(minY, y);
+            maxX          = (std::max)(maxX, x);
+            maxY          = (std::max)(maxY, y);
+        }
+        left   = (std::max)(0.0f, std::floor(minX));
+        top    = (std::max)(0.0f, std::floor(minY));
+        right  = (std::min)(viewW, std::ceil(maxX));
+        bottom = (std::min)(viewH, std::ceil(maxY));
+    }
+    if (! (right > left && bottom > top) || ! std::isfinite(left) || ! std::isfinite(top))
+        return true; // nothing of it is in the view: the layer keeps what it shows
+    left = ExactOrigin(world._31, sx, left);
+    top  = ExactOrigin(world._32, sy, top);
+    // The paint area of the frame (DIPs of the target) misses the layer: nothing in it changed (slice 1: an invalidation inside
+    // the subtree adds its rectangle to the frame's region, which then meets the layer).
+    if (host._paintClipBounded)
+    {
+        const D2D1_RECT_F clip = host._paintClipDip;
+        if (clip.right <= left / sx || clip.left >= right / sx || clip.bottom <= top / sy || clip.top >= bottom / sy)
+            return true;
+    }
+    const auto widthPx  = static_cast<UINT>(right - left);
+    const auto heightPx = static_cast<UINT>(bottom - top);
+    const auto demote   = [&]() noexcept
+    {
+        RemoveLayer(layers, index, host._dcompVisual.get());
+        return false; // painted in the main surface by the caller
+    };
+
+    // The surface and the visual, made or remade at a new size.
+    if (! layer.content || layer.sizePx.cx != static_cast<LONG>(widthPx) || layer.sizePx.cy != static_cast<LONG>(heightPx))
+    {
+        wil::com_ptr_nothrow<IDCompositionSurface> surface;
+        if (FAILED(host._dcompDevice->CreateSurface(widthPx, heightPx, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, surface.put())) || ! surface)
+            return demote();
+        if (! layer.visual)
+        {
+            if (FAILED(host._dcompDevice->CreateVisual(layer.visual.put())) || ! layer.visual)
+                return demote();
+        }
+        if (FAILED(layer.visual->SetContent(surface.get())))
+            return demote();
+        if (! layer.visualAdded)
+        {
+            // Above the root visual's content and every sibling (FALSE, no reference visual).
+            if (FAILED(host._dcompVisual->AddVisual(layer.visual.get(), FALSE, nullptr)))
+                return demote();
+            layer.visualAdded = true;
+        }
+        layer.content = std::move(surface);
+        layer.sizePx  = SIZE{static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
+        layer.bytes   = static_cast<uint64_t>(widthPx) * heightPx * 4u;
+        if (layer.paints == 0u)
+            layer.live = Detail::LiveResourceCount(Detail::LiveResource::CompositionLayer, 1u);
+        Detail::Work().memory.compositionLayerBytes += layer.bytes;
+        layers.commitPending = true;
+    }
+    const POINT origin{static_cast<LONG>(left), static_cast<LONG>(top)};
+    if (origin.x != layer.originPx.x || origin.y != layer.originPx.y || layer.paints == 0u)
+    {
+        static_cast<void>(layer.visual->SetOffsetX(left));
+        static_cast<void>(layer.visual->SetOffsetY(top));
+        layer.originPx       = origin;
+        layers.commitPending = true;
+    }
+
+    // The device context of the layers, on the host's device.
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    dc->GetDevice(device.put());
+    if (layers.context)
+    {
+        wil::com_ptr_nothrow<ID2D1Device> own;
+        layers.context->GetDevice(own.put());
+        if (own.get() != device.get())
+            layers.context.reset();
+    }
+    if (! device || (! layers.context && FAILED(CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, layers.context.put()))))
+    {
+        layers.context.reset();
+        return demote();
+    }
+    // Held here: a paint below may release the layers.
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context   = layers.context;
+    wil::com_ptr_nothrow<IDCompositionSurface> content = layer.content;
+    const std::weak_ptr<int> ownerLifetime             = layer.ownerLifetime;
+
+    POINT offset{};
+    wil::com_ptr_nothrow<IDXGISurface> drawSurface;
+    if (FAILED(content->BeginDraw(nullptr, IID_PPV_ARGS(drawSurface.put()), &offset)) || ! drawSurface)
+        return demote();
+    auto endSurface                          = wil::scope_exit([&]() noexcept { static_cast<void>(content->EndDraw()); });
+    const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
+    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+    // Never held by a test's lifetime tracker, as a swap chain's buffer: the surface is DirectComposition's, lent until EndDraw.
+    if (FAILED(CountedCreateSwapChainTargetBitmap(context, drawSurface.get(), &properties, bitmap.put())) || ! bitmap)
+        return true; // the surface's EndDraw keeps what the layer showed; the next frame tries again
+
+    ID2D1DeviceContext& target = *context;
+    target.SetTarget(bitmap.get());
+    target.SetDpi(dpiX, dpiY);
+    target.SetUnitMode(dc->GetUnitMode());
+    target.SetAntialiasMode(dc->GetAntialiasMode());
+    target.SetTextAntialiasMode(dc->GetTextAntialiasMode());
+    target.SetPrimitiveBlend(dc->GetPrimitiveBlend());
+    wil::com_ptr_nothrow<IDWriteRenderingParams> rendering;
+    dc->GetTextRenderingParams(rendering.put());
+    target.SetTextRenderingParams(rendering.get());
+    HRESULT drawn   = E_FAIL;
+    bool clipPushed = false;
+    target.BeginDraw();
+    auto endDraw = wil::scope_exit([&]() noexcept
+    {
+        if (clipPushed)
+            target.PopAxisAlignedClip();
+        drawn = target.EndDraw();
+        target.SetTarget(nullptr);
+        target.SetTextRenderingParams(nullptr);
+    });
+    // Every pixel of the update rectangle is drawn (DirectComposition keeps nothing of it), and nothing outside it: the surface
+    // may share its texture with others.
+    target.SetTransform(D2D1::Matrix3x2F::Identity());
+    target.PushAxisAlignedClip(D2D1::RectF(static_cast<float>(offset.x) / sx,
+                                           static_cast<float>(offset.y) / sy,
+                                           static_cast<float>(offset.x + static_cast<LONG>(widthPx)) / sx,
+                                           static_cast<float>(offset.y + static_cast<LONG>(heightPx)) / sy),
+                               D2D1_ANTIALIAS_MODE_ALIASED);
+    clipPushed = true;
+    target.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    target.SetTransform(*D2D1::Matrix3x2F::ReinterpretBaseType(&world) *
+                        D2D1::Matrix3x2F::Translation((static_cast<float>(offset.x) - left) / sx, (static_cast<float>(offset.y) - top) / sy));
+    {
+        // The subtree paints on the layers' context with an unbounded paint clip (the whole layer), as PageHost's snapshots do.
+        std::swap(host._d2dContext, context);
+        bool clipBounded = false;
+        std::swap(host._paintClipBounded, clipBounded);
+        const auto swapBack = wil::scope_exit([&]() noexcept
+        {
+            std::swap(host._d2dContext, context);
+            std::swap(host._paintClipBounded, clipBounded);
+        });
+        const PaintExtentAccess::PaintingScope painting(host, child);
+        if (! painting.SkipsPaint())
+        {
+            ++Detail::Work().frame.paintExecutions;
+            void* observerContext = nullptr;
+            if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
+                observer(child, observerContext);
+            child.Paint(host);
+        }
+    }
+    endDraw.reset();
+    // The paint may have released the layers (a device loss inside it) or the owner.
+    if (host._compositionLayers.get() != &layers || ownerLifetime.expired())
+        return true;
+    if (SUCCEEDED(drawn) && t_layerRecords)
+        RecordLayer(*drawSurface, offset, layer);
+    endSurface.reset();
+    layer.surfaceOffsetPx = offset;
+    layer.paintedFrame    = layers.frame;
+    ++layer.paints;
+    layers.commitPending = true;
+    return true;
+}
+
+void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
+{
+    CompositionLayers& layers = *host._compositionLayers;
+    for (size_t index = layers.layers.size(); index-- > 0u;)
+    {
+        const CompositionLayer& layer = *layers.layers[index];
+        if (layer.ownerLifetime.expired() || ! layer.owner->IsVisible())
+        {
+            RemoveLayer(layers, index, host._dcompVisual.get());
+            host.Invalidate();
+        }
+    }
+    if (layers.commitPending && host._dcompDevice)
+        static_cast<void>(host._dcompDevice->Commit());
+    layers.commitPending = false;
+    ++layers.frame;
+}
+
+void CompositionLayersAccess::ReleasePromoted(ControlHost& host, bool commit) noexcept
+{
+    std::unique_ptr<CompositionLayers, Detail::CompositionLayersDeleter> layers = std::move(host._compositionLayers);
+    bool removed                                                                = false;
+    while (! layers->layers.empty())
+    {
+        removed = removed || layers->layers.back()->visual != nullptr;
+        RemoveLayer(*layers, layers->layers.size() - 1u, host._dcompVisual.get());
+    }
+    layers.reset();
+    if (commit && removed && host._dcompDevice)
+        static_cast<void>(host._dcompDevice->Commit());
+}
+
+bool CompositionLayersAccess::Promote(ControlHost& host, const Control& control) noexcept
+try
+{
+    if (host._embedded || host._presentationMode != WindowHost::PresentationMode::CompositionSwapChain || ! host._dcompDevice || ! host._hwnd)
+        return false;
+    if (dynamic_cast<const PopupLayer*>(ControlModelQueryAccess::LogicalParent(control)) == nullptr)
+        return false;
+    if (! host._compositionLayers)
+    {
+        host._compositionLayers.reset(new (std::nothrow) CompositionLayers{});
+        if (! host._compositionLayers)
+            return false;
+    }
+    CompositionLayers& layers = *host._compositionLayers;
+    if (std::any_of(layers.layers.begin(), layers.layers.end(), [&control](const auto& layer) { return layer->owner == &control; }))
+        return true;
+    auto layer           = std::make_unique<CompositionLayer>();
+    layer->owner         = &control;
+    layer->ownerLifetime = GetControlLifetimeToken(control);
+    layers.layers.push_back(std::move(layer));
+    host.Invalidate();
+    return true;
+}
+catch (...)
+{
+    return false;
+}
+
+bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) noexcept
+{
+    if (! host._compositionLayers)
+        return false;
+    CompositionLayers& layers = *host._compositionLayers;
+    for (size_t index = 0u; index < layers.layers.size(); ++index)
+        if (layers.layers[index]->owner == &control)
+        {
+            RemoveLayer(layers, index, host._dcompVisual.get());
+            host.Invalidate();
+            return true;
+        }
+    return false;
+}
+
+Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const ControlHost& host)
+{
+    Detail::CompositionLayersForTest described;
+    described.layersObject = host._compositionLayers != nullptr;
+    if (! host._compositionLayers)
+        return described;
+    for (const auto& layer : host._compositionLayers->layers)
+    {
+        described.layers.push_back(Detail::CompositionLayerForTest{.owner           = layer->owner,
+                                                                   .sizePx          = layer->sizePx,
+                                                                   .originPx        = layer->originPx,
+                                                                   .surfaceOffsetPx = layer->surfaceOffsetPx,
+                                                                   .bytes           = layer->bytes,
+                                                                   .paints          = layer->paints,
+                                                                   .record          = layer->record});
+        described.bytes += layer->bytes;
+    }
+    return described;
+}
+
+bool CompositionLayersAccess::CaptureComposed(ControlHost& host, WindowHostBitmapCapture& out)
+{
+    const bool records = std::exchange(t_layerRecords, true);
+    const auto restore = wil::scope_exit([records]() noexcept { t_layerRecords = records; });
+    if (! host.DebugCaptureBitmap(out))
+        return false;
+    if (! t_layersEnabled || ! host._compositionLayers)
+        return true;
+    // Premultiplied source-over in visual order: result = layer + main * (255 - layer alpha) / 255, rounded to nearest.
+    for (const auto& layer : host._compositionLayers->layers)
+    {
+        const WindowHostBitmapCapture& record = layer->record;
+        if (record.widthPx == 0u || record.bgraPixels.size() != static_cast<size_t>(record.widthPx) * record.heightPx * 4u)
+            continue;
+        for (UINT y = 0u; y < record.heightPx; ++y)
+        {
+            const LONG viewY = layer->originPx.y + static_cast<LONG>(y);
+            if (viewY < 0 || viewY >= static_cast<LONG>(out.heightPx))
+                continue;
+            for (UINT x = 0u; x < record.widthPx; ++x)
+            {
+                const LONG viewX = layer->originPx.x + static_cast<LONG>(x);
+                if (viewX < 0 || viewX >= static_cast<LONG>(out.widthPx))
+                    continue;
+                const uint8_t* source  = record.bgraPixels.data() + ((static_cast<size_t>(y) * record.widthPx) + x) * 4u;
+                uint8_t* destination   = out.bgraPixels.data() + ((static_cast<size_t>(viewY) * out.widthPx) + static_cast<size_t>(viewX)) * 4u;
+                const uint32_t inverse = 255u - source[3];
+                for (size_t channel = 0u; channel < 4u; ++channel)
+                    destination[channel] = static_cast<uint8_t>((std::min)(255u, source[channel] + ((destination[channel] * inverse) + 127u) / 255u));
+            }
+        }
+    }
+    return true;
+}
+
+namespace Detail
+{
+bool DebugPromoteForTest(ControlHost& host, const Control& control) noexcept
+{
+    return CompositionLayersAccess::Promote(host, control);
+}
+
+bool DebugDemoteForTest(ControlHost& host, const Control& control) noexcept
+{
+    return CompositionLayersAccess::Demote(host, control);
+}
+
+void DebugSetLayersEnabledForTest(bool enabled) noexcept
+{
+    t_layersEnabled = enabled;
+}
+
+void DebugSetLayerRecordsForTest(bool enabled) noexcept
+{
+    t_layerRecords = enabled;
+}
+
+CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host)
+{
+    return CompositionLayersAccess::Describe(host);
+}
+
+bool DebugCaptureComposedForTest(ControlHost& host, WindowHostBitmapCapture& out)
+{
+    return CompositionLayersAccess::CaptureComposed(host, out);
+}
+
+size_t DebugLiveCompositionLayersForTest() noexcept
+{
+    return LiveResourceCount::Live(LiveResource::CompositionLayer);
+}
+} // namespace Detail
+} // namespace DxUi

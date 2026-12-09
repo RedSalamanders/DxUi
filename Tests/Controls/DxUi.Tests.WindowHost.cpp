@@ -1,3 +1,4 @@
+#include "Controls.Tests.CompositionLayers.h"
 #include "Controls.Tests.DxUiFocusEventClient.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FramePacing.h"
@@ -8290,6 +8291,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentRandomCellSequencesMatchAModel);
     DXUI_RUN_TEST(TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameReasonsCountOnce);
+    DXUI_RUN_TEST(TestCompositionLayerPromotesAPopupChildOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayersNeverInHwndOrEmbeddedHosts);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
     DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);

@@ -4991,6 +4991,17 @@ struct SurfaceBackdropCacheDeleter
 };
 } // namespace Detail
 
+// A native host's compositor layers in composition presentation mode (W5.9; src/Controls/DxUi.CompositionLayers.h): private
+// to the library.
+struct CompositionLayers;
+namespace Detail
+{
+struct CompositionLayersDeleter
+{
+    void operator()(CompositionLayers* layers) const noexcept;
+};
+} // namespace Detail
+
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -8378,6 +8389,11 @@ private:
     // released at the end of a frame that leaves no pane that asked for it unpainted-over, when a native host is hidden or
     // minimised, at device loss and surface release.
     std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter> _surfaceBackdropCache;
+    // W5.9: the compositor layers of a native host in composition mode (CompositionLayersAccess, DxUi.CompositionLayers.h). Made
+    // at the first promotion, never by an embedded host or a host in HwndSwapChain mode; released with the device, the swap
+    // chain's size, the unseen release and the detach. Null: Panel::Paint diverts nothing.
+    std::unique_ptr<CompositionLayers, Detail::CompositionLayersDeleter> _compositionLayers;
+    friend struct CompositionLayersAccess;
     // How many layers the library pushed are open on the target while a frame paints (W5.3 render effects, a PageHost's
     // transition, a popup's backdrop; SurfaceBackdropAccess::PushLayer): a blurred pane painted inside one cannot read the
     // layer's content and is the Solid surface (W5.12, reviews M4 and N2).

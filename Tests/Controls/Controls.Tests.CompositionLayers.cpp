@@ -1,0 +1,366 @@
+// Compositor layers, slice 1 (plan W5.9): see Controls.Tests.CompositionLayers.h.
+#include "Controls.Tests.CompositionLayers.h"
+
+#include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.CompositionLayers.h"
+#include "GraphicsFixture.h"
+#include "Support.Tests.EmbeddedClock.h"
+#include "Support.Tests.PresentedWindowCapture.h"
+#include "Support.Tests.TestWindowActivationGuard.h"
+
+#include <DxUi/Embedded.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <format>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+// Test controls are owned by their host and never copied. Owner: DxUi maintainers; review: 2027-01-31.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+namespace
+{
+using DxUi::WindowHostBitmapCapture;
+
+constexpr float kViewWidthDip  = 240.0f;
+constexpr float kViewHeightDip = 160.0f;
+constexpr D2D1_RECT_F kCardDip{40.0f, 30.0f, 200.0f, 130.0f};
+constexpr uint32_t kStripeA = 0x2A6F97u; // 0xRRGGBB
+constexpr uint32_t kStripeB = 0xE0C040u;
+
+[[nodiscard]] D2D1_COLOR_F Rgb(uint32_t rgb, float alpha = 1.0f) noexcept
+{
+    return D2D1::ColorF(
+        static_cast<float>((rgb >> 16u) & 0xFFu) / 255.0f, static_cast<float>((rgb >> 8u) & 0xFFu) / 255.0f, static_cast<float>(rgb & 0xFFu) / 255.0f, alpha);
+}
+
+// Opaque vertical stripes over the whole view: the main surface under the card.
+class Stripes final : public DxUi::Control
+{
+public:
+    Stripes() noexcept
+    {
+        DeclarePaintOverhang();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        const D2D1_RECT_F bounds = GetBounds();
+        bool second              = false;
+        for (float x = bounds.left; x < bounds.right; x += 8.0f, second = ! second)
+            if (auto* brush = host.GetSolidBrush(Rgb(second ? kStripeB : kStripeA)))
+                dc->FillRectangle(D2D1::RectF(x, bounds.top, (std::min)(x + 8.0f, bounds.right), bounds.bottom), brush);
+    }
+};
+
+// The promoted child: a soft edge (rings of low alpha outside its bounds), a half-transparent rounded fill, a rounded border,
+// and a label. `flips`: the fill changes color at every paint (the oracle's negative control).
+class Card final : public DxUi::Panel
+{
+public:
+    explicit Card(bool flips) noexcept : _flips(flips)
+    {
+        DeclarePaintOverhang();
+    }
+    [[nodiscard]] DxUi::PaintOverhang GetPaintOverhang(const DxUi::ControlHost&) const noexcept override
+    {
+        return DxUi::PaintOverhang{8.0f, 8.0f, 8.0f, 8.0f};
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        const D2D1_RECT_F bounds = GetBounds();
+        for (int ring = 6; ring >= 1; --ring)
+        {
+            const auto grow = static_cast<float>(ring);
+            if (auto* brush = host.GetSolidBrush(Rgb(0x000000u, 0.07f)))
+                dc->DrawRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(bounds.left - grow, bounds.top - grow, bounds.right + grow, bounds.bottom + grow), 8.0f + grow, 8.0f + grow),
+                    brush,
+                    1.0f);
+        }
+        const bool flipped = _flips && (++_paints % 2u) == 0u;
+        if (auto* brush = host.GetSolidBrush(Rgb(flipped ? 0xC03030u : 0x3060C0u, 0.5f)))
+            dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 8.0f, 8.0f), brush);
+        if (auto* brush = host.GetSolidBrush(Rgb(0x101010u)))
+            dc->DrawRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(bounds.left + 0.5f, bounds.top + 0.5f, bounds.right - 0.5f, bounds.bottom - 0.5f), 8.0f, 8.0f), brush, 1.0f);
+        Panel::Paint(host);
+    }
+
+private:
+    bool _flips;
+    mutable uint32_t _paints = 0u;
+};
+
+struct Scene final
+{
+    DxUi::PopupLayer* popup = nullptr;
+    Card* card              = nullptr;
+};
+
+Scene BuildScene(DxUi::ControlHost& host, bool flips = false)
+{
+    auto root = std::make_unique<DxUi::Panel>();
+    Scene scene;
+    auto* stripes = root->AddChild<Stripes>();
+    Require(stripes != nullptr, "the stripes are added");
+    stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    scene.popup = root->AddChild<DxUi::PopupLayer>();
+    Require(scene.popup != nullptr, "the popup layer is added");
+    scene.popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    scene.card = scene.popup->AddChild<Card>(flips);
+    Require(scene.card != nullptr, "the card is added");
+    scene.card->SetBounds(kCardDip);
+    auto* label = scene.card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+    Require(label != nullptr, "the card's label is added");
+    label->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 30.0f, kCardDip.right - 12.0f, kCardDip.top + 54.0f));
+    host.SetRoot(std::move(root));
+    return scene;
+}
+
+// Runs `body` on a fresh thread that blocks activation (the thread's device pool starts empty, so WARP is never inherited).
+template <typename Body> void RunOnFixtureThread(const Body& body)
+{
+    std::exception_ptr failure;
+    std::jthread fixture([&]
+    {
+        try
+        {
+            const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+            DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+            Require(blocker.Start(), "the layer fixture cannot activate or focus desktop windows");
+            body();
+            Require(blocker.BlockedActivationCount() == 0u && blocker.BlockedFocusCount() == 0u, "the layer fixture never tried to activate or focus");
+        }
+        catch (const std::exception&)
+        {
+            failure = std::current_exception(); // Test-only cross-thread result.
+        }
+    });
+    fixture.join();
+    if (failure)
+        std::rethrow_exception(failure);
+}
+
+// Paints until nothing is pending, each frame with a credit taken first.
+void PumpFrames(AttachedHostWindow& window)
+{
+    for (int round = 0; round < 32 && (GetUpdateRect(window.Hwnd(), nullptr, FALSE) != FALSE || window.Host().DebugGetFramePacerStateForTest().deferred);
+         ++round)
+    {
+        Require(AwaitFrameCreditForTest(window.Host()), "a credit for the layer frame");
+        static_cast<void>(UpdateWindow(window.Hwnd()));
+        window.PumpMessages();
+    }
+}
+
+[[nodiscard]] SIZE ClientPx(UINT dpi) noexcept
+{
+    const float scale = static_cast<float>(dpi) / 96.0f;
+    return SIZE{static_cast<LONG>(std::lround(kViewWidthDip * scale)), static_cast<LONG>(std::lround(kViewHeightDip * scale))};
+}
+
+// Shows the window off-screen without activation at `dpi` (whatever the monitor says), its client area the view.
+void Place(AttachedHostWindow& window, UINT dpi)
+{
+    const SIZE client = ClientPx(dpi);
+    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), client), "the layer window shows off-screen without activation");
+    RECT outer{};
+    GetWindowRect(window.Hwnd(), &outer);
+    bool handled = false;
+    static_cast<void>(window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&outer), handled));
+    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), client), "the layer window keeps its size");
+    Require(window.Host().GetDpi() == static_cast<float>(dpi), "the layer window paints at the requested DPI");
+    PumpFrames(window);
+}
+
+[[nodiscard]] WindowHostBitmapCapture Capture(AttachedHostWindow& window, const char* context)
+{
+    WindowHostBitmapCapture capture;
+    Require(window.Host().DebugCaptureBitmap(capture), context);
+    return capture;
+}
+
+[[nodiscard]] size_t DifferingPixels(const WindowHostBitmapCapture& a, const WindowHostBitmapCapture& b) noexcept
+{
+    if (a.widthPx != b.widthPx || a.heightPx != b.heightPx || a.bgraPixels.size() != b.bgraPixels.size())
+        return SIZE_MAX;
+    size_t count = 0u;
+    for (size_t pixel = 0u; pixel + 3u < a.bgraPixels.size(); pixel += 4u)
+        if (! std::equal(a.bgraPixels.begin() + static_cast<std::ptrdiff_t>(pixel),
+                         a.bgraPixels.begin() + static_cast<std::ptrdiff_t>(pixel + 4u),
+                         b.bgraPixels.begin() + static_cast<std::ptrdiff_t>(pixel)))
+            ++count;
+    return count;
+}
+
+// The differences of the composed read against the layers-off frame, by the layer's alpha at the pixel (0 outside the layer).
+struct OracleCounts final
+{
+    size_t alphaZero     = 0u;
+    size_t alphaOpaque   = 0u;
+    size_t alphaPartial  = 0u;
+    uint32_t largest     = 0u; // the largest difference in one channel
+    size_t partialPixels = 0u; // pixels of the layer with an alpha strictly between 0 and 255
+};
+
+[[nodiscard]] OracleCounts CompareByLayerAlpha(const WindowHostBitmapCapture& composed,
+                                               const WindowHostBitmapCapture& reference,
+                                               const DxUi::Detail::CompositionLayerForTest& layer)
+{
+    Require(composed.widthPx == reference.widthPx && composed.heightPx == reference.heightPx, "the composed read and the reference have one size");
+    OracleCounts counts;
+    for (UINT y = 0u; y < composed.heightPx; ++y)
+        for (UINT x = 0u; x < composed.widthPx; ++x)
+        {
+            uint32_t alpha    = 0u;
+            const LONG layerX = static_cast<LONG>(x) - layer.originPx.x;
+            const LONG layerY = static_cast<LONG>(y) - layer.originPx.y;
+            if (layerX >= 0 && layerY >= 0 && layerX < static_cast<LONG>(layer.record.widthPx) && layerY < static_cast<LONG>(layer.record.heightPx))
+                alpha = layer.record.bgraPixels[((static_cast<size_t>(layerY) * layer.record.widthPx) + static_cast<size_t>(layerX)) * 4u + 3u];
+            if (alpha != 0u && alpha != 255u)
+                ++counts.partialPixels;
+            const size_t index = ((static_cast<size_t>(y) * composed.widthPx) + x) * 4u;
+            uint32_t largest   = 0u;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                largest = (std::max)(largest,
+                                     static_cast<uint32_t>(std::abs(int{composed.bgraPixels[index + channel]} - int{reference.bgraPixels[index + channel]})));
+            if (largest == 0u)
+                continue;
+            counts.largest = (std::max)(counts.largest, largest);
+            if (alpha == 0u)
+                ++counts.alphaZero;
+            else if (alpha == 255u)
+                ++counts.alphaOpaque;
+            else
+                ++counts.alphaPartial;
+        }
+    return counts;
+}
+
+[[nodiscard]] DxUi::Detail::CompositionLayersForTest Layers(const DxUi::ControlHost& host)
+{
+    return DxUi::Detail::DebugGetCompositionLayersForTest(host);
+}
+
+} // namespace
+
+void TestCompositionLayerPromotesAPopupChildOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        AttachedHostWindow window(DxUi::WindowHost::PresentationMode::CompositionSwapChain, true);
+        DxUi::WindowHost& host = window.Host();
+        auto theme             = host.GetTheme();
+        theme.reducedMotion    = true;
+        host.SetTheme(theme);
+        const Scene scene = BuildScene(host);
+        Place(window, 96u);
+        // The picture without the card, and the whole picture, both in the main surface.
+        scene.card->SetVisible(false);
+        PumpFrames(window);
+        const WindowHostBitmapCapture without = Capture(window, "the view without the card renders");
+        scene.card->SetVisible(true);
+        PumpFrames(window);
+        const WindowHostBitmapCapture whole = Capture(window, "the whole view renders");
+        Require(DifferingPixels(without, whole) != 0u && DifferingPixels(without, whole) != SIZE_MAX, "the card changes the picture");
+        Require(! Layers(host).layersObject, "no layers object before a promotion");
+
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "a PopupLayer child of a composition host is promoted");
+        Require(! DxUi::Detail::DebugPromoteForTest(host, *scene.popup), "a control that is no PopupLayer child is not promoted");
+        PumpFrames(window);
+        DxUi::Detail::DebugSetLayerRecordsForTest(true);
+        const auto recordsOff              = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        const WindowHostBitmapCapture main = Capture(window, "the main surface renders with the layer");
+        const auto layers                  = Layers(host);
+        Require(layers.layersObject && layers.layers.size() == 1u, "exactly one layer after the promotion");
+        const auto& layer = layers.layers.front();
+        Require(layer.owner == scene.card && layer.sizePx.cx > 0 && layer.sizePx.cy > 0, "the layer is the card's");
+        Require(layer.bytes == static_cast<uint64_t>(layer.sizePx.cx) * static_cast<uint64_t>(layer.sizePx.cy) * 4u,
+                "the layer's bytes are width * height * 4");
+        Require(layers.bytes == layer.bytes, "the host's layer bytes are the layer's");
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 1u, "one layer lives");
+        std::cerr << std::format("    [W5.9] layer {}x{} px at ({}, {}), {} B, surface offset ({}, {}), {} paints\n",
+                                 layer.sizePx.cx,
+                                 layer.sizePx.cy,
+                                 layer.originPx.x,
+                                 layer.originPx.y,
+                                 layer.bytes,
+                                 layer.surfaceOffsetPx.x,
+                                 layer.surfaceOffsetPx.y,
+                                 layer.paints);
+        Require(DifferingPixels(main, without) == 0u, "the main surface holds the picture without the card");
+        Require(layer.record.widthPx == static_cast<UINT>(layer.sizePx.cx) && layer.record.heightPx == static_cast<UINT>(layer.sizePx.cy),
+                "the layer's record is read from its surface before its EndDraw");
+        size_t inked = 0u;
+        for (size_t pixel = 3u; pixel < layer.record.bgraPixels.size(); pixel += 4u)
+            inked += layer.record.bgraPixels[pixel] != 0u ? 1u : 0u;
+        Require(inked != 0u, "the layer's record holds the card's picture");
+        WindowHostBitmapCapture composed;
+        Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
+        const OracleCounts counts = CompareByLayerAlpha(composed, whole, Layers(host).layers.front());
+        Require(counts.alphaZero == 0u && counts.alphaOpaque == 0u && counts.largest <= 1u, "the layer over the main surface is the whole picture");
+
+        Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card's layer is demoted");
+        PumpFrames(window);
+        Require(Layers(host).layers.empty(), "no layer after the demotion");
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives after the demotion");
+        Require(DifferingPixels(Capture(window, "the main surface renders after the demotion"), whole) == 0u, "the demoted card is back in the main surface");
+    });
+}
+
+void TestCompositionLayersNeverInHwndOrEmbeddedHosts()
+{
+    if (DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        RunOnFixtureThread([]
+        {
+            const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+            AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
+            DxUi::WindowHost& host = window.Host();
+            const Scene scene      = BuildScene(host);
+            Place(window, 96u);
+            const WindowHostBitmapCapture before = Capture(window, "the HWND view renders");
+            Require(! DxUi::Detail::DebugPromoteForTest(host, *scene.card), "an HWND-mode host promotes nothing");
+            PumpFrames(window);
+            Require(! Layers(host).layersObject && Layers(host).layers.empty(), "an HWND-mode host has no layers object");
+            Require(DifferingPixels(Capture(window, "the HWND view renders again"), before) == 0u, "the HWND view is unchanged");
+            Require(! DxUi::Detail::DebugDemoteForTest(host, *scene.card), "an HWND-mode host demotes nothing");
+        });
+    }
+    RunOnFixtureThread([]
+    {
+        GraphicsFixture graphics;
+        RequireSucceeded(graphics.Create(), "create a WARP device for the embedded host");
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> pool;
+        RequireSucceeded(DxUi::GraphicsDevice::Create(graphics.device.get(), pool), "create the embedded graphics pool");
+        RequireSucceeded(view.Attach(std::move(pool), StoppedTestClock()), "attach the embedded host");
+        const Scene scene = BuildScene(view.Controls());
+        RequireSucceeded(view.Prepare(240u, 160u, 96.0f), "prepare the embedded view");
+        Require(! DxUi::Detail::DebugPromoteForTest(view.Controls(), *scene.card), "an embedded host promotes nothing");
+        RequireSucceeded(view.Prepare(240u, 160u, 96.0f), "prepare the embedded view again");
+        Require(! Layers(view.Controls()).layersObject, "an embedded host has no layers object");
+    });
+    Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives");
+}
+#pragma warning(pop)

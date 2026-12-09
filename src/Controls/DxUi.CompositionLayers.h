@@ -1,0 +1,90 @@
+#pragma once
+// Compositor layers of a native host in composition presentation mode (performance and motion plan W5.9, slice 1).
+// Library-internal: nothing here is public API. A promoted subtree is painted into a DirectComposition surface of its own, the
+// content of a child visual of the host's root visual, and no longer into the main surface; the compositor draws the layer above
+// the main surface. Slice 1: promotion only through DebugPromoteForTest, offset 0 and opacity 1, the whole layer painted again in
+// every frame whose paint area meets it. An embedded host or a host in HwndSwapChain mode never makes the layers object, and
+// without it Panel::Paint pays one null test.
+#include <DxUi/DxUi.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace DxUi
+{
+namespace Detail
+{
+struct CompositionLayerForTest final
+{
+    const Control* owner = nullptr;
+    SIZE sizePx{};
+    POINT originPx{};        // the layer's place in the view, device pixels
+    POINT surfaceOffsetPx{}; // where DirectComposition's last BeginDraw put the update in its surface
+    uint64_t bytes  = 0u;
+    uint64_t paints = 0u;
+    WindowHostBitmapCapture record; // premultiplied BGRA of sizePx; empty unless records were on at its last paint
+};
+struct CompositionLayersForTest final
+{
+    bool layersObject = false;
+    std::vector<CompositionLayerForTest> layers;
+    uint64_t bytes = 0u;
+};
+} // namespace Detail
+
+struct CompositionLayersAccess final
+{
+    // Panel::Paint, before a child's paint: true when `child` owns a layer, which was painted (when the frame's paint area meets
+    // it) instead of the main surface; false otherwise, the child then painted as always. One null test without a layers object.
+    [[nodiscard]] static bool Divert(ControlHost& host, const Control& child)
+    {
+        return host._compositionLayers != nullptr && DivertPromoted(host, child);
+    }
+    // The end of a native frame (Render, every path after its frame-in-flight check): a layer whose owner is gone or hidden is
+    // demoted, and what the frame changed in the layers is committed once, after the present.
+    static void EndFrame(ControlHost& host) noexcept
+    {
+        if (host._compositionLayers != nullptr)
+            EndFramePromoted(host);
+    }
+    // Every layer released, and the layers object with its device context (design section 5): the subtrees paint in the main
+    // surface again. `commit` commits the removal of the visuals; false when the caller commits itself (the unseen release).
+    static void ReleaseAll(ControlHost& host, bool commit) noexcept
+    {
+        if (host._compositionLayers != nullptr)
+            ReleasePromoted(host, commit);
+    }
+    // The test hooks' bodies (Detail::DebugPromoteForTest and the others below).
+    [[nodiscard]] static bool Promote(ControlHost& host, const Control& control) noexcept;
+    static bool Demote(ControlHost& host, const Control& control) noexcept;
+    [[nodiscard]] static Detail::CompositionLayersForTest Describe(const ControlHost& host);
+    [[nodiscard]] static bool CaptureComposed(ControlHost& host, WindowHostBitmapCapture& out);
+
+private:
+    [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
+    static void EndFramePromoted(ControlHost& host) noexcept;
+    static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
+};
+
+namespace Detail
+{
+// Test hooks. Promotes `control`, a child of a PopupLayer, into a layer of `host`: false, and no layers object made, on an
+// embedded host, a host in HwndSwapChain mode, a host without its composition device yet, or a control that is not a
+// PopupLayer's child. The whole view is painted again at the next frame.
+[[nodiscard]] bool DebugPromoteForTest(ControlHost& host, const Control& control) noexcept;
+// Demotes `control`'s layer (its subtree paints in the main surface from the next frame); false when it has none.
+bool DebugDemoteForTest(ControlHost& host, const Control& control) noexcept;
+// Layers off (on by default, on the calling thread): no subtree is diverted, every one paints in the main surface; layers that
+// exist are kept and not painted. The reference of the layer oracle.
+void DebugSetLayersEnabledForTest(bool enabled) noexcept;
+// Keep a CPU record of each layer's pixels at its paint (off by default, on the calling thread).
+void DebugSetLayerRecordsForTest(bool enabled) noexcept;
+[[nodiscard]] CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host);
+// What the compositor shows, composed on the CPU: a whole frame of the main surface (DebugCaptureBitmap, with records on), then
+// each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.
+[[nodiscard]] bool DebugCaptureComposedForTest(ControlHost& host, WindowHostBitmapCapture& out);
+// Layers alive in the process (LiveResource::CompositionLayer).
+[[nodiscard]] size_t DebugLiveCompositionLayersForTest() noexcept;
+} // namespace Detail
+} // namespace DxUi
