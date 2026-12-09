@@ -1859,6 +1859,11 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
   - **Gate**: `FX9` 1,000,000-row `Grid`: `G2` and `G3` on a hover change; resident bytes within 1% of the 100,000-row
     run; `G6` 0 missed frames on hardware; `FX4` menu and `FX9` `Tree` run on the same primitive.
   - **Needs**: `W2.5`, `W2.6`, `W4.2`, `W4.8`. **Size**: L.
+  - **Decided by the developer** (9 December 2026), on the first gate receipts: a hover frame of `FX9` makes 101 to
+    102 allocations at 100,000 and at 1,000,000 rows alike, and the fixture's model builds three of its five columns
+    with `std::format` at every call. The `Grid` keeps its contract (cell values are never copied, every paint asks
+    the model), and `G3` on a hover change counts the library's own allocations: it is measured on an `FX9` variant
+    whose model writes its cells without allocating. A model that allocates when asked pays for it at every paint.
 
 - [x] **W10.2 Borrowed scheduler.**
   - **Decided by the developer** (6 December 2026), after the independent review of the first implementation. (1) The
