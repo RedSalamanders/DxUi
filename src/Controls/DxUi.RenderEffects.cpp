@@ -329,6 +329,14 @@ D2D1_POINT_2F RenderEffectsAccess::MapPointIn(const Control& control, D2D1_POINT
     return fromHost ? TransformPoint(*fromHost, point) : point;
 }
 
+std::optional<D2D1_POINT_2F> RenderEffectsAccess::TryMapPointIn(const Control& control, D2D1_POINT_2F point) noexcept
+{
+    const std::optional<D2D1_MATRIX_3X2_F> fromHost = FromHost(control);
+    if (! fromHost)
+        return std::nullopt;
+    return TransformPoint(*fromHost, point);
+}
+
 D2D1_RECT_F RenderEffectsAccess::MapRectIn(const Control& control, const D2D1_RECT_F& rect) noexcept
 {
     const std::optional<D2D1_MATRIX_3X2_F> fromHost = FromHost(control);

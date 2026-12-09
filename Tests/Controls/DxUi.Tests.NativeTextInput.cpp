@@ -8659,22 +8659,42 @@ void TestNativeTextInputTextStorePointQueryFollowsRenderTransform()
 {
     using namespace DxUi;
 
-    const D2D1_MATRIX_3X2_F transforms[] = {D2D1::Matrix3x2F::Translation(40.0f, 30.0f), D2D1::Matrix3x2F::Scale(0.5f, 0.5f)};
-    const char* const names[]            = {"translated by (40, 30)", "scaled by 0.5 about its centre"};
+    // The third case: no transform, the field inside a ScrollPanel scrolled by 25 (the mapping of the extents includes the scroll).
+    const D2D1_MATRIX_3X2_F transforms[] = {D2D1::Matrix3x2F::Translation(40.0f, 30.0f), D2D1::Matrix3x2F::Scale(0.5f, 0.5f), D2D1::Matrix3x2F::Identity()};
+    const char* const names[]            = {"translated by (40, 30)", "scaled by 0.5 about its centre", "inside a ScrollPanel scrolled by 25"};
     for (size_t variant = 0u; variant < std::size(transforms); ++variant)
     {
         AttachedHostWindow window;
         static_cast<void>(ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE));
         window.Host().SetTextInputBackend(TextInputBackend::Native);
 
-        auto root   = std::make_unique<Panel>();
-        auto* field = root->AddChild<TextField>(L"MWOHNK");
-        field->SetBounds(D2D1::RectF(20.0f, 18.0f, 220.0f, 50.0f));
+        auto root = std::make_unique<Panel>();
+        TextField* field{};
+        ScrollPanel* scroll{};
+        if (variant == 2u)
+        {
+            scroll = root->AddChild<ScrollPanel>();
+            scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+            scroll->SetContentHeight(600.0f);
+            field = scroll->AddChild<TextField>(L"MWOHNK");
+            field->SetBounds(D2D1::RectF(20.0f, 58.0f, 220.0f, 90.0f));
+        }
+        else
+        {
+            field = root->AddChild<TextField>(L"MWOHNK");
+            field->SetBounds(D2D1::RectF(20.0f, 18.0f, 220.0f, 50.0f));
+        }
 
         window.Host().SetRoot(std::move(root));
+        if (scroll)
+        {
+            scroll->SetScrollOffset(25.0f);
+            Require(scroll->GetScrollOffset() == 25.0f, "native text store scrolled point scrolls its panel");
+        }
         window.Host().SetFocusControl(field);
         window.Host().SyncTextInput(field);
-        field->SetRenderTransform(transforms[variant]);
+        if (variant != 2u)
+            field->SetRenderTransform(transforms[variant]);
 
         NativeTextStoreTestSink sink;
         wil::com_ptr_nothrow<ITextStoreACP> store;

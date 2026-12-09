@@ -1048,6 +1048,8 @@ struct RenderEffectsAccess final
     // is singular (nothing of the control is shown).
     [[nodiscard]] static D2D1_POINT_2F MapPointIn(const Control& control, D2D1_POINT_2F point) noexcept;
     [[nodiscard]] static D2D1_RECT_F MapRectIn(const Control& control, const D2D1_RECT_F& rect) noexcept;
+    // The exact inverse of MapPointOut: none when the mapping is singular (nothing of the control is shown, no point of it).
+    [[nodiscard]] static std::optional<D2D1_POINT_2F> TryMapPointIn(const Control& control, D2D1_POINT_2F point) noexcept;
     // The box of `rect` under `transform`: exact while `transform` is a translation (an inverted rectangle stays inverted),
     // else the box of its four transformed corners. The one rectangle mapping of the anchors and of UI Automation's scopes.
     [[nodiscard]] static D2D1_RECT_F BoxOf(const D2D1_RECT_F& rect, const D2D1_MATRIX_3X2_F& transform) noexcept;

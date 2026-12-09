@@ -1117,6 +1117,61 @@ inline void TestAnchorsFollowTheEffects(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 anchors follow the effects\n";
 }
 
+// W5.3: TryMapPointIn is the exact inverse of MapPointOut (what the text service's point query uses): under a translation, a
+// scale, and inside a scrolled ScrollPanel (the drawn offset is part of the mapping); a scale of 0 cannot be inverted, no point.
+inline void TestTryMapPointInInvertsMapPointOut(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* scroll = view.root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+    scroll->SetContentHeight(1'000.0f);
+    auto* inScroll = scroll->AddChild<DxUi::Button>(L"Scrolled");
+    inScroll->SetBounds(D2D1::RectF(20.0f, 200.0f, 140.0f, 230.0f));
+    auto* plain = view.root->AddChild<DxUi::Button>(L"Plain");
+    plain->SetBounds(D2D1::RectF(20.0f, 140.0f, 140.0f, 170.0f));
+    view.Frame();
+
+    const D2D1_POINT_2F own = D2D1::Point2F(37.0f, 11.0f);
+    const auto roundTrips   = [&](const DxUi::Control& control, const char* what, const D2D1_POINT_2F expectedShown)
+    {
+        const D2D1_POINT_2F shown               = DxUi::RenderEffectsAccess::MapPointOut(control, own);
+        const std::optional<D2D1_POINT_2F> back = DxUi::RenderEffectsAccess::TryMapPointIn(control, shown);
+        const bool ok                           = back && RenderEffectsInputTest::Near(back->x, own.x) && RenderEffectsInputTest::Near(back->y, own.y);
+        const bool where = RenderEffectsInputTest::Near(shown.x, expectedShown.x) && RenderEffectsInputTest::Near(shown.y, expectedShown.y);
+        std::cout << "W5.3 TryMapPointIn " << what << ": shown (" << shown.x << ", " << shown.y << "), back "
+                  << (back ? std::to_string(back->x) + ", " + std::to_string(back->y) : std::string("none")) << "\n";
+        Check(where, what);
+        Check(ok, what);
+    };
+
+    roundTrips(*plain, "no effects", D2D1::Point2F(37.0f, 11.0f));
+    plain->SetRenderTransform(D2D1::Matrix3x2F::Translation(40.0f, 30.0f), PropertyMotion::Immediate);
+    view.Frame();
+    roundTrips(*plain, "a translation", D2D1::Point2F(77.0f, 41.0f));
+    plain->SetRenderTransform(D2D1::Matrix3x2F::Scale(0.5f, 0.5f), PropertyMotion::Immediate);
+    view.Frame();
+    {
+        const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*plain);
+        const D2D1_POINT_2F shown                      = DxUi::RenderEffectsAccess::MapPointOut(*plain, own);
+        const std::optional<D2D1_POINT_2F> back        = DxUi::RenderEffectsAccess::TryMapPointIn(*plain, shown);
+        Check(sample.transformed && back && RenderEffectsInputTest::Near(back->x, own.x) && RenderEffectsInputTest::Near(back->y, own.y),
+              "W5.3: a scale is inverted exactly");
+        Check(! RenderEffectsInputTest::Near(shown.x, own.x), "W5.3: the scale moved the point");
+    }
+    plain->SetRenderTransform(D2D1::Matrix3x2F::Scale(0.0f, 0.0f), PropertyMotion::Immediate);
+    view.Frame();
+    Check(! DxUi::RenderEffectsAccess::TryMapPointIn(*plain, D2D1::Point2F(5.0f, 5.0f)), "W5.3: a scale of 0 shows no point");
+
+    scroll->SetScrollOffset(60.0f);
+    view.Frame();
+    roundTrips(*inScroll, "a scrolled panel", D2D1::Point2F(37.0f, 11.0f - 60.0f));
+    inScroll->SetRenderTransform(D2D1::Matrix3x2F::Translation(10.0f, 5.0f), PropertyMotion::Immediate);
+    view.Frame();
+    roundTrips(*inScroll, "a scrolled panel and a translation", D2D1::Point2F(47.0f, 16.0f - 60.0f));
+    view.root->ClearChildren();
+    std::cout << "PASS W5.3 TryMapPointIn inverts MapPointOut\n";
+}
+
 // W5.3 part F (1): what the process-wide AnyAlive switch and an unbounded panel extent cost, measured, not judged (run it in
 // Release, with --measure-render-effects-cost). The tree: 25 columns of 40 rows under the root, each row a chain of six nested
 // Panels around a Button (1,000 Buttons at depth 8, 7,026 controls), laid out in view coordinates. Each figure is the minimum
@@ -1336,6 +1391,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestBracedClipPicksTheRectangle", &TestBracedClipPicksTheRectangle},
         {"TestPointerPositionsUnderEffects", &TestPointerPositionsUnderEffects},
         {"TestAnchorsFollowTheEffects", &TestAnchorsFollowTheEffects},
+        {"TestTryMapPointInInvertsMapPointOut", &TestTryMapPointInInvertsMapPointOut},
     };
     // DXUI_RENDER_EFFECTS_TEST=<name> runs that test alone (with --test-render-effects), to replay one.
     char* only        = nullptr;
