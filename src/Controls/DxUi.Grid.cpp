@@ -71,6 +71,50 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     cellData.badgeTone      = AdornmentTone::Accent;
 }
 
+// W10.1: lends a Grid's scratch storage (Grid::_paintBodyItems, Grid::_scratchCellData) to one paint or pointer move, so
+// that a frame does not allocate it afresh. A use nested in another (a model callback that re-enters the Grid) finds it
+// lent and takes storage of the loan's own. The storage is returned emptied, and only while the Grid lives: a callback may
+// have destroyed it.
+template <typename Storage> class GridScratchLoan final
+{
+public:
+    GridScratchLoan(Storage& member, bool& lent, const std::weak_ptr<int>& lifetime) noexcept : _lifetime(lifetime)
+    {
+        if (lent)
+        {
+            _storage = &_own.emplace();
+            return;
+        }
+        lent     = true;
+        _lent    = &lent;
+        _storage = &member;
+    }
+    ~GridScratchLoan()
+    {
+        if (! _lent || _lifetime.expired())
+            return;
+        if constexpr (std::is_same_v<Storage, GridCellData>)
+            ResetGridCellData(*_storage); // keeps no model data: the text is cleared and the icon bitmap released
+        else
+            _storage->clear();
+        *_lent = false;
+    }
+    GridScratchLoan(const GridScratchLoan&)            = delete;
+    GridScratchLoan& operator=(const GridScratchLoan&) = delete;
+    GridScratchLoan(GridScratchLoan&&)                 = delete;
+    GridScratchLoan& operator=(GridScratchLoan&&)      = delete;
+    [[nodiscard]] Storage& operator*() const noexcept
+    {
+        return *_storage;
+    }
+
+private:
+    const std::weak_ptr<int>& _lifetime;
+    std::optional<Storage> _own;
+    Storage* _storage = nullptr;
+    bool* _lent       = nullptr;
+};
+
 [[nodiscard]] bool IsAnimatedCell(const GridCellData& cellData) noexcept
 {
     if (cellData.kind == GridCellKind::Spinner)
@@ -1797,6 +1841,11 @@ void Grid::ReleaseCellTextResources() noexcept
     std::wstring().swap(_cellVisibleText);
     _cellEllipsis.reset();
     _cellEllipsisFormat.reset();
+    // W10.1: the paint's and the pointer's scratch storage too, unless a paint or a pointer move is using it.
+    if (! _paintBodyItemsLent)
+        std::vector<VisibleBodyItem>().swap(_paintBodyItems);
+    if (! _scratchCellDataLent)
+        _scratchCellData = GridCellData{};
 }
 
 void Grid::PropagateHost(ControlHost* host) noexcept
@@ -4751,17 +4800,19 @@ void Grid::Paint(ControlHost& host) const
             const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
             dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
         }
-        const bool reducedMotion                            = theme.reducedMotion;
-        const uint64_t animationTickMs                      = reducedMotion ? 0u : host.GetAnimationTickMs();
-        bool needsAnimation                                 = false;
-        const std::optional<size_t> busyHeaderColumn        = ResolveHeaderBusyColumn();
-        const VisibleColumnSpan visibleColumns              = ComputeVisibleColumnSpan(bodyRect.right);
-        const std::vector<VisibleBodyItem> visibleBodyItems = BuildVisibleBodyItems(paintGroups, bodyRect);
+        const bool reducedMotion                     = theme.reducedMotion;
+        const uint64_t animationTickMs               = reducedMotion ? 0u : host.GetAnimationTickMs();
+        bool needsAnimation                          = false;
+        const std::optional<size_t> busyHeaderColumn = ResolveHeaderBusyColumn();
+        const VisibleColumnSpan visibleColumns       = ComputeVisibleColumnSpan(bodyRect.right);
+        const GridScratchLoan<std::vector<VisibleBodyItem>> bodyItemsLoan(_paintBodyItems, _paintBodyItemsLent, lifetime); // W10.1
+        CollectVisibleBodyItems(paintGroups, bodyRect, *bodyItemsLoan);
         if (! guard.IsCurrent())
         {
             return;
         }
-        visibleItemCount = static_cast<uint64_t>(visibleBodyItems.size());
+        const std::vector<VisibleBodyItem>& visibleBodyItems = *bodyItemsLoan;
+        visibleItemCount                                     = static_cast<uint64_t>(visibleBodyItems.size());
 
         dc->PushAxisAlignedClip(headerRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popHeaderClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
@@ -4880,7 +4931,8 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popHeaderClip.release();
 
-        GridCellData cellData;
+        const GridScratchLoan<GridCellData> cellDataLoan(_scratchCellData, _scratchCellDataLent, lifetime); // W10.1
+        GridCellData& cellData = *cellDataLoan;
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
         for (const VisibleBodyItem& item : visibleBodyItems)
@@ -5921,7 +5973,8 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     {
         _hoveredRow    = hit.rowIndex;
         _hoveredColumn = hit.columnIndex;
-        GridCellData cellData{};
+        const GridScratchLoan<GridCellData> cellDataLoan(_scratchCellData, _scratchCellDataLent, lifetime); // W10.1
+        GridCellData& cellData             = *cellDataLoan;
         const GridColumnDesc* cachedColumn = nullptr;
         if (! model || ! TryControlCallback([&] { model->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent() ||
             ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent() || ! cachedColumn)
@@ -8642,24 +8695,31 @@ std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const G
 
 std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect) const
 {
+    std::vector<VisibleBodyItem> visibleItems;
+    CollectVisibleBodyItems(groups, bodyRect, visibleItems);
+    return visibleItems;
+}
+
+void Grid::CollectVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect, std::vector<VisibleBodyItem>& visibleItems) const
+{
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const IGridModel* const model = _model;
-    std::vector<VisibleBodyItem> visibleItems;
+    visibleItems.clear();
     if (! model)
     {
-        return visibleItems;
+        return;
     }
     const size_t rowCount = model->GetRowCount();
     if (! guard.IsCurrent() || rowCount == 0u)
     {
-        return visibleItems;
+        return;
     }
 
     const float viewportHeightDip = std::max(0.0f, bodyRect.bottom - bodyRect.top);
     if (viewportHeightDip <= 0.0f)
     {
-        return visibleItems;
+        return;
     }
 
     const float rowHeightDip    = std::max(_rowHeightDip, 1.0f);
@@ -8673,7 +8733,6 @@ std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const G
         visibleItems.push_back(item);
         return true;
     });
-    return visibleItems;
 }
 
 template <typename Visit>

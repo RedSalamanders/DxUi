@@ -6808,6 +6808,8 @@ private:
     [[nodiscard]] double NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept;
     [[nodiscard]] std::vector<VisibleBodyItem> BuildVisibleBodyItems(std::span<const GridGroupDesc> groups) const;
     [[nodiscard]] std::vector<VisibleBodyItem> BuildVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect) const;
+    // W10.1: the same items into `items`, emptied first: a paint collects them into storage it reuses.
+    void CollectVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect, std::vector<VisibleBodyItem>& items) const;
     [[nodiscard]] double GetVerticalScrollableExtent() const;
     [[nodiscard]] double GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const;
     [[nodiscard]] float GetHorizontalScrollableExtent() const noexcept;
@@ -6906,6 +6908,14 @@ private:
     // one without allocating, and a released entry keeps none of its own.
     mutable std::vector<std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter>> _cellGlyphRunSpares;
     mutable std::wstring _cellVisibleText; // Scratch for an omitted tail's visible text.
+    // W10.1: storage a paint (its visible items, the cell it asks the model for) and a pointer move (the cell under the
+    // pointer) reuse instead of allocating it each time. Lent to one use at a time and emptied when it is returned: a cell's
+    // strings keep their capacity, never their text, and its icon bitmap is released. A use nested in another (a model
+    // callback that re-enters the Grid) takes storage of its own.
+    mutable std::vector<VisibleBodyItem> _paintBodyItems;
+    mutable GridCellData _scratchCellData;
+    mutable bool _paintBodyItemsLent          = false;
+    mutable bool _scratchCellDataLent         = false;
     mutable uint64_t _cellTextPaintGeneration = 1u;
     mutable wil::com_ptr<IDWriteTextFormat> _cellEllipsisFormat;
     mutable wil::com_ptr<IDWriteInlineObject> _cellEllipsis;

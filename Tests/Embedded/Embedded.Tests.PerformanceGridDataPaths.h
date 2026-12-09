@@ -12,6 +12,8 @@
 //   they report the counts without asserting them); after every
 //   step the cell layouts held never exceed the cells the step's paint drew; and every frame equals a fresh view's, whose
 //   registered retained caches (the Grid's data caches among them) were dropped before it.
+// - TestFx9GridHoverAllocatesNothingOfItsOwn (W10.1; alone: --test-grid-hover-allocations): a hover change of FX9's Grid over
+//   its lean model allocates nothing of DxUi's own (Release).
 // - --test-grid-data-paths [variant]: that gate alone, also for the receipt-only grouped-full variant (200,000 rows in 10,000
 //   groups), with its run time.
 // - --fx3-frame-hashes <variant> <output>: one FNV-1a hash of the prepared surface per FX3 step, in phase order: the pixel
@@ -251,6 +253,60 @@ __declspec(noinline) inline void TestFx3GridDataPathGate(GraphicsFixture& gpu)
     CheckFx3Gate(gpu, Fx3::kVariants[0]);
     CheckFx3Gate(gpu, *Fx3::kDefinition.FindVariant("grouped-full"));
     Hr(gpu.Resize(width, height), "restore the shared target's size after the W2.5 gate");
+}
+
+// W10.1 (G3 on a hover change, "library only"): FX9's hover phase over its lean variant (rows-1m-lean: 1,000,000 rows, a Grid
+// model that writes each cell into the cell's own strings and allocates only while they grow). After the warm-up and the
+// first hover (which moves the pointer from the Tree onto the Grid and fills the brush cache with the hovered row's fill),
+// each step moves the pointer between two Grid rows: one hover change and one frame, painted whole, in which the Grid still
+// asks the model for every visible cell. Each such step allocates nothing of DxUi's own, and the lean Grid model allocates
+// nothing either: the Grid lends it the same cell every time. What is left is the Tree model formatting its rows for the
+// whole-frame repaint. Release only: Debug and ASan builds allocate a checked-iterator proxy for every container they make.
+__declspec(noinline) inline void TestFx9GridHoverAllocatesNothingOfItsOwn()
+{
+    const Variant& variant = *Fx9::kDefinition.FindVariant("rows-1m-lean");
+    GraphicsFixture device;
+    device.width  = variant.width;
+    device.height = variant.height;
+    Hr(device.Create(), "FX9 hover WARP device");
+    EmbeddedInstance instance;
+    instance.Instantiate(Fx9::kDefinition);
+    Hr(instance.Create(device.device.get(), variant), "FX9 hover scene build");
+    for (size_t step = 0u; step < Fx9::kDefinition.phases[0].steps; ++step)
+    {
+        instance.Step(0u, step);
+        Hr(instance.Frame(device), "FX9 warm-up frame");
+    }
+    instance.Step(Fx9::kHoverPhase, 0u);
+    Hr(instance.Frame(device), "FX9 first hover frame");
+    size_t mostLibrary = 0u, mostGridModel = 0u, mostTreeModel = 0u;
+    for (size_t step = 1u; step < Fx9::kHoverSteps; ++step)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        g_treeModelAllocations                = 0u;
+        size_t gridModel                      = 0u;
+        const size_t outside                  = CountDxUiAllocations([&]
+        {
+            instance.Step(Fx9::kHoverPhase, step);
+            Hr(instance.Frame(device), "FX9 hover frame");
+            gridModel = g_gridModelAllocations;
+        });
+        const DxUi::Detail::WorkCounters work = scope.Delta();
+        Check(work.frame.paintExecutions != 0u && work.text.gridCellGlyphRunDraws != 0u, "an FX9 hover step paints the Grid's cells");
+        const size_t library = outside - g_treeModelAllocations;
+        std::cout << "  FX9 hover step " << step << ": DxUi " << library << ", Grid model " << gridModel << ", Tree model " << g_treeModelAllocations
+                  << " C++ allocations\n";
+        mostLibrary   = (std::max)(mostLibrary, library);
+        mostGridModel = (std::max)(mostGridModel, gridModel);
+        mostTreeModel = (std::max)(mostTreeModel, g_treeModelAllocations);
+    }
+    std::cout << "FX9@rows-1m-lean hover: at most " << mostLibrary << " DxUi, " << mostGridModel << " Grid model and " << mostTreeModel
+              << " Tree model C++ allocations per step\n";
+#if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
+    Check(mostLibrary == 0u, "a hover change of FX9's Grid allocates nothing of DxUi's own");
+    Check(mostGridModel == 0u, "the Grid lends its lean model the same cell at every paint and pointer move");
+#endif
+    std::cout << "PASS W10.1 FX9 Grid hover allocations\n";
 }
 
 [[nodiscard]] inline const Variant* FindFx3Variant(const wchar_t* text)

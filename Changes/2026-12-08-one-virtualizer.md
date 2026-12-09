@@ -20,3 +20,6 @@
   - The menu popup now places, hit tests, clamps, reveals and finds its first painted row through the primitive, over
     rows of different heights and its padding, with no change of pixels or behaviour: its paint, hit test, reveal and
     clamp read a few rows whatever the item count.
+  - A `Grid` hover change or paint no longer allocates the list of rows in view or the cell it hands `GetCellData`:
+    both are reused, so a hover frame allocates nothing of DxUi's own and a model that assigns into the cell's
+    strings allocates only while they grow.

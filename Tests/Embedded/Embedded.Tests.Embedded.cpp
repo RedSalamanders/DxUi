@@ -2494,6 +2494,12 @@ __declspec(noinline) static int RunFunctionalTests()
         return FormatBrushCacheTests::RunTestCommand();
     if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--test-grid-data-paths")
         return GridDataPathTests::RunGateCommand(__argc, __wargv);
+    // W10.1: the FX9 Grid hover allocation gate alone.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-hover-allocations")
+    {
+        GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
+        return 0;
+    }
     // W2.6: the Tree data path gates alone, and the frame hashes its receipt compares before and after the change.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tree-data-paths")
     {
@@ -2975,6 +2981,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFrameScheduleGatesOnFixtures();
     PerformanceFixtures::TestTooltipDeadlineGatesOnFx14();
     GridDataPathTests::TestFx3GridDataPathGate(gpu);
+    GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();

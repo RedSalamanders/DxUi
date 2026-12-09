@@ -389,7 +389,11 @@ snapshot, delta and receipt.
   cached row extents (its groups, row count or a row or header height changed); `gridGroupWalks` now also counts the
   extents a `Grid` builds for groups that are not its cached layout. A paint, a hover change, a Page Down and a scroll
   step of a grouped million-row `Grid` build nothing and read the same rows as at a thousand rows
-  (`Controls.Tests.GridVirtualRows.h`).
+  (`Controls.Tests.GridVirtualRows.h`). A hover change of that `Grid` allocates nothing of DxUi's own once the brush of
+  the hovered row's fill exists: on `FX9`'s `rows-1m-lean` variant, whose model writes its cells without allocating, the
+  only allocations of a hover frame are the `Tree` model's, formatting its rows for the frame painted whole
+  (`Embedded.Tests.PerformanceGridDataPaths.h`; the fixture's `model.cellDataAllocations` and `model.treeItemAllocations`
+  give the models' share of every step's `cppAllocations`).
 - **Rich documents.** `hoveredTitleCalls` counts each `RichTextEditor::HoveredTitle` resolution (the hover title under a
   point, asked for by the host's supplemental tooltip), and `hoverScanElements` each semantic element a pointer-hover
   lookup tests one by one. Hover lookups go through the prepared hover index, so the latter stays 0.

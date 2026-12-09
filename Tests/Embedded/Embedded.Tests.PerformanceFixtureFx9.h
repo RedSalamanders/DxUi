@@ -9,6 +9,7 @@
 // The last phase (W2.6) presses navigation keys on the focused Tree: its model overrides FindVisibleItemById, so the gate
 // is that each key reads the model's row for the focused item and no other.
 #include "Embedded.Tests.PerformanceFixture.h"
+#include "Embedded.Tests.PerformanceGridModels.h"
 
 #include <cmath>
 #include <format>
@@ -32,6 +33,8 @@ inline constexpr std::array kVariants{
     // W9.4 reads cell memory at 1080p and 4K; G6 is judged at 120 Hz on hardware (W0.8, W4.9, W5).
     Variant{"fhd", 1920u, 1080u, 96.0f, false, true},
     Variant{"uhd-192dpi", 3840u, 2160u, 192.0f, false, true},
+    // W10.1: rows-1m over the lean Grid model, so a hover frame's allocations outside the models are the library's alone.
+    Variant{"rows-1m-lean", 1280u, 720u, 96.0f, false, true},
 };
 inline constexpr size_t kHoverSteps = 20u;
 inline constexpr size_t kHoverPhase = 1u;
@@ -54,11 +57,13 @@ inline constexpr std::array kPhases{
 };
 inline constexpr std::array kSources{std::string_view("Tests/Embedded/Embedded.Tests.PerformanceFixtureFx9.h")};
 
-// Rows are computed from their index; nothing per row is stored.
+// Rows are computed from their index; nothing per row is stored. A lean model (variant rows-1m-lean, W10.1) writes the
+// same cells into the cell's own strings without building a temporary: it allocates only while those strings grow, so a
+// frame's allocations outside it are the library's.
 class SyntheticGridModel final : public DxUi::IGridModel
 {
 public:
-    explicit SyntheticGridModel(size_t rows) noexcept : _rows(rows)
+    explicit SyntheticGridModel(size_t rows, bool lean = false) noexcept : _rows(rows), _lean(lean)
     {
     }
     [[nodiscard]] size_t GetRowCount() const noexcept override
@@ -82,9 +87,24 @@ public:
     }
     void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
     {
-        const ModelAllocationTally tally; // W10.1: the receipt's model.cellDataAllocations
+        const GridModelAllocationScope tally; // W10.1: the receipt's model.cellDataAllocations
         static constexpr std::array<const wchar_t*, 7> kKinds{L"Document", L"Image", L"Archive", L"Spreadsheet", L"Video", L"Folder", L"Text"};
         static constexpr std::array<const wchar_t*, 5> kOwners{L"Ana", L"Bao", L"Chidi", L"Dana", L"Emil"};
+        if (_lean)
+        {
+            std::array<wchar_t, 64> buffer{};
+            constexpr ptrdiff_t kBufferSize = 64;
+            const auto assign               = [&](const auto& written) { cell.text.assign(buffer.data(), written.out); };
+            switch (column)
+            {
+                case 0u: assign(std::format_to_n(buffer.data(), kBufferSize, L"Record {:07} report.dat", row)); break;
+                case 1u: assign(std::format_to_n(buffer.data(), kBufferSize, L"{} KB", (static_cast<uint64_t>(row) * 2'654'435'761u) % 1'000'000u)); break;
+                case 2u: cell.text.assign(kKinds[row % kKinds.size()]); break;
+                case 3u: assign(std::format_to_n(buffer.data(), kBufferSize, L"2026-{:02}-{:02}", 1u + row % 12u, 1u + (row / 12u) % 28u)); break;
+                default: cell.text.assign(kOwners[(row / 3u) % kOwners.size()]); break;
+            }
+            return;
+        }
         switch (column)
         {
             case 0u: cell.text = std::format(L"Record {:07} report.dat", row); break;
@@ -105,6 +125,7 @@ public:
 
 private:
     size_t _rows = 0u;
+    bool _lean   = false;
 };
 
 // A fully expanded tree in preorder: every 50 rows one folder, then seven groups of one group row and six items.
@@ -117,6 +138,7 @@ public:
     }
     void GetVisibleItem(size_t index, DxUi::TreeItemData& item) const override
     {
+        const GridModelAllocationScope tally(g_treeModelAllocations); // W10.1: the receipt's model.treeItemAllocations
         const size_t inFolder = index % 50u;
         const size_t inGroup  = inFolder == 0u ? 0u : (inFolder - 1u) % 7u;
         item.id               = index;
@@ -152,7 +174,8 @@ class Scene final : public Scenario
 public:
     HRESULT Build(Context& context) override
     {
-        _grid.emplace(context.variant.name == "rows-1m" ? kMillionRows : kGridRows);
+        const bool lean = context.variant.name == "rows-1m-lean";
+        _grid.emplace(context.variant.name == "rows-1m" || lean ? kMillionRows : kGridRows, lean);
         const float width  = static_cast<float>(context.variant.width) * 96.0f / context.variant.dpi;
         const float height = static_cast<float>(context.variant.height) * 96.0f / context.variant.dpi;
         const float split  = std::floor(width * 0.66f);
@@ -228,7 +251,8 @@ private:
 inline constexpr Definition kDefinition{
     .id         = "FX9",
     .title      = "Large-list scroll",
-    .scenario   = "A Grid (five single-line text columns) over a synthetic 100,000-row model (variant rows-1m: 1,000,000 rows), revealed at its middle row "
+    .scenario   = "A Grid (five single-line text columns) over a synthetic 100,000-row model (variant rows-1m: 1,000,000 rows; rows-1m-lean: the same "
+                  "over a model that writes its cells without allocating once their strings have grown), revealed at its middle row "
                   "(variants default and rows-1m at 1280x720, fhd at 1920x1080, uhd-192dpi at 3840x2160 and 192 DPI), "
                   "beside a Tree over a synthetic, fully expanded 10,000-row model; absolute layout, reduced motion. A hover phase moves the pointer between two "
                   "Grid rows (20 frames); then each list is scrolled for 10 s of the "
