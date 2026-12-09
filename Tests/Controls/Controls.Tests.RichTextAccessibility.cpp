@@ -49,7 +49,8 @@ public:
 #pragma warning(disable : 4625 4626)
 struct RichAccessibilityFixture
 {
-    explicit RichAccessibilityFixture(bool embedded, bool markdownAnalysis = false, bool semanticRendering = false, UINT inputWidth = 480u)
+    explicit RichAccessibilityFixture(
+        bool embedded, bool markdownAnalysis = false, bool semanticRendering = false, UINT inputWidth = 480u, bool inScrollPanel = false)
         : embedded(embedded),
           viewportWidth(inputWidth)
     {
@@ -69,8 +70,23 @@ struct RichAccessibilityFixture
                         "size offscreen rich accessibility fixture without activation");
             controls = &window->Host();
         }
-        auto root = std::make_unique<RichAccessibilityEditor>(L"**alpha**\r\nbeta");
-        editor    = root.get();
+        std::unique_ptr<Control> root;
+        if (inScrollPanel)
+        {
+            // W5.3: the editor lower inside a ScrollPanel (the root) whose content is taller than its viewport.
+            auto panel  = std::make_unique<ScrollPanel>();
+            scrollPanel = panel.get();
+            panel->SetContentHeight(700.0f);
+            editor = panel->AddChild<RichAccessibilityEditor>(L"**alpha**\r\nbeta");
+            editor->SetBounds(D2D1::RectF(0.0f, 60.0f, 440.0f, 360.0f));
+            root = std::move(panel);
+        }
+        else
+        {
+            auto own = std::make_unique<RichAccessibilityEditor>(L"**alpha**\r\nbeta");
+            editor   = own.get();
+            root     = std::move(own);
+        }
         if (markdownAnalysis || semanticRendering)
             editor->SetMarkdownAnalysisProfile(RichText::MarkdownProfile::CommonMark0312);
         if (semanticRendering)
@@ -189,6 +205,7 @@ struct RichAccessibilityFixture
     std::unique_ptr<EmbeddedUiaTest::Bridge> bridge;
     ControlHost* controls           = nullptr;
     RichAccessibilityEditor* editor = nullptr;
+    ScrollPanel* scrollPanel        = nullptr;
     wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> provider;
 };
 #pragma warning(pop)
@@ -3358,6 +3375,138 @@ void TestRichTextAccessibilityWindowCodeElementsFollowRenderTransform()
     Require(ReadProviderStringProperty(*hitOldSimple.get(), UIA_NamePropertyId, "name of the element at the former position") != L"Copy example code",
             "the former position of the copy button no longer answers with it");
 }
+// W5.3: an annotation's bounding rectangle under a translated editor is the rectangle shown (stored in the editor's own coordinates).
+void TestRichTextAccessibilityWindowAnnotationsFollowRenderTransform()
+{
+    RichAccessibilityFixture fixture(false, true, true);
+    fixture.editor->SetText(L"alpha beta gamma");
+    fixture.Publish();
+    const auto source = fixture.editor->Snapshot();
+    std::array decorations{RichTextDecoration{6u, 4u, RichTextDecorationKind::Squiggle, RichTextDecorationRole::Error}};
+    decorations[0].annotation = RichTextAnnotationKind::SpellingError;
+    fixture.editor->SetDecorations(source, decorations);
+    fixture.Publish();
+
+    const auto annotationRect = [&]()
+    {
+        auto text = TextProvider(fixture);
+        wil::com_ptr_nothrow<ITextRangeProvider> document, range;
+        RequireSucceeded(text->get_DocumentRange(document.put()), "annotation document range");
+        wil::unique_bstr needle(SysAllocString(L"beta"));
+        RequireSucceeded(document->FindText(needle.get(), FALSE, FALSE, range.put()), "annotation source range");
+        wil::unique_variant objects;
+        RequireSucceeded(range->GetAttributeValue(UIA_AnnotationObjectsAttributeId, &objects), "annotation objects");
+        Require(objects.vt == (VT_ARRAY | VT_UNKNOWN) && objects.parray, "the annotated range has an annotation object");
+        LONG first{};
+        wil::com_ptr_nothrow<IUnknown> object;
+        RequireSucceeded(SafeArrayGetElement(objects.parray, &first, object.put()), "annotation element");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+        RequireSucceeded(object.query_to(fragment.put()), "annotation fragment");
+        UiaRect rect{};
+        RequireSucceeded(fragment->get_BoundingRectangle(&rect), "annotation bounding rectangle");
+        return rect;
+    };
+    const UiaRect before = annotationRect();
+    Require(before.width > 0.0 && before.height > 0.0, "the annotation is on screen before the transform");
+
+    constexpr float kDx = 40.0f;
+    constexpr float kDy = 30.0f;
+    fixture.editor->SetRenderTransform(D2D1::Matrix3x2F::Translation(kDx, kDy), PropertyMotion::Immediate);
+    fixture.Publish();
+    const double dx        = static_cast<double>(std::lround(fixture.controls->DipsToPixels(kDx)));
+    const double dy        = static_cast<double>(std::lround(fixture.controls->DipsToPixels(kDy)));
+    const UiaRect after    = annotationRect();
+    const UiaRect expected = {before.left + dx, before.top + dy, before.width, before.height};
+    if (std::abs(after.left - expected.left) > 1.5 || std::abs(after.top - expected.top) > 1.5)
+        std::cout << "  W5.3 annotation rectangle (" << after.left << ", " << after.top << ") expected (" << expected.left << ", " << expected.top << ")\n";
+    Require(std::abs(after.left - expected.left) <= 1.5 && std::abs(after.top - expected.top) <= 1.5 && std::abs(after.width - expected.width) <= 1.5 &&
+                std::abs(after.height - expected.height) <= 1.5,
+            "the annotation's bounding rectangle is the shown rectangle under a translation");
+}
+// W5.3: the editor inside a ScrollPanel scrolled by a known offset, no transform: the element found at the shown position of the code
+// block is the code element, and it reports the shown rectangle (the resolution through the editor's scope applies the scroll).
+void TestRichTextAccessibilityWindowCodeElementsFollowScroll()
+{
+    RichAccessibilityFixture fixture(false, true, true, 480u, true);
+    auto appearance                 = fixture.editor->GetAppearance();
+    appearance.markdownPresentation = RichText::MarkdownPresentationStyle::Subtle;
+    fixture.editor->SetAppearance(appearance);
+    fixture.editor->SetText(L"```cpp\nint x;\n```\n");
+    fixture.editor->SetOnCodeCopyRequested([](std::wstring_view) {}, L"Copy example code");
+    fixture.PublishVisuals();
+
+    const auto rectOf = [](IRawElementProviderFragment& fragment, const char* context)
+    {
+        UiaRect rect{};
+        RequireSucceeded(fragment.get_BoundingRectangle(&rect), context);
+        return rect;
+    };
+    wil::com_ptr_nothrow<IRawElementProviderSimple> rootSimple;
+    RequireSucceeded(fixture.provider.query_to(rootSimple.put()), "window root simple provider");
+    auto copy = FindNamedSemanticPart(*rootSimple.get(), L"Copy example code");
+    Require(copy != nullptr, "the code copy button is exposed before the scroll");
+    wil::com_ptr_nothrow<IRawElementProviderFragment> copyFragment, codeFragment;
+    RequireSucceeded(copy.query_to(copyFragment.put()), "copy button fragment");
+    RequireSucceeded(copyFragment->Navigate(NavigateDirection_Parent, codeFragment.put()), "copy button owner");
+    Require(codeFragment != nullptr, "the code element owns its copy button");
+    const UiaRect codeBefore = rectOf(*codeFragment.get(), "code element rectangle before the scroll");
+    Require(codeBefore.width > 0.0, "the code element is on screen before the scroll");
+
+    constexpr float kScroll = 40.0f;
+    fixture.scrollPanel->SetScrollOffset(kScroll);
+    Require(fixture.scrollPanel->GetScrollOffset() == kScroll, "the panel scrolled");
+    fixture.Publish();
+    const double dy         = static_cast<double>(std::lround(fixture.controls->DipsToPixels(kScroll)));
+    const UiaRect codeShown = {codeBefore.left, codeBefore.top - dy, codeBefore.width, codeBefore.height};
+
+    wil::com_ptr_nothrow<IRawElementProviderFragment> hit;
+    RequireSucceeded(fixture.provider->ElementProviderFromPoint(codeShown.left + 2.0, codeShown.top + codeShown.height * 0.5, hit.put()),
+                     "element at the shown code block");
+    Require(hit != nullptr, "an element is found at the shown code block");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> hitSimple;
+    RequireSucceeded(hit.query_to(hitSimple.put()), "element at the shown code block is a provider");
+    const UiaRect reported = rectOf(*hit.get(), "code element rectangle after the scroll");
+    // The element found is the code element: the one that owns the copy button (the same runtime identity).
+    {
+        auto copyNow = FindNamedSemanticPart(*rootSimple.get(), L"Copy example code");
+        Require(copyNow != nullptr, "the copy button is still exposed after the scroll");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> copyNowFragment, codeNow;
+        RequireSucceeded(copyNow.query_to(copyNowFragment.put()), "copy fragment after scroll");
+        RequireSucceeded(copyNowFragment->Navigate(NavigateDirection_Parent, codeNow.put()), "copy owner after scroll");
+        SAFEARRAY* hitId  = nullptr;
+        SAFEARRAY* codeId = nullptr;
+        RequireSucceeded(hit->GetRuntimeId(&hitId), "found element runtime id");
+        RequireSucceeded(codeNow->GetRuntimeId(&codeId), "code element runtime id");
+        const auto sameId = [](SAFEARRAY* a, SAFEARRAY* b)
+        {
+            LONG lowA{}, highA{}, lowB{}, highB{};
+            if (! a || ! b || FAILED(SafeArrayGetLBound(a, 1, &lowA)) || FAILED(SafeArrayGetUBound(a, 1, &highA)) || FAILED(SafeArrayGetLBound(b, 1, &lowB)) ||
+                FAILED(SafeArrayGetUBound(b, 1, &highB)) || highA - lowA != highB - lowB)
+                return false;
+            for (LONG i = 0; i <= highA - lowA; ++i)
+            {
+                int x{}, y{};
+                LONG ia = lowA + i, ib = lowB + i;
+                if (FAILED(SafeArrayGetElement(a, &ia, &x)) || FAILED(SafeArrayGetElement(b, &ib, &y)) || x != y)
+                    return false;
+            }
+            return true;
+        };
+        const bool same = sameId(hitId, codeId);
+        if (hitId)
+            SafeArrayDestroy(hitId);
+        if (codeId)
+            SafeArrayDestroy(codeId);
+        Require(same, "the element at the shown position of the code block is the code element");
+    }
+    std::cout << "  W5.3 scrolled: before (" << codeBefore.left << ", " << codeBefore.top << ", " << codeBefore.width << ", " << codeBefore.height
+              << "), expected (" << codeShown.left << ", " << codeShown.top << "), reported (" << reported.left << ", " << reported.top << ", "
+              << reported.width << ", " << reported.height << "), type " << ReadProviderLongProperty(*hitSimple.get(), UIA_ControlTypePropertyId, "found type")
+              << "\n";
+    Require(std::abs(reported.left - codeShown.left) <= 1.5 && std::abs(reported.top - codeShown.top) <= 1.5 &&
+                std::abs(reported.width - codeShown.width) <= 1.5 && std::abs(reported.height - codeShown.height) <= 1.5,
+            "the element at the shown code block reports the shown rectangle inside a scrolled panel");
+}
 void SemanticFootnoteNavigation(bool embedded)
 {
     using namespace RichText;
@@ -4222,6 +4371,8 @@ void RunRichTextAccessibilityTests()
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowCodeCopy);
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedCodeCopy);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowCodeElementsFollowRenderTransform);
+    DXUI_RUN_TEST(TestRichTextAccessibilityWindowAnnotationsFollowRenderTransform);
+    DXUI_RUN_TEST(TestRichTextAccessibilityWindowCodeElementsFollowScroll);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowLinkActivation);
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedLinkActivation);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowDiagramAlternatives);

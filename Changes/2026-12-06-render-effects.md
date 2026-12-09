@@ -24,4 +24,5 @@
   rectangles are the bounding box of the turned rectangle; clipping containers under rotation or skew are not supported.
   - The text service's point query (`GetACPFromPoint`) and the rich text elements UI Automation exposes (the element
     found at a point, and the bounding rectangles of a semantic element and of a code block's copy button) now follow
-    a transformed control too, as the extents and range rectangles already did.
+    a transformed control too, as the extents and range rectangles already did. This includes a control inside a
+    scrolled `ScrollPanel` (the point query) and the rich text editor's annotation rectangles.
