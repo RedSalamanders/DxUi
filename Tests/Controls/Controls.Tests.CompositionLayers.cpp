@@ -517,4 +517,72 @@ void TestCompositionLayerComposedReadEqualsLayersOffOnWarp()
         Require(wrong.alphaZero + wrong.alphaOpaque + wrong.alphaPartial != 0u && wrong.largest > 1u, "a layer whose picture is wrong is reported");
     });
 }
+
+void TestCompositionLayerPresentedImageEqualsCompositeOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("the presented-image capture needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        AttachedHostWindow window(DxUi::WindowHost::PresentationMode::CompositionSwapChain, true);
+        DxUi::WindowHost& host = window.Host();
+        auto theme             = host.GetTheme();
+        theme.reducedMotion    = true;
+        host.SetTheme(theme);
+        const Scene scene = BuildScene(host);
+        Place(window, 96u);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+        PumpFrames(window);
+        WindowHostBitmapCapture composed;
+        Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
+        const auto layers = Layers(host);
+        Require(layers.layers.size() == 1u, "one layer");
+        // The capture's own frame of the layer is committed: the window shows main's last present and that layer.
+        constexpr COLORREF kBackdrop = RGB(0, 0, 0);
+        const DxUi::TestSupport::PresentedWindowImage expected =
+            DxUi::TestSupport::ComposeOverBackdrop(composed.widthPx, composed.heightPx, composed.bgraPixels, true, kBackdrop);
+        const auto asCapture = [](const DxUi::TestSupport::PresentedWindowImage& image)
+        {
+            WindowHostBitmapCapture capture;
+            capture.widthPx    = image.widthPx;
+            capture.heightPx   = image.heightPx;
+            capture.bgraPixels = image.bgraPixels;
+            return capture;
+        };
+        const WindowHostBitmapCapture expectedCapture = asCapture(expected);
+        const auto withinBound                        = [&](const DxUi::TestSupport::PresentedWindowImage& image)
+        {
+            if (image.widthPx != expected.widthPx || image.heightPx != expected.heightPx)
+                return false;
+            const OracleCounts counts = CompareByLayerAlpha(asCapture(image), expectedCapture, layers.layers.front());
+            return counts.alphaZero == 0u && counts.alphaOpaque == 0u && counts.largest <= 1u;
+        };
+        DxUi::TestSupport::PresentedWindowImage shown;
+        const auto status = DxUi::TestSupport::WaitForPresentedFrame(window.Hwnd(), withinBound, shown, kBackdrop);
+        if (status == DxUi::TestSupport::PresentedCaptureStatus::NoInteractiveDesktop)
+        {
+            SkipDxUiTest("the presented-image capture needs an interactive desktop compositor");
+            return;
+        }
+        std::string described = std::format("capture status {}", static_cast<int>(status));
+        if (shown.widthPx == expected.widthPx && shown.heightPx == expected.heightPx)
+        {
+            const OracleCounts counts = CompareByLayerAlpha(asCapture(shown), expectedCapture, layers.layers.front());
+            described += std::format("; differing pixels at layer alpha 0: {}, alpha 255: {}, in between: {}; largest difference {} per channel",
+                                     counts.alphaZero,
+                                     counts.alphaOpaque,
+                                     counts.alphaPartial,
+                                     counts.largest);
+        }
+        else
+            described += std::format("; captured {}x{} px, expected {}x{} px", shown.widthPx, shown.heightPx, expected.widthPx, expected.heightPx);
+        std::cerr << "    [W5.9] presented image against the CPU composite: " << described << '\n';
+        Require(status == DxUi::TestSupport::PresentedCaptureStatus::Captured, "the image the system composes with the layer equals the CPU composite");
+    });
+}
 #pragma warning(pop)

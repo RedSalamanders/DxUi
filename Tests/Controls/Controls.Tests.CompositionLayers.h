@@ -15,3 +15,6 @@ void TestCompositionLayersReleasedOnEveryReleasePath();
 // the layer's alpha is 0 or 255 and within 1 per channel elsewhere (design kill criterion K1); a layer whose picture is wrong
 // is reported.
 void TestCompositionLayerComposedReadEqualsLayersOffOnWarp();
+// The image the system composes with the layer (the off-screen, non-activating presented-frame capture) equals the CPU composite
+// within the same bound.
+void TestCompositionLayerPresentedImageEqualsCompositeOnWarp();
