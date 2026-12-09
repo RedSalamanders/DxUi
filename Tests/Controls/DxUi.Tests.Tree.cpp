@@ -4114,7 +4114,7 @@ void TestTreeExpansionAnimatesWhenTheDelegatePublishes()
     Require(delegate.toggles == 4u && model.GetVisibleItemCount() == 4u, "the refused collapse reached the delegate and changed nothing");
 }
 
-// Large models retain expansion semantics without allocating animation snapshots or scheduling transition ticks.
+// Large models retain expansion semantics without capturing animation rows or leaving a tick loop.
 void TestTreeLargeExpansionSkipsAnimation()
 {
     using namespace DxUi;
@@ -4165,7 +4165,9 @@ void TestTreeLargeExpansionSkipsAnimation()
     model.GetVisibleItem(0u, item);
     Require(! item.expanded && delegate.toggles == 2u && tree->IsItemSelected(4u), "collapse commits once and preserves selection");
     Require(tree->DebugGetExpansionCaptureCount() == captures && ! tree->DebugGetExpansionAnimationItemId(), "neither operation captures animation rows");
-    Require(! tree->Tick(host, 1000u), "large expansion and collapse do not leave an animation tick loop");
+    // W5.5: no row cap. These toggles move no row (the count stays 5,000), so nothing glides; the chevron still turns, as
+    // any toggle's does, and its ticks end with it: none is asked once it has landed.
+    Require(! tree->Tick(host, host.GetAnimationTickMs() + 1'000u), "large expansion and collapse do not leave an animation tick loop");
 }
 void TestTreeRefreshTypeaheadAndWheelBoundaries()
 {

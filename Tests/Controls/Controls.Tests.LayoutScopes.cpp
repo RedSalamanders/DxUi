@@ -186,9 +186,11 @@ void TestFx11TreeExpandCreatesLayoutsOnlyForNewRows()
                                       implicit.total));
                 Require(implicit.total == 0u, "W6.3 FX11: the Tree transitions draw no text through DrawText");
                 Require(rebuilt <= 1u, "W6.5 FX11: at most the rotating expander glyph rebuilds its layout from glyph runs, once");
+                // W5.5: the new rows slide out from under their parent, so each is laid out in the frame it first shows (the
+                // toggle's frame shows none of them yet): over the window, its newly shown rows' layouts and nothing else.
                 if (transition == Fx11::Transition::TreeExpand)
-                    Require(created.total == kNewRows + rebuilt && first == kNewRows,
-                            "W6.3 FX11: a Tree expand creates text layouts for its newly shown rows only, in its first frame and over the animation");
+                    Require(created.total == kNewRows + rebuilt && first <= kNewRows,
+                            "W6.3 FX11: a Tree expand creates text layouts for its newly shown rows only, over the animation");
                 else
                     Require(created.total <= kNewRows + 1u + rebuilt && first == 0u,
                             "W6.3 FX11: a Tree collapse creates layouts only for the strings that come into view");

@@ -734,9 +734,13 @@ void TestFormatBrushCacheGatesOnWindowFixtures()
             {
                 reuses += StepCounter(steps[step], "frame.brushColorReuses");
                 const uint64_t created = StepCounter(steps[step], "resources.brush.created");
+                // W5.5: an expand's rows come into view as they slide out from under their parent (a row is drawn from the
+                // frame it shows, not from the toggle's), so the frame that first shows one may create its brushes once.
+                const bool rowShown = StepCounter(steps[step], "resources.textLayout.created") != 0u;
                 if (step > 0u && created != 0u)
                     std::cerr << "FX11 (window) " << Fx11::kPhases[phase].name << " step " << step << ": " << created << " brushes created\n";
-                Require(step == 0u || created == 0u, "W2.8: an FX11 color transition creates no brush after its first frame on the window host");
+                Require(step == 0u || created == 0u || rowShown,
+                        "W2.8: an FX11 color transition creates no brush after its first frame on the window host, but where a row first shows");
             }
             Require(reuses > 0u, "W2.8: an FX11 Tree fade draws its colors through the window host's transition brushes");
         }

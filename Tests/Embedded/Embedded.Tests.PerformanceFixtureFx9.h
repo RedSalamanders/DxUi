@@ -11,8 +11,11 @@
 #include "Embedded.Tests.PerformanceFixture.h"
 #include "Embedded.Tests.PerformanceGridModels.h"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
+#include <iterator>
+#include <vector>
 
 namespace PerformanceFixtures::Fx9
 {
@@ -128,45 +131,118 @@ private:
     bool _lean   = false;
 };
 
-// A fully expanded tree in preorder: every 50 rows one folder, then seven groups of one group row and six items.
-class SyntheticTreeModel final : public DxUi::ITreeModel
+// A fully expanded tree in preorder: every 50 rows one folder, then seven groups of one group row and six items. FX9 never
+// toggles it and keeps 10,000 rows. W5.5's gate (Embedded.Tests.TreeDataPaths.h) builds it with a row count, collapses and
+// expands its folders through its delegate (a sorted set of collapsed folders, reserved up front, so a toggle allocates
+// nothing here) and has it write its texts in place (no string allocation of the model's own per row read).
+class SyntheticTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
 {
 public:
+    static constexpr size_t kFolderRows = 50u;
+
+    SyntheticTreeModel() noexcept = default;
+    // The gate's form: `rows` (a multiple of 50), folders that toggle, texts written in place.
+    explicit SyntheticTreeModel(size_t rows) : _rows(rows), _textInPlace(true)
+    {
+        _collapsed.reserve(rows / kFolderRows);
+    }
+    void Bind(DxUi::Tree* tree) noexcept
+    {
+        _tree = tree;
+    }
+
     [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
     {
-        return kTreeRows;
+        return _rows - ((kFolderRows - 1u) * _collapsed.size());
     }
-    void GetVisibleItem(size_t index, DxUi::TreeItemData& item) const override
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
     {
         const GridModelAllocationScope tally(g_treeModelAllocations); // W10.1: the receipt's model.treeItemAllocations
-        const size_t inFolder = index % 50u;
+        const size_t index    = IdAt(visibleIndex);
+        const size_t inFolder = index % kFolderRows;
         const size_t inGroup  = inFolder == 0u ? 0u : (inFolder - 1u) % 7u;
         item.id               = index;
         if (inFolder == 0u)
         {
             item.depth    = 0u;
             item.parentId = std::nullopt;
-            item.text     = std::format(L"Folder {}", index / 50u);
+            SetText(item, L"Folder {}", index / kFolderRows);
         }
         else if (inGroup == 0u)
         {
             item.depth    = 1u;
             item.parentId = index - inFolder;
-            item.text     = std::format(L"Group {}", index);
+            SetText(item, L"Group {}", index);
         }
         else
         {
             item.depth    = 2u;
             item.parentId = index - inGroup;
-            item.text     = std::format(L"Item {} of group {}", inGroup, index - inGroup);
+            SetText(item, L"Item {} of group {}", inGroup, index - inGroup);
         }
         item.hasChildren = item.depth < 2u;
-        item.expanded    = item.hasChildren;
+        item.expanded    = item.hasChildren && ! (inFolder == 0u && IsCollapsed(index / kFolderRows));
     }
     [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t id) const noexcept override
     {
-        return id < kTreeRows ? std::optional<size_t>(static_cast<size_t>(id)) : std::nullopt;
+        if (id >= _rows)
+            return std::nullopt;
+        const size_t folder = static_cast<size_t>(id) / kFolderRows;
+        if (id % kFolderRows != 0u && IsCollapsed(folder))
+            return std::nullopt;
+        const auto before = static_cast<size_t>(std::lower_bound(_collapsed.begin(), _collapsed.end(), folder) - _collapsed.begin());
+        return static_cast<size_t>(id) - ((kFolderRows - 1u) * before);
     }
+    // Folders toggle; a group stays open (its request is refused: nothing changes, nothing is published).
+    void OnTreeToggleExpanded(uint64_t itemId, bool expanded) override
+    {
+        if (itemId >= _rows || itemId % kFolderRows != 0u)
+            return;
+        const size_t folder  = static_cast<size_t>(itemId) / kFolderRows;
+        const auto at        = std::lower_bound(_collapsed.begin(), _collapsed.end(), folder);
+        const bool collapsed = at != _collapsed.end() && *at == folder;
+        if (expanded == ! collapsed)
+            return;
+        if (expanded)
+            _collapsed.erase(at);
+        else
+            _collapsed.insert(at, folder);
+        if (_tree)
+            _tree->NotifyDataChanged();
+    }
+
+private:
+    [[nodiscard]] bool IsCollapsed(size_t folder) const noexcept
+    {
+        return std::binary_search(_collapsed.begin(), _collapsed.end(), folder);
+    }
+    // The model row of visible row `visibleIndex`: each collapsed folder before it hides its 49 rows.
+    [[nodiscard]] size_t IdAt(size_t visibleIndex) const noexcept
+    {
+        size_t hidden = 0u;
+        for (const size_t folder : _collapsed)
+        {
+            if (visibleIndex <= (folder * kFolderRows) - hidden)
+                break;
+            hidden += kFolderRows - 1u;
+        }
+        return visibleIndex + hidden;
+    }
+    template <typename... Args> void SetText(DxUi::TreeItemData& item, std::wformat_string<Args...> format, Args&&... args) const
+    {
+        if (! _textInPlace)
+        {
+            item.text = std::format(format, std::forward<Args>(args)...);
+            return;
+        }
+        item.text.clear();
+        std::format_to(std::back_inserter(item.text), format, std::forward<Args>(args)...);
+    }
+
+    size_t _rows      = kTreeRows;
+    bool _textInPlace = false;
+    std::vector<size_t> _collapsed; // sorted folder numbers
+    DxUi::Tree* _tree = nullptr;
 };
 
 class Scene final : public Scenario

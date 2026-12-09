@@ -5,6 +5,7 @@
 // the collapse and expand transitions that Measurements/PerformanceAndMotion_2026-11-13/W2.6 compares before and after the
 // change (--tree-motion-frames). Included once from Embedded.Tests.Embedded.cpp after Embedded.Tests.PerformanceFixtures.h;
 // uses Check and Hr from there.
+#include "Controls/DxUi.LayoutTransition.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
@@ -235,7 +236,8 @@ inline void TestTreePaintRecordStartsAtDefaults()
     view.Controls().SetRoot({});
 }
 
-// FX11: every expand and collapse at every rate copies no row record and, since W5.5, keeps none.
+// FX11: every expand and collapse at every rate copies no row record and, since W5.5, keeps none; a collapse's removed rows
+// are one picture no larger than the viewport.
 inline void TestFx11TreeTransitionsCopyNoRecords()
 {
     namespace Fx11 = PerformanceFixtures::Fx11;
@@ -256,9 +258,16 @@ inline void TestFx11TreeTransitionsCopyNoRecords()
             {
                 ++transitionsMeasured;
                 Check(work.lists.treeExpansionRecordCopies == 0u, "an FX11 expand or collapse copies no row record");
-                // W5.5: neither keeps a row record (a collapse's removed rows are one picture).
+                // W5.5: neither keeps a row record. A collapse draws its removed rows from one picture of those the viewport
+                // shows (no more than the viewport's rows: at most the tree's width by its viewport's height); an expand
+                // makes none.
                 Check(work.lists.treeExpansionRecords == 0u, "an FX11 expand or collapse keeps no row record");
-                Check(work.lists.treeExpansionRecords <= viewportRows, "FX11 records stay within the viewport's rows");
+                const uint64_t viewportBytes = static_cast<uint64_t>(bounds.right - bounds.left) * static_cast<uint64_t>(viewportRows + 1u) * 28u * 4u;
+                if (collapse)
+                    Check(work.memory.pageSnapshotBytes > 0u && work.memory.pageSnapshotBytes <= viewportBytes,
+                          "an FX11 collapse makes one picture of its visible removed rows, within the viewport");
+                else
+                    Check(work.memory.pageSnapshotBytes == 0u, "an FX11 expand makes no picture");
             }
         }
     }
@@ -608,8 +617,345 @@ inline void TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded()
     }
 }
 
+// ---- W5.5 gate: the Tree's glide on FX11's host and clock over FX9's tree --------------------------------------------------
+// FX11's embedded variant (its size), its frozen clock origin and its frame times at each rate, with FX9's synthetic tree
+// (10,000 rows, or 1,000 for the bytes clause) in its gate form: folders toggle through its delegate, texts are written in
+// place (Fx9::SyntheticTreeModel). A folder every 50 rows, each with 49 rows below it.
+class GlideView final
+{
+public:
+    explicit GlideView(size_t rows, float dpi = 96.0f) : _model(rows), _dpi(dpi)
+    {
+        const auto& variant = PerformanceFixtures::Fx11::kVariants[0];
+        _width              = static_cast<UINT>(static_cast<float>(variant.width) * dpi / 96.0f);
+        _height             = static_cast<UINT>(static_cast<float>(variant.height) * dpi / 96.0f);
+        _gpu.width          = _width;
+        _gpu.height         = _height;
+        Hr(_gpu.Create(), "glide WARP device");
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(_gpu.device.get(), graphics), "glide graphics");
+        Hr(_view.Attach(graphics, StoppedTestClock()), "glide host");
+        SetReducedMotion(false);
+        auto root = std::make_unique<DxUi::Panel>();
+        _tree     = root->AddChild<DxUi::Tree>();
+        _tree->SetBounds(D2D1::RectF(8.0f, 8.0f, 308.0f, static_cast<float>(variant.height) - 8.0f));
+        _tree->SetModel(&_model);
+        _tree->SetDelegate(&_model);
+        _model.Bind(_tree);
+        _view.Controls().SetRoot(std::move(root));
+        for (size_t warm = 0u; warm < 4u; ++warm)
+        {
+            Advance(16u);
+            Frame();
+        }
+    }
+    GlideView(const GlideView&)            = delete;
+    GlideView& operator=(const GlideView&) = delete;
+    GlideView(GlideView&&)                 = delete;
+    GlideView& operator=(GlideView&&)      = delete;
+    ~GlideView()
+    {
+        _view.Controls().SetRoot({});
+    }
+
+    void SetReducedMotion(bool reduced)
+    {
+        auto theme          = DxUi::MakeDefaultThemePalette(true);
+        theme.reducedMotion = reduced;
+        _view.Controls().SetTheme(theme);
+    }
+    // The clock moves on; a tick is delivered when the host asked for one. Returns whether it was.
+    bool Advance(uint64_t milliseconds)
+    {
+        _now += milliseconds;
+        if (! AnimationRequested(_view.GetAnimationRequest()))
+            return false;
+        static_cast<void>(_view.AdvanceAnimation(_now));
+        return true;
+    }
+    void Frame()
+    {
+        Hr(_view.Prepare(_width, _height, _dpi), "glide preparation");
+        _gpu.Bind();
+        Hr(_view.Composite(_gpu.context.get(), _gpu.Viewport()), "glide composition");
+    }
+    [[nodiscard]] uint64_t NowUs() const noexcept
+    {
+        return DxUi::Detail::AnimationClockUs(_view.Controls().GetAnimationTickMs());
+    }
+    [[nodiscard]] bool Moving() const noexcept
+    {
+        return _tree->DebugGetExpansionAnimationItemId().has_value();
+    }
+    [[nodiscard]] DxUi::Tree& Tree() noexcept
+    {
+        return *_tree;
+    }
+    [[nodiscard]] float PixelsPerDip() const noexcept
+    {
+        return _dpi / 96.0f;
+    }
+    [[nodiscard]] DxUi::EmbeddedHost& View() noexcept
+    {
+        return _view;
+    }
+
+private:
+    GraphicsFixture _gpu;
+    PerformanceFixtures::Fx9::SyntheticTreeModel _model;
+    DxUi::EmbeddedHost _view; // destroyed before the model it borrows
+    DxUi::Tree* _tree = nullptr;
+    float _dpi        = 96.0f;
+    UINT _width = 0u, _height = 0u;
+    uint64_t _now = PerformanceFixtures::kClockOriginMs;
+};
+
+// One toggle played at `rate` from its request to 300 ms after it settles: what the gate counts.
+struct GlidePlay
+{
+    size_t animatedFrames       = 0u; // frames after the toggle's own frame that started with the glide running
+    size_t allocatingFrames     = 0u; // of those, frames that allocated
+    size_t allocatingLayoutFree = 0u; // of those, frames that allocated and created no text layout (a row new to the view)
+    uint64_t allocations        = 0u; // over the animated frames
+    uint64_t textLayoutsCreated = 0u; // over the animated frames: rows that came into view
+    uint64_t layoutCalls        = 0u; // Measure and Arrange calls over the animated frames
+    uint64_t recordCopies       = 0u; // row records copied or kept, toggle included
+    size_t ticksAfterSettle     = 0u;
+    size_t heldBytes            = 0u; // the glide's block and buffers, after the toggle
+    uint64_t ghostBytes         = 0u;
+    uint64_t settleMs           = 0u;   // from the toggle to the frame at which the glide had landed
+    float worstSeamPx           = 0.0f; // the largest gap or overlap between a collapse's picture and the rows below it, device px
+    float worstSnapPx           = 0.0f; // the largest distance of a drawn offset from a whole device pixel
+    float worstGapPx            = 0.0f; // the largest gap above a moving segment (rows pulled down past the row above them)
+};
+
+// The drawer look at one instant (point 3c): each segment's offset is a whole number of device pixels; rows below a band
+// never part from the rows above (an inserting band's rows start under the row above and slide out); a collapse's picture
+// covers from the row above down to the rows below with no gap and no overlap.
+inline void MeasureGlideGeometry(const DxUi::TreeGlideGeometry& geometry, float pixelsPerDip, GlidePlay& play)
+{
+    for (size_t segment = 0u; segment <= geometry.bandCount; ++segment)
+    {
+        const float pixels = geometry.offsetDip[segment] * pixelsPerDip;
+        play.worstSnapPx   = (std::max)(play.worstSnapPx, std::abs(pixels - std::round(pixels)));
+        if (segment == 0u || segment == geometry.ghostSegment)
+            continue;
+        play.worstGapPx = (std::max)(play.worstGapPx, (geometry.offsetDip[segment] - geometry.offsetDip[segment - 1u]) * pixelsPerDip);
+    }
+    if (geometry.ghostSegment != 0u)
+    {
+        play.worstSeamPx = (std::max)(play.worstSeamPx, std::abs(geometry.ghostDest.bottom - geometry.ghostRowsBelowTop) * pixelsPerDip);
+        play.worstGapPx  = (std::max)(play.worstGapPx, (geometry.ghostDest.top - geometry.ghostClipTop) * pixelsPerDip);
+        // The rows below never slide under the row above the picture.
+        play.worstGapPx = (std::max)(play.worstGapPx, (geometry.ghostClipTop - geometry.ghostRowsBelowTop) * pixelsPerDip);
+    }
+}
+
+inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, unsigned rate)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    GlidePlay play;
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        Check(glide.Tree().RequestExpandedState(visibleRow, expand), "the glide's toggle is applied");
+        glide.Frame();
+        const auto work   = scope.Delta();
+        play.recordCopies = work.lists.treeExpansionRecordCopies + work.lists.treeExpansionRecords;
+    }
+    Check(glide.Moving(), "the toggle glides");
+    MeasureGlideGeometry(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs()), glide.PixelsPerDip(), play);
+    play.heldBytes    = DxUi::TreeTransitionAccess::HeldBytes(glide.Tree());
+    play.ghostBytes   = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+    bool landed       = false;
+    uint64_t landedMs = 0u;
+    for (size_t step = 1u; step < 1'000u; ++step)
+    {
+        const bool movingBefore = glide.Moving();
+        const DxUi::Detail::WorkCounterScope scope;
+        const bool wasCounting   = countAllocations;
+        const size_t allocBefore = allocations;
+        countAllocations         = true;
+        const bool ticked        = glide.Advance(Fx11::FrameTimeMs(rate, step) - Fx11::FrameTimeMs(rate, step - 1u));
+        glide.Frame();
+        countAllocations  = wasCounting;
+        const size_t made = allocations - allocBefore;
+        const auto work   = scope.Delta();
+        const uint64_t layout =
+            work.layout.measureCacheHits + work.layout.measureCacheMisses + work.layout.arrangedChildren + work.layout.intrinsicArrangements;
+        play.recordCopies += work.lists.treeExpansionRecordCopies + work.lists.treeExpansionRecords;
+        if (movingBefore)
+        {
+            MeasureGlideGeometry(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs()), glide.PixelsPerDip(), play);
+            ++play.animatedFrames;
+            play.allocations += made;
+            play.textLayoutsCreated += work.resources.textLayout.created;
+            play.layoutCalls += layout;
+            play.allocatingFrames += made != 0u ? 1u : 0u;
+            play.allocatingLayoutFree += made != 0u && work.resources.textLayout.created == 0u ? 1u : 0u;
+            if (! glide.Moving())
+            {
+                landed        = true;
+                landedMs      = Fx11::FrameTimeMs(rate, step);
+                play.settleMs = landedMs;
+            }
+        }
+        else if (ticked)
+            ++play.ticksAfterSettle;
+        if (landed && Fx11::FrameTimeMs(rate, step) >= landedMs + 300u)
+            break;
+    }
+    Check(landed, "the glide lands");
+    return play;
+}
+
+inline void CheckDrawerGeometry(const GlidePlay& play)
+{
+    Check(play.worstSnapPx <= 1e-3f, "W5.5 drawer: every drawn row offset is a whole number of device pixels");
+    Check(play.worstSeamPx <= 1.0f, "W5.5 drawer: a collapse's picture meets the rows below it within a device pixel");
+    Check(play.worstGapPx <= 1.0f, "W5.5 drawer: no gap opens above moving rows");
+}
+
+// The gate (W5.5 point 4) on 10,000 rows: a folder near the top (row 0) and one in the middle (row 5,000), collapsed and
+// expanded at each FX11 rate.
+inline void TestTreeGlideGateOnFx11()
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    for (const size_t folder : {size_t{0u}, size_t{100u}})
+        for (const unsigned rate : Fx11::kRates)
+        {
+            GlideView glide(PerformanceFixtures::Fx9::kTreeRows);
+            const size_t row = folder * PerformanceFixtures::Fx9::SyntheticTreeModel::kFolderRows;
+            if (row > 0u)
+            {
+                glide.Tree().DebugSetVerticalScrollOffset(static_cast<double>(row - 3u) * 28.0);
+                glide.Advance(16u);
+                glide.Frame();
+            }
+            for (const bool expand : {false, true})
+            {
+                const GlidePlay play = PlayToggle(glide, row, expand, rate);
+                std::cout << "W5.5 gate: " << (expand ? "expand" : "collapse") << " of row " << row << " at " << rate << " Hz: lands after " << play.settleMs
+                          << " ms, " << play.animatedFrames << " animated frames, " << play.allocations << " allocations in " << play.allocatingFrames
+                          << " frames (" << play.allocatingLayoutFree << " without a new text layout), " << play.textLayoutsCreated << " text layouts created, "
+                          << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle, glide " << play.heldBytes
+                          << " bytes, ghost " << play.ghostBytes << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx << " px\n";
+                Check(play.recordCopies == 0u, "W5.5 gate: a toggle copies and keeps no row record");
+                Check(play.allocatingLayoutFree == 0u, "W5.5 gate: an animated frame that lays out no row new to the view allocates nothing");
+                Check(play.layoutCalls == 0u, "W5.5 gate: no Measure and no Arrange during the glide");
+                Check(play.ticksAfterSettle == 0u, "W5.5 gate: no tick after the glide settles");
+                Check(expand ? play.ghostBytes == 0u : play.ghostBytes > 0u, "W5.5 gate: a collapse draws its leaving rows from one picture");
+                Check(! AnimationRequested(glide.View().GetAnimationRequest()), "W5.5 gate: a settled glide leaves the view idle");
+                CheckDrawerGeometry(play);
+            }
+        }
+}
+
+// Point 3c at 150%: the drawer look holds when a DIP is not a whole number of device pixels.
+inline void TestTreeGlideDrawerAtOneHundredFiftyPercent()
+{
+    GlideView glide(1'000u, 144.0f);
+    for (const bool expand : {false, true})
+    {
+        const GlidePlay play = PlayToggle(glide, 0u, expand, 60u);
+        std::cout << "W5.5 drawer at 150%: " << (expand ? "expand" : "collapse") << " lands after " << play.settleMs << " ms, seam " << play.worstSeamPx
+                  << " px, gap " << play.worstGapPx << " px, snap " << play.worstSnapPx << " px\n";
+        CheckDrawerGeometry(play);
+    }
+}
+
+// Bytes: the glide holds the same at 1,000 and 10,000 rows with the same viewport (its band rule is inline; nothing per row).
+inline void TestTreeGlideBytesDoNotGrowWithTheModel()
+{
+    size_t held[2]{};
+    uint64_t ghost[2]{};
+    for (size_t index = 0u; index < 2u; ++index)
+    {
+        GlideView glide(index == 0u ? 1'000u : PerformanceFixtures::Fx9::kTreeRows);
+        Check(glide.Tree().RequestExpandedState(0u, false), "the folder collapses");
+        held[index]  = DxUi::TreeTransitionAccess::HeldBytes(glide.Tree());
+        ghost[index] = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+    }
+    std::cout << "W5.5 gate: a collapse holds " << held[0] << " bytes of glide and " << ghost[0] << " bytes of picture at 1,000 rows, " << held[1] << " and "
+              << ghost[1] << " at 10,000; sizeof(Tree) " << sizeof(DxUi::Tree) << " bytes\n";
+    Check(held[0] > 0u && held[0] == held[1], "W5.5 gate: the glide's bytes do not grow with the model");
+    Check(ghost[0] > 0u && ghost[0] == ghost[1], "W5.5 gate: the picture's bytes do not grow with the model");
+}
+
+// A second toggle at about half way continues the rows from where they are: the row below the folder keeps its place within
+// half a device pixel and its velocity.
+inline void TestTreeGlideRetargetKeepsPlaceAndVelocity()
+{
+    namespace Fx11             = PerformanceFixtures::Fx11;
+    constexpr size_t kRow      = 0u;
+    constexpr size_t kChildren = PerformanceFixtures::Fx9::SyntheticTreeModel::kFolderRows - 1u;
+    for (const bool firstExpand : {false, true})
+    {
+        GlideView glide(PerformanceFixtures::Fx9::kTreeRows);
+        if (firstExpand)
+        {
+            glide.SetReducedMotion(true);
+            Check(glide.Tree().RequestExpandedState(kRow, false), "the folder starts collapsed");
+            glide.SetReducedMotion(false);
+            glide.Frame();
+        }
+        Check(glide.Tree().RequestExpandedState(kRow, firstExpand), "the first toggle");
+        glide.Frame();
+        // About half way: 150 ms into the glide at 60 Hz.
+        for (size_t step = 1u; Fx11::FrameTimeMs(60u, step) <= 150u; ++step)
+        {
+            glide.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u));
+            glide.Frame();
+        }
+        Check(glide.Moving(), "the first glide still runs half way");
+        // The first row below the folder: before the second toggle at kRow + 1 (collapsed) or kRow + 1 + 49 (expanded).
+        const size_t belowBefore = firstExpand ? kRow + 1u + kChildren : kRow + 1u;
+        const size_t belowAfter  = firstExpand ? kRow + 1u : kRow + 1u + kChildren;
+        const uint64_t nowUs     = glide.NowUs();
+        const auto before        = DxUi::TreeTransitionAccess::RowMotion(glide.Tree(), belowBefore, nowUs);
+        Check(glide.Tree().RequestExpandedState(kRow, ! firstExpand), "the second toggle mid-glide");
+        Check(glide.Moving(), "the second toggle glides on");
+        const auto after        = DxUi::TreeTransitionAccess::RowMotion(glide.Tree(), belowAfter, nowUs);
+        const float placeBefore = (static_cast<float>(belowBefore) * 28.0f) + before.value;
+        const float placeAfter  = (static_cast<float>(belowAfter) * 28.0f) + after.value;
+        std::cout << "W5.5 gate: retarget " << (firstExpand ? "expand then collapse" : "collapse then expand") << ": row below at " << placeBefore << " -> "
+                  << placeAfter << " DIP, velocity " << before.velocity << " -> " << after.velocity << " DIP/s\n";
+        Check(std::fabs(before.velocity) > 1.0f, "the row below moves when the second toggle comes");
+        if (firstExpand && placeAfter < placeBefore - 0.5f)
+        {
+            // A collapse whose removed rows run past the viewport: its picture ends at the viewport's bottom edge, and the
+            // rows below, hidden under that edge before, start there (rather than further down, which would part them from
+            // the picture). Seen: they start exactly at the picture's bottom, so they were and stay hidden.
+            const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), nowUs);
+            Check(geometry.ghostSegment != 0u && std::fabs(geometry.ghostDest.bottom - geometry.ghostRowsBelowTop) <= 1.0f,
+                  "W5.5 gate: rows below the viewport start at the bottom of the collapse's picture");
+        }
+        else
+            Check(std::fabs(placeAfter - placeBefore) <= 0.5f, "W5.5 gate: the retarget moves the row below by no more than half a device pixel");
+        Check(std::fabs(after.velocity - before.velocity) <= 1.0e-3f * std::fabs(before.velocity), "W5.5 gate: the retarget keeps the row's velocity");
+    }
+}
+
+// Reduced motion: the toggle lands at once and asks for no tick.
+inline void TestTreeGlideReducedMotionLandsAtOnce()
+{
+    GlideView glide(PerformanceFixtures::Fx9::kTreeRows);
+    glide.SetReducedMotion(true);
+    for (const bool expand : {false, true})
+    {
+        Check(glide.Tree().RequestExpandedState(0u, expand), "the toggle under reduced motion");
+        glide.Frame();
+        Check(! glide.Moving() && DxUi::TreeTransitionAccess::HeldBytes(glide.Tree()) == 0u, "W5.5 gate: reduced motion lands the toggle at once");
+        Check(! AnimationRequested(glide.View().GetAnimationRequest()), "W5.5 gate: reduced motion asks for no tick");
+    }
+}
+
 inline void Run()
 {
+    TestTreeGlideGateOnFx11();
+    TestTreeGlideBytesDoNotGrowWithTheModel();
+    TestTreeGlideRetargetKeepsPlaceAndVelocity();
+    TestTreeGlideReducedMotionLandsAtOnce();
+    TestTreeGlideDrawerAtOneHundredFiftyPercent();
     TestFx9TreeKeysReadOnlyTheFocusedRow();
     TestFx11TreeTransitionsCopyNoRecords();
     TestFx11TreeSlideCreatesLayoutsOnlyForNewRowsEmbedded();

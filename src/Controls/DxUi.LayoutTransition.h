@@ -239,9 +239,26 @@ private:
 namespace DxUi
 {
 class Tree;
+// The Tree's glide as its Paint draws it at one instant (DIPs, the Tree's paint coordinates). Rows from band b's first row up
+// to the next band's are segment b + 1 (segment 0: the rows above every band) and move by offsetDip of their segment: the sum
+// of the offsets of the bands before them, rounded to whole device pixels. A collapse's picture is drawn at ghostDest,
+// shown between the bottom of the row above it (ghostClipTop) and the top of the rows below it (ghostRowsBelowTop).
+struct TreeGlideGeometry
+{
+    std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
+    size_t bandCount = 0u;
+    std::array<float, Detail::LayoutTransitionRecorder::kMaxBands + 1u> offsetDip{};
+    size_t ghostSegment = 0u; // the segment the picture moves with; 0: no picture is drawn
+    Detail::LayoutRect ghostDest{};
+    float ghostClipTop      = 0.0f;
+    float ghostRowsBelowTop = 0.0f;
+};
+
 // The Tree's glide as tests and statistics read it (src/Controls/DxUi.Tree.cpp).
 struct TreeTransitionAccess final
 {
+    // What Paint draws at nowUs; empty at rest or without a host.
+    [[nodiscard]] static TreeGlideGeometry Geometry(const Tree& tree, uint64_t nowUs) noexcept;
     // The bytes the glide holds: its block (recorder and bands inline) and the recorder's item buffers; 0 at rest. Not the ghost.
     [[nodiscard]] static size_t HeldBytes(const Tree& tree) noexcept;
     // The pixel bytes of the collapse's ghost; 0 without one.

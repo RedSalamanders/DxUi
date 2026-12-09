@@ -2121,9 +2121,18 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   when its full-size picture would not fit, at the largest scale whose bytes fit (a bitmap of a lower DPI, drawn
   stretched with linear interpolation), so the budget holds after it; while it is rendered, the interrupted transition's
   own bitmaps are still held, and they are released at once after it.
-- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s hold now (0 outside a
-  transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work counter
-  `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike).
+- **Tree collapse picture.** A `Tree` collapse (plan item `W5.5`; Specs/UI/UI_ControlsAndLayout.md, "Tree expansion and
+  collapse motion") makes one snapshot the same way, at the toggle, of the removed rows the viewport shows: at most the
+  tree's content width by its viewport height, 4 bytes per device pixel, within the same 16 MiB budget (a picture that
+  would not fit is not made and the rows go at once). A typical collapse in `FX11`'s view (the 10,000-row model in a
+  300 DIP wide tree, a folder of 49 rows that fill its viewport below the folder) holds one 284 x 312 picture: 354,432
+  bytes at 100 %. It is released when the glide
+  lands, on the next toggle, `SetModel`, detach, a device loss or replacement and destruction; the glide's own block is
+  536 bytes in x64 at any model size.
+- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
+  outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work
+  counter `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike, the `Tree`'s
+  pictures included).
 - **Lifetime.** The snapshots and their context are released when the transition ends (its last motion lands, or it
   lands at once on a size, DPI, flow direction or device change), when the `PageHost` is hidden (it lands then), when it
   leaves its host, and when the device they were made

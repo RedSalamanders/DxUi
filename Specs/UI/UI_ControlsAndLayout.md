@@ -624,6 +624,32 @@ border has its fill's colour, which is drawn as its snapped rectangle alone (so 
 Exempt, drawn at their own widths and positions: focus rings, glyph strokes (check marks, chevrons, icons),
 carets, text underlines, hatch and chart lines, and rich text and diagram content.
 
+### Layout transitions
+
+When a layout change moves the items a control shows, one library-internal recorder (`LayoutTransitionRecorder`,
+`src/Controls/DxUi.LayoutTransition.h`, plan item `W5.5`) glides them from where they were drawn to where the new layout
+puts them. The control lays out once, at the change, and paints each frame from its final layout and the recorder's
+offsets, so nothing asks for layout during the glide. Two forms share it:
+
+- **Items.** The adopter records `{stable id, layout rectangle}` for the items it shows before the change and after it.
+  Each moved item gets its own `spring.spatial` translation, an item that appears fades (`curve.fade`) and grows from
+  0.92, and an item that leaves is reported as a ghost that fades out where it was drawn; an optional stagger delays items
+  that start from rest. Its buffers hold the items shown, never the model's, and are reused: a change of the same size
+  allocates nothing and no frame allocates.
+- **Bands.** An adopter whose items from an index on all moved by one known amount says so as one rule instead of one
+  entry per item: an insertion or removal of items with a known extent. Every item from the band's first index on is
+  offset by one `spring.spatial` motion, so an item outside the viewport before glides in with it and none pops; an
+  insertion's items are revealed, a removal's can be drawn from one picture. At most four bands are held, inline.
+
+A change mid-glide starts every motion from the item's current place and velocity: nothing jumps and the speed is
+continuous; two bands that move the same items are merged into one whose motion is their sum. An adopter may give the
+distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):
+at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the token's 0.001 DIP, and a 5,600 DIP band
+after 884 ms instead of 1,334 ms.
+Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
+form ([below](#tree-expansion-and-collapse-motion)); panels, the `TabControl` tab reorder and the `Grid` rows are later
+slices of `W5.5`, and nothing public adopts the recorder yet.
+
 ## Painted extent
 
 A host repaints and culls each control by its painted extent: its bounds plus its reach, `Control::GetPaintOverhang`, the
@@ -1454,19 +1480,43 @@ one. Such a row shows only its part inside: its fill, focus ring, text, badge an
 same applies to rows an expansion or collapse animates. The reorder marker is clipped 1 DIP past the viewport, inside
 the inset, so an insertion line on the edge keeps its full 2 DIP.
 
-### Tree expansion animation capacity
+### Tree expansion and collapse motion
 
-Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size. Row and chevron transitions are optional: if either visible-row snapshot would exceed 4096 rows, or animation preparation cannot allocate, the accepted change appears immediately. Admitted transitions prepare stable-ID indexes once and reuse them during painting. Reduced-motion settings also apply the change immediately. A row in motion draws its label, icon, badge and expander glyph at its moved position with the box size it has at rest, so it lays no text out again while it slides ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
+Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size.
+The rows move on the [layout transition](#layout-transitions) recorder's band rule, at any row count: no row is captured,
+copied or sorted, and there is no row limit. An expand or collapse glides only when the delegate published the change
+before it returned, the toggled item kept its row and the row count moved the way the toggle moves it; any other change,
+reduced motion included, appears at once.
 
-An admitted transition reads every visible row once before the change and once after it. It keeps the ids of those rows
-(the sorted id-to-row indexes above) and whole row records only for the rows a collapse takes away: the collapsed item's
-descendants before the change, each read from the model directly into its record and never copied or moved. The
-collapse draws those rows from their records while they slide into their parent and fade, at whatever scroll offset or
-size the tree has during the transition, so all of them are kept, not only those in the viewport when it starts. An
-expansion keeps no row record; its new rows come from the model as it paints. The records hold no pointer or view into
-model storage and are released when the transition ends, is replaced by another toggle or the model changes. The rows
-read after the change also become the [id index](#tree-item-lookup-and-model-notifications) of a model that uses the
-default lookup, so the toggled item is found again without another read.
+- **Expand.** The new rows slide down as one block from under the toggled row, clipped at its bottom edge and fading in
+  (their opacity is the part of the block already shown), with the rows below them.
+- **Collapse.** The rows that leave are drawn from one picture of the rows visible when the collapse starts, made before
+  the model changes (the page transition snapshot, at device scale, on a device context of its own and never on the
+  host's, its text through the host's text layout table), which slides up under the toggled row and fades out while the
+  rows below follow it, touching its bottom edge; rows of the removed run below the viewport have no picture, so the rows
+  below start from the viewport's bottom edge. Without a picture (no painted frame yet, no device, the snapshot budget)
+  the leaving rows go at once and the rows below still glide.
+- **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
+  the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never
+  slide under it. The glide lands at the first frame that draws every band within half a device pixel of its place:
+  about 283 ms whatever the row count (the spring's first arrival does not depend on its distance), 17 frames at 60 Hz;
+  no frame is asked after that, the landing's own repaint included. A second toggle mid-glide continues the rows from
+  where they are drawn, with their velocity; a toggle at the instant of the previous one, before anything moved, leaves
+  the rows where they are.
+- **Drawing.** Each row is drawn at its final layout moved by its band's offset, rounded to whole device pixels, so its
+  text keeps the pixel phase it has at rest; the picture moves with the rows below it. A row in motion draws its label,
+  icon, badge and expander glyph with the box size it has at rest, so it lays no text out again while it slides
+  ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
+- **Hit testing and UI Automation** use the final layout during the glide: the glide moves pixels only.
+- **Resources.** The glide holds one block (536 bytes in x64), allocated at an animated toggle and freed when it lands,
+  on `SetModel`, on a published change of another row count and when the tree leaves its host; the picture and its
+  device context are released with it, the picture also on the next toggle and when its device is lost or replaced
+  ([page transition snapshots](../Core/Core_PerformanceAndResources.md#page-transition-snapshots)).
+
+A toggle reads the toggled item, finds it again after the change through the [lookup](#tree-item-lookup-and-model-notifications)
+and reads it at its row; a collapse that makes a picture reads the removed rows the viewport shows once more, each into
+one scratch record, to draw them. Nothing else is read for the motion: the rows it moves come from the model as the tree
+paints them, and a row that comes into view during the glide is read and laid out as one scrolled into view would be.
 
 ### TextField supplementary character input
 

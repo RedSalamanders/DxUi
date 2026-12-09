@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <iostream>
 
 namespace
 {
@@ -212,5 +213,48 @@ void TestLayoutTransitionBandsMoveAndMergeContinuously()
     Require(! recorder.HasGhostBand() && recorder.BandCount() == 2u, "a later change drops the earlier picture");
     Require(recorder.SampleBands(retargetUs + Ms(10), samples) == 2u && samples[0].from == 2u && samples[1].from == 6u, "bands are ordered and moved");
     const uint64_t settle = recorder.SettleUs();
-    Require(! recorder.Advance(settle, kAnimate) && recorder.BandCount() == 0u && recorder.BandOffsetAt(100u, settle) == 0.0f, "the bands land at settle");
+    Require(! recorder.Advance(settle, kAnimate) && recorder.BandOffsetAt(100u, settle) == 0.0f && recorder.BandCount() == 0u, "the bands land at settle");
+}
+
+// Point 3b: a band lands once its offset is within the distance a pixel can show (half a device pixel), not the token's 0.001
+// DIP: no frame is asked for motion nobody can see. The numbers for a 10-row and a 200-row expand at 100% (28 DIP rows).
+void TestLayoutTransitionBandsSettleWithinHalfAPixel()
+{
+    constexpr float kHalfPixelDip = 0.5f; // at 100%
+    constexpr uint64_t kFrameUs   = 16'667u;
+    for (const uint64_t rows : {uint64_t{10u}, uint64_t{200u}})
+    {
+        const float extent = 28.0f * static_cast<float>(rows);
+        uint64_t settleUs[2]{};
+        size_t ticks[2]{};
+        for (size_t form = 0u; form < 2u; ++form)
+        {
+            LayoutTransitionRecorder recorder;
+            const LayoutBandChange change{.at = 1u, .inserted = rows, .extent = extent, .settleDistance = form == 0u ? kHalfPixelDip : 0.0f};
+            Require(recorder.ChangeBands(change, kStartUs, kAnimate), "an expand starts a band");
+            settleUs[form] = recorder.SettleUs() - kStartUs;
+            // Frames at 60 Hz: each asks the next while the band moves.
+            for (uint64_t nowUs = kStartUs + kFrameUs; recorder.Advance(nowUs, kAnimate); nowUs += kFrameUs)
+                ++ticks[form];
+            Require(recorder.IsAtRest() && recorder.NextWake(kStartUs + settleUs[form] + 1u).kind == DxUi::Detail::MotionWake::Kind::None,
+                    "a landed band asks for nothing");
+        }
+        // At the landing the rows are within half a pixel of their layout (drawn rounded to whole pixels: no visible jump).
+        LayoutTransitionRecorder recorder;
+        static_cast<void>(
+            recorder.ChangeBands(LayoutBandChange{.at = 1u, .inserted = rows, .extent = extent, .settleDistance = kHalfPixelDip}, kStartUs, kAnimate));
+        const uint64_t settle = recorder.SettleUs();
+        Require(std::fabs(recorder.BandOffsetAt(2u, settle - 1u)) <= kHalfPixelDip + 1.0e-3f, "the rows land within half a pixel of their layout");
+        Require(settleUs[0] < settleUs[1] && ticks[0] < ticks[1], "landing at half a pixel asks fewer frames than the token's epsilon");
+        // The Tree draws a band as a drawer that stops at its place (no overshoot drawn) and lands at the first frame that
+        // draws it there: the first 60 Hz frame whose offset is within half a pixel of rest or past it.
+        size_t drawerTicks = 0u;
+        for (uint64_t nowUs = kStartUs + kFrameUs; recorder.BandOffsetAt(2u, nowUs) < -kHalfPixelDip; nowUs += kFrameUs)
+            ++drawerTicks;
+        ++drawerTicks; // the frame that lands
+        Require(drawerTicks < ticks[0], "a drawer lands before its spring settles");
+        std::cout << "W5.5 settle: " << rows << "-row expand (" << extent << " DIP) at 100%: the spring lands after " << settleUs[0] / 1'000u << " ms in "
+                  << ticks[0] << " ticks at 60 Hz (the token's 0.001 DIP epsilon: " << settleUs[1] / 1'000u << " ms, " << ticks[1]
+                  << " ticks); the Tree's drawer is at its place after " << drawerTicks << " ticks (" << drawerTicks * kFrameUs / 1'000u << " ms)\n";
+    }
 }
