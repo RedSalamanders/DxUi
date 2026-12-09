@@ -396,7 +396,11 @@ form-presentation pointer, which now lives beside it).
   translated subtree nested in it composes into the same world, its Y rounded onto whole device pixels as the outer.
   The host keeps this state (the context, the DPI it had and the scale moved into the world); it is never inferred from
   a context's DPI, and the DPI put back is exactly the one found. The popup material and transient surfaces and a
-  `PageHost` transition inside such a subtree are painted at that DPI as before. Measured on both hosts (W5.13 round
+  `PageHost` transition inside such a subtree are painted at that DPI as before, and a `Grid` hands its icon delegate
+  (`IGridDelegate::GetGridIconBitmap`) the context at that DPI with its world in DIPs. Any other paint code there, an
+  application's own `Control::Paint` and `PaintOverlay` included, draws in DIPs into the world it finds and takes the pixel
+  scale from the host (`ControlHost::GetDpi`), never from the context's DPI or the world's scale: inside such a subtree
+  the context is at 96 DPI with the scale in its world. Measured on both hosts (W5.13 round
   3b-1), the window host with ClearType: under a translation drawn at whole DIPs both ways of painting give the same
   pixels, colour emoji excepted (at most 4 levels a channel at 150 and 175%); under one the snap draws between DIPs
   every text differs, since the old paint put it off its row. A `ScrollPanel`'s offset is not a render transform:

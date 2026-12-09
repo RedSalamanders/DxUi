@@ -5289,7 +5289,12 @@ void Grid::Paint(ControlHost& host) const
                         {
                             const float targetDipSize =
                                 std::max(1.0f, std::min(layout.iconRect.right - layout.iconRect.left, layout.iconRect.bottom - layout.iconRect.top));
-                            auto bitmap = _delegate->GetGridIconBitmap(*this, cellData.iconIndex, targetDipSize, dc);
+                            wil::com_ptr<ID2D1Bitmap1> bitmap;
+                            {
+                                // W5.13: the delegate makes device-size bitmaps from the context: at the surface's DPI, its world in DIPs.
+                                const PaintExtentAccess::HostScaleScope hostScale(host);
+                                bitmap = _delegate->GetGridIconBitmap(*this, cellData.iconIndex, targetDipSize, dc);
+                            }
                             if (! guard.IsCurrent())
                             {
                                 return;

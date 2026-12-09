@@ -121,6 +121,242 @@ inline void TestEmbeddedDeviceScaleRestoresTheExactDpi(GraphicsFixture& gpu)
                  "snapshots as the paint at device scale switches\n";
 }
 
+// W5.13 round 3b-2, point 1 (review M1): what application code sees during paint. A Grid's icon delegate that sizes its bitmap
+// from the context it is handed (checker squares of 3 device pixels, magenta and green), as review M1's application does.
+class IconDpiGridModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 3u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t) const override
+    {
+        DxUi::GridColumnDesc desc;
+        desc.id       = L"name";
+        desc.title    = L"Name";
+        desc.widthDip = 200.0f;
+        return desc;
+    }
+    void GetCellData(size_t row, size_t, DxUi::GridCellData& cell) const override
+    {
+        cell.kind      = DxUi::GridCellKind::IconText;
+        cell.iconIndex = 0;
+        cell.text      = std::format(L"Item {}", row);
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return row + 1u;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id >= 1u && id <= 3u ? std::optional<size_t>(id - 1u) : std::nullopt;
+    }
+};
+
+class IconDpiGridDelegate final : public DxUi::IGridDelegate
+{
+public:
+    std::vector<float> dpis; // the context's DPI at each call
+    [[nodiscard]] wil::com_ptr<ID2D1Bitmap1> GetGridIconBitmap(const DxUi::Grid&, int, float targetDipSize, ID2D1DeviceContext* d2dContext) override
+    {
+        if (! d2dContext)
+            return nullptr;
+        float dpiX = 0.0f, dpiY = 0.0f;
+        d2dContext->GetDpi(&dpiX, &dpiY);
+        dpis.push_back(dpiX);
+        const auto side = static_cast<UINT>((std::max)(1L, std::lround(targetDipSize * dpiX / 96.0f)));
+        std::vector<uint32_t> pixels(static_cast<size_t>(side) * side);
+        for (UINT y = 0u; y < side; ++y)
+            for (UINT x = 0u; x < side; ++x)
+                pixels[static_cast<size_t>(y) * side + x] = (x / 3u + y / 3u) % 2u == 0u ? 0xFFFF00FFu : 0xFF00FF00u;
+        const D2D1_BITMAP_PROPERTIES1 properties =
+            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
+        wil::com_ptr<ID2D1Bitmap1> bitmap;
+        if (FAILED(d2dContext->CreateBitmap(D2D1::SizeU(side, side), pixels.data(), side * 4u, &properties, bitmap.put())))
+            return nullptr;
+        return bitmap;
+    }
+};
+
+// A Grid with that delegate in a Panel that slides 4 DIP down (spring.spatial) at 150%: the delegate gets a context at 144 DPI
+// in every frame, and at rest the icon's pixels equal those of the same Grid 4 DIP lower in a Panel without a transform.
+inline void TestEmbeddedGridIconDelegateSeesTheSurfaceDpi(GraphicsFixture& gpu)
+{
+    constexpr UINT kDpi = 144u;
+    IconDpiGridModel model;
+    const auto capture = [&](bool slides, IconDpiGridDelegate& delegate)
+    {
+        EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(kDpi);
+        DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+        theme.reducedMotion      = false;
+        scene.Host().SetTheme(theme);
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* moved = root->AddChild<DxUi::Panel>();
+        moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+        auto* grid = moved->AddChild<DxUi::Grid>();
+        grid->SetBounds(slides ? D2D1::RectF(20.0f, 20.0f, 320.0f, 200.0f) : D2D1::RectF(20.0f, 24.0f, 320.0f, 204.0f));
+        grid->SetModel(&model);
+        grid->SetDelegate(&delegate);
+        scene.slots[0] = root.get();
+        scene.slots[1] = moved;
+        scene.SetRoot(std::move(root));
+        scene.Advance(16u);
+        static_cast<void>(scene.Capture(false));
+        if (slides)
+            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f), DxUi::PropertyMotion::SpringSpatial);
+        for (int frame = 0; frame < 150; ++frame)
+        {
+            scene.Advance(16u);
+            static_cast<void>(scene.Capture(false));
+        }
+        if (slides && DxUi::RenderEffectsAccess::Current(*moved).matrix._32 != 4.0f)
+            IncrementalParity::Fail("W5.13 Grid icon DPI: the panel is not at rest 4 DIP down");
+        return scene.Capture(false);
+    };
+    IconDpiGridDelegate sliding;
+    IconDpiGridDelegate still;
+    const IncrementalParity::ParityFrame moved = capture(true, sliding);
+    const IncrementalParity::ParityFrame rest  = capture(false, still);
+    std::vector<std::string> failures;
+    size_t other = 0u;
+    for (const float dpi : sliding.dpis)
+        other += dpi != static_cast<float>(kDpi) ? 1u : 0u;
+    std::cout << "  embedded W5.13 Grid icon DPI: " << sliding.dpis.size() << " delegate calls in the sliding panel, " << other << " at another DPI than "
+              << kDpi << (sliding.dpis.empty() ? "" : std::format(" (first {:.9g}, last {:.9g})", sliding.dpis.front(), sliding.dpis.back())) << '\n';
+    if (sliding.dpis.empty())
+        failures.push_back("the delegate was never called in the sliding panel");
+    if (other != 0u)
+        failures.push_back(std::format("{} of {} delegate calls in the sliding panel got a context at another DPI than {}", other, sliding.dpis.size(), kDpi));
+    // The icons: the pixels of the reference frame that are near pure magenta or green.
+    const auto nearColour = [](const uint8_t* p, int b, int g, int r) noexcept
+    { return std::abs(static_cast<int>(p[0]) - b) < 48 && std::abs(static_cast<int>(p[1]) - g) < 48 && std::abs(static_cast<int>(p[2]) - r) < 48; };
+    RECT box{LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
+    for (UINT y = 0u; y < rest.heightPx; ++y)
+        for (UINT x = 0u; x < rest.widthPx; ++x)
+        {
+            const uint8_t* p = &rest.bgra[(static_cast<size_t>(y) * rest.widthPx + x) * 4u];
+            if (nearColour(p, 0xFF, 0x00, 0xFF) || nearColour(p, 0x00, 0xFF, 0x00))
+            {
+                box.left   = (std::min)(box.left, static_cast<LONG>(x));
+                box.top    = (std::min)(box.top, static_cast<LONG>(y));
+                box.right  = (std::max)(box.right, static_cast<LONG>(x) + 1);
+                box.bottom = (std::max)(box.bottom, static_cast<LONG>(y) + 1);
+            }
+        }
+    size_t differing = 0u;
+    int largest      = 0;
+    if (box.right <= box.left || moved.bgra.size() != rest.bgra.size())
+        failures.push_back("the icons were not found in the reference frame");
+    else
+        for (LONG y = (std::max)(box.top - 1, 0L); y < (std::min)(box.bottom + 1, static_cast<LONG>(rest.heightPx)); ++y)
+            for (LONG x = (std::max)(box.left - 1, 0L); x < (std::min)(box.right + 1, static_cast<LONG>(rest.widthPx)); ++x)
+            {
+                const size_t at = (static_cast<size_t>(y) * rest.widthPx + static_cast<size_t>(x)) * 4u;
+                int difference  = 0;
+                for (size_t channel = 0u; channel < 4u; ++channel)
+                    difference = (std::max)(difference, std::abs(static_cast<int>(moved.bgra[at + channel]) - static_cast<int>(rest.bgra[at + channel])));
+                differing += difference != 0 ? 1u : 0u;
+                largest = (std::max)(largest, difference);
+            }
+    std::cout << "  embedded W5.13 Grid icon DPI: the icons' box (" << box.left << ", " << box.top << ")-(" << box.right << ", " << box.bottom
+              << ") px: " << differing << " pixels differ at rest from the Grid without a transform, largest channel difference " << largest << '\n';
+    if (differing != 0u)
+        failures.push_back(std::format("at rest {} icon pixels differ from the same Grid without a transform (largest {})", differing, largest));
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 Grid icon DPI: " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(
+            std::format("W5.13: a Grid's icon delegate in a sliding panel does not see the surface's DPI ({} finding(s))", failures.size()));
+    std::cout << "PASS W5.13 embedded a Grid's icon delegate in a sliding panel gets the surface's DPI in every frame, and its icons equal the Grid's "
+                 "without a transform\n";
+}
+
+// Point 1: a control written by the rule (it draws in DIPs into the world it finds and takes the pixel scale from the host,
+// never from the context's DPI): a hairline box of one device pixel inside its bounds, a line of text and a bitmap whose pixel
+// size comes from ControlHost::GetDpi, one device pixel per checker square.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class RuleFollowingControl final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        IDWriteFactory* const write  = host.GetWriteFactory();
+        if (! dc || ! write)
+            return;
+        const float dpi     = host.GetDpi();
+        const float pixel   = 96.0f / dpi; // one device pixel in DIPs
+        const D2D1_RECT_F b = GetBounds();
+        wil::com_ptr_nothrow<ID2D1SolidColorBrush> brush;
+        if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0.10f, 0.12f, 0.16f, 1.0f), brush.put())))
+            return;
+        dc->DrawRectangle(D2D1::RectF(b.left + pixel * 0.5f, b.top + pixel * 0.5f, b.right - pixel * 0.5f, b.bottom - pixel * 0.5f), brush.get(), pixel);
+        wil::com_ptr_nothrow<IDWriteTextFormat> format;
+        if (SUCCEEDED(write->CreateTextFormat(
+                L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"en-us", format.put())))
+            dc->DrawText(L"Rule text gyp", 13u, format.get(), D2D1::RectF(b.left + 8.0f, b.top + 8.0f, b.right - 8.0f, b.top + 32.0f), brush.get());
+        const auto side = static_cast<UINT>(std::lround(16.0f * dpi / 96.0f));
+        std::vector<uint32_t> pixels(static_cast<size_t>(side) * side);
+        for (UINT y = 0u; y < side; ++y)
+            for (UINT x = 0u; x < side; ++x)
+                pixels[static_cast<size_t>(y) * side + x] = (x + y) % 2u == 0u ? 0xFF2040C0u : 0xFFF0F0F0u;
+        const D2D1_BITMAP_PROPERTIES1 properties =
+            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+        wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+        if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(side, side), pixels.data(), side * 4u, &properties, bitmap.put())))
+            dc->DrawBitmap(bitmap.get(), D2D1::RectF(b.left + 8.0f, b.top + 36.0f, b.left + 24.0f, b.top + 52.0f), 1.0f, D2D1_INTERPOLATION_MODE_LINEAR);
+    }
+};
+#pragma warning(pop)
+
+// The rule's control in a Panel at rest under a static translation of 4 DIP, its bounds and the translation on whole device
+// pixels at every scale (multiples of 4 DIP): the same pixels with the paint at device scale on and off, at 125, 150 and 175%.
+inline void TestEmbeddedRuleFollowingPaintIsUnchanged(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const auto capture = [&](bool deviceScale)
+        {
+            DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+            const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+            EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+            scene.SetDpi(dpi);
+            scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+            auto root   = std::make_unique<DxUi::Panel>();
+            auto* moved = root->AddChild<DxUi::Panel>();
+            moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 300.0f));
+            moved->AddChild<RuleFollowingControl>()->SetBounds(D2D1::RectF(40.0f, 40.0f, 240.0f, 100.0f));
+            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+            scene.slots[0] = root.get();
+            scene.slots[1] = moved;
+            scene.SetRoot(std::move(root));
+            scene.Advance(16u);
+            return scene.Capture(false);
+        };
+        const IncrementalParity::ParityFrame now    = capture(true);
+        const IncrementalParity::ParityFrame before = capture(false);
+        const std::string difference                = IncrementalParity::FirstDifference(now, before);
+        std::cout << "  embedded W5.13 rule-following control at " << dpi << " dpi: " << (difference.empty() ? "identical" : difference) << '\n';
+        if (! difference.empty())
+            failures.push_back(std::format("{} dpi: {}", dpi, difference));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 rule-following control " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(
+            std::format("W5.13: a control that follows the paint rule drew {} frame(s) differently with the paint at device scale", failures.size()));
+    std::cout << "PASS W5.13 embedded a control that takes its scale from the host draws the same pixels with the paint at device scale on and off "
+                 "at 125, 150 and 175%\n";
+}
+
 // Point 2 (review L4): a context at 96 DPI for another reason is not mapped back. Directly: the view's context set to 96 DPI
 // at 150% maps a world unchanged. In a reduced snapshot (by reading DxUi.PageTransition.cpp, RenderSnapshotBody: the composite
 // of a retarget is painted, reduced to fit the snapshot budget, into a context at dpi * scale, with the page's subtree, a
@@ -605,6 +841,8 @@ inline void TestEmbeddedOverlaySurfacesInSlidingSubtree(GraphicsFixture& gpu)
 
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedGridIconDelegateSeesTheSurfaceDpi(gpu);
+    TestEmbeddedRuleFollowingPaintIsUnchanged(gpu);
     TestEmbeddedOverlaySurfacesInSlidingSubtree(gpu);
     TestEmbeddedNestedTranslationLandsOnWholePixels(gpu);
     TestEmbeddedTranslationInsideScaledAncestorDrawsAsBefore(gpu);

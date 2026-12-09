@@ -24,7 +24,9 @@
     about a third of the frames of a slow slide). This holds at rest under a static translation too; where that
     translation is whole DIPs the pixels are the same as before (colour emoji can differ by a few levels), and
     elsewhere the text is drawn on its row and so differs from before. A translated control inside a scaled or rotated
-    ancestor is drawn as before, and without a render transform nothing changes.
+    ancestor is drawn as before, and without a render transform nothing changes. An application's paint code must take
+    the display scale from `ControlHost::GetDpi`, never from the device context's DPI (96 inside such a subtree); the
+    `Grid`'s icon delegate keeps getting a context at the surface's DPI.
   - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
     inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
     cover part of the separator above them.

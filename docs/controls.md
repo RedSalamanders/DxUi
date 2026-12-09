@@ -423,6 +423,12 @@ protected:
 };
 ```
 
+Your `Paint` draws in DIPs into the world transform it finds and takes the pixel scale from the host
+(`host.GetDpi()`), never from the device context's DPI or the world's scale: inside a translated control at 125, 150 or
+175% the context is at 96 DPI with the scale in its world ([render effects](../Specs/UI/UI_ControlsAndLayout.md#render-effects)).
+Size a bitmap or snap a line from `host.GetDpi()` and draw it at its DIP rectangle; such a control draws the same pixels
+under a translation as without one. A `Grid`'s icon delegate is handed the context at the surface's DPI.
+
 Use keyboard/focus, cancellation, disabled and hidden states alongside pointer input. Verify high contrast,
 Unicode, DPI and minimum layout bounds. Consult [hosting](hosting.md) for the embedded text/UIA limitations.
 

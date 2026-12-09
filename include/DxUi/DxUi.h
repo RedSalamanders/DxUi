@@ -1597,6 +1597,7 @@ public:
     virtual void OnGridContextMenu(size_t rowIndex, POINT screenPoint);
     virtual void OnGridGroupToggled(Grid& sender, uint64_t groupStableId, bool collapsed);
     virtual void OnGridGroupToggled(uint64_t groupStableId, bool collapsed);
+    // Called during paint; `d2dContext` is at the surface's DPI with its world in DIPs, also inside a translated subtree (W5.13).
     [[nodiscard]] virtual wil::com_ptr<ID2D1Bitmap1> GetGridIconBitmap(const Grid& sender, int iconIndex, float targetDipSize, ID2D1DeviceContext* d2dContext);
 };
 
@@ -2043,6 +2044,7 @@ public:
     // the host painting its root, and Panel::Paint painting a panel's children. Until then, a change lands at once. A control
     // whose Paint an application calls itself is never painted through that walk, so its changes always land at once: put it
     // in a Panel whose Paint (Panel::Paint, from a derived Paint) paints it; no other call marks a control painted.
+    // Paint draws in DIPs and takes the pixel scale from host.GetDpi(), never from the device context's DPI (GetDeviceContext).
     virtual void Paint(ControlHost& host) const = 0;
     virtual void PaintOverlay(ControlHost& host) const;
     // nowTickMs is the host's animation clock (ControlHost::GetAnimationTickMs) at this tick: stamp a transition's start with
@@ -7901,6 +7903,8 @@ public:
     {
         return _presentationMode;
     }
+    // During paint, draw in DIPs into the world transform found and take the pixel scale from GetDpi, never from the context's
+    // DPI: inside a translated subtree at 125, 150 or 175% the context is at 96 DPI with the scale in its world (W5.13).
     [[nodiscard]] ID2D1DeviceContext* GetDeviceContext() const noexcept;
     [[nodiscard]] IDWriteFactory* GetWriteFactory() const noexcept;
     [[nodiscard]] uint64_t GetTypographyRevision() const noexcept;
