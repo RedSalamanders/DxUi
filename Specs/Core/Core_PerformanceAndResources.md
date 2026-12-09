@@ -2132,8 +2132,9 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   would not fit is not made and the rows go at once). A typical collapse in `FX11`'s view (the 10,000-row model in a
   300 DIP wide tree, a folder of 49 rows that fill its viewport below the folder) holds one 284 x 312 picture: 354,432
   bytes at 100 %. It is released when the glide
-  lands, on the next toggle, `SetModel`, detach, a device loss or replacement and destruction; the glide's own block is
-  536 bytes in x64 at any model size.
+  lands, on the next toggle that glides, `SetModel`, detach, the tree's first paint after a device loss or replacement
+  (no hook tells a control of it at once) and destruction; a toggle that does not glide keeps no picture. The glide's
+  own block is 536 bytes in x64 at any model size.
 - **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
   outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work
   counter `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike, the `Tree`'s

@@ -43,7 +43,8 @@ struct TreeLayoutTransition final
     // continues it from where the rows are (BeginTreeExpansionAnimation) instead of landing it.
     bool toggling = false;
     // The newest collapse's visible removed rows: one picture made before the model changed (W5.6's snapshot), drawn by the
-    // Ghost band, released at settle, on the next toggle, detach, a device change and destruction.
+    // Ghost band, released at settle, on the next toggle that glides, detach, the first paint after a device change (L2: no
+    // hook tells the tree of it sooner) and destruction.
     PageSnapshot ghost;
     wil::com_ptr_nothrow<ID2D1DeviceContext> ghostContext;
     float ghostContentTopDip    = 0.0f; // the picture's top in content coordinates (scroll 0) at the change
