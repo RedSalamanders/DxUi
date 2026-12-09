@@ -2040,7 +2040,8 @@ inline constexpr auto kTextDrawOptions = static_cast<D2D1_DRAW_TEXT_OPTIONS>(D2D
 // ControlHost::kTransitionBrushPoolLimit; past it a request is served by the one shared fallback brush and counted
 // (frame.transitionBrushFallbacks), never by a keyed entry (W5.4). Library paint code opens a scope only while a color
 // transition is in progress and never keeps such a brush beyond the call that drew with it.
-// - A plain scope (a Tree row's fade) sends every color the keyed map does not hold to the transition brushes.
+// - A plain scope (a Tree row's fade) sends every color the keyed map does not hold to the transition brushes; within one
+//   frame, its requests for one exact color take one brush (W5.5).
 // - A noted-colors scope (W5.4: the controls' motion) sends only the colors noted in between while it is the thread's
 //   innermost scope (Note: MixMotionColor, a fading focus ring, a hover or focus blend in flight); any other color (both
 //   ends equal, a progress at 0 or 1, a constant) is keyed as outside a scope, so a scope that never closes (a looping
@@ -2121,6 +2122,13 @@ public:
         if (! scope || scope->_host != &host || ! scope->_noted || scope->_overflowed)
             return true;
         return IsNoted(host, key, color);
+    }
+    // Whether the thread's innermost scope is a plain scope open on `host` (a Tree row's fade, W5.5): its requests share a
+    // transition brush per color within a frame (ControlHost::_sharedTransitionColors).
+    [[nodiscard]] static bool SharesColors(const ControlHost& host) noexcept
+    {
+        const TransitionBrushScope* const scope = t_innermost;
+        return scope && scope->_host == &host && ! scope->_noted;
     }
 
 private:

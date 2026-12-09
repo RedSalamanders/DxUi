@@ -4545,7 +4545,26 @@ ID2D1SolidColorBrush* ControlHost::GetSolidBrush(const D2D1_COLOR_F& color) cons
     // allocation per animated frame and lasting cache growth. Past the pool's limit the shared fallback brush serves it,
     // counted, never a keyed entry.
     if (_transitionBrushScopes != 0u && TransitionBrushScope::TakesTransitionBrush(*this, key, color))
-        return GetTransitionBrush(keyColor, true);
+    {
+        if (! TransitionBrushScope::SharesColors(*this))
+            return GetTransitionBrush(keyColor, true);
+        // W5.5: a plain scope's color that an earlier plain request of this frame took a brush for takes that brush, which
+        // still holds exactly it (_sharedTransitionColors).
+        for (size_t index = 0u; index < _sharedTransitionColorCount; ++index)
+        {
+            const SharedTransitionColor& shared = _sharedTransitionColors[index];
+            if (shared.slot >= _transitionBrushesUsed || _transitionBrushes[shared.slot].get() != shared.brush)
+                continue;
+            const D2D1_COLOR_F held = shared.brush->GetColor();
+            if (held.r == keyColor.r && held.g == keyColor.g && held.b == keyColor.b && held.a == keyColor.a)
+                return shared.brush;
+        }
+        const size_t slot                 = _transitionBrushesUsed;
+        ID2D1SolidColorBrush* const brush = GetTransitionBrush(keyColor, true);
+        if (brush && _transitionBrushesUsed == slot + 1u && _sharedTransitionColorCount < kSharedTransitionColors)
+            _sharedTransitionColors[_sharedTransitionColorCount++] = SharedTransitionColor{brush, slot};
+        return brush;
+    }
 
     wil::com_ptr<ID2D1SolidColorBrush> brush;
     const HRESULT hr = CountedCreateSolidColorBrush(_d2dContext, keyColor, brush.addressof());
@@ -4617,7 +4636,8 @@ void ControlHost::ReleaseBrushes() const noexcept
 {
     _brushCache.clear();
     _transitionBrushes.clear();
-    _transitionBrushesUsed = 0u;
+    _transitionBrushesUsed      = 0u;
+    _sharedTransitionColorCount = 0u;
 }
 
 bool ControlHost::CopyTextToClipboard(std::wstring_view text) const noexcept
@@ -7783,7 +7803,8 @@ void ControlHost::EndTransitionBrushFrame(bool wholeFrame) noexcept
         if (wholeFrame || _framesWithoutTransitionBrush == kTransitionBrushIdleFrames || ! motionPending())
             _transitionBrushes.resize(kTransitionBrushLimit);
     }
-    _transitionBrushesUsed = 0u;
+    _transitionBrushesUsed      = 0u;
+    _sharedTransitionColorCount = 0u;
 }
 
 void ControlHost::TrimCaches(bool fullFrame) noexcept
@@ -7791,6 +7812,7 @@ void ControlHost::TrimCaches(bool fullFrame) noexcept
     // The transition brushes are judged at the end of each painted frame (EndTransitionBrushFrame); a frame that ended early
     // starts the next one with none in use.
     _transitionBrushesUsed      = 0u;
+    _sharedTransitionColorCount = 0u;
     const bool brushesOverBound = _brushCache.size() > kSolidBrushCacheLimit;
     const bool formatsOverBound = _configuredTextFormats.size() > kConfiguredTextFormatCacheLimit;
     // Ordinarily a region retains the cache frame for controls it does not draw. Under pressure it ages the maps as a

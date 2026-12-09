@@ -1943,7 +1943,10 @@ or `RadioButton`) paints under a `TransitionBrushScope`: a color the keyed map d
 transition brushes instead of becoming a keyed entry. Each such request in a frame takes a brush no earlier request of
 that frame took and sets its color with `SetColor`; the next frame reuses the same brushes (`frame.brushColorReuses`),
 so a running transition creates no brush after its first frame and the keyed map stops growing by one brush per
-animated color. Brushes are keyed by color quantized to 8 bits per channel, and a key draws the exact color it was
+animated color. Under a plain scope (the `Tree` rows' fade, plan item `W5.5`) a request for exactly a color an earlier
+plain request of the frame took a brush for takes that same brush, which already holds it (up to 16 colors a frame): the
+rows of one fade share their colors, so a row that slides into view during an expand takes no brush of its own and the
+glide's need is its first drawn frame's. Brushes are keyed by color quantized to 8 bits per channel, and a key draws the exact color it was
 first asked for with, whoever asks for it later; a key only transitions drew keeps that color without a brush (evicted
 by last use like any entry), so a transition and a steady paint of one key draw identical pixels. Because no transition brush is set twice within a frame, a brush that a deferred Direct2D path records
 (the shadow mask command list, a layer, a text layout drawing effect) keeps its color until the frame ends. A keyed

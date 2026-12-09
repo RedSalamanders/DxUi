@@ -9073,6 +9073,18 @@ private:
     mutable size_t _transitionBrushesUsed                                      = 0u;
     mutable uint32_t _transitionBrushScopes                                    = 0u;
     uint32_t _framesWithoutTransitionBrush                                     = 0u;
+    // W5.5: the colors a plain scope (a Tree row's fade) took transition brushes for in this frame, each with its brush. A
+    // later plain request of the frame for exactly that color takes the same brush, so the rows of one fade, which share
+    // their colors, need one brush per color, not one per row: a row coming into view takes none. Emptied with the frame's
+    // transition brushes; past kSharedTransitionColors colors a request takes a brush of its own, as before.
+    struct SharedTransitionColor final
+    {
+        ID2D1SolidColorBrush* brush = nullptr;
+        size_t slot                 = 0u;
+    };
+    static constexpr size_t kSharedTransitionColors                                            = 16;
+    mutable std::array<SharedTransitionColor, kSharedTransitionColors> _sharedTransitionColors = {};
+    mutable size_t _sharedTransitionColorCount                                                 = 0u;
     // The host's frame: one per TrimCaches call (a native render pass or an embedded preparation that paints). Format and
     // brush entries record the frame that last used them.
     uint64_t _paintFrame = 1u;
