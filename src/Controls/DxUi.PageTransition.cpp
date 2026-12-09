@@ -12,6 +12,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <utility>
 
 // PageHost transitions drawn from content (W5.6; Specs/UI/UI_ControlsAndLayout.md, "Page transitions"). At the first painted
 // frame of a transition the outgoing page is rendered into one bitmap at device scale and, when a connected key matched, the
@@ -101,6 +102,36 @@ bool g_liveLayerForTest = false;
 #else
     return false;
 #endif
+}
+
+// W5.13: the HostScaleScope a transition paints under (PageHost::PaintTransition and PaintTransitionOverlay; null outside them),
+// so that a page it paints live is painted in its subtree's own state again. Inside a translated subtree at a fractional scale
+// that state is the paint at device scale (RenderEffectsAccess::Push), which puts a text's baseline on the same device row as
+// its box; the surface's DPI under a world whose Y lies between DIPs (the outer translation, snapped to whole device pixels)
+// does not, and the live page's text moved against its card by a row.
+thread_local std::optional<PaintExtentAccess::HostScaleScope>* t_transitionHostScale = nullptr;
+
+// Sets `dipWorld` (a world in DIPs, as the transition draws in) and runs `paint`. Where the transition's scope suspended a
+// paint at device scale, `paint` runs in it again: at the DPI the subtree had and with `dipWorld` scaled to device pixels by
+// the scale it kept (PaintExtentAccess::DipWorld maps it back); the scope is taken up again afterwards.
+template <typename Paint> void PaintInSubtreeScale(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_MATRIX_3X2_F& dipWorld, Paint&& paint)
+{
+    std::optional<PaintExtentAccess::HostScaleScope>* const scope = t_transitionHostScale;
+    if (! scope || ! scope->has_value())
+    {
+        dc.SetTransform(dipWorld);
+        paint();
+        return;
+    }
+    scope->reset(); // the subtree's state and world as they were before the transition's scope
+    D2D1_MATRIX_3X2_F entry{};
+    dc.GetTransform(&entry);
+    const D2D1_MATRIX_3X2_F entryDip = PaintExtentAccess::DipWorld(host, entry);
+    const float scale                = entryDip._11 != 0.0f ? entry._11 / entryDip._11 : 1.0f;
+    dc.SetTransform(*D2D1::Matrix3x2F::ReinterpretBaseType(&dipWorld) * D2D1::Matrix3x2F::Scale(scale, scale));
+    paint();
+    dc.SetTransform(entry);
+    scope->emplace(host);
 }
 
 [[nodiscard]] uint64_t SnapshotBudget() noexcept
@@ -416,18 +447,9 @@ struct PageTransitionAccess::Impl final
                 dc.PopAxisAlignedClip();
             dc.SetTransform(world);
         });
-        dc.SetTransform(D2D1::Matrix3x2F::Translation(offsetDip, 0.0f) * *D2D1::Matrix3x2F::ReinterpretBaseType(&world));
         const ExcludedScope excluding(excluded);
-        if (overlay)
-        {
-            const PaintExtentAccess::OverlayScope scope(host, page);
-            page.PaintOverlay(host);
-            return;
-        }
-        Detail::NotePaintDispatch();
-        const PaintExtentAccess::PaintingScope painting(host, page);
-        if (! painting.SkipsPaint())
-            page.Paint(host);
+        const D2D1_MATRIX_3X2_F moved = D2D1::Matrix3x2F::Translation(offsetDip, 0.0f) * *D2D1::Matrix3x2F::ReinterpretBaseType(&world);
+        Detail::PaintInSubtreeScale(host, dc, moved, [&] { PaintAtRest(host, page, overlay); });
     }
 
     // A landing transition's frame: the incoming page exactly as PageHost::Paint draws it at rest (no clip, no offset).
@@ -1169,8 +1191,12 @@ void PageHost::PaintTransition(ControlHost& host) const
     const Control* const current     = _currentPage.get();
     if (! state || ! dc || ! current)
         return;
-    // W5.13: the snapshots, their exact placement and the slide's snapping read the context's DPI: at the surface's.
-    const PaintExtentAccess::HostScaleScope hostScale(host);
+    // W5.13: the snapshots, their exact placement and the slide's snapping read the context's DPI: at the surface's. A page
+    // painted live is painted in the subtree's own state (Detail::PaintInSubtreeScale).
+    std::optional<PaintExtentAccess::HostScaleScope> hostScale;
+    hostScale.emplace(host);
+    std::optional<PaintExtentAccess::HostScaleScope>* const outerScope = std::exchange(Detail::t_transitionHostScale, &hostScale);
+    const auto restoreScope                = wil::scope_exit([outerScope]() noexcept { Detail::t_transitionHostScale = outerScope; });
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     if (! state->landRequested && Impl::SnapshotsStale(*state, *dc, GetBounds()))
     {
@@ -1185,6 +1211,7 @@ void PageHost::PaintTransition(ControlHost& host) const
     if (state->landRequested)
     {
         // The snapshots no longer match: the transition lands at once on the incoming page (the next tick ends it).
+        hostScale.reset(); // at rest: in the subtree's own state, as PageHost::Paint
         Impl::PaintAtRest(host, *current, false);
         return;
     }
@@ -1195,6 +1222,7 @@ void PageHost::PaintTransition(ControlHost& host) const
         return;
     if (state->landRequested)
     {
+        hostScale.reset(); // at rest: in the subtree's own state, as PageHost::Paint
         Impl::PaintAtRest(host, *current, false);
         return;
     }
@@ -1209,10 +1237,15 @@ void PageHost::PaintTransitionOverlay(ControlHost& host) const
     const Control* const current           = _currentPage.get();
     if (! state || ! dc || ! current)
         return;
-    const PaintExtentAccess::HostScaleScope hostScale(host); // W5.13: as PaintTransition
+    // W5.13: as PaintTransition
+    std::optional<PaintExtentAccess::HostScaleScope> hostScale;
+    hostScale.emplace(host);
+    std::optional<PaintExtentAccess::HostScaleScope>* const outerScope = std::exchange(Detail::t_transitionHostScale, &hostScale);
+    const auto restoreScope = wil::scope_exit([outerScope]() noexcept { Detail::t_transitionHostScale = outerScope; });
 
     if (state->landRequested)
     {
+        hostScale.reset(); // at rest: in the subtree's own state, as PageHost::Paint
         Impl::PaintAtRest(host, *current, true);
         return;
     }

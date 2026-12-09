@@ -682,9 +682,9 @@ template <typename Scene, typename MakeScene> void RunTranslatedPixelIdentity(Ma
 // W5.13 round 3b-1, point 5 (review M3): inside a sliding subtree, an open ComboBox list with the blurred (Acrylic) material and
 // a PageHost frozen in a transition, both painted through a HostScaleScope. While the subtree slides by 0.37 DIP a frame at 125,
 // 150 and 175%, the first ink row of the list's first item under the list's top edge stays as in the first frame (enforced);
-// that of the page's caption under the page card's top edge is measured on both paths and printed as OPEN where it moves (the
-// transition's snapshots, measured W5.13 round 3b-1); under a static translation of 4 DIP (whole device pixels at those scales)
-// the pixels equal the old path's.
+// so is that of the page's caption under the page card's top edge (round 3b-2: the page the transition paints live is painted
+// at device scale), printed as OPEN on the old path where it moves; under a static translation of 4 DIP (whole device pixels at
+// those scales) the pixels equal the old path's.
 struct EdgeAndInk final
 {
     int edge = -1; // the first row along the column that differs from the row above the element
@@ -817,8 +817,10 @@ template <typename Scene, typename MakeScene> void RunOverlaySurfacesInSlidingSu
             }
             std::cout << "  " << host << " W5.13 overlay surfaces " << dpi << " dpi, " << (deviceScale ? "new" : "old")
                       << " path: the list's text moved against its edge in " << listMoved << " of 40 frames, the page's in " << pageMoved << '\n';
+            // Enforced on the new path since W5.13 round 3b-2 (a page the transition paints live is painted at device scale,
+            // Detail::PaintInSubtreeScale; before, 12 of 40 frames at 150% and 35 at 175%); the old path's is printed as OPEN.
             if (pageMoved != 0u)
-                (kEnforceOpenIdentityCases && deviceScale ? failures : open)
+                (deviceScale ? failures : open)
                     .push_back(std::format("{} of 40 frames, the PageHost transition's text moved against its card; first: {}", pageMoved, firstPageMoved));
         } // The pixels under a whole translation, on both paths.
         const auto capture = [&](bool deviceScale)
@@ -859,5 +861,162 @@ template <typename Scene, typename MakeScene> void RunOverlaySurfacesInSlidingSu
               << " frames, "
               << (pixelsDiffer ? "pixels against the old path under a whole translation OPEN" : "and equal the old path's pixels under a whole translation")
               << (open.empty() ? "\n" : " (OPEN lines above)\n");
+}
+
+// W5.13's gate (plan): a slow PageHost slide keeps the text-to-box offset constant in every frame, at 100, 125, 150 and 175%, on
+// either host. FX11's PageHost (its bounds and dark theme, on a CardPanel background as in FX11's view), slowed down: the stopped
+// clock advances 1 ms a frame, so every frame of the slide is drawn and read. The outgoing page is empty and the incoming one
+// holds a bordered box (a CardPanel) with a line of text, so what differs from the landed empty page is the incoming page. In
+// every frame that shows the whole box, the box's top border row and the first row of the text's ink are found, and the rows
+// between them are as many as at rest. The PageHost slide is horizontal, drawn on the page transition's own path (a translation
+// in X only), so rows cannot move in it: this proves the slide keeps its rows and its fade does not change which rows hold ink.
+// The ink's first row is the first that differs at all from the box's fill: the slide fades the page in while it shifts it,
+// and both change how dark a faint row is, never which rows hold ink.
+template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(MakeScene make, std::string_view host)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(8.0f, 8.0f, 232.0f, 168.0f); // FX11's PageHost
+    // The box spans less than half the page, so it shows whole however far the slide has shifted the page.
+    const D2D1_RECT_F box = D2D1::RectF(bounds.left + 8.0f, bounds.top + 36.0f, bounds.left + 104.0f, bounds.top + 68.0f);
+    struct Rows
+    {
+        LONG border = 0;
+        LONG ink    = 0;
+        LONG run    = 0;
+    };
+    std::vector<std::string> failures;
+    for (const UINT dpi : {96u, 120u, 144u, 168u})
+    {
+        const float scale            = static_cast<float>(dpi) / 96.0f;
+        std::unique_ptr<Scene> scene = make();
+        if constexpr (requires { scene->ShowWithoutActivation(); })
+            scene->ShowWithoutActivation();
+        scene->SetDpi(dpi);
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(true);
+        theme.reducedMotion      = false;
+        scene->Host().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        root->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(2.0f, 2.0f, 4000.0f, 4000.0f));
+        auto* pages = root->AddChild<DxUi::PageHost>();
+        pages->SetBounds(bounds);
+        pages->SetPage(std::make_unique<DxUi::Panel>());
+        scene->slots[0] = root.get();
+        scene->slots[1] = pages;
+        scene->SetRoot(std::move(root));
+        scene->Advance(16u);
+        static_cast<void>(scene->Capture(false));
+        pages->SetPage(std::make_unique<DxUi::Panel>());
+        for (size_t step = 0u; step < 200u && (step < 2u || pages->HasActiveTransition()); ++step)
+        {
+            scene->Advance(16u);
+            static_cast<void>(scene->Capture(false));
+        }
+        if (pages->HasActiveTransition())
+            Fail(std::format("W5.13 page slide {} {} dpi: the empty page has not landed", host, dpi));
+        const ParityFrame empty = scene->Capture(false);
+        const auto pixel        = [](const ParityFrame& image, LONG x, LONG y) noexcept
+        {
+            uint32_t value = 0u;
+            std::memcpy(&value, image.bgra.data() + (static_cast<size_t>(y) * image.widthPx + static_cast<size_t>(x)) * 4u, sizeof(value));
+            return value;
+        };
+        const auto distance = [](uint32_t a, uint32_t b) noexcept
+        {
+            int largest = 0;
+            for (int shift = 0; shift < 32; shift += 8)
+                largest = (std::max)(largest, std::abs(static_cast<int>((a >> shift) & 0xFFu) - static_cast<int>((b >> shift) & 0xFFu)));
+            return static_cast<uint64_t>(largest);
+        };
+        const auto hostLeft   = static_cast<LONG>(std::ceil(bounds.left * scale));
+        const auto hostRight  = static_cast<LONG>(std::floor(bounds.right * scale));
+        const auto hostTop    = static_cast<LONG>(std::ceil(bounds.top * scale));
+        const auto hostBottom = static_cast<LONG>(std::floor(bounds.bottom * scale));
+        // The fill row the ink is measured against: two DIPs under the border's first row (a hairline is at most 2 pixels here).
+        const LONG reference = std::lround(2.0f * scale);
+        // Ink is summed this far in from the ends of the border row, clear of the box's rounded corners and side borders.
+        const auto margin  = static_cast<LONG>(std::ceil(12.0f * scale));
+        const LONG boxRows = std::lround((box.bottom - box.top) * scale);
+        const auto measure = [&](const ParityFrame& image) -> std::optional<Rows>
+        {
+            if (image.bgra.size() != empty.bgra.size())
+                return std::nullopt;
+            for (LONG y = hostTop; y < hostBottom; ++y)
+            {
+                LONG left = hostRight, right = hostLeft - 1;
+                for (LONG x = hostLeft; x < hostRight; ++x)
+                    if (pixel(image, x, y) != pixel(empty, x, y))
+                    {
+                        left  = (std::min)(left, x);
+                        right = (std::max)(right, x);
+                    }
+                if (right < left)
+                    continue;
+                // The first row the page changes is the box's top border; the box shows whole when that row is as long as at rest.
+                const LONG run  = right - left + 1;
+                const LONG fill = y + reference;
+                std::vector<uint64_t> ink;
+                for (LONG row = fill + 1; row < (std::min)(hostBottom, y + boxRows - reference); ++row)
+                {
+                    uint64_t sum = 0u;
+                    for (LONG x = left + margin; x <= right - margin; ++x)
+                        sum += distance(pixel(image, x, row), pixel(image, x, fill));
+                    ink.push_back(sum);
+                }
+                const uint64_t inkiest = ink.empty() ? 0u : *std::max_element(ink.begin(), ink.end());
+                if (inkiest == 0u)
+                    return std::nullopt; // a sliver of the box, without its text
+                for (size_t index = 0u; index < ink.size(); ++index)
+                    if (ink[index] > 0u)
+                        return Rows{y, fill + 1 + static_cast<LONG>(index), run};
+            }
+            return std::nullopt;
+        };
+        auto page = std::make_unique<DxUi::Panel>();
+        page->AddChild<DxUi::CardPanel>()->SetBounds(box);
+        page->AddChild<DxUi::Label>(L"Slides in")->SetBounds(D2D1::RectF(box.left + 12.0f, box.top + 4.0f, box.right - 8.0f, box.bottom - 4.0f));
+        pages->SetPage(std::move(page));
+        if (! pages->HasActiveTransition())
+            Fail(std::format("W5.13 page slide {} {} dpi: the page change starts no slide", host, dpi));
+        std::vector<Rows> frames;
+        size_t drawn = 0u;
+        for (; pages->HasActiveTransition() && drawn < 5'000u; ++drawn)
+        {
+            scene->Advance(1u);
+            if (const auto rows = measure(scene->Capture(false)))
+                frames.push_back(*rows);
+        }
+        if (pages->HasActiveTransition())
+            Fail(std::format("W5.13 page slide {} {} dpi: the slide does not land", host, dpi));
+        const std::optional<Rows> rest = measure(scene->Capture(false));
+        if (! rest.has_value() || rest->ink <= rest->border + reference)
+            Fail(std::format("W5.13 page slide {} {} dpi: at rest the box and its text are not found", host, dpi));
+        const LONG restGap = rest->ink - rest->border;
+        size_t whole = 0u, apart = 0u;
+        for (const Rows& rows : frames)
+        {
+            if (rows.run < rest->run - 1)
+                continue;
+            ++whole;
+            if (rows.ink - rows.border != restGap)
+            {
+                if (apart < 5u)
+                    std::cout << "  " << host << " W5.13 page slide at " << dpi << " dpi: border row " << rows.border << ", first ink row " << rows.ink
+                              << " (at rest " << restGap << " rows apart)\n";
+                ++apart;
+            }
+        }
+        std::cout << "  " << host << " W5.13 page slide at " << dpi << " dpi: " << drawn << " frames drawn, " << whole
+                  << " show the whole box; at rest the text's ink starts " << restGap << " rows under the border row (" << rest->border << "); " << apart
+                  << " frames differ\n";
+        if (whole <= 20u)
+            failures.push_back(std::format("{} dpi: only {} frames show the whole box", dpi, whole));
+        if (apart != 0u)
+            failures.push_back(
+                std::format("{} dpi: in {} of {} frames the text's first ink row is not as far under the box's border row as at rest", dpi, apart, whole));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 page slide " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format("W5.13: a slow PageHost slide on the {} host moved its text against its box ({} finding(s))", host, failures.size()));
+    std::cout << "PASS W5.13 " << host << " a slow PageHost slide keeps the text's rows against its box in every frame, at 100, 125, 150 and 175%\n";
 }
 } // namespace CrispMotion

@@ -396,7 +396,9 @@ form-presentation pointer, which now lives beside it).
   translated subtree nested in it composes into the same world, its Y rounded onto whole device pixels as the outer.
   The host keeps this state (the context, the DPI it had and the scale moved into the world); it is never inferred from
   a context's DPI, and the DPI put back is exactly the one found. The popup material and transient surfaces and a
-  `PageHost` transition inside such a subtree are painted at that DPI as before, and a `Grid` hands its icon delegate
+  `PageHost` transition's snapshots inside such a subtree are painted and placed at that DPI as before; a page the
+  transition paints live, and its landing frame, are painted at device scale as at rest, so a transition there keeps its
+  text's row against its box in every frame (W5.13 round 3b-2). A `Grid` hands its icon delegate
   (`IGridDelegate::GetGridIconBitmap`) the context at that DPI with its world in DIPs. Any other paint code there, an
   application's own `Control::Paint` and `PaintOverlay` included, draws in DIPs into the world it finds and takes the pixel
   scale from the host (`ControlHost::GetDpi`), never from the context's DPI or the world's scale: inside such a subtree

@@ -542,6 +542,12 @@ void TestNativeOverlaySurfacesInSlidingSubtree()
 {
     CrispMotion::RunOverlaySurfacesInSlidingSubtree<NativeParityScene>(MakeNativeScene, "native");
 }
+// W5.13 round 3b-2, point 2: the plan's gate on the window host, the twin of the embedded TestFx11SlideKeepsTextRowsOnTheBorderRows:
+// a slow PageHost slide keeps its text's rows against its box in every frame at 100, 125, 150 and 175%.
+void TestNativePageSlideKeepsTextRows()
+{
+    CrispMotion::RunPageSlideKeepsTextRows<NativeParityScene>(MakeNativeScene, "native");
+}
 
 // W5.13 round 3b-1, point 1 (review M2): the wide scene's pixels on both paths on the window host, with ClearType. The test
 // replaces the font-smoothing setting the host reads with ClearType (DebugSetFontSmoothingForTest; the system setting is
@@ -1183,6 +1189,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeNestedSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeScrolledCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeOverlaySurfacesInSlidingSubtree);
+    DXUI_RUN_TEST(TestNativePageSlideKeepsTextRows);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);

@@ -26,7 +26,9 @@
     elsewhere the text is drawn on its row and so differs from before. A translated control inside a scaled or rotated
     ancestor is drawn as before, and without a render transform nothing changes. An application's paint code must take
     the display scale from `ControlHost::GetDpi`, never from the device context's DPI (96 inside such a subtree); the
-    `Grid`'s icon delegate keeps getting a context at the surface's DPI.
+    `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside a sliding
+    subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35 of 40
+    frames at 175%).
   - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
     inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
     cover part of the separator above them.
