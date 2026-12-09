@@ -69,6 +69,10 @@ struct EmbeddedParityScene final
         Hr(DxUi::GraphicsDevice::Create(device, graphics), "parity graphics pool");
         Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{.context = this, .requestPreparation = nullptr, .nowTickMs = &ApplicationClock}),
            "parity view attachment");
+        // An attachment continues the host's timeline from the clock it read before: for a new host, the process's clock.
+        // Both scenes of a script start at the frozen clock's start instead, so that a spinner or a caret drawn at the first
+        // frame is at the same phase in both, however far apart in wall time they were made (W10.1 round G2).
+        view.Controls().DebugSetAnimationClockForTest(clock);
     }
     ~EmbeddedParityScene()
     {

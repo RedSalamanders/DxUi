@@ -1942,6 +1942,24 @@ __declspec(noinline) inline void TestPageHostCulling(GraphicsFixture& gpu)
     std::cout << "PASS W4.10 PageHost pages follow the culling rules (undeclared page, a reach into the view, a transition in flight)\n";
 }
 
+// W10.1 round G2: the two scenes of a parity script start at one instant of animation time, however far apart in wall time
+// they are made. An attachment continues the host's timeline from the clock it read before, which for a new host is the
+// process's clock (EmbeddedHost::Attach): the incremental and the fresh scene, made one after the other, began that far
+// apart, and a spinner cell's first frame ("grid-hover", step 0) differed whenever a 120 ms frame edge fell between them.
+__declspec(noinline) inline void TestParityScenesShareTheirClock(GraphicsFixture& gpu)
+{
+    const auto first        = std::make_unique<EmbeddedParityScene>(gpu.device.get());
+    const uint64_t madeAtMs = GetTickCount64();
+    while (GetTickCount64() < madeAtMs + 130u) // past a spinner frame (120 ms): waits on the time it means, bounded by the watchdog
+        Sleep(10u);
+    const auto second         = std::make_unique<EmbeddedParityScene>(gpu.device.get());
+    const uint64_t firstTick  = first->Host().GetAnimationTickMs();
+    const uint64_t secondTick = second->Host().GetAnimationTickMs();
+    Check(firstTick == secondTick,
+          std::format("two parity scenes made {} ms apart start at animation times {} and {}", GetTickCount64() - madeAtMs, firstTick, secondTick).c_str());
+    std::cout << "PASS W10.1 the two scenes of a parity script start at one animation time (" << firstTick << " ms)\n";
+}
+
 // --- W10.1 slice E: a change of a Grid's hovered row alone repaints the rows concerned (Support.Tests.PaintRegions.h,
 // "grid-hover"), in the standard look and the folder view, at 96, 120 and 144 DPI (scrolled between device pixels at the
 // last two); the native suite runs the same scripts on whole frames (TestNativeIncrementalParityGridHover).
@@ -1972,6 +1990,7 @@ __declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
 inline void Run(GraphicsFixture& gpu)
 {
     TestRoundTwoScripts(gpu);
+    TestParityScenesShareTheirClock(gpu);
     TestGridHoverScripts(gpu);
     TestPageHostCulling(gpu);
     TestFractionalDpiRegions(gpu);
