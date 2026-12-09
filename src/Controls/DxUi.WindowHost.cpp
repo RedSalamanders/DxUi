@@ -7440,6 +7440,9 @@ void ControlHost::PrepareForSwapChainResize() noexcept
         _frameEndWork |= FrameEndWork::kResetTarget;
         return;
     }
+    // W5.9: the compositor layers go before the target, at a resize, a DPI change and every discard (their subtrees paint in the
+    // main surface again; the frame after these is whole).
+    CompositionLayersAccess::ReleaseAll(*this, true);
     if (_d2dContext && _targetBitmap)
     {
         // EndDraw has already submitted D2D work.  Flushing the D2D context
@@ -7515,6 +7518,8 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
         return;
     _releasedWhileUnseen     = true;
     _frameReadyForShow.valid = false;
+    // W5.9: the compositor layers go first, inside the commit below when there is one.
+    CompositionLayersAccess::ReleaseAll(*this, ! (_dcompVisual && _dcompDevice));
     // A composition visual keeps its content alive: without this the released chain's buffers stay allocated.
     if (_dcompVisual && _dcompDevice)
     {
@@ -7752,6 +7757,7 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     }
     ++_resourceGeneration;
     _contentGeometryChanged = false;
+    CompositionLayersAccess::ReleaseAll(*this, true); // W5.9: before the device, context and visuals they were made on
     if (_d2dContext || _targetBitmap || _swapChain || _d3dContext)
     {
         PrepareForSwapChainResize();

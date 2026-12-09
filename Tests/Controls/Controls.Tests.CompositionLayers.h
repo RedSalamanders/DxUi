@@ -8,3 +8,6 @@
 void TestCompositionLayerPromotesAPopupChildOnWarp();
 // A host in HwndSwapChain mode and an embedded host make no layers object, whatever the hook is asked.
 void TestCompositionLayersNeverInHwndOrEmbeddedHosts();
+// A resize, a DPI change, a simulated device loss, the unseen release and the detach leave no layers object and 0 live layers;
+// after each (but the detach) the next frame paints the child in the main surface and a new promotion works.
+void TestCompositionLayersReleasedOnEveryReleasePath();

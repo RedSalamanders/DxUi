@@ -255,6 +255,18 @@ struct OracleCounts final
     return DxUi::Detail::DebugGetCompositionLayersForTest(host);
 }
 
+// The pixel just inside the card's top left corner, in the main surface, is not a stripe: the card is painted there.
+[[nodiscard]] bool CardInMainSurface(AttachedHostWindow& window)
+{
+    const WindowHostBitmapCapture capture = Capture(window, "the main surface renders");
+    const float scale                     = window.Host().GetDpi() / 96.0f;
+    const auto x                          = static_cast<size_t>(std::lround((kCardDip.left + 12.0f) * scale));
+    const auto y                          = static_cast<size_t>(std::lround((kCardDip.top + 12.0f) * scale));
+    Require(x < capture.widthPx && y < capture.heightPx, "the card's corner is in the view");
+    const uint8_t* pixel = capture.bgraPixels.data() + ((y * capture.widthPx) + x) * 4u;
+    const uint32_t rgb   = (uint32_t{pixel[2]} << 16u) | (uint32_t{pixel[1]} << 8u) | uint32_t{pixel[0]};
+    return rgb != kStripeA && rgb != kStripeB;
+}
 } // namespace
 
 void TestCompositionLayerPromotesAPopupChildOnWarp()
@@ -362,5 +374,84 @@ void TestCompositionLayersNeverInHwndOrEmbeddedHosts()
         Require(! Layers(view.Controls()).layersObject, "an embedded host has no layers object");
     });
     Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives");
+}
+
+void TestCompositionLayersReleasedOnEveryReleasePath()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        enum class Path : uint8_t
+        {
+            Resize,
+            DpiChange,
+            DeviceLoss,
+            UnseenRelease,
+            Detach,
+        };
+        for (const Path path : {Path::Resize, Path::DpiChange, Path::DeviceLoss, Path::UnseenRelease, Path::Detach})
+        {
+            auto window            = std::make_unique<AttachedHostWindow>(DxUi::WindowHost::PresentationMode::CompositionSwapChain, true);
+            DxUi::WindowHost& host = window->Host();
+            auto theme             = host.GetTheme();
+            theme.reducedMotion    = true;
+            host.SetTheme(theme);
+            const Scene scene = BuildScene(host);
+            Place(*window, 96u);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && DxUi::Detail::DebugLiveCompositionLayersForTest() == 1u, "one layer lives before the release");
+            Require(! CardInMainSurface(*window), "the promoted card is not in the main surface");
+            const char* name = "";
+            switch (path)
+            {
+                case Path::Resize:
+                    name = "a resize";
+                    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window->Hwnd(), SIZE{ClientPx(96u).cx + 24, ClientPx(96u).cy + 16}),
+                            "the window resizes");
+                    PumpFrames(*window);
+                    break;
+                case Path::DpiChange:
+                    name = "a DPI change";
+                    Place(*window, 144u);
+                    break;
+                case Path::DeviceLoss:
+                    name = "a device loss";
+                    host.DebugSimulateDeviceLoss();
+                    break;
+                case Path::UnseenRelease:
+                    name = "the unseen release";
+                    ShowWindow(window->Hwnd(), SW_HIDE);
+                    window->PumpMessages();
+                    Require(! Layers(host).layersObject, "the unseen release lets the layers go");
+                    ShowWindow(window->Hwnd(), SW_SHOWNOACTIVATE);
+                    window->PumpMessages();
+                    PumpFrames(*window);
+                    break;
+                case Path::Detach:
+                    name = "the detach";
+                    host.Detach();
+                    break;
+            }
+            Require(! Layers(host).layersObject, std::format("no layers object after {}", name).c_str());
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, std::format("no layer lives after {}", name).c_str());
+            if (path == Path::Detach)
+                continue;
+            PumpFrames(*window);
+            Require(CardInMainSurface(*window), std::format("after {} the next frame paints the card in the main surface", name).c_str());
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), std::format("a new promotion works after {}", name).c_str());
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().paints != 0u && ! CardInMainSurface(*window),
+                    std::format("the new layer holds the card after {}", name).c_str());
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, std::format("no layer lives once the window closes after {}", name).c_str());
+        }
+    });
 }
 #pragma warning(pop)
