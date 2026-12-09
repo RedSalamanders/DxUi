@@ -4431,11 +4431,12 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         std::array<GhostRange, Detail::LayoutTransitionRecorder::kMaxBands + 1u> ranges{};
         size_t rangeCount = 0u;
         D2D1_RECT_F contentRect{};
-        const Detail::ListExtents* rows = nullptr;
-        const TreeGlideGeometry* glide  = nullptr;
-        size_t innerBand                = 0u; // the first band inside the run: its fades are drawn into the picture
+        const Detail::ListExtents* rows  = nullptr;
+        const TreeGlideGeometry* glide   = nullptr;
+        size_t innerBand                 = 0u; // the first band inside the run: its fades are drawn into the picture
+        const TreeModelQueryGuard* guard = nullptr;
     };
-    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand};
+    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand, &guard};
     thread_local TreeItemData scratch; // one scratch record: nothing is copied
     const double rowDip = rows.DefaultExtent();
     size_t end          = itemCount; // the run's end, once a row read ends it
@@ -4506,7 +4507,10 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
             });
             for (size_t index = range.first; index < range.end; ++index)
             {
-                if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }))
+                // L4: a read is application code. Once it has published a change (which may end the glide in flight), replaced
+                // the model or retired the tree, nothing more is drawn: the picture then goes unused (below). The paint keeps no
+                // pointer into the glide: each range carries its offset, clip and segment, taken before it started.
+                if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }) || ! ghost.guard->IsCurrent())
                     return;
                 const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) + range.offsetDip;
                 // M2: the fades of the bands inside the run, as Paint drew them; the enclosing bands' apply to the picture.
@@ -4557,7 +4561,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                                                            &paint,
                                                            shot,
                                                            true);
-    if (lifetime.expired() || ! made)
+    if (lifetime.expired() || ! made || ! guard.IsCurrent()) // L4: a picture of rows the model has since changed is not used
         return false;
     picture.shot             = std::move(shot);
     picture.contentTopDip    = static_cast<float>(picture.shot.rectDip.top - contentRect.top + _verticalScrollDip);

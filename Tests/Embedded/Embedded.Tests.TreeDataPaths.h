@@ -1439,13 +1439,20 @@ inline void TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace()
             glide.Frame();
             if (step <= 6u)
                 continue;
+            // A is past its first arrival when C's row (the first row below A's rows) is drawn at rest after A moved; C still
+            // moves while its band (from C's first child, kBelow + 1) is drawn away from rest. A's undrawn overshoot is the
+            // spring's value there (RowMotion, unclamped; 0 once A has landed). The window's frame: the largest overshoot, else
+            // the first.
             const uint64_t nowUs                   = glide.NowUs();
             const float a                          = DxUi::TreeTransitionAccess::RowMotion(glide.Tree(), kBelow, nowUs).value;
             const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), nowUs);
-            const bool cMoves                      = geometry.bandCount >= 2u && std::fabs(geometry.offsetDip[2] - geometry.offsetDip[1]) > 0.5f;
-            if (cMoves && a > overshoot)
+            bool cMoves                            = false;
+            for (size_t band = 0u; band < geometry.bandCount; ++band)
+                cMoves = cMoves || (geometry.bands[band].from == kBelow + 1u && std::fabs(geometry.bands[band].offset) > 0.5f);
+            const bool aArrived = DrawnTop(geometry, kBelow, 0.0f) == 0.0f;
+            if (cMoves && aArrived && (best == 0u || a > overshoot))
             {
-                overshoot = a;
+                overshoot = (std::max)(a, 0.0f);
                 best      = step;
             }
         }
@@ -1457,7 +1464,8 @@ inline void TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace()
         FolderGlideView sampling(96.0f, folders, size_t{20u});
         window = play(sampling, 0u, overshoot);
     }
-    Check(window != 0u && overshoot >= 1.0f, "M3: a frame where A is past its first arrival while C moves was found");
+    // Before the correction A's band kept its overshoot there (4.4 DIP seen); after it A has landed (0).
+    Check(window != 0u, "M3: a frame where A is past its first arrival while C moves was found");
     FolderGlideView glide(96.0f, folders, size_t{20u});
     float unused = 0.0f;
     static_cast<void>(play(glide, window, unused));
@@ -1472,6 +1480,28 @@ inline void TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace()
     Check(std::fabs(placeAfter - placeBefore) <= 0.5f, "W5.5 M3: a retarget after a band's first arrival moves the row below by no more than half a pixel");
 }
 
+// L2: no hook tells a control at once that its host's device was lost or replaced (ControlHost::DiscardDeviceResources
+// walks no control; a PageHost learns it at its next paint too). The collapse's picture and its context go at the Tree's
+// next paint (or when the glide lands, whichever comes first), which this guards: the device replaced mid-collapse, the
+// next frame holds no picture.
+inline void TestTreeCollapsePictureGoesWithItsDevice()
+{
+    FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 6u, .expanded = true}}, size_t{10u});
+    Check(glide.Tree().RequestExpandedState(0u, false), "L2: the folder collapses");
+    glide.Frame();
+    Check(glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u, "L2: the collapse glides on its picture");
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(glide.Gpu().device.get(), graphics), "L2 replacement graphics");
+    Hr(glide.View().ReplaceDevice(std::move(graphics)), "L2 replace the device");
+    const uint64_t heldUntilPaint = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+    static_cast<void>(glide.Advance(16u));
+    glide.Frame();
+    std::cout << "W5.5 L2: after a device replacement mid-collapse the picture holds " << heldUntilPaint << " bytes until the next frame, then "
+              << DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) << "\n";
+    Check(DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) == 0u && glide.View().GetStatistics().pageSnapshotBytes == 0u,
+          "W5.5 L2: the frame after a device replacement holds no picture of the old device");
+}
+
 // The W5.5 review corrections, by name (--test-tree-glide <name>, no window); "all" runs each. Returns 1 for an unknown name.
 inline int RunCorrection(std::wstring_view name)
 {
@@ -1481,6 +1511,9 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeRefusedCollapseLeavesTheGlideInFlight", &TestTreeRefusedCollapseLeavesTheGlideInFlight},
         {L"TestTreeCollapseThatDoesNotGlideKeepsNoPicture", &TestTreeCollapseThatDoesNotGlideKeepsNoPicture},
         {L"TestTreeNestedBandKeepsTheOuterClipAndFade", &TestTreeNestedBandKeepsTheOuterClipAndFade},
+        {L"TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace", &TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace},
+        {L"TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide", &TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide},
+        {L"TestTreeCollapsePictureGoesWithItsDevice", &TestTreeCollapsePictureGoesWithItsDevice},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
