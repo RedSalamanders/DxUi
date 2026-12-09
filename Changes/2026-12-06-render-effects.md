@@ -22,4 +22,6 @@
   cursor there.
   Under a rotation or a skew, axis-aligned clips (a `ScrollPanel` viewport, text editors, `Grid`, `Tree`) and anchor
   rectangles are the bounding box of the turned rectangle; clipping containers under rotation or skew are not supported.
-  - The text service's point query (`GetACPFromPoint`) and the rich text elements UI Automation exposes (the element found at a point, and the bounding rectangles of a semantic element and of a code block's copy button) now follow a transformed control too, as the extents and range rectangles already did.
+  - The text service's point query (`GetACPFromPoint`) and the rich text elements UI Automation exposes (the element
+    found at a point, and the bounding rectangles of a semantic element and of a code block's copy button) now follow
+    a transformed control too, as the extents and range rectangles already did.
