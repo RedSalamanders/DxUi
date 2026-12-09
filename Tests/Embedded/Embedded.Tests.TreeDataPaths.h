@@ -804,10 +804,10 @@ public:
 
 // W5.5 (review M6): what an animated frame may allocate for each text layout it creates (a row new to the view). Measured
 // with allocation call stacks on FX11's expands (Debug): a layout's entry in the host's layout table, its glyph-run capture
-// and that capture's two vectors (their debug proxies), and the table's text storage when it grows; nothing else. One
-// allocation beyond that is seen once per host: the first fading row grows the host's transition brush table (8 bytes).
+// and that capture's two vectors (their debug proxies), and the table's text storage when it grows; nothing else. The first
+// fading row in a host allocates nothing either: the host sizes its transition brush table outside animated frames (round 2b).
 inline constexpr uint64_t kAllocationsPerNewLayout = 5u;
-inline constexpr int64_t kFirstFadeAllocations     = 1;
+inline constexpr int64_t kFirstFadeAllocations     = 0;
 
 // One toggle played at `rate` from its request to 300 ms after it settles: what the gate counts.
 struct GlidePlay

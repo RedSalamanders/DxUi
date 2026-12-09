@@ -7810,6 +7810,20 @@ void ControlHost::EndTransitionBrushFrame(bool wholeFrame) noexcept
         if (wholeFrame || _framesWithoutTransitionBrush == kTransitionBrushIdleFrames || ! motionPending())
             _transitionBrushes.resize(kTransitionBrushLimit);
     }
+    // The table's first kTransitionBrushLimit places are made at the end of the host's first painted frame, outside any
+    // animated frame: the first fading frame of a motion then allocates nothing (W5.5, round 2b). Only a frame that needs more
+    // brushes than that grows it.
+    if (_transitionBrushes.capacity() == 0u)
+    {
+        try
+        {
+            _transitionBrushes.reserve(kTransitionBrushLimit);
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
     _transitionBrushesUsed      = 0u;
     _sharedTransitionColorCount = 0u;
 }
