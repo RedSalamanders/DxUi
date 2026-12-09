@@ -22,9 +22,18 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
+#include <string>
+#include <string_view>
 #include <vector>
+
+#include <bcrypt.h>
+#pragma comment(lib, "bcrypt.lib")
 
 namespace ControlMotionCatalog
 {
@@ -406,12 +415,18 @@ void FocusWithKeyboard(Scene& scene)
 }
 
 // The view's picture, one view pixel per target pixel from the target's origin (the probe installed on this thread, if any,
-// freezes what it paints).
-std::vector<uint8_t> Capture(Scene& scene, GraphicsFixture& gpu)
+// freezes what it paints). `background`, when given, is the color the target is cleared to (the fixture's own dark color
+// otherwise): the pictures written to disk are drawn on the theme's window background, so a Light theme's text can be read.
+std::vector<uint8_t> Capture(Scene& scene, GraphicsFixture& gpu, const D2D1_COLOR_F* background = nullptr)
 {
     View(scene).MarkDirty();
     Hr(View(scene).Prepare(kWidth, kHeight), "W5.4 catalog capture prepare");
     gpu.Bind();
+    if (background)
+    {
+        const float color[4] = {background->r, background->g, background->b, 1.0f};
+        gpu.context->ClearRenderTargetView(gpu.rtv.get(), color);
+    }
     Hr(View(scene).Composite(gpu.context.get(), D3D11_VIEWPORT{0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 1.0f}),
        "W5.4 catalog composite");
     std::vector<uint8_t> pixels;
@@ -861,6 +876,41 @@ inline bool TestProbeCoversEveryFieldKind(GraphicsFixture& gpu)
 
 // ---- Pictures frozen through a change (W5.4 review L2, M3) ------------------------------------------------------------------
 
+// The change both ways of one row, drawn frozen: for each direction, the picture before the change, the three frozen pictures
+// (0, 0.5 and 1 on the frame after it) and the settled picture. `picture` sees each frozen picture the moment it is composited
+// (the target still holds it, so it may be saved); `change` sees the direction's five pictures. FrozenPicturesFollow checks
+// them; CaptureControlMotion writes them to disk.
+template <class Picture, class Change>
+inline void RenderFrozenChanges(const Row& row, GraphicsFixture& gpu, Picture&& picture, Change&& change, const D2D1_COLOR_F* background = nullptr)
+{
+    Scene scene;
+    Build(scene, row, gpu);
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    for (const bool on : {true, false})
+    {
+        const auto before = Capture(scene, gpu, background);
+        row.apply(scene, on);
+        scene.clockMs += 16u;
+        Frame(scene, "W5.4 frozen pictures frame");
+        const auto frozenAt = [&](float progress, unsigned percent)
+        {
+            probe.frozenProgress = progress;
+            auto pixels          = Capture(scene, gpu, background);
+            probe.frozenProgress = -1.0f;
+            picture(on, percent, pixels);
+            return pixels;
+        };
+        const auto start = frozenAt(0.0f, 0u);
+        const auto half  = frozenAt(0.5f, 50u);
+        const auto end   = frozenAt(1.0f, 100u);
+        Settle(scene, 1'000u);
+        const auto after = Capture(scene, gpu, background);
+        change(on, before, start, half, end, after);
+    }
+    DxUi::Detail::InstallMotionProbe(previous);
+}
+
 // A row's change both ways, its pictures frozen at 0, 0.5 and 1 (MotionProbe::frozenProgress) on the frame after it: 0 shows
 // the state before the change, 1 the state after it (the picture once it has settled), and 0.5 differs from both, so every
 // quantity the change moves is drawn from its field's progress, none from the state alone. Returns whether the row held.
@@ -875,28 +925,16 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
             held = false;
         }
     };
-    Scene scene;
-    Build(scene, row, gpu);
-    DxUi::Detail::MotionProbe probe;
-    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
-    const auto frozenAt                       = [&](float progress)
+    RenderFrozenChanges(row,
+                        gpu,
+                        [](bool, unsigned, const std::vector<uint8_t>&) {},
+                        [&](bool on,
+                            const std::vector<uint8_t>& before,
+                            const std::vector<uint8_t>& start,
+                            const std::vector<uint8_t>& half,
+                            const std::vector<uint8_t>& end,
+                            const std::vector<uint8_t>& after)
     {
-        probe.frozenProgress = progress;
-        auto pixels          = Capture(scene, gpu);
-        probe.frozenProgress = -1.0f;
-        return pixels;
-    };
-    for (const bool on : {true, false})
-    {
-        const auto before = Capture(scene, gpu);
-        row.apply(scene, on);
-        scene.clockMs += 16u;
-        Frame(scene, "W5.4 frozen pictures frame");
-        const auto start = frozenAt(0.0f);
-        const auto half  = frozenAt(0.5f);
-        const auto end   = frozenAt(1.0f);
-        Settle(scene, 1'000u);
-        const auto after = Capture(scene, gpu);
         // The pixels where two pictures differ; a difference is printed with its bounds, so a gap is found without a debugger.
         const auto differ = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
         {
@@ -925,9 +963,124 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
         require(differ(start, before) <= row.frozenEndSlack, on, "frozen 0 shows the state before the change");
         require(differ(end, after) <= row.frozenEndSlack, on, "frozen 1 shows the state after it");
         require(half != start && half != end, on, "frozen 0.5 differs from both ends");
-    }
-    DxUi::Detail::InstallMotionProbe(previous);
+    });
     return held;
+}
+
+// ---- The frozen pictures on disk (W5.4 gate: captures at frozen progress 0, 0.5 and 1 per row in three themes) ---------------
+
+// SHA-256 of a picture's pixels, lower-case hex.
+inline std::string PixelsSha256(const std::vector<uint8_t>& pixels)
+{
+    std::array<UCHAR, 32u> hash{};
+    if (! BCRYPT_SUCCESS(BCryptHash(BCRYPT_SHA256_ALG_HANDLE,
+                                    nullptr,
+                                    0u,
+                                    const_cast<PUCHAR>(pixels.data()),
+                                    static_cast<ULONG>(pixels.size()),
+                                    hash.data(),
+                                    static_cast<ULONG>(hash.size()))))
+        return {};
+    constexpr char kDigits[] = "0123456789abcdef";
+    std::string hex;
+    for (const UCHAR value : hash)
+    {
+        hex.push_back(kDigits[value >> 4u]);
+        hex.push_back(kDigits[value & 0x0Fu]);
+    }
+    return hex;
+}
+
+// A row's name as a file name: lower case, letters and digits kept, every run of other characters one '-'.
+inline std::string FileSafeName(std::string_view name)
+{
+    std::string safe;
+    for (const char c : name)
+    {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            safe.push_back(c);
+        else if (c >= 'A' && c <= 'Z')
+            safe.push_back(static_cast<char>(c - 'A' + 'a'));
+        else if (! safe.empty() && safe.back() != '-')
+            safe.push_back('-');
+    }
+    while (! safe.empty() && safe.back() == '-')
+        safe.pop_back();
+    return safe;
+}
+
+// --capture-control-motion=<directory>: every catalog row in Light, Dark and High Contrast, both directions, its pictures
+// frozen at 0, 0.5 and 1 written to <directory>/<theme>/<row>-<on|off>-<000|050|100>.png, and <directory>/tiles.tsv with one
+// line per picture (relative path, width, height, SHA-256 of the pixels, moves). `moves` is yes when the three pictures of the
+// change are not all equal (a row that lands by rule does not move). Returns whether every picture was written.
+inline bool CaptureControlMotion(GraphicsFixture& gpu, const std::filesystem::path& directory)
+{
+    struct Tile
+    {
+        std::string path;
+        std::string sha;
+    };
+    bool written = true;
+    std::set<std::string> paths;
+    std::string tiles = "path\twidth\theight\tsha256\tmoves\n";
+    size_t pictures   = 0u;
+    size_t rows       = 0u;
+    for (const CatalogTheme theme : {CatalogTheme::Light, CatalogTheme::Dark, CatalogTheme::HighContrast})
+    {
+        for (const Row& row : kRows)
+        {
+            Row themed = row;
+            if (! RowInTheme(row, theme, themed))
+                continue;
+            // A row set to a theme of its own runs in it, once: its folder is that theme's.
+            const char* const folder = themed.theme == CatalogTheme::Light ? "light" : themed.theme == CatalogTheme::Dark ? "dark" : "high-contrast";
+            ++rows;
+            const D2D1_COLOR_F background = MakeCatalogTheme(themed.theme, false).windowBackground;
+            std::vector<Tile> group;
+            RenderFrozenChanges(themed,
+                                gpu,
+                                [&](bool on, unsigned percent, const std::vector<uint8_t>& pixels)
+            {
+                char suffix[40];
+                std::snprintf(suffix, sizeof suffix, "-%s-%03u.png", on ? "on" : "off", percent);
+                const std::string relative = std::string(folder) + '/' + FileSafeName(themed.name) + suffix;
+                if (! paths.insert(relative).second)
+                {
+                    std::cout << "capture: two pictures want the file " << relative << '\n';
+                    written = false;
+                }
+                const HRESULT saved = gpu.Save(directory / relative);
+                if (FAILED(saved))
+                {
+                    std::cout << "capture: cannot write " << relative << " (0x" << std::hex << static_cast<unsigned long>(saved) << std::dec << ")\n";
+                    written = false;
+                }
+                group.push_back({relative, PixelsSha256(pixels)});
+            },
+                                [&](bool, const auto&, const auto&, const auto&, const auto&, const auto&)
+            {
+                // The change's three frozen pictures are the group's last three tiles.
+                const size_t first = group.size() - 3u;
+                const bool moves =
+                    group[first].sha != group[first + 1u].sha || group[first + 1u].sha != group[first + 2u].sha || group[first].sha != group[first + 2u].sha;
+                for (size_t index = first; index < group.size(); ++index)
+                {
+                    tiles += group[index].path + '\t' + std::to_string(gpu.width) + '\t' + std::to_string(gpu.height) + '\t' + group[index].sha + '\t' +
+                             (moves ? "yes" : "no") + '\n';
+                    ++pictures;
+                }
+            },
+                                &background);
+        }
+    }
+    std::filesystem::create_directories(directory);
+    std::ofstream out(directory / "tiles.tsv", std::ios::binary);
+    out << tiles;
+    if (! out)
+        written = false;
+    std::cout << "control motion capture: " << rows << " row runs, " << pictures << " pictures in " << directory.string() << (written ? "" : " (failed)")
+              << '\n';
+    return written;
 }
 
 // ---- A retarget in flight (W5.4 review M3) ----------------------------------------------------------------------------------

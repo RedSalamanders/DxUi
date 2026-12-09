@@ -2597,6 +2597,16 @@ __declspec(noinline) static int RunFunctionalTests()
         SelectionMotionTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.4: the catalog's pictures frozen at progress 0, 0.5 and 1, written as PNG files plus tiles.tsv under the directory
+    // (--capture-control-motion=<directory>; WARP, no window).
+    constexpr std::wstring_view kCaptureControlMotion = L"--capture-control-motion=";
+    if (__argc == 2 && std::wstring_view(__wargv[1]).starts_with(kCaptureControlMotion) && std::wstring_view(__wargv[1]).size() > kCaptureControlMotion.size())
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "control motion capture WARP device");
+        return ControlMotionCatalog::CaptureControlMotion(gpu, std::filesystem::path(std::wstring_view(__wargv[1]).substr(kCaptureControlMotion.size()))) ? 0
+                                                                                                                                                          : 1;
+    }
     // Plan W5.3 alone: render effects (transform, opacity, clip), their gate and their oracle script.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-render-effects")
     {
