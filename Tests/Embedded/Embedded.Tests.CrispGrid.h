@@ -254,7 +254,7 @@ inline void TestGridRowFocusRingClearOfBorder(GraphicsFixture& gpu)
     const std::optional<D2D1_RECT_F> row  = focused ? made.grid->GetVisibleRowRect(static_cast<size_t>(*focused - 1u)) : std::nullopt;
     if (! row)
         Fail("W5.13 L3: the keyboard did not focus a visible row");
-    const int hairline  = CrispGeometry::ExpectedHairlinePx(dpi);
+    const int hairline  = CrispGeometry::ExpectedHairlinePx(static_cast<float>(dpi));
     const int inner     = Px(bounds.left, dpi) + hairline; // the first column inside the border
     const int middle    = Px((row->top + row->bottom) * 0.5f, dpi);
     const uint32_t fill = CrispGeometry::PixelOf(frame, inner + 6, middle);
@@ -331,7 +331,7 @@ inline void TestGridSelectedRowKeepsSeparator(GraphicsFixture& gpu)
         const int edge             = static_cast<int>(std::lround(topPx)); // the separator above ends at this pixel edge
         const int from = Px(bounds.left + 8.0f, dpi), to = Px(bounds.left + 200.0f, dpi);
         int changed = 0;
-        for (int y = edge - CrispGeometry::ExpectedHairlinePx(dpi) - 2; y < edge; ++y)
+        for (int y = edge - CrispGeometry::ExpectedHairlinePx(static_cast<float>(dpi)) - 2; y < edge; ++y)
             for (int x = from; x < to; ++x)
                 changed += CrispGeometry::PixelOf(selected, x, y) != CrispGeometry::PixelOf(unselected, x, y) ? 1 : 0;
         if (changed != 0)

@@ -133,7 +133,7 @@ template <typename Scene, typename MakeScene> void RunSlidingCardKeepsTextOnItsB
             scene->slots[1] = card;
             scene->SetRoot(std::move(root));
             const float scale     = static_cast<float>(dpi) / 96.0f;
-            const int hairlinePx  = CrispGeometry::ExpectedHairlinePx(dpi);
+            const int hairlinePx  = CrispGeometry::ExpectedHairlinePx(static_cast<float>(dpi));
             const int searchRows  = static_cast<int>(std::ceil(48.0f * scale));
             const std::string run = std::format("{} {} dpi", diagonal ? "diagonal" : "vertical", dpi);
             std::optional<uint32_t> borderColour;
