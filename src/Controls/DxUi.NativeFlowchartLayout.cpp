@@ -14,6 +14,44 @@ namespace
 {
 constexpr auto NoIndex  = MarkdownNoNode;
 constexpr double Margin = 8.0, NodeGap = 24.0, RankGap = 24.0, PortGap = 16.0;
+constexpr double FeedbackClearance = 6.0;
+using Connector                    = decltype(FlowchartPlacedEdge::path);
+
+FlowchartRect SegmentBounds(FlowchartPoint first, FlowchartPoint last) noexcept
+{
+    return {std::min(first.x, last.x), std::min(first.y, last.y), std::abs(last.x - first.x), std::abs(last.y - first.y)};
+}
+bool Touches(FlowchartRect a, FlowchartRect b, double clearance) noexcept
+{
+    return a.x <= b.x + b.width + clearance && b.x <= a.x + a.width + clearance && a.y <= b.y + b.height + clearance && b.y <= a.y + a.height + clearance;
+}
+bool TouchesConnector(FlowchartRect box, const Connector& path, double clearance) noexcept
+{
+    for (std::size_t leg = 1u; leg < path.size(); ++leg)
+    {
+        const auto bounds = SegmentBounds(path[leg - 1u], path[leg]);
+        if ((bounds.width > 0.0 || bounds.height > 0.0) && Touches(box, bounds, clearance))
+            return true;
+    }
+    return false;
+}
+std::pair<double, double> ConnectorCost(const Connector& path) noexcept
+{
+    double length{}, bendCost{};
+    bool hadLeg{}, vertical{};
+    for (std::size_t leg = 1u; leg < path.size(); ++leg)
+    {
+        const auto bounds = SegmentBounds(path[leg - 1u], path[leg]);
+        if (bounds.width == 0.0 && bounds.height == 0.0)
+            continue;
+        if (hadLeg && vertical != (bounds.width == 0.0))
+            bendCost += 12.0;
+        length += bounds.width + bounds.height;
+        hadLeg   = true;
+        vertical = bounds.width == 0.0;
+    }
+    return {length + bendCost, length};
+}
 bool Valid(FlowchartSize value) noexcept
 {
     return std::isfinite(value.width) && std::isfinite(value.height) && value.width >= 0.0 && value.height >= 0.0 &&
@@ -1017,9 +1055,13 @@ struct NativeFlowchartLayout::Preparation
         const auto groupMask = graph->nodes[edge.from].groupMask;
         // Keep authored bundles in their reserved lanes. In horizontal cyclic
         // graphs a measured label can follow a clear long-axis corridor.
-        canShorten[index] = graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && ! direct[index] && ! parallel &&
-                            placed.route == FlowchartRoute::Forward && (edge.label.empty() || (routeCycles && horizontal)) &&
-                            groupMask == graph->nodes[edge.to].groupMask && (groupMask != 0u || rank[edge.to] > row + 1u);
+        const bool nearbyReturn = back && row > rank[edge.to] && row - rank[edge.to] <= 2u;
+        const bool localReturn  = routeCycles && nearbyReturn && edge.style != FlowchartLineStyle::Invisible &&
+                                  SupportsSeparatePorts(graph->nodes[edge.from].shape) && SupportsSeparatePorts(graph->nodes[edge.to].shape);
+        const bool forwardSkip  = graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && ! direct[index] && placed.route == FlowchartRoute::Forward &&
+                                  (edge.label.empty() || (routeCycles && horizontal)) && groupMask == graph->nodes[edge.to].groupMask &&
+                                  (groupMask != 0u || rank[edge.to] > row + 1u);
+        canShorten[index]       = ! parallel && (localReturn || forwardSkip);
         if (placed.separateCrossings)
         {
             startPort[index]       = ++after[row];
@@ -1596,6 +1638,143 @@ struct NativeFlowchartLayout::Preparation
             return Stage::DenseLabels;
         return canShorten.any() ? Stage::ShortenRoutes : Stage::TransformNodes;
     }
+    bool FeedbackPathClear(std::size_t index, const Connector& path) const noexcept
+    {
+        const auto& edge = graph->edges[index];
+        for (std::size_t leg = 1u; leg < path.size(); ++leg)
+        {
+            const auto segment = SegmentBounds(path[leg - 1u], path[leg]);
+            if (segment.width == 0.0 && segment.height == 0.0)
+                continue;
+            for (std::size_t node = 0u; node < plan->nodes.size(); ++node)
+            {
+                // Only the perpendicular approach may be inside the bounding
+                // rectangle of its own curved or sloped attachment face.
+                if ((leg == 1u && node == edge.from) || (leg + 1u == path.size() && node == edge.to))
+                    continue;
+                if (Touches(segment, plan->nodes[node].bounds, FeedbackClearance))
+                    return false;
+            }
+            for (std::size_t other = 0u; other < plan->edges.size(); ++other)
+            {
+                const auto& route = plan->edges[other];
+                if (other == index || route.style == FlowchartLineStyle::Invisible)
+                    continue;
+                if ((route.hasLabel && Touches(segment, route.label, FeedbackClearance)) || TouchesConnector(segment, route.path, FeedbackClearance))
+                    return false;
+            }
+        }
+        return true;
+    }
+    bool FeedbackLabelClear(std::size_t index, FlowchartRect label) const noexcept
+    {
+        if (label.x < Margin || label.x + label.width > bandLeft + bandWidth + rightWidth + Margin ||
+            std::ranges::any_of(plan->nodes, [&](const auto& node) { return Touches(label, node.bounds, FeedbackClearance); }))
+            return false;
+        for (std::size_t other = 0u; other < plan->edges.size(); ++other)
+        {
+            const auto& route = plan->edges[other];
+            if (other != index && route.style != FlowchartLineStyle::Invisible &&
+                ((route.hasLabel && Touches(label, route.label, FeedbackClearance)) || TouchesConnector(label, route.path, FeedbackClearance)))
+                return false;
+        }
+        return true;
+    }
+    void ShortenFeedback(std::size_t index)
+    {
+        const auto& model = graph->edges[index];
+        auto& edge        = plan->edges[index];
+        const auto& from  = plan->nodes[model.from];
+        const auto& to    = plan->nodes[model.to];
+        const auto first = edge.path[1u].y, last = edge.path[4u].y;
+        if (first <= last || (edge.hasLabel && first - last < edge.label.height + 2.0 * Margin))
+            return;
+
+        const auto portRange = [&](std::size_t node, bool top, double side)
+        {
+            const auto& rect  = plan->nodes[node].bounds;
+            const auto center = side * (rect.x + rect.width / 2.0);
+            auto inner        = center;
+            for (std::size_t peer = 0u; peer < plan->edges.size(); ++peer)
+            {
+                const auto& route = plan->edges[peer];
+                if (peer == index || route.route == FlowchartRoute::Self || route.style == FlowchartLineStyle::Invisible)
+                    continue;
+                const auto& connection = graph->edges[peer];
+                const bool back        = route.route == FlowchartRoute::Back;
+                if (connection.from == node && back == top)
+                    inner = std::max(inner, side * route.path.front().x + 10.0);
+                if (connection.to == node && back != top)
+                    inner = std::max(inner, side * route.path.back().x + 10.0);
+            }
+            return std::pair{inner, center + rect.width / 2.0 - Margin};
+        };
+        const auto attachment = [](const FlowchartPlacedNode& node, double x, bool top)
+        {
+            const auto& rect = node.bounds;
+            const auto half  = rect.width / 2.0;
+            const auto inset = AttachmentInset(node.shape, half, rect.height / 2.0, x - rect.x - half);
+            return FlowchartPoint{x, top ? rect.y + inset : rect.y + rect.height - inset};
+        };
+        const auto original = ConnectorCost(edge.path);
+        auto best           = original;
+        for (const auto side : {-1.0, 1.0})
+        {
+            const auto source = portRange(model.from, true, side);
+            const auto target = portRange(model.to, false, side);
+            if (source.first > source.second || target.first > target.second)
+                continue;
+
+            auto flank = std::max(source.first, target.first);
+            for (const auto& node : plan->nodes)
+                if (node.bounds.y - FeedbackClearance < first && node.bounds.y + node.bounds.height + FeedbackClearance > last)
+                    flank = std::max(flank, side * (node.bounds.x + (side > 0.0 ? node.bounds.width : 0.0)) + FeedbackClearance + 1.0);
+
+            // A shared port column can be straight. The flank clears the
+            // boxes in the rank span when neither port column is available.
+            for (const auto lane : {source.first, target.first, flank})
+            {
+                const auto cross = side * lane;
+                if (cross < Margin || cross > bandLeft + bandWidth + rightWidth + Margin)
+                    continue;
+                const auto fromX = side * std::clamp(lane, source.first, source.second);
+                const auto toX   = side * std::clamp(lane, target.first, target.second);
+                const Connector candidate{
+                    {attachment(from, fromX, true), {fromX, first}, {cross, first}, {cross, last}, {toX, last}, attachment(to, toX, false)}};
+                const auto cost = ConnectorCost(candidate);
+                if (cost >= best || cost.second >= original.second || ! FeedbackPathClear(index, candidate))
+                    continue;
+
+                auto label = edge.label;
+                if (edge.hasLabel)
+                {
+                    bool found{};
+                    const auto travel = first - last - label.height - 2.0 * Margin;
+                    for (const auto position : {.5, .25, .75})
+                    {
+                        label.y = last + Margin + position * travel;
+                        for (const auto labelSide : {side, -side})
+                        {
+                            label.x = cross + (labelSide > 0.0 ? FeedbackClearance : -FeedbackClearance - label.width);
+                            if ((found = FeedbackLabelClear(index, label)))
+                                break;
+                        }
+                        if (found)
+                            break;
+                    }
+                    if (! found)
+                        continue;
+                }
+                const auto oldTip = model.markerAtStart ? edge.path.front() : edge.path.back();
+                const auto newTip = model.markerAtStart ? candidate.front() : candidate.back();
+                for (auto& point : edge.arrow)
+                    Shift(point, {newTip.x - oldTip.x, newTip.y - oldTip.y});
+                edge.path  = candidate;
+                edge.label = label;
+                best       = cost;
+            }
+        }
+    }
     void ShortenRoutes()
     {
         if (cursor == plan->edges.size())
@@ -1607,6 +1786,11 @@ struct NativeFlowchartLayout::Preparation
         auto& edge       = plan->edges[index];
         if (! canShorten[index])
             return;
+        if (edge.route == FlowchartRoute::Back)
+        {
+            ShortenFeedback(index);
+            return;
+        }
 
         constexpr double clearance = 6.0;
         const auto first = edge.path[1u], last = edge.path[4u];

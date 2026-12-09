@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -295,4 +296,16 @@ Reviewed --> Saved : Save
 ```
 )MD",
 };
+inline std::wstring_view DiagramFitBody(std::size_t index) noexcept
+{
+    const auto fence = diagramFitSamples[index];
+    const auto start = fence.find(L'\n') + 1u;
+    return fence.substr(start, fence.rfind(L"\x60\x60\x60") - start);
+}
+// docs/examples/complex-flowcharts.md, F04.
+inline constexpr std::wstring_view dependencyOrderingBody =
+    L"graph BT\nSource[Source revision]\nSelection[Selection state]\nTheme[Theme and DPI]\nSyntax[Parsed syntax]\n"
+    L"Metrics[Measured labels]\nGeometry[Native geometry]\nResources[Device resources]\nPaint[Paint cached content]\n"
+    L"Surface([Completed surface])\nSource --> Syntax\nSyntax --> Geometry\nTheme --> Metrics --> Geometry\n"
+    L"Theme --> Resources\nGeometry --> Paint\nResources --> Paint\nSelection --> Paint\nPaint --> Surface\nSource --- Selection\n";
 } // namespace SemanticDiagramTests

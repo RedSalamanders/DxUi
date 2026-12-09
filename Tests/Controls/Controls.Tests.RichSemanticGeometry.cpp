@@ -855,6 +855,93 @@ void TestNativeDiagramOmitsCodeBackdrop()
     Require(raster(L"```mermaid\nflowchart LR\nA[Write] --> B[Review]\n```\n", true) == 0u,
             "a native graph paints no pixels with the inline-code backdrop brush");
 }
+void TestNativeFlowchartFeedbackCorridors()
+{
+    using namespace DxUi::RichText::Detail;
+    const auto write   = PreparedFlowchartTests::WriteFactory();
+    const auto drawing = PreparedFlowchartTests::DrawingFactory();
+    const std::array sources{SemanticDiagramTests::DiagramFitBody(0u),
+                             SemanticDiagramTests::DiagramFitBody(1u),
+                             SemanticDiagramTests::DiagramFitBody(2u),
+                             SemanticDiagramTests::dependencyOrderingBody};
+    constexpr std::array<std::size_t, 4u> nodeCounts{20u, 14u, 8u, 9u}, edgeCounts{26u, 20u, 12u, 10u};
+    for (std::size_t sample = 0u; sample < sources.size(); ++sample)
+    {
+        const auto graph = FlowchartLayoutTests::Graph(sources[sample]);
+        Require(graph && graph->source == sources[sample] && graph->nodes.size() == nodeCounts[sample] && graph->edges.size() == edgeCounts[sample],
+                std::format("F0{} retains the exact authored sample and expected topology", sample + 1u).c_str());
+        PreparedFlowchart prepared;
+        prepared.Begin(write.get(), drawing.get(), graph, {}, {1u, 1u});
+        PreparedFlowchartTests::Complete(prepared, Require);
+        const auto plan = prepared.Geometry();
+        Require(prepared.Ready() && plan && plan->nodes.size() == nodeCounts[sample] && plan->edges.size() == edgeCounts[sample],
+                std::format("F0{} retains measured native geometry", sample + 1u).c_str());
+        FlowchartLayoutTests::Invariants(*plan, Require);
+        if (sample != 0u)
+            continue;
+
+        const auto connection = [&](std::wstring_view from, std::wstring_view to) -> const FlowchartPlacedEdge&
+        {
+            const auto found =
+                std::ranges::find_if(graph->edges, [&](const auto& edge) { return graph->nodes[edge.from].key == from && graph->nodes[edge.to].key == to; });
+            Require(found != graph->edges.end(), "the authored connection remains in the exact F01 model");
+            return plan->edges[static_cast<std::size_t>(found - graph->edges.begin())];
+        };
+        const auto& saveReturn = connection(L"Save", L"Frame");
+        const auto& retry      = connection(L"Failed", L"Stage");
+        Require(saveReturn.path.front().x > connection(L"Edited", L"Save").path.back().x &&
+                    saveReturn.path.back().x > connection(L"Frame", L"Edited").path.front().x &&
+                    retry.path.front().x > connection(L"Replace", L"Failed").path.back().x &&
+                    retry.path.back().x > connection(L"Stage", L"Replace").path.front().x,
+                "F01 feedback uses right-side ports separate from the forward reading path");
+        Require(std::ranges::all_of(retry.path, [&](auto point) { return FlowchartLayoutTests::Near(point.x, retry.path.front().x); }),
+                "F01 retry is straight through the clear shared attachment column");
+
+        const auto distance  = [](FlowchartPoint a, FlowchartPoint b) { return std::abs(a.x - b.x) + std::abs(a.y - b.y); };
+        const auto onSegment = [&](FlowchartPoint point, FlowchartPoint first, FlowchartPoint last)
+        {
+            if (FlowchartLayoutTests::Near(distance(first, last), 0.0))
+                return false;
+            const auto euclidean = [](auto a, auto b) { return std::hypot(a.x - b.x, a.y - b.y); };
+            return FlowchartLayoutTests::Near(euclidean(first, point) + euclidean(point, last), euclidean(first, last));
+        };
+        for (const auto* edge : {&saveReturn, &retry})
+        {
+            Require(edge->route == FlowchartRoute::Back && edge->hasArrow && edge->hasLabel &&
+                        FlowchartLayoutTests::Near(edge->arrow[0u].x, edge->path.back().x) &&
+                        FlowchartLayoutTests::Near(edge->arrow[0u].y, edge->path.back().y) && edge->arrow[1u].y > edge->arrow[0u].y,
+                    "the caption and upward arrow remain on the authored return");
+            double length{};
+            std::size_t bends{};
+            bool hadLeg{}, horizontal{};
+            for (std::size_t leg = 1u; leg < edge->path.size(); ++leg)
+            {
+                const auto a = edge->path[leg - 1u], b = edge->path[leg];
+                length += distance(a, b);
+                if (FlowchartLayoutTests::Near(distance(a, b), 0.0))
+                    continue;
+                const bool nextHorizontal = FlowchartLayoutTests::Near(a.y, b.y);
+                bends += hadLeg && nextHorizontal != horizontal;
+                hadLeg     = true;
+                horizontal = nextHorizontal;
+                for (const auto& other : plan->edges)
+                {
+                    if (&other == edge)
+                        continue;
+                    for (std::size_t peer = 1u; peer < other.path.size(); ++peer)
+                    {
+                        const auto c = other.path[peer - 1u], d = other.path[peer];
+                        Require(! FlowchartLayoutTests::ProperIntersection(a, b, c, d) && ! onSegment(a, c, d) && ! onSegment(b, c, d) &&
+                                    ! onSegment(c, a, b) && ! onSegment(d, a, b),
+                                "the local return has exclusive clearance from other connectors");
+                    }
+                }
+            }
+            Require(bends <= 2u && FlowchartLayoutTests::Near(length, distance(edge->path.front(), edge->path.back())),
+                    "the local return uses the Manhattan length with at most two bends");
+        }
+    }
+}
 void TestNativeDiagramLabelBackdrops()
 {
     using namespace DxUi::RichText;
@@ -1401,6 +1488,7 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestNativeSequenceExtensionsRasterAndResources);
     DXUI_RUN_TEST(TestNativeDiagramLabelBrushRetirement);
     DXUI_RUN_TEST(TestNativeDiagramOmitsCodeBackdrop);
+    DXUI_RUN_TEST(TestNativeFlowchartFeedbackCorridors);
     DXUI_RUN_TEST(TestNativeDiagramLabelBackdrops);
     DXUI_RUN_TEST(TestRichSemanticDocumentHeadingMarginsAndIndentation);
     DXUI_RUN_TEST(TestRichSemanticGeometryAtomicNavigationAndCancellation);
