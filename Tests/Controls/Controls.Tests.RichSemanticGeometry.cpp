@@ -860,23 +860,77 @@ void TestNativeFlowchartFeedbackCorridors()
     using namespace DxUi::RichText::Detail;
     const auto write   = PreparedFlowchartTests::WriteFactory();
     const auto drawing = PreparedFlowchartTests::DrawingFactory();
-    const std::array sources{SemanticDiagramTests::DiagramFitBody(0u),
-                             SemanticDiagramTests::DiagramFitBody(1u),
-                             SemanticDiagramTests::DiagramFitBody(2u),
-                             SemanticDiagramTests::dependencyOrderingBody};
-    constexpr std::array<std::size_t, 4u> nodeCounts{20u, 14u, 8u, 9u}, edgeCounts{26u, 20u, 12u, 10u};
+    const std::array sources{
+        SemanticDiagramTests::DiagramFitBody(0u),
+        SemanticDiagramTests::DiagramFitBody(1u),
+        SemanticDiagramTests::DiagramFitBody(2u),
+        SemanticDiagramTests::dependencyOrderingBody,
+        std::wstring_view{L"flowchart TD\nDraft -->|review| Summary\nNotes -->|check| Preview\nDraft -->|preview| Preview\nNotes -->|summarize| Summary"}};
+    constexpr std::array<std::size_t, 5u> nodeCounts{20u, 14u, 8u, 9u, 4u}, edgeCounts{26u, 20u, 12u, 10u, 4u};
     for (std::size_t sample = 0u; sample < sources.size(); ++sample)
     {
         const auto graph = FlowchartLayoutTests::Graph(sources[sample]);
         Require(graph && graph->source == sources[sample] && graph->nodes.size() == nodeCounts[sample] && graph->edges.size() == edgeCounts[sample],
-                std::format("F0{} retains the exact authored sample and expected topology", sample + 1u).c_str());
+                std::format("flowchart fixture {} retains its exact source and topology", sample + 1u).c_str());
         PreparedFlowchart prepared;
         prepared.Begin(write.get(), drawing.get(), graph, {}, {1u, 1u});
         PreparedFlowchartTests::Complete(prepared, Require);
         const auto plan = prepared.Geometry();
         Require(prepared.Ready() && plan && plan->nodes.size() == nodeCounts[sample] && plan->edges.size() == edgeCounts[sample],
-                std::format("F0{} retains measured native geometry", sample + 1u).c_str());
+                std::format("flowchart fixture {} retains measured native geometry", sample + 1u).c_str());
         FlowchartLayoutTests::Invariants(*plan, Require);
+
+        const auto crossingCount = FlowchartLayoutTests::ProperRouteCrossings(plan->edges);
+        if (sample == 1u || sample == 4u)
+        {
+            // Use the visible label rectangle and the other connectors'
+            // orthogonal segments. The edge's own stroke can carry its label.
+            const auto overlap = [](double a, double b, double c, double d) { return std::max(std::min(a, b), c) < std::min(std::max(a, b), d); };
+            for (std::size_t edge = 0u; edge < plan->edges.size(); ++edge)
+            {
+                const auto& labeled = plan->edges[edge];
+                if (! labeled.hasLabel)
+                    continue;
+                const auto& box = labeled.label;
+                for (std::size_t other = 0u; other < plan->edges.size(); ++other)
+                {
+                    if (other == edge)
+                        continue;
+                    const auto& path = plan->edges[other].path;
+                    for (std::size_t leg = 1u; leg < path.size(); ++leg)
+                    {
+                        const auto a = path[leg - 1u], b = path[leg];
+                        const bool covers = (a.x == b.x && box.x < a.x && a.x < box.x + box.width && overlap(a.y, b.y, box.y, box.y + box.height)) ||
+                                            (a.y == b.y && box.y < a.y && a.y < box.y + box.height && overlap(a.x, b.x, box.x, box.x + box.width));
+                        Require(! covers, "the native route cannot cover another relationship's label");
+                    }
+                }
+            }
+        }
+        if (sample == 1u)
+        {
+            Require(crossingCount <= 12u, "F02's fixed topology avoids at least four of the original sixteen crossings");
+            const auto backoff = std::ranges::find_if(
+                graph->edges, [&](const auto& model) { return graph->nodes[model.from].key == L"Backoff" && graph->nodes[model.to].key == L"Queue"; });
+            Require(backoff != graph->edges.end(), "the authored retry returns to the bounded queue");
+            const auto& retry = plan->edges[static_cast<std::size_t>(backoff - graph->edges.begin())];
+            Require(retry.route == FlowchartRoute::Back && retry.hasArrow && retry.arrow[1u].x > retry.arrow[0u].x &&
+                        std::abs(retry.path[2u].y - retry.path.front().y) < 225.0 && std::abs(retry.path[3u].y - retry.path.back().y) < 225.0,
+                    "F02's leftward retry uses a closer measured lane");
+        }
+        if (sample == 4u)
+        {
+            Require(crossingCount == 1u, "four dense joins retain the single proper crossing");
+            for (const auto index : {0u, 1u})
+            {
+                const auto& parallel = plan->edges[index];
+                Require(std::ranges::all_of(parallel.path, [&](auto point) { return FlowchartLayoutTests::Near(point.x, parallel.path.front().x); }) &&
+                            parallel.path.front().y < parallel.path.back().y && parallel.hasArrow && parallel.hasLabel &&
+                            FlowchartLayoutTests::Near(parallel.arrow[0u].x, parallel.path.back().x) &&
+                            FlowchartLayoutTests::Near(parallel.arrow[0u].y, parallel.path.back().y),
+                        "the outer dense joins straighten and keep the label and arrow on their own path");
+            }
+        }
         if (sample != 0u)
             continue;
 

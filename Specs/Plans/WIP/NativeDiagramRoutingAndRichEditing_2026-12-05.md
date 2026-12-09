@@ -198,6 +198,11 @@ before fit and pan.
 
 #### B. Resolve the dense cases with measured escalation
 
+- [x] Improve long cyclic horizontal corridors and the four-link dense-join fixture at fixed
+  node positions. F02 has ten proper crossings and clear label bounds. Both outer dense links are
+  straight and the two inner links retain their crossing. The measured F01, F03 and F04 routes
+  passed the comparison. [Completed routing slice](../Done/F02AndDenseJoinRouting_2026-12-09.md)
+
 - [ ] **Add a bounded orthogonal search for blocked local candidates.** Generate a sparse visibility graph
   from legal ports, corridor intersections and expanded obstacle corners. Carry the incoming axis in
   each search state so a bend is charged explicitly. Use Manhattan distance as the lower bound for
