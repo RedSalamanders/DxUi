@@ -1315,14 +1315,15 @@ void PaintPopupMaterialSurface(ControlHost& host,
     }
     const PopupMaterialStyle& material = ! fallsBackToSolid ? requestedMaterial : (solidMaterial ? *solidMaterial : opaqueMaterial);
 
-    const D2D1_RECT_F shadowTargetRect   = InflateRect(rect, -material.shadowInsetDip, -material.shadowInsetDip);
-    const D2D1_ROUNDED_RECT rounded      = D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip);
-    const D2D1_RECT_F innerRect          = InflateRect(rect, -1.0f, -1.0f);
-    const D2D1_ROUNDED_RECT innerRounded = D2D1::RoundedRect(innerRect, (std::max)(0.0f, cornerRadiusDip - 1.0f), (std::max)(0.0f, cornerRadiusDip - 1.0f));
-    const float shadowRadiusDip          = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
-    const bool materialBlurs             = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
-    const bool liveBackdrop              = wantsLive && ! fallsBackToSolid;
-    const auto drawLiveBackdrop          = [&](PopupBackdropState& clip) noexcept
+    const D2D1_RECT_F shadowTargetRect = InflateRect(rect, -material.shadowInsetDip, -material.shadowInsetDip);
+    const D2D1_ROUNDED_RECT rounded    = D2D1::RoundedRect(rect, cornerRadiusDip, cornerRadiusDip);
+    // W5.13: the glaze and the shade cover the snapped rectangle, as the base fill does (DrawRoundedRect), so that nothing
+    // spills a partial pixel outside the border.
+    const D2D1_ROUNDED_RECT surfaceRounded = D2D1::RoundedRect(SnapRectToPixel(host, rect), cornerRadiusDip, cornerRadiusDip);
+    const float shadowRadiusDip            = (std::max)(0.0f, cornerRadiusDip - material.shadowInsetDip);
+    const bool materialBlurs               = material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
+    const bool liveBackdrop                = wantsLive && ! fallsBackToSolid;
+    const auto drawLiveBackdrop            = [&](PopupBackdropState& clip) noexcept
     { SurfaceBackdropAccess::Draw(host, *dc, clip, livePane, rect, cornerRadiusDip, material.backdropOpacity); };
     const bool hasBackdrop = (backdrop && materialBlurs) || liveBackdrop;
     // Both paints reuse the pre-blended shadow under a blurred backdrop. Solid popups over content keep the live passes.
@@ -1372,7 +1373,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
         freshGlaze = CreatePopupGradientBrush(*dc, rect, glazeColors);
         glaze      = freshGlaze.get();
         if (glaze)
-            dc->FillRoundedRectangle(rounded, glaze);
+            dc->FillRoundedRectangle(surfaceRounded, glaze);
         freshShade = CreatePopupGradientBrush(*dc, rect, shadeColors);
         shade      = freshShade.get();
     };
@@ -1420,7 +1421,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
         DrawRoundedRect(host, rect, material.baseFill, D2D1::ColorF(0, 0, 0, 0), cornerRadiusDip);
         glaze = cache.glaze.brush.get();
         shade = cache.shade.brush.get();
-        dc->FillRoundedRectangle(rounded, glaze);
+        dc->FillRoundedRectangle(surfaceRounded, glaze);
     }
     else if (uncached || Detail::g_paintVerificationActive)
     {
@@ -1501,21 +1502,29 @@ void PaintPopupMaterialSurface(ControlHost& host,
             }
             DrawRoundedRect(host, rect, material.baseFill, D2D1::ColorF(0, 0, 0, 0), cornerRadiusDip);
             if (glaze)
-                dc->FillRoundedRectangle(rounded, glaze);
+                dc->FillRoundedRectangle(surfaceRounded, glaze);
         }
     }
     if (shade)
-        dc->FillRoundedRectangle(rounded, shade);
+        dc->FillRoundedRectangle(surfaceRounded, shade);
 
+    // W5.13: the outer border is a hairline inside the snapped rectangle; the inner border and the top rim lie on the whole device
+    // pixels just inside it (translucent, as before).
+    const HairlineBorder outerBorder = ResolveHairlineBorder(host, rect, cornerRadiusDip);
+    const HairlineBorder innerBorder = ResolveHairlineBorder(
+        host, InflateRect(outerBorder.outer, -outerBorder.widthDip, -outerBorder.widthDip), (std::max)(0.0f, cornerRadiusDip - outerBorder.widthDip));
     if (auto* const topRimBrush = host.GetSolidBrush(material.topRim))
     {
-        const float rimY = rect.top + 1.0f;
-        dc->DrawLine(D2D1::Point2F(rect.left + cornerRadiusDip - 1.0f, rimY), D2D1::Point2F(rect.right - cornerRadiusDip + 1.0f, rimY), topRimBrush, 1.0f);
+        const float rimY = innerBorder.stroke.rect.top;
+        dc->DrawLine(D2D1::Point2F(rect.left + cornerRadiusDip - 1.0f, rimY),
+                     D2D1::Point2F(rect.right - cornerRadiusDip + 1.0f, rimY),
+                     topRimBrush,
+                     innerBorder.widthDip);
     }
     if (auto* const outerBorderBrush = host.GetSolidBrush(material.outerBorder))
-        dc->DrawRoundedRectangle(rounded, outerBorderBrush, 1.0f);
+        dc->DrawRoundedRectangle(outerBorder.stroke, outerBorderBrush, outerBorder.widthDip);
     if (auto* const innerBorderBrush = host.GetSolidBrush(material.innerBorder))
-        dc->DrawRoundedRectangle(innerRounded, innerBorderBrush, 1.0f);
+        dc->DrawRoundedRectangle(innerBorder.stroke, innerBorderBrush, innerBorder.widthDip);
 }
 
 void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, const TransientSurfaceOptions& options) noexcept
@@ -1584,18 +1593,25 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
             case OverlayMaterial::Acrylic: fillColor.a = std::min(fillColor.a, 0.72f); break;
         }
     }
-    if (ID2D1SolidColorBrush* const fill = host.GetSolidBrush(fillColor))
-    {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(surfaceRect, radius, radius), fill);
-    }
+    // W5.13: the border (2 DIP under High Contrast) is whole device pixels inside the snapped rectangle, and the fill (translucent
+    // or not) covers that rectangle, so nothing spills a partial pixel outside it; the inner rim lies on the pixels just inside.
     D2D1_COLOR_F borderColor = theme.overlayBorder;
     if (theme.highContrast)
     {
         borderColor.a = 1.0f;
     }
+    const HairlineBorder surfaceBorder = ResolveBorder(host, surfaceRect, radius, theme.highContrast ? 2.0f : 1.0f);
+    const D2D1_ROUNDED_RECT snappedSurface{surfaceBorder.outer, radius, radius};
+    if (ID2D1SolidColorBrush* const fill = host.GetSolidBrush(fillColor))
+    {
+        dc->FillRoundedRectangle(snappedSurface, fill);
+    }
     if (ID2D1SolidColorBrush* const border = host.GetSolidBrush(borderColor))
     {
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(surfaceRect, radius, radius), border, theme.highContrast ? 2.0f : 1.0f);
+        if (surfaceBorder.solid)
+            dc->FillRoundedRectangle(snappedSurface, border);
+        else
+            dc->DrawRoundedRectangle(surfaceBorder.stroke, border, surfaceBorder.widthDip);
     }
     if (! theme.highContrast && surfaceRect.right - surfaceRect.left > 2.0f && surfaceRect.bottom - surfaceRect.top > 2.0f)
     {
@@ -1603,15 +1619,16 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
         innerRimColor.a *= 0.45f;
         if (ID2D1SolidColorBrush* const innerRim = host.GetSolidBrush(innerRimColor))
         {
-            const D2D1_RECT_F innerRect = D2D1::RectF(surfaceRect.left + 1.0f, surfaceRect.top + 1.0f, surfaceRect.right - 1.0f, surfaceRect.bottom - 1.0f);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(innerRect, std::max(0.0f, radius - 1.0f), std::max(0.0f, radius - 1.0f)), innerRim, 1.0f);
+            const HairlineBorder rim = ResolveHairlineBorder(
+                host, InflateRect(surfaceBorder.outer, -surfaceBorder.widthDip, -surfaceBorder.widthDip), std::max(0.0f, radius - surfaceBorder.widthDip));
+            dc->DrawRoundedRectangle(rim.stroke, innerRim, rim.widthDip);
         }
     }
     if (options.pressed)
     {
         if (ID2D1SolidColorBrush* const pressed = host.GetSolidBrush(theme.pressedFill))
         {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(surfaceRect, radius, radius), pressed);
+            dc->FillRoundedRectangle(snappedSurface, pressed);
         }
     }
 }

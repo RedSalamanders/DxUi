@@ -8,6 +8,8 @@
 // one colour, then the inside colour on at least two pixels. A stroke centred on a pixel edge (the defect) reads two pixels of
 // partial mixes instead. Every scene is a ParityScene (IncrementalParity), so the same walk runs on the embedded view and on the
 // window host at 100, 125, 150 and 175%, in Light and in High Contrast.
+#include "Controls/DxUi.Internal.h"
+
 #include <DxUi/DxUi.h>
 
 #include <algorithm>
@@ -73,14 +75,26 @@ inline constexpr std::array<UINT, 4u> kDpis{96u, 120u, 144u, 168u};
 // `overOutside`: a separator drawn inside the row before it).
 struct Crossing final
 {
-    const char* what = "";
+    std::string what;
     D2D1_POINT_2F startDip{};
     int dx          = 0;
     int dy          = 1;
     float lengthDip = 12.0f;
     std::optional<D2D1_COLOR_F> border;
     bool overOutside = false;
+    // The border's width in DIPs (max(1, round(width x scale)) device pixels); `runPx`, when not 0, is the run's exact length
+    // instead (a narrow rectangle drawn as a fill in the border's colour).
+    float widthDip = 1.0f;
+    int runPx      = 0;
+    // A rim just inside the border (a popup surface's inner border or rim): one hairline of these colours, drawn in this order
+    // over the inside colour, follows the border before the inside.
+    std::vector<D2D1_COLOR_F> rim;
 };
+
+[[nodiscard]] inline int ExpectedBorderPx(float dpi, const Crossing& crossing) noexcept
+{
+    return crossing.runPx > 0 ? crossing.runPx : (std::max)(1, static_cast<int>(std::lround(crossing.widthDip * dpi / 96.0f)));
+}
 
 struct CrossingResult final
 {
@@ -144,19 +158,38 @@ struct CrossingResult final
     size_t run = 0u;
     while (edge + run < line.size() && SameColour(line[edge + run], line[edge]))
         ++run;
-    if (edge + run + 1u >= line.size())
+    size_t inside = edge + run;
+    size_t rimRun = 0u;
+    if (! crossing.rim.empty())
+    {
+        while (inside + rimRun < line.size() && SameColour(line[inside + rimRun], line[inside]))
+            ++rimRun;
+        inside += rimRun;
+    }
+    if (inside + 1u >= line.size())
         return fail("the walk ends inside the line");
-    if (! SameColour(line[edge + run], line[edge + run + 1u]))
-        return fail(std::format("a {}-pixel run is followed by a partial pixel {:08X} before the inside {:08X}", run, line[edge + run], line[edge + run + 1u]));
+    if (! SameColour(line[inside], line[inside + 1u]))
+        return fail(std::format("a {}-pixel run is followed by a partial pixel {:08X} before the inside {:08X}", run, line[inside], line[inside + 1u]));
     if (static_cast<int>(run) != expectedPx)
         return fail(std::format("the line is {} px wide", run));
     // The run is the border itself at full coverage: a stroke centred on a pixel edge at 150% or 175% covers two pixels by 75%
     // or 87.5%, two equal pixels that only the colour tells apart from a crisp 2-pixel line.
     if (crossing.border)
     {
-        const uint32_t expectedColour = BlendOver(*crossing.border, crossing.overOutside ? line[0] : line[edge + run]);
+        const uint32_t expectedColour = BlendOver(*crossing.border, crossing.overOutside ? line[0] : line[inside]);
         if (! SameColour(line[edge], expectedColour))
             return fail(std::format("the line's colour {:08X} is not the border colour {:08X}", line[edge], expectedColour));
+    }
+    if (! crossing.rim.empty())
+    {
+        const int rimPx = ExpectedHairlinePx(frame.dpi);
+        if (static_cast<int>(rimRun) != rimPx)
+            return fail(std::format("the rim inside the line is {} px wide, not {}", rimRun, rimPx));
+        uint32_t rimColour = line[inside];
+        for (const D2D1_COLOR_F& layer : crossing.rim)
+            rimColour = BlendOver(layer, rimColour);
+        if (! SameColour(line[edge + run], rimColour))
+            return fail(std::format("the rim's colour {:08X} is not {:08X}", line[edge + run], rimColour));
     }
     result.ok = true;
     return result;
@@ -176,9 +209,79 @@ enum CrispSlot : size_t
     kCrispGrid,
     kCrispOutlineButton,
     kCrispWindowCombo,
+    kCrispSurfaces,
+    kCrispSlider,
+    kCrispSelector,
     kCrispSlotCount,
 };
 static_assert(kCrispSlotCount <= kParitySlots);
+
+// The surfaces round 2 routed that no control of the scene shows without a window, painted as their owners paint them:
+// PaintTransientSurface (its border, 2 DIP under High Contrast, and its inner rim), the popup material surface a menu or a
+// ComboBox list draws (its outer border, inner border and top rim), DrawButtonChrome without a host (a Split chrome: its border
+// of 1 DIP and of 2 DIP, and its divider), and a rectangle lower than two border widths (drawn as a fill in the border's colour).
+inline constexpr D2D1_RECT_F kCrispTransientRect = {13.0f, 313.0f, 153.0f, 393.0f};
+inline constexpr D2D1_RECT_F kCrispMaterialRect  = {173.0f, 313.0f, 313.0f, 393.0f};
+inline constexpr D2D1_RECT_F kCrispChromeRect    = {333.0f, 413.0f, 493.0f, 445.0f};
+inline constexpr D2D1_RECT_F kCrispThickRect     = {513.0f, 413.0f, 641.0f, 445.0f};
+inline constexpr D2D1_RECT_F kCrispNarrowRect    = {13.0f, 458.0f, 153.0f, 458.8f};
+inline constexpr float kCrispSurfaceRadiusDip    = 8.0f;
+inline constexpr D2D1_COLOR_F kCrispChromeFill   = {0.95f, 0.95f, 0.95f, 1.0f};
+inline constexpr D2D1_COLOR_F kCrispChromeBorder = {0.40f, 0.40f, 0.40f, 1.0f};
+
+[[nodiscard]] inline DxUi::PopupMaterialStyle CrispPopupMaterial(const DxUi::ThemePalette& theme) noexcept
+{
+    DxUi::PopupMaterialStyle material = DxUi::ResolveMenuPopupMaterialForTest(theme);
+    material.drawShadow               = false; // the walk starts outside the surface
+    material.backdropOpacity          = 0.0f;  // no blur: nothing behind the surface to read
+    material.backdropBlurDip          = 0.0f;
+    return material;
+}
+
+[[nodiscard]] inline DxUi::ButtonChromeDrawSpec CrispChromeSpec(const D2D1_RECT_F& bounds, float borderDip) noexcept
+{
+    DxUi::ButtonChromeDrawSpec spec{};
+    spec.bounds  = bounds;
+    spec.variant = DxUi::ButtonVariant::Split;
+    DxUi::ButtonChromeCustomStyle style{};
+    style.fill            = kCrispChromeFill;
+    style.border          = kCrispChromeBorder;
+    style.text            = kCrispChromeBorder;
+    style.showBorder      = true;
+    style.borderStrokeDip = borderDip;
+    spec.customStyle      = style;
+    return spec;
+}
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+class CrispSurfaceProbe final : public DxUi::Control
+{
+public:
+    mutable DxUi::PopupSurfaceCache surfaceCache;
+
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        DxUi::PaintTransientSurface(host, kCrispTransientRect, DxUi::TransientSurfaceOptions{.cornerRadiusDip = kCrispSurfaceRadiusDip, .drawShadow = false});
+        DxUi::PaintPopupMaterialSurface(host,
+                                        surfaceCache,
+                                        nullptr,
+                                        kCrispMaterialRect,
+                                        kCrispSurfaceRadiusDip,
+                                        CrispPopupMaterial(host.GetTheme()),
+                                        DxUi::PopupShadowTarget::OverClearedSurface);
+        if (ID2D1SolidColorBrush* const brush = host.GetSolidBrush(kCrispChromeBorder))
+        {
+            DxUi::DrawButtonChrome(dc, brush, nullptr, nullptr, host.GetTheme(), CrispChromeSpec(kCrispChromeRect, 1.0f));
+            DxUi::DrawButtonChrome(dc, brush, nullptr, nullptr, host.GetTheme(), CrispChromeSpec(kCrispThickRect, 2.0f));
+        }
+        DxUi::DrawRoundedRect(host, kCrispNarrowRect, kCrispChromeFill, kCrispChromeBorder, 0.0f);
+    }
+};
+#pragma warning(pop)
 
 // Odd DIP positions, so that 125% and 175% put the edges between device pixels before they are snapped.
 template <typename Scene> void BuildCrispScene(Scene& scene, std::shared_ptr<ParityGridModel>& gridModel)
@@ -219,6 +322,17 @@ template <typename Scene> void BuildCrispScene(Scene& scene, std::shared_ptr<Par
     auto* windowCombo = root->AddChild<DxUi::ComboBox>();
     windowCombo->SetVariant(DxUi::ComboBoxVariant::Window);
     place(slots[kCrispWindowCombo] = windowCombo, 481.0f, 61.0f, 641.0f, 93.0f);
+    place(slots[kCrispSurfaces] = root->AddChild<CrispSurfaceProbe>(), 0.0f, 305.0f, 660.0f, 480.0f);
+    // A Slider with one tick mark at its middle (x 243 DIP), and a Selector Button (DrawButtonChrome with a host).
+    auto* slider = root->AddChild<DxUi::Slider>();
+    slider->SetMinimum(0.0);
+    slider->SetMaximum(100.0);
+    slider->SetValue(0.0);
+    slider->SetTickMarks({50.0});
+    place(slots[kCrispSlider] = slider, 173.0f, 400.0f, 313.0f, 440.0f);
+    auto* selector = root->AddChild<DxUi::Button>(L"");
+    selector->SetVariant(DxUi::ButtonVariant::Selector);
+    place(slots[kCrispSelector] = selector, 513.0f, 451.0f, 641.0f, 473.0f);
     scene.SetRoot(std::move(root));
 }
 
@@ -263,7 +377,7 @@ inline constexpr bool kWalkGridOpenFindings = false;
     const auto walk = [&](Crossing crossing, std::optional<D2D1_COLOR_F> border) -> CrossingResult
     {
         crossing.border       = border;
-        CrossingResult result = WalkCrossing(frame, crossing, border ? expected : 0);
+        CrossingResult result = WalkCrossing(frame, crossing, border ? ExpectedBorderPx(dpi, crossing) : 0);
         if (! result.ok)
             failures.push_back(std::string(highContrast ? "high contrast: " : "light: ") + result.message);
         return result;
@@ -340,6 +454,73 @@ inline constexpr bool kWalkGridOpenFindings = false;
         walk({"Grid row separator", {gridRow->left + 80.0f, gridRow->bottom - 4.0f}, 0, 1, 10.0f, {}, true}, rowLine);
     if constexpr (kWalkGridOpenFindings)
         walk({"Grid bottom edge", {483.0f, 405.0f}, 0, -1, 10.0f}, grid);
+
+    // The surfaces (CrispSurfaceProbe). PaintTransientSurface: its border (2 DIP under High Contrast, which draws no rim), then
+    // its inner rim, the border's colour at 45% of its alpha.
+    D2D1_COLOR_F transientBorder = theme.overlayBorder;
+    std::vector<D2D1_COLOR_F> transientRim;
+    float transientWidth = 1.0f;
+    if (highContrast)
+    {
+        transientBorder.a = 1.0f;
+        transientWidth    = 2.0f;
+    }
+    else
+    {
+        D2D1_COLOR_F rimColour = transientBorder;
+        rimColour.a *= 0.45f;
+        transientRim.push_back(rimColour);
+    }
+    const auto surfaceWalks =
+        [&](std::string_view name, const D2D1_RECT_F& rect, const D2D1_COLOR_F& border, float widthDip, const auto& rim, const auto& topRim)
+    {
+        const float midX = (rect.left + rect.right) * 0.5f;
+        const float midY = (rect.top + rect.bottom) * 0.5f;
+        const auto make  = [&](const char* edge, D2D1_POINT_2F start, int dx, int dy, const std::vector<D2D1_COLOR_F>& rimLayers)
+        {
+            Crossing crossing{std::format("{} {}", name, edge), start, dx, dy, 12.0f};
+            crossing.widthDip = widthDip;
+            crossing.rim      = rimLayers;
+            walk(crossing, border);
+        };
+        make("left edge", {rect.left - 4.0f, midY}, 1, 0, rim);
+        make("right edge", {rect.right + 4.0f, midY}, -1, 0, rim);
+        make("top edge", {midX, rect.top - 4.0f}, 0, 1, topRim);
+        make("bottom edge", {midX, rect.bottom + 4.0f}, 0, -1, rim);
+    };
+    surfaceWalks("PaintTransientSurface", kCrispTransientRect, transientBorder, transientWidth, transientRim, transientRim);
+    // The popup material: its outer border, then its inner border (and, along the top, the top rim under the inner border).
+    const DxUi::PopupMaterialStyle material = CrispPopupMaterial(theme);
+    surfaceWalks("Popup material surface",
+                 kCrispMaterialRect,
+                 material.outerBorder,
+                 1.0f,
+                 std::vector<D2D1_COLOR_F>{material.innerBorder},
+                 std::vector<D2D1_COLOR_F>{material.topRim, material.innerBorder});
+    // DrawButtonChrome without a host: the Split chrome's border of 1 and of 2 DIP and its divider (32 DIP from the right).
+    for (const auto& [rect, widthDip] : {std::pair{kCrispChromeRect, 1.0f}, std::pair{kCrispThickRect, 2.0f}})
+    {
+        const std::string_view name = widthDip == 1.0f ? "DrawButtonChrome (1 DIP)" : "DrawButtonChrome (2 DIP)";
+        surfaceWalks(name, rect, kCrispChromeBorder, widthDip, std::vector<D2D1_COLOR_F>{}, std::vector<D2D1_COLOR_F>{});
+    }
+    walk({"DrawButtonChrome divider", {kCrispChromeRect.right - 38.0f, (kCrispChromeRect.top + kCrispChromeRect.bottom) * 0.5f}, 1, 0, 12.0f},
+         kCrispChromeBorder);
+    // The Slider's tick mark (track centre 420 DIP, track 6 DIP thick, the tick from 1 to 6 DIP below it).
+    walk({"Slider tick mark", {239.0f, 426.5f}, 1, 0, 8.0f}, theme.borderDefault);
+    // The Selector Button: its border shows in High Contrast (as the standard Button's); in Light its fill edge is crisp.
+    DxUi::ButtonChromeDrawSpec selectorSpec{};
+    selectorSpec.bounds                              = D2D1::RectF(513.0f, 451.0f, 641.0f, 473.0f);
+    selectorSpec.variant                             = DxUi::ButtonVariant::Selector;
+    const DxUi::ButtonChromeResolvedStyle selector   = DxUi::ResolveButtonChromeResolvedStyle(theme, selectorSpec);
+    const std::optional<D2D1_COLOR_F> selectorBorder = selector.showBorder ? std::optional<D2D1_COLOR_F>(selector.border) : none;
+    walk({"Selector Button top edge", {541.0f, 447.0f}, 0, 1, 10.0f}, selectorBorder);
+    walk({"Selector Button left edge", {509.0f, 462.0f}, 1, 0, 9.0f}, selectorBorder);
+    walk({"Selector Button bottom edge", {541.0f, 477.0f}, 0, -1, 10.0f}, selectorBorder);
+    // A rectangle lower than two border widths at 150% and 175% (3 device pixels, a 2-pixel border): one run of the border's colour
+    // as high as the snapped rectangle, the outside on both sides.
+    Crossing narrow{"Narrow rectangle", {83.0f, kCrispNarrowRect.top - 4.0f}, 0, 1, 10.0f};
+    narrow.runPx = static_cast<int>(std::lround(kCrispNarrowRect.bottom * dpi / 96.0f) - std::lround(kCrispNarrowRect.top * dpi / 96.0f));
+    walk(narrow, kCrispChromeBorder);
     return failures;
 }
 

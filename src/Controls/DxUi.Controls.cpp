@@ -535,35 +535,25 @@ D2D1_RECT_F InflateRect(const D2D1_RECT_F& rect, float amountX, float amountY) n
 // W5.13: the snapping helpers, the hairline width and the translation snap (RenderEffectsAccess::SampleAt) read one scale,
 // PaintExtentAccess::PixelScale: the DPI the surface is painted at (an embedded view's float DPI, which GetDpi() truncates), the
 // host's DPI otherwise. One non-virtual call reading two host fields, as GetDpi() was.
-float SnapDipToPixel(const ControlHost& host, float dip) noexcept
+namespace
 {
-    const float scale = PaintExtentAccess::PixelScale(host);
+// The helpers below at a given scale (device pixels per DIP), for a caller that has a host (PaintExtentAccess::PixelScale) or
+// only a render target (DrawButtonChrome without a host: the target's DPI).
+[[nodiscard]] float SnapDipAt(float scale, float dip) noexcept
+{
     return std::round(dip * scale) / scale;
 }
 
-D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept
+[[nodiscard]] float BorderWidthPxAt(float scale, float borderDip) noexcept
 {
-    return D2D1::RectF(SnapDipToPixel(host, rect.left), SnapDipToPixel(host, rect.top), SnapDipToPixel(host, rect.right), SnapDipToPixel(host, rect.bottom));
+    return (std::max)(1.0f, std::round(borderDip * scale));
 }
 
-namespace
-{
-[[nodiscard]] float HairlineWidthPx(const ControlHost& host) noexcept
-{
-    return (std::max)(1.0f, std::round(PaintExtentAccess::PixelScale(host)));
-}
-} // namespace
-
-float HairlineWidthDip(const ControlHost& host) noexcept
-{
-    return HairlineWidthPx(host) / PaintExtentAccess::PixelScale(host);
-}
-
-HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept
+[[nodiscard]] HairlineBorder ResolveBorderAt(float scale, const D2D1_RECT_F& rect, float radiusDip, float borderDip) noexcept
 {
     HairlineBorder border;
-    border.outer       = SnapRectToPixel(host, rect);
-    border.widthDip    = HairlineWidthDip(host);
+    border.outer       = D2D1::RectF(SnapDipAt(scale, rect.left), SnapDipAt(scale, rect.top), SnapDipAt(scale, rect.right), SnapDipAt(scale, rect.bottom));
+    border.widthDip    = BorderWidthPxAt(scale, borderDip) / scale;
     const float half   = border.widthDip * 0.5f;
     D2D1_RECT_F centre = D2D1::RectF(border.outer.left + half, border.outer.top + half, border.outer.right - half, border.outer.bottom - half);
     // A rectangle narrower than the stroke keeps its centre line on its own centre.
@@ -573,7 +563,48 @@ HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F&
         centre.top = centre.bottom = (border.outer.top + border.outer.bottom) * 0.5f;
     const float radius = (std::max)(0.0f, radiusDip - half);
     border.stroke      = D2D1::RoundedRect(centre, radius, radius);
+    // Thinner or lower than two widths (a small tolerance for float error): a stroke would spill outside the rectangle.
+    const float twoWidths = 2.0f * border.widthDip - 0.01f / scale;
+    border.solid          = border.outer.right - border.outer.left < twoWidths || border.outer.bottom - border.outer.top < twoWidths;
     return border;
+}
+
+// The centre line of a line `widthPx` device pixels wide drawn as close as whole device pixels allow to `centerDip`.
+[[nodiscard]] float LineCenterDipAt(float scale, float centerDip, float widthPx) noexcept
+{
+    const float startPx = std::round(centerDip * scale - widthPx * 0.5f);
+    return (startPx + widthPx * 0.5f) / scale;
+}
+
+[[nodiscard]] float HairlineWidthPx(const ControlHost& host) noexcept
+{
+    return BorderWidthPxAt(PaintExtentAccess::PixelScale(host), 1.0f);
+}
+} // namespace
+
+float SnapDipToPixel(const ControlHost& host, float dip) noexcept
+{
+    return SnapDipAt(PaintExtentAccess::PixelScale(host), dip);
+}
+
+D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept
+{
+    return D2D1::RectF(SnapDipToPixel(host, rect.left), SnapDipToPixel(host, rect.top), SnapDipToPixel(host, rect.right), SnapDipToPixel(host, rect.bottom));
+}
+
+float HairlineWidthDip(const ControlHost& host) noexcept
+{
+    return HairlineWidthPx(host) / PaintExtentAccess::PixelScale(host);
+}
+
+HairlineBorder ResolveBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip, float borderDip) noexcept
+{
+    return ResolveBorderAt(PaintExtentAccess::PixelScale(host), rect, radiusDip, borderDip);
+}
+
+HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept
+{
+    return ResolveBorder(host, rect, radiusDip, 1.0f);
 }
 
 float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward) noexcept
@@ -583,10 +614,7 @@ float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward
 
 float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept
 {
-    const float scale   = PaintExtentAccess::PixelScale(host);
-    const float widthPx = HairlineWidthPx(host);
-    const float startPx = std::round(centerDip * scale - widthPx * 0.5f);
-    return (startPx + widthPx * 0.5f) / scale;
+    return LineCenterDipAt(PaintExtentAccess::PixelScale(host), centerDip, HairlineWidthPx(host));
 }
 
 void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounded, const D2D1_COLOR_F& color) noexcept
@@ -688,6 +716,14 @@ void DrawRoundedRect(ControlHost& host, const D2D1_RECT_F& rect, const D2D1_COLO
         return;
     }
     const bool opaque = fill.a >= 1.0f && stroke.a >= 1.0f;
+    if (border.solid)
+    {
+        // Thinner or lower than two border widths: the border covers it all, drawn as a fill so that nothing spills outside.
+        if (fill.a > 0.0f && ! opaque)
+            FillRoundedRectWithColor(host, rounded, fill);
+        FillRoundedRectWithColor(host, rounded, stroke);
+        return;
+    }
     if (fill.a > 0.0f)
         FillRoundedRectWithColor(host, opaque ? border.stroke : rounded, fill);
     DrawRoundedRectWithColor(host, border.stroke, stroke, border.widthDip);
@@ -1122,25 +1158,43 @@ void DrawResolvedButtonChrome(ControlHost* host,
         return;
     }
 
-    const float scale                     = ResolveButtonChromeScale(spec.scale);
-    const float cornerRadius              = style.cornerRadiusDip * scale;
-    const D2D1_ROUNDED_RECT roundedButton = D2D1::RoundedRect(spec.bounds, cornerRadius, cornerRadius);
-    const ButtonChromeLayout layout       = ComputeButtonChromeLayout(spec.bounds, spec.variant, scale);
-    const float offsetX                   = style.textOffsetXDip * scale;
-    const float offsetY                   = style.textOffsetYDip * scale;
-    const float borderStroke              = style.borderStrokeDip * scale;
-    const bool drawBorder                 = style.showBorder && borderStroke > 0.0f && style.border.a > 0.0f;
+    const float scale               = ResolveButtonChromeScale(spec.scale);
+    const float cornerRadius        = style.cornerRadiusDip * scale;
+    const ButtonChromeLayout layout = ComputeButtonChromeLayout(spec.bounds, spec.variant, scale);
+    const float offsetX             = style.textOffsetXDip * scale;
+    const float offsetY             = style.textOffsetYDip * scale;
+    const float borderStroke        = style.borderStrokeDip * scale;
+    const bool drawBorder           = style.showBorder && borderStroke > 0.0f && style.border.a > 0.0f;
+    // W5.13: the border is whole device pixels inside the snapped bounds (DrawRoundedRect's rule): the surface's scale with a
+    // host, the target's DPI without one.
+    float pixelScale = 1.0f;
+    if (host)
+        pixelScale = PaintExtentAccess::PixelScale(*host);
+    else
+    {
+        float dpiX = 0.0f;
+        float dpiY = 0.0f;
+        target->GetDpi(&dpiX, &dpiY);
+        pixelScale = dpiX > 0.0f ? dpiX / 96.0f : 1.0f;
+    }
+    const HairlineBorder border = ResolveBorderAt(pixelScale, spec.bounds, cornerRadius, drawBorder ? borderStroke : 1.0f);
+    const D2D1_ROUNDED_RECT snappedButton{border.outer, cornerRadius, cornerRadius};
+    const bool fillShown = style.showFill && style.fill.a > 0.0f;
+    const bool opaque    = style.fill.a >= 1.0f && style.border.a >= 1.0f;
 
-    if (style.showFill && style.fill.a > 0.0f)
+    if (fillShown && ! (drawBorder && border.solid && opaque))
     {
         brush->SetColor(style.fill);
-        target->FillRoundedRectangle(roundedButton, brush);
+        target->FillRoundedRectangle(drawBorder && opaque && ! border.solid ? border.stroke : snappedButton, brush);
     }
 
     if (drawBorder)
     {
         brush->SetColor(style.border);
-        target->DrawRoundedRectangle(roundedButton, brush, borderStroke);
+        if (border.solid)
+            target->FillRoundedRectangle(snappedButton, brush);
+        else
+            target->DrawRoundedRectangle(border.stroke, brush, border.widthDip);
     }
 
     const float ringOpacity = Detail::ClampProgress(focusOpacity);
@@ -1176,8 +1230,11 @@ void DrawResolvedButtonChrome(ControlHost* host,
     {
         brush->SetColor(style.border);
         const float lineInset = 6.0f * scale;
+        // W5.13: a 1 DIP (times the chrome's scale) line on whole device pixels.
+        const float dividerPx = BorderWidthPxAt(pixelScale, 1.0f * scale);
+        const float dividerX  = LineCenterDipAt(pixelScale, layout.dividerX, dividerPx);
         target->DrawLine(
-            D2D1::Point2F(layout.dividerX, spec.bounds.top + lineInset), D2D1::Point2F(layout.dividerX, spec.bounds.bottom - lineInset), brush, 1.0f * scale);
+            D2D1::Point2F(dividerX, spec.bounds.top + lineInset), D2D1::Point2F(dividerX, spec.bounds.bottom - lineInset), brush, dividerPx / pixelScale);
     }
 
     const D2D1_RECT_F textRect = OffsetButtonChromeRect(layout.textRect, offsetX, offsetY);
@@ -8369,15 +8426,23 @@ void Slider::Paint(ControlHost& host) const
             const float normalized = static_cast<float>((tick - _minimum) / (_maximum - _minimum));
             if (_orientation == SliderOrientation::Vertical)
             {
-                const float y = track.bottom - (normalized * (track.bottom - track.top));
-                DrawLineWithColor(host, D2D1::Point2F(track.left - kSliderTickLengthDip, y), D2D1::Point2F(track.left - 1.0f, y), theme.borderDefault, 1.0f);
+                // W5.13: a hairline on whole device pixels across its width.
+                const float y = HairlineCenterDip(host, track.bottom - (normalized * (track.bottom - track.top)));
+                DrawLineWithColor(host,
+                                  D2D1::Point2F(track.left - kSliderTickLengthDip, y),
+                                  D2D1::Point2F(track.left - 1.0f, y),
+                                  theme.borderDefault,
+                                  HairlineWidthDip(host));
             }
             else
             {
                 const float progress = IsRightToLeft() ? (1.0f - normalized) : normalized;
-                const float x        = track.left + (progress * (track.right - track.left));
-                DrawLineWithColor(
-                    host, D2D1::Point2F(x, track.bottom + 1.0f), D2D1::Point2F(x, track.bottom + kSliderTickLengthDip), theme.borderDefault, 1.0f);
+                const float x        = HairlineCenterDip(host, track.left + (progress * (track.right - track.left)));
+                DrawLineWithColor(host,
+                                  D2D1::Point2F(x, track.bottom + 1.0f),
+                                  D2D1::Point2F(x, track.bottom + kSliderTickLengthDip),
+                                  theme.borderDefault,
+                                  HairlineWidthDip(host));
             }
         }
     }

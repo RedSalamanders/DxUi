@@ -3355,7 +3355,9 @@ public:
                     dc->FillRoundedRectangle(thumbRect, activeBrush);
                     if (auto* thumbBorderBrush = host.GetSolidBrush(textColor))
                     {
-                        dc->DrawRoundedRectangle(thumbRect, thumbBorderBrush, 1.0f);
+                        // W5.13: a hairline inside the thumb's snapped edges.
+                        const HairlineBorder thumbBorder = ResolveHairlineBorder(host, thumbRect.rect, kSliderStopCornerRadiusDip);
+                        dc->DrawRoundedRectangle(thumbBorder.stroke, thumbBorderBrush, thumbBorder.widthDip);
                     }
                 }
 

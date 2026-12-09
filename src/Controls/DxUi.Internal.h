@@ -1371,9 +1371,15 @@ struct HairlineBorder final
     D2D1_RECT_F outer{};        // the snapped rectangle: the border's outer edge
     D2D1_ROUNDED_RECT stroke{}; // the stroke's centre line
     float widthDip = 1.0f;      // the stroke's width
+    // The snapped rectangle is thinner or lower than two widths: a stroke would spill outside it, so it is drawn as a fill of
+    // `outer` in the border's colour (DrawRoundedRect does).
+    bool solid = false;
 };
 [[nodiscard]] float HairlineWidthDip(const ControlHost& host) noexcept;
 [[nodiscard]] HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept;
+// The general form (W5.13): a border of `borderDip` DIP is max(1, round(borderDip x scale)) whole device pixels, with the
+// hairline's geometry (ResolveHairlineBorder is borderDip = 1).
+[[nodiscard]] HairlineBorder ResolveBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip, float borderDip) noexcept;
 // The centre line of a hairline whose outer edge is `edgeDip` (snapped) and which lies on its increasing side when `inward` is
 // +1 (a top or left edge), on its decreasing side when -1 (a bottom or right edge).
 [[nodiscard]] float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward) noexcept;
