@@ -420,9 +420,10 @@ template <typename Port> Outcome ScrolledProbeUnderATransformedPanel(Port& port)
     port.Pointer(DxUi::PointerAction::Down, 100.0f, 90.0f);
     const D2D1_POINT_2F pressed = probe->last;
     port.Pointer(DxUi::PointerAction::Up, 100.0f, 90.0f);
-    const bool passed = probe->downs == 1u && Near(pressed.x, 40.0f) && Near(pressed.y, 140.0f) && Near(probe->last.x, 40.0f);
+    const D2D1_POINT_2F released = probe->last; // read before the tree is cleared: that destroys the probe
+    const bool passed            = probe->downs == 1u && Near(pressed.x, 40.0f) && Near(pressed.y, 140.0f) && Near(released.x, 40.0f);
     port.Root().ClearChildren();
-    return {passed, "press " + Describe(pressed) + ", release " + Describe(probe->last) + ", expected (40, 140)"};
+    return {passed, "press " + Describe(pressed) + ", release " + Describe(released) + ", expected (40, 140)"};
 }
 
 // D7: a touch tap on the Button of D1 where it is drawn activates it.
@@ -453,8 +454,9 @@ template <typename Port> Outcome ScrolledProbeHovered(Port& port)
     const bool hovered     = probe->hovered;
     const D2D1_POINT_2F at = probe->last;
     port.Pointer(DxUi::PointerAction::Leave, -10.0f, -10.0f);
+    const auto moves = probe->moves; // read before the tree is cleared: that destroys the probe
     port.Root().ClearChildren();
-    return {hovered && probe->moves >= 1u && Near(at.x, 50.0f) && Near(at.y, 120.0f),
+    return {hovered && moves >= 1u && Near(at.x, 50.0f) && Near(at.y, 120.0f),
             std::string(hovered ? "hovered" : "NOT hovered") + " at " + Describe(at) + ", expected (50, 120)"};
 }
 
