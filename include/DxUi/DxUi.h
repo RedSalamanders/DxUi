@@ -1499,6 +1499,13 @@ struct ScrollFeelDeleter
     void operator()(ScrollFeel* feel) const noexcept;
 };
 struct ScrollFeelAccess;
+// A Grid's visible items (group headers and the rows of expanded groups) on the private list extents (plan item W10.1),
+// built with its group layout and held through this deleter, so the type stays private to the library.
+struct GridRowExtents;
+struct GridRowExtentsDeleter
+{
+    void operator()(GridRowExtents* extents) const noexcept;
+};
 // What a string retained by the host's text table draws with (ControlHost::RetainedTextLayout, plan item W6.5): the layout
 // it was laid out in, or the glyph runs captured from that layout, which is then released. One owning pointer whose lowest
 // bit tells which (both are at least 8-byte aligned), so the entry keeps its size.
@@ -6792,7 +6799,11 @@ private:
     [[nodiscard]] double GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept;
     [[nodiscard]] double GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept;
     [[nodiscard]] double GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept;
-    [[nodiscard]] double AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept;
+    // The visible items' extents for `groups` (W10.1): the cached group layout's, built again only when the groups, the row
+    // count or a row or header height changed; for any other list of groups (none, or a copy) built into `scratch`.
+    [[nodiscard]] const Detail::GridRowExtents& ResolveRowExtents(std::span<const GridGroupDesc> groups,
+                                                                  size_t rowCount,
+                                                                  Detail::GridRowExtents& scratch) const;
     [[nodiscard]] double NormalizeVerticalScrollOffset(double offsetDip) const noexcept;
     [[nodiscard]] double NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept;
     [[nodiscard]] std::vector<VisibleBodyItem> BuildVisibleBodyItems(std::span<const GridGroupDesc> groups) const;
@@ -6935,13 +6946,10 @@ private:
         size_t modelGroupCount = 0u;
         uint64_t revision      = 0u;
         bool valid             = false;
-        // The scroll extent aligned to a visible item's boundary for these groups (W5.7 review L9: a fling frame walks no
-        // group), keyed on what else it reads: the raw extent (the body and the viewport) and the row and header heights.
-        double alignedFromRawDip  = 0.0;
-        double alignedExtentDip   = 0.0;
-        float alignedRowHeightDip = 0.0f;
-        float alignedHeaderDip    = 0.0f;
-        bool alignedExtentValid   = false;
+        // The visible items of these groups on the list extents (W10.1): a row's top, the body, the scroll extents and the
+        // items in view are O(log groups) queries of it, so a paint, hit test, key or fling frame walks no group. Built when
+        // the groups, the row count or the row or header height change (ResolveRowExtents), never per query; O(groups).
+        std::unique_ptr<Detail::GridRowExtents, Detail::GridRowExtentsDeleter> rows;
     };
     struct ColumnDescCache
     {

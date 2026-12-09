@@ -8,6 +8,7 @@
 #include "DxUi.Internal.h"
 #include "DxUi.ScrollMotion.h"
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 
 #include <algorithm>
 #include <atomic>
@@ -119,16 +120,6 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     return text;
 }
 
-[[nodiscard]] double ClampScroll(double value, double extent) noexcept
-{
-    if (! std::isfinite(value) || ! std::isfinite(extent) || extent <= 0.0)
-    {
-        return 0.0;
-    }
-
-    return std::clamp(value, 0.0, extent);
-}
-
 [[nodiscard]] double SanitizeNonNegative(double value) noexcept
 {
     return (std::isfinite(value) && value > 0.0) ? value : 0.0;
@@ -177,21 +168,6 @@ void ResetGridCellData(GridCellData& cellData) noexcept
 [[nodiscard]] bool IsNonEmptyRect(const D2D1_RECT_F& rect) noexcept
 {
     return rect.right > rect.left && rect.bottom > rect.top;
-}
-
-// W5.7: content offsets in double, so a row boundary beyond 2^24 DIP (and the epsilon at it) is not rounded away.
-[[nodiscard]] size_t ResolveVisibleRowStartOffset(double offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
-{
-    const double safeRowHeightDip = static_cast<double>(std::max(1.0f, rowHeightDip));
-    const double normalizedOffset = std::max(0.0, offsetDip) + kVisibleBoundaryEpsilonDip;
-    return std::min(maxRowCount, static_cast<size_t>(std::floor(normalizedOffset / safeRowHeightDip)));
-}
-
-[[nodiscard]] size_t ResolveVisibleRowEndOffset(double offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
-{
-    const double safeRowHeightDip = static_cast<double>(std::max(1.0f, rowHeightDip));
-    const double normalizedOffset = std::max(0.0, offsetDip - kVisibleBoundaryEpsilonDip);
-    return std::min(maxRowCount, static_cast<size_t>(std::ceil(normalizedOffset / safeRowHeightDip)));
 }
 
 struct GridResolvedRowVisuals final
@@ -860,48 +836,6 @@ struct GroupLayoutView
     }
 };
 
-// std::lower_bound and std::upper_bound as the standard library performs them, over the visible ordinals [0, count) by each
-// one's top: the probes and the answer are those of the same search over the listed visible rows, whatever the floats do.
-template <typename TopOf> [[nodiscard]] size_t LowerBoundOrdinal(size_t count, double value, const TopOf& topOf) noexcept
-{
-    size_t first = 0u;
-    while (count > 0u)
-    {
-        const size_t half   = count / 2u;
-        const size_t middle = first + half;
-        if (topOf(middle) < value)
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-        else
-        {
-            count = half;
-        }
-    }
-    return first;
-}
-
-template <typename TopOf> [[nodiscard]] size_t UpperBoundOrdinal(size_t count, double value, const TopOf& topOf) noexcept
-{
-    size_t first = 0u;
-    while (count > 0u)
-    {
-        const size_t half   = count / 2u;
-        const size_t middle = first + half;
-        if (value < topOf(middle))
-        {
-            count = half;
-        }
-        else
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-    }
-    return first;
-}
-
 [[nodiscard]] bool EqualRowSelection(std::span<const uint64_t> lhs, std::span<const uint64_t> rhs) noexcept
 {
     return lhs.size() == rhs.size() && std::equal(lhs.begin(), lhs.end(), rhs.begin());
@@ -933,6 +867,100 @@ void DrawGroupDisclosureGlyph(ControlHost& host, const D2D1_RECT_F& rect, bool c
     DrawDisclosureChevron(host, glyphRect, collapsed ? 0.0f : 1.0f, color, rightToLeft ? ChevronDirection::Left : ChevronDirection::Right);
 }
 } // namespace
+
+// W10.1: a Grid's visible items on the list extents (src/Support/ListExtents.h). In item order: for each group the rows before
+// it that no group holds, its header, then its rows unless it is collapsed; then the rows after the last group. The rows of a
+// collapsed group are not in the list (no item, no memory). Every row has the row height and every header the group-header
+// height, an exception of the list only when the two differ, so the list holds O(groups) bytes at most and none in the default
+// look. The mapping between rows and items stays the Grid's: the collapsed-row prefix of its group layout.
+struct Detail::GridRowExtents
+{
+    ListExtents list;
+    std::span<const GridGroupDesc> groups;
+    std::span<const size_t> collapsedBefore; // groups.size() + 1 entries; empty without groups
+    std::unique_ptr<size_t[]> ownPrefix;     // the prefix of a list of groups that is not the cached layout
+    size_t rowCount       = 0u;
+    float rowHeightDip    = 0.0f;
+    float headerHeightDip = 0.0f;
+    bool valid            = false;
+
+    GridRowExtents() noexcept                        = default;
+    GridRowExtents(const GridRowExtents&)            = delete;
+    GridRowExtents& operator=(const GridRowExtents&) = delete;
+    GridRowExtents(GridRowExtents&&)                 = delete;
+    GridRowExtents& operator=(GridRowExtents&&)      = delete;
+    ~GridRowExtents()                                = default;
+
+    [[nodiscard]] GroupLayoutView View() const noexcept
+    {
+        return GroupLayoutView{groups, collapsedBefore, rowCount};
+    }
+    // The item of a row: the visible rows and the group headers before it. A row of a collapsed group answers the item after
+    // its group's header (the top its rows would start at), as the row offsets always did.
+    [[nodiscard]] uint64_t ItemOfRow(size_t row) const noexcept
+    {
+        const GroupLayoutView view = View();
+        return static_cast<uint64_t>(view.VisibleBefore(row)) + view.GroupsAtOrBefore(row);
+    }
+    [[nodiscard]] uint64_t HeaderItem(size_t group) const noexcept
+    {
+        return static_cast<uint64_t>(groups[group].startRowIndex - collapsedBefore[group]) + group;
+    }
+    // The group headers among the items before `item`.
+    [[nodiscard]] size_t HeadersBefore(uint64_t item) const noexcept
+    {
+        size_t low  = 0u;
+        size_t high = groups.size();
+        while (low < high)
+        {
+            const size_t middle = low + ((high - low) / 2u);
+            if (HeaderItem(middle) < item)
+                low = middle + 1u;
+            else
+                high = middle;
+        }
+        return low;
+    }
+    // The rows among the items before `item`.
+    [[nodiscard]] size_t RowsBefore(uint64_t item) const noexcept
+    {
+        return static_cast<size_t>(item - HeadersBefore(item));
+    }
+
+    void Build(std::span<const GridGroupDesc> layoutGroups, std::span<const size_t> prefix, size_t rows, float rowHeight, float headerHeight)
+    {
+        if (prefix.empty() && ! layoutGroups.empty())
+        {
+            ownPrefix        = std::make_unique<size_t[]>(layoutGroups.size() + 1u);
+            size_t collapsed = 0u;
+            for (size_t index = 0u; index < layoutGroups.size(); ++index)
+            {
+                ownPrefix[index] = collapsed;
+                collapsed += layoutGroups[index].collapsed ? layoutGroups[index].rowCount : 0u;
+            }
+            ownPrefix[layoutGroups.size()] = collapsed;
+            prefix                         = std::span<const size_t>(ownPrefix.get(), layoutGroups.size() + 1u);
+        }
+        groups                 = layoutGroups;
+        collapsedBefore        = prefix;
+        rowCount               = rows;
+        rowHeightDip           = rowHeight;
+        headerHeightDip        = headerHeight;
+        const size_t collapsed = groups.empty() ? 0u : collapsedBefore.back();
+        list                   = ListExtents(static_cast<uint64_t>(rowCount - (std::min)(rowCount, collapsed)) + groups.size(), static_cast<double>(rowHeight));
+        if (headerHeight != rowHeight)
+        {
+            for (size_t group = 0u; group < groups.size(); ++group)
+                list.SetExtent(HeaderItem(group), static_cast<double>(headerHeight)); // in item order: O(1) each
+        }
+        valid = true;
+    }
+};
+
+void Detail::GridRowExtentsDeleter::operator()(GridRowExtents* extents) const noexcept
+{
+    delete extents;
+}
 
 bool IconTextUsesIconFont(std::wstring_view iconText) noexcept
 {
@@ -1631,12 +1659,19 @@ std::span<const GridGroupDesc> Grid::ResolveOrderedGroups() const
                 ReportDataPathMismatch(L"the model's groups changed without NotifyDataChanged");
             }
         }
+        if (! cache.groups.empty())
+        {
+            // A row or header height changed since (density): the row extents follow here, where an allocation may throw.
+            Detail::GridRowExtents unused;
+            static_cast<void>(ResolveRowExtents(cache.groups, rowCount, unused));
+        }
         return cache.groups;
     }
 
     ++Detail::Work().lists.gridGroupLayoutRebuilds;
-    cache.valid                       = false;
-    cache.alignedExtentValid          = false;
+    cache.valid = false;
+    if (cache.rows)
+        cache.rows->valid = false;
     std::vector<GridGroupDesc> groups = CollectOrderedGroups(model, &guard);
     if (! guard.IsCurrent())
     {
@@ -1657,7 +1692,36 @@ std::span<const GridGroupDesc> Grid::ResolveOrderedGroups() const
     cache.modelGroupCount = groupCount;
     cache.revision        = _modelRevision;
     cache.valid           = true;
+    if (! cache.groups.empty())
+    {
+        Detail::GridRowExtents unused;
+        static_cast<void>(ResolveRowExtents(cache.groups, rowCount, unused));
+    }
     return cache.groups;
+}
+
+const Detail::GridRowExtents& Grid::ResolveRowExtents(std::span<const GridGroupDesc> groups, size_t rowCount, Detail::GridRowExtents& scratch) const
+{
+    if (IsCachedGroupLayout(groups))
+    {
+        GroupLayoutCache& cache = _groupLayoutCache;
+        if (! cache.rows)
+            cache.rows = std::unique_ptr<Detail::GridRowExtents, Detail::GridRowExtentsDeleter>(new Detail::GridRowExtents{});
+        Detail::GridRowExtents& rows = *cache.rows;
+        if (! rows.valid || rows.groups.data() != groups.data() || rows.groups.size() != groups.size() || rows.rowCount != cache.rowCount ||
+            rows.rowHeightDip != _rowHeightDip || rows.headerHeightDip != _groupHeaderHeightDip)
+        {
+            ++Detail::Work().lists.gridRowExtentsBuilds;
+            rows.Build(groups, cache.collapsedRowsBefore, cache.rowCount, _rowHeightDip, _groupHeaderHeightDip);
+        }
+        return rows;
+    }
+    // No groups: a uniform list, built in O(1) without allocating. Any other list of groups (a fresh copy under data-path
+    // verification) walks them once.
+    if (! groups.empty())
+        ++Detail::Work().lists.gridGroupWalks;
+    scratch.Build(groups, {}, rowCount, _rowHeightDip, _groupHeaderHeightDip);
+    return scratch;
 }
 
 const GridColumnDesc* Grid::ResolveColumnDesc(size_t columnIndex) const
@@ -2691,16 +2755,25 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
             return;
         }
         const double viewportHeight = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
-        const double rowTop         = GetRowTopDip(groups, rowIndex);
-        const double rowBottom      = rowTop + static_cast<double>(_rowHeightDip);
         const double scrollBefore   = _verticalScrollDip;
-        if (rowTop < _verticalScrollDip)
+        // W10.1: the smallest movement on the list extents. A row taller than the viewport keeps the Grid's rule (its bottom is
+        // aligned, and a viewport of 0 moves only to a row above it), where ListOffsetToReveal would align its top.
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        const uint64_t item                = rows.ItemOfRow(rowIndex);
+        const double rowTop                = rows.list.TopOf(item);
+        const double rowExtent             = rows.list.ExtentOf(item);
+        if (viewportHeight >= rowExtent)
+        {
+            _verticalScrollDip = Detail::ListOffsetToReveal(rows.list, item, _verticalScrollDip, viewportHeight);
+        }
+        else if (rowTop < _verticalScrollDip)
         {
             _verticalScrollDip = rowTop;
         }
-        else if (viewportHeight > 0.0 && rowBottom > (_verticalScrollDip + viewportHeight))
+        else if (viewportHeight > 0.0 && rowTop + rowExtent > (_verticalScrollDip + viewportHeight))
         {
-            _verticalScrollDip = rowBottom - viewportHeight;
+            _verticalScrollDip = rowTop + rowExtent - viewportHeight;
         }
 
         ClampScrollOffsets();
@@ -7142,29 +7215,36 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         }
     }
 
-    // Ordinals among the visible rows, which the offsets answer in O(log groups); Page Up and Page Down search them by top as the
-    // standard library searched the listed rows.
+    // Ordinals among the visible rows, which the offsets answer in O(log groups). Page Up and Page Down search the rows by top
+    // (W10.1: the item at the target on the list extents, less the group headers before it): Page Up reaches the first row
+    // whose top is within one page above, Page Down the last row whose top is within one page below, as the standard library
+    // searched the listed rows. (ListPageTarget counts group headers as items, so the Grid keeps this rule.)
     const size_t currentVisibleIndex = layout.IsVisibleRow(currentRow) ? layout.VisibleBefore(currentRow) : 0u;
     size_t nextVisibleIndex          = currentVisibleIndex;
-    const auto topOfOrdinal          = [&](size_t ordinal) noexcept { return GetRowTopDip(groups, layout.RowAtOrdinal(ordinal)); };
     if (virtualKey == VK_PRIOR || virtualKey == VK_NEXT)
     {
         const auto viewport = GetContentRect(groups);
         if (! guard.IsCurrent())
             return true;
-        const double page       = static_cast<double>(std::max(_rowHeightDip, viewport.bottom - viewport.top));
-        const double currentTop = GetRowTopDip(groups, currentRow);
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        const double page                  = static_cast<double>(std::max(_rowHeightDip, viewport.bottom - viewport.top));
+        const double currentTop            = rows.list.TopOf(rows.ItemOfRow(currentRow));
         if (virtualKey == VK_PRIOR)
         {
-            const double target = currentTop - page;
-            nextVisibleIndex    = LowerBoundOrdinal(visibleCount, target, topOfOrdinal);
+            // The rows whose top is above the target: the items before it, or up to the one it falls inside.
+            const double target                = currentTop - page;
+            const Detail::ListExtents::Hit hit = rows.list.ItemAt(target);
+            const uint64_t itemsAbove          = ! (target > 0.0) ? 0u : (hit.offsetInItem > 0.0 ? hit.index + 1u : hit.index);
+            nextVisibleIndex                   = (std::min)(visibleCount, rows.RowsBefore(itemsAbove));
             if (nextVisibleIndex >= currentVisibleIndex && currentVisibleIndex)
                 nextVisibleIndex = currentVisibleIndex - 1u;
         }
         else
         {
+            // The rows whose top is at or above the target: the items up to the one at it.
             const double target = currentTop + page;
-            const size_t found  = UpperBoundOrdinal(visibleCount, target, topOfOrdinal);
+            const size_t found  = (std::min)(visibleCount, rows.RowsBefore(rows.list.ItemAt(target).index + 1u));
             nextVisibleIndex    = found == 0u ? 0u : found - 1u;
             if (nextVisibleIndex <= currentVisibleIndex && currentVisibleIndex + 1u < visibleCount)
                 nextVisibleIndex = currentVisibleIndex + 1u;
@@ -7630,7 +7710,7 @@ void Grid::ClampScrollOffsets(bool normalizeVertical) noexcept
             {
                 return;
             }
-            _verticalScrollDip = ClampScroll(_verticalScrollDip, verticalExtent);
+            _verticalScrollDip = Detail::ClampListOffset(std::isfinite(_verticalScrollDip) ? _verticalScrollDip : 0.0, verticalExtent);
             if (normalizeVertical)
             {
                 _verticalScrollDip = NormalizeVerticalScrollOffset(_verticalScrollDip, noGroups);
@@ -7654,7 +7734,7 @@ void Grid::ClampScrollOffsets(bool normalizeVertical) noexcept
         {
             return;
         }
-        _verticalScrollDip = ClampScroll(_verticalScrollDip, verticalExtent);
+        _verticalScrollDip = Detail::ClampListOffset(std::isfinite(_verticalScrollDip) ? _verticalScrollDip : 0.0, verticalExtent);
         if (normalizeVertical)
         {
             _verticalScrollDip = NormalizeVerticalScrollOffset(_verticalScrollDip, groups);
@@ -8382,28 +8462,35 @@ size_t Grid::CountCollapsedRowsBeforeRow(std::span<const GridGroupDesc> groups, 
 
 double Grid::GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept
 {
-    // Rows have one height, so a row's top is the rows and group headers above it: a binary search of the cached layout's
-    // offsets, or a walk over any other list of groups (the uncached computation, kept for that and for verification).
-    size_t collapsedRows = 0u;
-    size_t headers       = 0u;
-    if (IsCachedGroupLayout(groups))
+    // W10.1: a row's top is its item's top on the list extents (the visible rows and group headers above it). The item comes
+    // from the cached layout's collapsed-row prefix (binary searches), or from a list built for any other list of groups.
+    const Failure::Scope outerFailureScope;
+    try
     {
-        const GroupLayoutView layout{groups, _groupLayoutCache.collapsedRowsBefore, _groupLayoutCache.rowCount};
-        collapsedRows = layout.CollapsedBefore(rowIndex);
-        headers       = layout.GroupsAtOrBefore(rowIndex);
-        if (VerifyingDataPaths() && (collapsedRows != CountCollapsedRowsBeforeRow(groups, rowIndex) || headers != CountGroupHeadersBeforeRow(groups, rowIndex)))
+        Failure::Scope failureScope;
+        const bool cached     = IsCachedGroupLayout(groups);
+        const size_t rowCount = cached ? _groupLayoutCache.rowCount : (groups.empty() ? 0u : groups.back().startRowIndex + groups.back().rowCount);
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        if (cached && VerifyingDataPaths())
         {
-            ReportDataPathMismatch(L"a row's offsets differ from the walk over its groups");
+            const GroupLayoutView layout = rows.View();
+            if (layout.CollapsedBefore(rowIndex) != CountCollapsedRowsBeforeRow(groups, rowIndex) ||
+                layout.GroupsAtOrBefore(rowIndex) != CountGroupHeadersBeforeRow(groups, rowIndex))
+            {
+                ReportDataPathMismatch(L"a row's offsets differ from the walk over its groups");
+            }
         }
+        return rows.list.TopOf(rows.ItemOfRow(rowIndex));
     }
-    else
+    catch (const std::bad_alloc&)
     {
-        collapsedRows = CountCollapsedRowsBeforeRow(groups, rowIndex);
-        headers       = CountGroupHeadersBeforeRow(groups, rowIndex);
+        Failure::FailAllocation();
     }
-    const size_t visibleRowIndex = rowIndex - collapsedRows;
-    return (static_cast<double>(visibleRowIndex) * static_cast<double>(_rowHeightDip)) +
-           (static_cast<double>(headers) * static_cast<double>(_groupHeaderHeightDip));
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
 }
 
 double Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept
@@ -8421,26 +8508,23 @@ double Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const n
         return 0.0f;
     }
 
-    size_t collapsedRowCount = 0u;
-    if (IsCachedGroupLayout(groups))
+    try
     {
-        collapsedRowCount = _groupLayoutCache.collapsedRowsBefore.back();
+        Failure::Scope failureScope;
+        // W10.1: the top of the item after the last row, Total() of the list when the model's count is the layout's.
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        const uint64_t end                 = rows.ItemOfRow(rowCount);
+        return end == rows.list.Count() ? rows.list.Total() : rows.list.TopOf(end);
     }
-    else
+    catch (const std::bad_alloc&)
     {
-        if (! groups.empty())
-            ++Detail::Work().lists.gridGroupWalks;
-        for (const GridGroupDesc& group : groups)
-        {
-            if (group.collapsed)
-            {
-                collapsedRowCount += group.rowCount;
-            }
-        }
+        Failure::FailAllocation();
     }
-
-    return (static_cast<double>(rowCount - collapsedRowCount) * static_cast<double>(_rowHeightDip)) +
-           (static_cast<double>(groups.size()) * static_cast<double>(_groupHeaderHeightDip));
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
 }
 
 double Grid::NormalizeVerticalScrollOffset(double offsetDip) const noexcept
@@ -8496,180 +8580,42 @@ double Grid::GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> group
     return std::max(0.0, bodyContentHeightDip - viewportHeightDip);
 }
 
-double Grid::AlignVerticalScrollExtentToVisibleItemBoundary(double rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept
-{
-    const Failure::Scope outerFailureScope;
-    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    if (! _model || rawExtentDip <= 0.0)
-    {
-        return 0.0;
-    }
-
-    const size_t rowCount = _model->GetRowCount();
-    if (! guard.IsCurrent())
-    {
-        return 0.0;
-    }
-    // W5.7 review L9: the cached group layout keeps the answer for its groups, so a fling or pan frame walks no group.
-    GroupLayoutCache& layout = _groupLayoutCache;
-    const bool memo          = IsCachedGroupLayout(groups) && layout.rowCount == rowCount;
-    const bool remembered    = memo && layout.alignedExtentValid && layout.alignedFromRawDip == rawExtentDip && layout.alignedRowHeightDip == _rowHeightDip &&
-                               layout.alignedHeaderDip == _groupHeaderHeightDip;
-    if (remembered && ! VerifyingDataPaths())
-    {
-        return layout.alignedExtentDip;
-    }
-    double sectionTopDip    = 0.0;
-    size_t nextUngroupedRow = 0u;
-    std::optional<double> nextBoundaryDip;
-
-    const auto consumeRows = [&](const size_t rowCountInSection) noexcept
-    {
-        if (rowCountInSection == 0u)
-        {
-            return;
-        }
-
-        const double safeRowHeightDip = std::max(1.0, static_cast<double>(_rowHeightDip));
-        if (! nextBoundaryDip.has_value())
-        {
-            const double sectionBottomDip = sectionTopDip + (static_cast<double>(rowCountInSection) * safeRowHeightDip);
-            if (rawExtentDip <= sectionTopDip)
-            {
-                nextBoundaryDip = sectionTopDip;
-            }
-            else if (rawExtentDip < sectionBottomDip)
-            {
-                const size_t nextRowOffset = static_cast<size_t>(std::ceil(std::max(0.0, rawExtentDip - sectionTopDip) / safeRowHeightDip));
-                if (nextRowOffset < rowCountInSection)
-                {
-                    nextBoundaryDip = sectionTopDip + (static_cast<double>(nextRowOffset) * safeRowHeightDip);
-                }
-            }
-        }
-
-        sectionTopDip += static_cast<double>(rowCountInSection) * safeRowHeightDip;
-    };
-
-    if (! groups.empty())
-        ++Detail::Work().lists.gridGroupWalks;
-    for (const GridGroupDesc& group : groups)
-    {
-        if (group.startRowIndex > nextUngroupedRow)
-        {
-            consumeRows(group.startRowIndex - nextUngroupedRow);
-        }
-
-        if (! nextBoundaryDip.has_value() && rawExtentDip <= sectionTopDip)
-        {
-            nextBoundaryDip = sectionTopDip;
-        }
-        sectionTopDip += std::max(0.0, static_cast<double>(_groupHeaderHeightDip));
-
-        if (! group.collapsed)
-        {
-            consumeRows(group.rowCount);
-        }
-
-        nextUngroupedRow = group.startRowIndex + group.rowCount;
-    }
-
-    if (nextUngroupedRow < rowCount)
-    {
-        consumeRows(rowCount - nextUngroupedRow);
-    }
-
-    const double aligned = nextBoundaryDip.value_or(rawExtentDip);
-    if (remembered && aligned != layout.alignedExtentDip)
-    {
-        ReportDataPathMismatch(L"the remembered scroll extent differs from the groups' extent");
-    }
-    if (memo)
-    {
-        layout.alignedFromRawDip   = rawExtentDip;
-        layout.alignedExtentDip    = aligned;
-        layout.alignedRowHeightDip = _rowHeightDip;
-        layout.alignedHeaderDip    = _groupHeaderHeightDip;
-        layout.alignedExtentValid  = true;
-    }
-    return aligned;
-}
-
 double Grid::NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
-    if (! _model)
+    try
     {
-        return 0.0;
-    }
-
-    const double rawVerticalExtentDip = GetRawVerticalScrollableExtent(groups);
-    const double verticalExtentDip    = AlignVerticalScrollExtentToVisibleItemBoundary(rawVerticalExtentDip, groups);
-    const double clampedOffsetDip     = ClampScroll(offsetDip, verticalExtentDip);
-    if (clampedOffsetDip <= 0.0)
-    {
-        return 0.0;
-    }
-    if (clampedOffsetDip >= verticalExtentDip)
-    {
-        return verticalExtentDip;
-    }
-    if (clampedOffsetDip >= rawVerticalExtentDip)
-    {
-        return verticalExtentDip;
-    }
-
-    const size_t rowCount   = _model->GetRowCount();
-    double bestBoundaryDip  = 0.0;
-    double sectionTopDip    = 0.0;
-    size_t nextUngroupedRow = 0u;
-
-    const auto consumeRows = [&](const size_t rowCountInSection) noexcept
-    {
-        if (rowCountInSection == 0u)
+        Failure::Scope failureScope;
+        const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+        if (! _model)
         {
-            return;
+            return 0.0;
         }
-
-        const double safeRowHeightDip = std::max(1.0, static_cast<double>(_rowHeightDip));
-        if (clampedOffsetDip >= sectionTopDip)
+        const size_t rowCount = _model->GetRowCount();
+        if (! guard.IsCurrent())
         {
-            const double sectionOffsetDip = clampedOffsetDip - sectionTopDip;
-            const size_t rowsBeforeOffset = std::min(rowCountInSection, static_cast<size_t>(std::floor(sectionOffsetDip / safeRowHeightDip)));
-            bestBoundaryDip               = std::max(bestBoundaryDip, sectionTopDip + (static_cast<double>(rowsBeforeOffset) * safeRowHeightDip));
+            return 0.0;
         }
-        sectionTopDip += static_cast<double>(rowCountInSection) * safeRowHeightDip;
-    };
-
-    if (! groups.empty())
-        ++Detail::Work().lists.gridGroupWalks;
-    for (const GridGroupDesc& group : groups)
-    {
-        if (group.startRowIndex > nextUngroupedRow)
+        const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
+        if (! guard.IsCurrent())
         {
-            consumeRows(group.startRowIndex - nextUngroupedRow);
+            return 0.0;
         }
-
-        if (sectionTopDip <= clampedOffsetDip)
-        {
-            bestBoundaryDip = std::max(bestBoundaryDip, sectionTopDip);
-        }
-        sectionTopDip += std::max(0.0, static_cast<double>(_groupHeaderHeightDip));
-
-        if (! group.collapsed)
-        {
-            consumeRows(group.rowCount);
-        }
-
-        nextUngroupedRow = group.startRowIndex + group.rowCount;
+        const double viewportHeightDip = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        // Clamped to the aligned extent, at or past the raw extent it rests at the aligned one, otherwise at the item top at or
+        // before it. A non-finite offset rests at 0, as it always clamped to 0.
+        return Detail::ListRestingOffset(rows.list, std::isfinite(offsetDip) ? offsetDip : 0.0, viewportHeightDip);
     }
-
-    if (nextUngroupedRow < rowCount)
+    catch (const std::bad_alloc&)
     {
-        consumeRows(rowCount - nextUngroupedRow);
+        Failure::FailAllocation();
     }
-
-    return ClampScroll(bestBoundaryDip, verticalExtentDip);
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
 }
 
 std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const GridGroupDesc> groups) const
@@ -8729,111 +8675,47 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
         return;
     }
 
-    // W5.7: content positions in double; only a row's on-screen top (a small number) is narrowed to a float.
-    const double viewportTopDip    = _verticalScrollDip;
-    const double viewportBottomDip = viewportTopDip + static_cast<double>(viewportHeightDip);
-    const double rowHeightDip      = static_cast<double>(_rowHeightDip);
-    // Returns false once the visitor stops.
-    const auto visitRows = [this, &bodyRect, viewportTopDip, viewportBottomDip, rowHeightDip, groups, &visit](size_t startRowIndex, size_t sectionRowCount)
+    // W10.1: the items that intersect the viewport, from the list extents (two searches; the walk visits the items in view and
+    // nothing above them, W5.7 re-review L-h). A row that reaches into the viewport by no more than kVisibleBoundaryEpsilonDip
+    // at its top or bottom edge is not shown, a group header that reaches into it at all is, as before. W5.7: content positions
+    // in double; only an item's on-screen top (a small number) is narrowed to a float, once.
+    Detail::GridRowExtents scratch;
+    const Detail::GridRowExtents& rows    = ResolveRowExtents(groups, rowCount, scratch);
+    const double viewportTopDip           = _verticalScrollDip;
+    const double viewportBottomDip        = viewportTopDip + static_cast<double>(viewportHeightDip);
+    const double rowHeightDip             = rows.list.DefaultExtent(); // every row's extent
+    const Detail::ListExtents::Range span = rows.list.ItemsIn(viewportTopDip, static_cast<double>(viewportHeightDip));
+    size_t headers                        = rows.HeadersBefore(span.first);
+    for (uint64_t item = span.first; item < span.end; ++item)
     {
-        if (sectionRowCount == 0u)
+        const double topDip = rows.list.TopOf(item);
+        if (headers < groups.size() && rows.HeaderItem(headers) == item)
         {
-            return true;
-        }
-
-        const double sectionTopDip    = GetRowTopDip(groups, startRowIndex);
-        const double sectionBottomDip = sectionTopDip + (static_cast<double>(sectionRowCount) * rowHeightDip);
-        if (sectionBottomDip <= viewportTopDip || sectionTopDip >= viewportBottomDip)
-        {
-            return true;
-        }
-
-        const double visibleTopDip    = std::max(sectionTopDip, viewportTopDip);
-        const double visibleBottomDip = std::min(sectionBottomDip, viewportBottomDip);
-        const size_t beginRowOffset   = ResolveVisibleRowStartOffset(visibleTopDip - sectionTopDip, _rowHeightDip, sectionRowCount);
-        const size_t endRowOffset     = ResolveVisibleRowEndOffset(visibleBottomDip - sectionTopDip, _rowHeightDip, sectionRowCount);
-        for (size_t rowOffset = beginRowOffset; rowOffset < endRowOffset; ++rowOffset)
-        {
-            const size_t rowIndex = startRowIndex + rowOffset;
-            const float rowTopDip = bodyRect.top + static_cast<float>(sectionTopDip + (static_cast<double>(rowOffset) * rowHeightDip) - _verticalScrollDip);
-            if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::Row,
-                                        .rowIndex   = rowIndex,
-                                        .groupIndex = 0u,
-                                        .rectDip    = D2D1::RectF(GetBounds().left, rowTopDip, bodyRect.right, rowTopDip + _rowHeightDip)}))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    // W5.7 re-review L-h: the walk visits the groups in view plus a constant. Groups are ascending and disjoint, so their
-    // bottoms (the last row, or the header of a collapsed group) never decrease: with the cached layout (each offset a binary
-    // search) the first group that reaches the viewport is found by a binary search, and the walk ends at the first group
-    // whose header starts below the viewport.
-    size_t firstGroupIndex  = 0u;
-    size_t nextUngroupedRow = 0u;
-    if (IsCachedGroupLayout(groups))
-    {
-        size_t low  = 0u;
-        size_t high = groups.size();
-        while (low < high)
-        {
-            const size_t middle        = low + ((high - low) / 2u);
-            const GridGroupDesc& group = groups[middle];
-            const double bottomDip = GetRowTopDip(groups, group.startRowIndex) + (group.collapsed ? 0.0 : static_cast<double>(group.rowCount) * rowHeightDip);
-            if (bottomDip <= viewportTopDip)
-            {
-                low = middle + 1u;
-            }
-            else
-            {
-                high = middle;
-            }
-        }
-        firstGroupIndex = low;
-        if (firstGroupIndex > 0u)
-        {
-            nextUngroupedRow = groups[firstGroupIndex - 1u].startRowIndex + groups[firstGroupIndex - 1u].rowCount;
-        }
-    }
-    for (size_t groupIndex = firstGroupIndex; groupIndex < groups.size(); ++groupIndex)
-    {
-        ++Detail::Work().lists.gridGroupsVisited;
-        const GridGroupDesc& group = groups[groupIndex];
-        if (group.startRowIndex >= nextUngroupedRow && ! visitRows(nextUngroupedRow, group.startRowIndex - nextUngroupedRow))
-        {
-            return;
-        }
-
-        const double headerTopDip    = GetRowTopDip(groups, group.startRowIndex) - static_cast<double>(_groupHeaderHeightDip);
-        const double headerBottomDip = headerTopDip + static_cast<double>(_groupHeaderHeightDip);
-        if (headerTopDip >= viewportBottomDip)
-        {
-            return; // this group and everything after it (rows, groups, ungrouped rows) are below the viewport
-        }
-        if (headerBottomDip > viewportTopDip && headerTopDip < viewportBottomDip)
-        {
-            const float top = bodyRect.top + static_cast<float>(headerTopDip - _verticalScrollDip);
+            const size_t groupIndex = headers++;
+            ++Detail::Work().lists.gridGroupsVisited;
+            const float top = bodyRect.top + static_cast<float>(topDip - _verticalScrollDip);
             if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::GroupHeader,
-                                        .rowIndex   = group.startRowIndex,
+                                        .rowIndex   = groups[groupIndex].startRowIndex,
                                         .groupIndex = groupIndex,
                                         .rectDip    = D2D1::RectF(GetBounds().left, top, bodyRect.right, top + _groupHeaderHeightDip)}))
             {
                 return;
             }
+            continue;
         }
-
-        if (! group.collapsed && ! visitRows(group.startRowIndex, group.rowCount))
+        if (! (topDip < viewportBottomDip - kVisibleBoundaryEpsilonDip) || ! (topDip + rowHeightDip > viewportTopDip + kVisibleBoundaryEpsilonDip))
+        {
+            continue;
+        }
+        const size_t rowIndex = rows.View().RowAtOrdinal(static_cast<size_t>(item - headers));
+        const float rowTopDip = bodyRect.top + static_cast<float>(topDip - _verticalScrollDip);
+        if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::Row,
+                                    .rowIndex   = rowIndex,
+                                    .groupIndex = 0u,
+                                    .rectDip    = D2D1::RectF(GetBounds().left, rowTopDip, bodyRect.right, rowTopDip + _rowHeightDip)}))
         {
             return;
         }
-        nextUngroupedRow = group.startRowIndex + group.rowCount;
-    }
-
-    if (rowCount >= nextUngroupedRow)
-    {
-        static_cast<void>(visitRows(nextUngroupedRow, rowCount - nextUngroupedRow));
     }
 }
 
@@ -8853,13 +8735,25 @@ double Grid::GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) 
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    const double rawExtent = GetRawVerticalScrollableExtent(groups);
+    if (! _model)
+    {
+        return 0.0;
+    }
+    const size_t rowCount = _model->GetRowCount();
     if (! guard.IsCurrent())
     {
         return 0.0;
     }
-    const double alignedExtent = AlignVerticalScrollExtentToVisibleItemBoundary(rawExtent, groups);
-    return guard.IsCurrent() ? alignedExtent : 0.0;
+    const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
+    if (! guard.IsCurrent())
+    {
+        return 0.0;
+    }
+    // W10.1: the raw extent moved forward to the next item top, so the last offset starts at an item (W5.7 review L9: the
+    // list answers it in O(log groups); a fling frame walks no group).
+    const double viewportHeightDip = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+    Detail::GridRowExtents scratch;
+    return Detail::ListAlignedScrollableExtent(ResolveRowExtents(groups, rowCount, scratch).list, viewportHeightDip);
 }
 
 float Grid::GetHorizontalScrollableExtent() const noexcept
