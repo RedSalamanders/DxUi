@@ -4685,10 +4685,24 @@ void Grid::Paint(ControlHost& host) const
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         IGridModel* const paintModel      = _model;
         const GridModelQueryGuard guard(*this, lifetime, paintModel);
-        ++_cellTextPaintGeneration;
+        // W10.1 slice E: a paint of a region rectangle that leaves part of the Grid out (a hover change repaints the two rows
+        // concerned) draws only the header and the body items its clip meets, and asks the model for those rows alone. The
+        // bookkeeping of the last paint that covered the whole Grid stands until the next one: a region paint starts no text
+        // generation and sweeps no retained cell layout or glyph run (the rows it skipped still show them), forgets no animated
+        // cell it did not visit (it only adds the ones it drew) and publishes no paint statistics of its own.
+        D2D1_MATRIX_3X2_F paintTransform = D2D1::Matrix3x2F::Identity();
+        if (auto* const transformDc = host.GetDeviceContext())
+        {
+            transformDc->GetTransform(&paintTransform);
+        }
+        const bool regionPaint = PaintExtentAccess::PaintsPartOf(host, paintTransform, GetBounds());
+        if (! regionPaint)
+        {
+            ++_cellTextPaintGeneration;
+        }
         const auto releaseOffscreenLayouts = wil::scope_exit([&, lifetime]() noexcept
         {
-            if (! guard.IsCurrent())
+            if (regionPaint || ! guard.IsCurrent())
             {
                 return;
             }
@@ -4710,8 +4724,11 @@ void Grid::Paint(ControlHost& host) const
                 entry.format.reset();
             });
         });
-        _animatedVisibleCells              = false;
-        auto* dc                           = host.GetDeviceContext();
+        if (! regionPaint)
+        {
+            _animatedVisibleCells = false;
+        }
+        auto* dc = host.GetDeviceContext();
         if (! dc)
         {
             return;
@@ -4729,7 +4746,7 @@ void Grid::Paint(ControlHost& host) const
             return;
         const auto emitPaintPerf = wil::scope_exit([&]() noexcept
         {
-            if (! guard.IsCurrent())
+            if (regionPaint || ! guard.IsCurrent())
             {
                 return;
             }
@@ -4791,11 +4808,14 @@ void Grid::Paint(ControlHost& host) const
         }
         const D2D1_RECT_F bodyRect   = GetContentRect(paintGroups);
         const D2D1_RECT_F headerRect = D2D1::RectF(bodyRect.left, bounds.top, bodyRect.right, bounds.top + _headerHeightDip);
-        if (auto* brush = host.GetSolidBrush(surfaceStyle.headerFill))
+        // W10.1 slice E: a region paint whose clip misses the header draws none of it (its fill, rule and cells all lie inside
+        // headerRect); its busy and sort glyphs' frame requests are kept below.
+        const bool headerMissed = regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, headerRect);
+        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerFill))
         {
             dc->FillRectangle(headerRect, brush);
         }
-        if (auto* brush = host.GetSolidBrush(surfaceStyle.headerBorder))
+        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerBorder))
         {
             const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
             dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
@@ -4815,8 +4835,9 @@ void Grid::Paint(ControlHost& host) const
         visibleItemCount                                     = static_cast<uint64_t>(visibleBodyItems.size());
 
         dc->PushAxisAlignedClip(headerRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        auto popHeaderClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
-        for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
+        auto popHeaderClip     = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+        const size_t headerEnd = headerMissed ? visibleColumns.beginIndex : visibleColumns.endIndex;
+        for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < headerEnd; ++displayIndex)
         {
             const size_t columnIndex   = GetModelColumnIndexForDisplayIndex(displayIndex);
             const float width          = _columnWidths[columnIndex];
@@ -4939,6 +4960,12 @@ void Grid::Paint(ControlHost& host) const
         {
             const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
             if (! IsNonEmptyRect(visibleItemRect))
+            {
+                continue;
+            }
+            // W10.1 slice E: everything an item draws lies inside visibleItemRect (InvalidateHoverRows), so an item the region
+            // paint's clip misses is skipped before any model call for it.
+            if (regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
                 continue;
             }
@@ -5290,7 +5317,9 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popBodyClip.release();
 
-        if (needsAnimation)
+        // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
+        // found (spinners, busy header, sort glyph) goes on.
+        if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))
         {
             // Spinners and busy headers loop (W3.4): an unseen Grid asks for no frames; the frame that shows it catches up.
             MotionScheduleAccess::Request(host, *this, kMotionLoop);
