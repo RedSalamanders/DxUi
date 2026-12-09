@@ -4127,9 +4127,11 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
         // finds 96 DPI and composes as usual; the paint extent arithmetic maps such a world back (PaintExtentAccess::DipWorld).
         // Not at a whole scale (200%): there the same paint rasterizes glyphs differently even where their row is right
         // (measured, W5.13 round 3), so an odd number of device pixels still puts the text a row off there (open).
-        // The state is kept on the host (ControlHost::_deviceScaleContext), never inferred from the context's DPI.
+        // The state is kept on the host (ControlHost::_deviceScaleContext), never inferred from the context's DPI. The world the
+        // control composes with must be axis-aligned at unit scale too: inside a scaled or rotated ancestor the subtree is drawn
+        // as before (exempt, W5.13 round 3b-1).
         if (control._host && e._11 == 1.0f && e._12 == 0.0f && e._21 == 0.0f && e._22 == 1.0f && TranslatedSubtreeAtDeviceScale() &&
-            host._deviceScaleContext != dc)
+            host._deviceScaleContext != dc && o._11 == 1.0f && o._12 == 0.0f && o._21 == 0.0f && o._22 == 1.0f)
         {
             float dpiX = 0.0f;
             float dpiY = 0.0f;

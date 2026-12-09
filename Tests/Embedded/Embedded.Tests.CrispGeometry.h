@@ -489,8 +489,52 @@ inline void TestEmbeddedTranslatedPixelIdentity(GraphicsFixture& gpu)
     CrispMotion::RunTranslatedPixelIdentity<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
 }
 
+// Point 3 (review L1): a translated control inside a scaled or a rotated ancestor is drawn as before (the paint at device scale
+// requires the world it composes with to be axis-aligned at unit scale): byte-identical with the switch on and off at 125, 150
+// and 175%.
+inline void TestEmbeddedTranslationInsideScaledAncestorDrawsAsBefore(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const UINT dpi : {120u, 144u, 168u})
+        for (const bool rotated : {false, true})
+        {
+            const auto capture = [&](bool deviceScale)
+            {
+                DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+                const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+                EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+                scene.SetDpi(dpi);
+                scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+                auto root   = std::make_unique<DxUi::Panel>();
+                auto* outer = root->AddChild<DxUi::Panel>();
+                outer->SetBounds(D2D1::RectF(20.0f, 20.0f, 420.0f, 320.0f));
+                outer->SetRenderTransform(rotated ? D2D1::Matrix3x2F::Rotation(3.0f) : D2D1::Matrix3x2F::Scale(1.1f, 1.1f));
+                auto* card = outer->AddChild<DxUi::CardPanel>();
+                card->SetBounds(D2D1::RectF(60.0f, 60.0f, 300.0f, 160.0f));
+                card->AddChild<DxUi::Label>(L"Translated text gyp")->SetBounds(D2D1::RectF(72.0f, 80.0f, 290.0f, 104.0f));
+                card->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 3.0f));
+                scene.slots[0] = root.get();
+                scene.slots[1] = card;
+                scene.SetRoot(std::move(root));
+                scene.Advance(16u);
+                return scene.Capture(false);
+            };
+            const IncrementalParity::ParityFrame now    = capture(true);
+            const IncrementalParity::ParityFrame before = capture(false);
+            if (const std::string difference = IncrementalParity::FirstDifference(now, before); ! difference.empty())
+                failures.push_back(std::format("{} dpi, inside a {} ancestor: {}", dpi, rotated ? "rotated" : "scaled", difference));
+        }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 ancestor " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format(
+            "W5.13: {} translated control(s) inside a scaled or rotated ancestor were drawn differently with the paint at device scale", failures.size()));
+    std::cout << "PASS W5.13 embedded a translated control inside a scaled or a rotated ancestor is drawn as before at 125, 150 and 175%\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedTranslationInsideScaledAncestorDrawsAsBefore(gpu);
     TestEmbeddedDeviceScaleRestoresTheExactDpi(gpu);
     TestEmbeddedDeviceScaleIsKeptNotInferred(gpu);
     TestEmbeddedTranslatedPixelIdentity(gpu);
