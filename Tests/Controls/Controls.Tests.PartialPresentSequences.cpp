@@ -894,6 +894,141 @@ void TestPartialPresentManyClipDependentDrawingsKeepRegionFrames()
     ReportFailures(failures, "W4.9: however many clip-dependent drawings, a change far from them stays a region frame and one that meets them is exact");
 }
 
+namespace
+{
+// Plain text rows: no animated cell, no checkbox, no tooltip (every caption fits its cell).
+class HoverRowsModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 40u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 3u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        return DxUi::GridColumnDesc{.id = std::to_wstring(column), .title = std::format(L"Column {}", column), .widthDip = 140.0f};
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        cell.text = std::format(L"R{} C{}", row, column);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id < 40u ? std::optional<size_t>(static_cast<size_t>(id)) : std::nullopt;
+    }
+};
+} // namespace
+
+void TestPartialPresentGridHoverRegionFrames()
+{
+    std::vector<std::string> failures;
+    const bool ran = RunOnProbeThread([&]
+    {
+        const FailingVerifier verifier;
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "per-monitor DPI aware");
+        AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
+        DxUi::WindowHost& host   = window.Host();
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = true;
+        theme.overlayMaterial    = DxUi::OverlayMaterial::Solid;
+        theme.scrollEdgeFadeDip  = 0.0f; // no clip-dependent fade turns a region frame whole
+        host.SetTheme(theme);
+        // Shown off-screen without activation, and first presented whole, as the other region-frame probes are.
+        PlaceAt96Dpi(window, SIZE{480, 320});
+        HoverRowsModel model;
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(10.0f, 10.0f, 470.0f, 310.0f));
+        grid->SetModel(&model);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 480.0f, 320.0f));
+        host.SetRoot(std::move(root));
+        window.PumpMessages();
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            host.Invalidate();
+            PumpFrames(window);
+        }
+        PumpFrames(window);
+        const auto moveTo = [&](size_t row)
+        {
+            const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, 1u);
+            Require(cell.has_value(), "the hovered cell is visible");
+            // The move goes to the window's own procedure, never through the real pointer. The host then asks Windows to track
+            // the mouse's leave (TrackMouseEvent); the real pointer is not over this off-screen window, so Windows queues a
+            // WM_MOUSELEAVE at once, which would end the hover before its frame (the earlier attempt's 0 partial presents). The
+            // emulated pointer stays over the window: that queued leave is removed, not dispatched.
+            SendMessageW(
+                window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(std::lround((cell->left + cell->right) * 0.5f), std::lround((cell->top + cell->bottom) * 0.5f)));
+            MSG leave{};
+            while (PeekMessageW(&leave, window.Hwnd(), WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) != FALSE)
+            {
+            }
+            // W3.7: the paced window holds the move for its next frame (no credit yet), and PumpFrames waits only for an update
+            // region or a deferred paint: a credit is taken until the move is dispatched, then its frame is pumped.
+            for (int round = 0; round < 32 && host.DebugGetFramePacerStateForTest().pointerMovePending; ++round)
+            {
+                Require(AwaitFrameCreditForTest(host), "a credit for the pointer move's frame");
+                window.PumpMessages();
+            }
+            Require(! host.DebugGetFramePacerStateForTest().pointerMovePending, "the pointer move is dispatched");
+            PumpFrames(window);
+        };
+        moveTo(2u);
+        uint64_t verifiedBefore = 0u, mismatchesBefore = 0u;
+        DxUi::Detail::GetWindowFrameVerificationTotalsForTest(verifiedBefore, mismatchesBefore);
+        constexpr size_t kMoves = 6u;
+        for (size_t row = 2u; row < 2u + kMoves; ++row)
+        {
+            const std::optional<D2D1_RECT_F> left = grid->GetVisibleRowRect(row), entered = grid->GetVisibleRowRect(row + 1u);
+            Require(left.has_value() && entered.has_value(), "the rows concerned are visible");
+            const DxUi::Detail::WorkCounterScope scope;
+            moveTo(row + 1u);
+            const auto work = scope.Delta();
+            // The two rows' rectangles at 96 DPI, each pixel row they touch, across the Grid's width.
+            const uint64_t rowsPx = static_cast<uint64_t>(std::ceil(entered->bottom) - std::floor(left->top));
+            const uint64_t bound  = rowsPx * static_cast<uint64_t>(std::ceil(grid->GetBounds().right) - std::floor(grid->GetBounds().left));
+            std::cout << std::format("    [W10.1] Grid hover row {} to {}: {} presents, {} partial, {} px (two rows: {} px), hovered row {}\n",
+                                     row,
+                                     row + 1u,
+                                     work.frame.presents,
+                                     work.frame.presentsPartial,
+                                     work.frame.presentPixels,
+                                     bound,
+                                     grid->DebugGetHoveredRow() ? std::to_string(*grid->DebugGetHoveredRow()) : std::string("none"));
+            if (grid->DebugGetHoveredRow() != std::optional<size_t>(row + 1u))
+                failures.push_back(std::format("move to row {}: the Grid does not hover it", row + 1u));
+            if (work.frame.presents != 1u || work.frame.presentsPartial != 1u)
+                failures.push_back(
+                    std::format("move to row {}: {} presents, {} partial (one partial expected)", row + 1u, work.frame.presents, work.frame.presentsPartial));
+            if (work.frame.presentPixels == 0u || work.frame.presentPixels > bound)
+                failures.push_back(std::format("move to row {}: {} px presented, the two rows hold {} px", row + 1u, work.frame.presentPixels, bound));
+        }
+        uint64_t verifiedAfter = 0u, mismatchesAfter = 0u;
+        DxUi::Detail::GetWindowFrameVerificationTotalsForTest(verifiedAfter, mismatchesAfter);
+        const std::string presented = PresentedAgainstWholeDraw(window, false);
+        std::cout << std::format("    [W10.1] Grid hover: {} frames verified, {} differ; presented image {}\n",
+                                 verifiedAfter - verifiedBefore,
+                                 mismatchesAfter - mismatchesBefore,
+                                 presented.empty() ? "current" : presented);
+        if (verifiedAfter < verifiedBefore + kMoves || mismatchesAfter != mismatchesBefore)
+            failures.push_back(
+                std::format("{} hover frames verified ({} expected), {} differ", verifiedAfter - verifiedBefore, kMoves, mismatchesAfter - mismatchesBefore));
+        if (! presented.empty())
+            failures.push_back(std::format("presented image: {}", presented));
+    });
+    if (! ran)
+    {
+        SkipDxUiTest("the presented-image capture needs an interactive desktop compositor");
+        return;
+    }
+    ReportFailures(failures, "W10.1: a Grid's hover moves on a window host present region frames of the rows concerned, verified exact");
+}
+
 void TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives()
 {
     std::vector<std::string> failures;

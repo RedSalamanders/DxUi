@@ -8298,6 +8298,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerPresentedImageEqualsCompositeOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
+    DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
     DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);
     DXUI_RUN_TEST(TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle);
