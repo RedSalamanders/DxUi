@@ -36,9 +36,11 @@ inline constexpr size_t kTrackedResourceCap = 16384u;
 // the benchmark sink (Measurements/EmbeddedInteractionLayout/Default-B1.json) recorded 54; W2.5's Grid column-description
 // cache removed the 52 "Column N" titles the scene's Grid model formatted for each header and visible cell, and its receipt
 // (Measurements/PerformanceAndMotion_2026-11-13/W2.5/WorkCounters) records the remaining 2: the paint's visible-item list
-// and the model's cell text. A change that alters it changes this value with its own receipt; it is never rebaselined
-// silently. The FX5 fixture gate and the trace-provider gate pin the same constant.
-inline constexpr size_t kReleaseDirtyFrameAllocations = 2u;
+// and the model's cell text. W10.1 removed both: the Grid reuses its visible-item list and the cell it hands the model,
+// whose strings keep their capacity across paints, so a dirty frame allocates nothing (FX5's dirty series is 0 on every
+// step). A change that alters it changes this value with its own receipt; it is never rebaselined silently. The FX5
+// fixture gate and the trace-provider gate pin the same constant.
+inline constexpr size_t kReleaseDirtyFrameAllocations = 0u;
 
 struct FrameRecord final
 {
@@ -303,7 +305,7 @@ inline RunResult Run(const RunOptions& options)
         Check(frame.work.frame.treeVisitsPaint == visibleControls, "the dirty paint walk examines every control once");
         Check(frame.work.frame.pixelsPainted == uint64_t(kWidth) * kHeight, "a dirty ComplexUi frame repaints the whole surface");
 #if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
-        Check(frame.cppAllocations == kReleaseDirtyFrameAllocations, "a Release dirty ComplexUi frame makes the receipt's 2 C++ allocations");
+        Check(frame.cppAllocations == kReleaseDirtyFrameAllocations, "a Release dirty ComplexUi frame makes the pinned C++ allocations");
 #endif
         Check(options.wrapped ? frame.work.frame.drawCalls != 0u : frame.work.frame.drawCalls == 0u,
               "Direct2D draw calls are counted exactly where the counting wrappers are installed");
