@@ -5406,6 +5406,19 @@ void Grid::Paint(ControlHost& host) const
             MotionScheduleAccess::Request(host, *this, kMotionLoop);
         }
 
+        // W5.13: the tracks run under the border, which is drawn over them; a thumb keeps its inset from the border's inner
+        // edge rather than from the bounds, so the border is followed by track on whole pixels, never by the thumb's
+        // anti-aliased edge one pixel inside it. Only the drawing moves: the thumbs' hit rectangles are unchanged.
+        const HairlineBorder outline = ResolveHairlineBorder(host, bounds, 0.0f);
+        const float thumbEdge        = (outline.solid ? 0.0f : outline.widthDip) + kScrollbarThumbInsetDip;
+        const auto insideBorder      = [&](D2D1_RECT_F thumb) noexcept
+        {
+            thumb.left   = std::max(thumb.left, outline.outer.left + thumbEdge);
+            thumb.top    = std::max(thumb.top, outline.outer.top + thumbEdge);
+            thumb.right  = std::min(thumb.right, outline.outer.right - thumbEdge);
+            thumb.bottom = std::min(thumb.bottom, outline.outer.bottom - thumbEdge);
+            return thumb.right > thumb.left && thumb.bottom > thumb.top ? thumb : D2D1_RECT_F{};
+        };
         const D2D1_RECT_F verticalScrollbar = GetVerticalScrollbarRect();
         if (! guard.IsCurrent())
         {
@@ -5422,7 +5435,7 @@ void Grid::Paint(ControlHost& host) const
                                         verticalTargets,
                                         theme.reducedMotion ? verticalTargets.track : _verticalScrollbarAnimation.trackProgress,
                                         theme.reducedMotion ? verticalTargets.thumb : _verticalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, verticalScrollbar, GetVerticalThumbRect(), visuals);
+            PaintScrollbar(host, verticalScrollbar, insideBorder(GetVerticalThumbRect()), visuals);
         }
         const D2D1_RECT_F horizontalScrollbar = GetHorizontalScrollbarRect();
         if (! guard.IsCurrent())
@@ -5440,7 +5453,7 @@ void Grid::Paint(ControlHost& host) const
                                         horizontalTargets,
                                         theme.reducedMotion ? horizontalTargets.track : _horizontalScrollbarAnimation.trackProgress,
                                         theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, horizontalScrollbar, GetHorizontalThumbRect(), visuals);
+            PaintScrollbar(host, horizontalScrollbar, insideBorder(GetHorizontalThumbRect()), visuals);
         }
     }
     catch (const std::bad_alloc&)

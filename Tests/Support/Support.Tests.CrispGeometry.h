@@ -361,12 +361,12 @@ template <typename Scene> void BuildCrispScene(Scene& scene, std::shared_ptr<Par
     return theme;
 }
 
-// Two Grid crossings the product fails today, left to the Grid's own correction (W5.13 review, round 2B; DxUi.Grid.cpp):
-// - the row separator at 150% and 175%: the next row's fill is not on whole pixels and covers part of the separator (review L4);
-// - the bottom edge, at every scale: the horizontal scrollbar's track starts one device pixel inside the border, with an
-//   anti-aliased edge from 125%, so no inside colour follows the border.
-// Set it to true once the Grid is corrected: the walk then checks both everywhere.
-inline constexpr bool kWalkGridOpenFindings = false;
+// Two Grid crossings the walk once left out (W5.13 review, round 2B), both walked now at every scale:
+// - the row separator at 150% and 175% (review L4): the next row's fill now lies on whole pixels;
+// - the bottom edge: the horizontal scrollbar's thumb began one device pixel inside the border (its inset was taken from the
+//   bounds, under the border), with an anti-aliased edge from 125%. Grid::Paint now keeps a thumb's inset from the border's
+//   inner edge, so track on whole pixels follows the border.
+inline constexpr bool kWalkGridOpenFindings = true;
 
 // Every crossing of the scene at one scale, each line checked against its control's resolved border colour; `gridRow` is the
 // Grid's first body row (its bottom separator is walked). Returns the failures (empty when every line is crisp).
