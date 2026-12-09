@@ -125,6 +125,14 @@ enum class SlidingCardPlace : uint8_t
     InScrolledPanel,
 };
 
+// The rows the text of a card in a ScrollPanel scrolled by three device pixels moves against its border on the frame its render
+// transform switches the paint at device scale on (measured, W5.13 round 3b-1: one row down at 125%, none at 100 and 150%, one
+// row up at 175%; UI_ControlsAndLayout.md, the W5.13 paragraph).
+[[nodiscard]] constexpr int ScrolledSwitchOnJumpRows(UINT dpi) noexcept
+{
+    return dpi == 120u ? 1 : (dpi == 168u ? -1 : 0);
+}
+
 // The gate on one host (M1): 41 frames, 0.37 DIP a frame, down and then down and right, at every scale. `labelTopDip` is the
 // label's top (round 3b-1, point 4: 60.4 DIP is 75.5 device pixels at 125%, a baseline on a half pixel).
 template <typename Scene, typename MakeScene>
@@ -182,7 +190,8 @@ void RunSlidingCardKeepsTextOnItsBorder(MakeScene make, std::string_view host, S
             const std::string run = std::format("{}{} {} dpi", diagonal ? "diagonal" : "vertical", placeName, dpi);
             std::optional<uint32_t> borderColour;
             std::optional<uint32_t> fillColour;
-            int gap = -1;
+            int gap     = -1;
+            int restGap = -1;
             for (int frameIndex = 0; frameIndex < kFrames; ++frameIndex)
             {
                 const float cardDy = kStepDip * static_cast<float>(frameIndex);
@@ -220,10 +229,24 @@ void RunSlidingCardKeepsTextOnItsBorder(MakeScene make, std::string_view host, S
                 }
                 // The text's rows are judged against the first frame; in the scrolled panel against frame 1, the first under a
                 // render transform: at rest in frame 0 the card's text is drawn under the scroll offset alone, which is the
-                // ScrollPanel's own OPEN row (RunScrolledCardKeepsTextOnItsBorder), one row off at 125 and 150%.
+                // ScrollPanel's own OPEN row (RunScrolledCardKeepsTextOnItsBorder); the move on frame 1 is asserted below.
+                if (frameIndex == 0)
+                    restGap = rows->ink - rows->border;
                 if (frameIndex == referenceFrame)
                 {
                     gap = rows->ink - rows->border;
+                    // Round 3b-1, point 5: the frame where the path switches on in the scrolled panel moves the text by the
+                    // documented row against its border (ScrolledSwitchOnJumpRows), asserted so that a change of it is seen.
+                    if (place == SlidingCardPlace::InScrolledPanel && restGap >= 0)
+                    {
+                        const int jump = gap - restGap;
+                        std::cout << "  " << host << " W5.13 " << run << ": the text moves " << jump << " row(s) against its border as the path switches on\n";
+                        if (jump != ScrolledSwitchOnJumpRows(dpi))
+                            failures.push_back(std::format("{}: the switch-on frame moved the text {} row(s) against its border, documented {}",
+                                                           where,
+                                                           jump,
+                                                           ScrolledSwitchOnJumpRows(dpi)));
+                    }
                     continue;
                 }
                 if (frameIndex > referenceFrame && gap >= 0 && rows->ink - rows->border != gap)
@@ -655,5 +678,186 @@ template <typename Scene, typename MakeScene> void RunTranslatedPixelIdentity(Ma
             "W5.13: {} translated scene(s) on the {} host draw different pixels on the paint at device scale and without it", failures.size(), host));
     std::cout << "PASS W5.13 " << host << " pixel identity: " << identical << " of " << 3u * kIdentityCases.size()
               << " translated scenes identical on both paths, the others OPEN (" << textRendering << ")\n";
+}
+// W5.13 round 3b-1, point 5 (review M3): inside a sliding subtree, an open ComboBox list with the blurred (Acrylic) material and
+// a PageHost frozen in a transition, both painted through a HostScaleScope. While the subtree slides by 0.37 DIP a frame at 125,
+// 150 and 175%, the first ink row of the list's first item under the list's top edge stays as in the first frame (enforced);
+// that of the page's caption under the page card's top edge is measured on both paths and printed as OPEN where it moves (the
+// transition's snapshots, measured W5.13 round 3b-1); under a static translation of 4 DIP (whole device pixels at those scales)
+// the pixels equal the old path's.
+struct EdgeAndInk final
+{
+    int edge = -1; // the first row along the column that differs from the row above the element
+    int ink  = -1; // the first row below the edge where the ink range differs from the column's own pixel on that row
+};
+
+[[nodiscard]] inline EdgeAndInk MeasureEdgeAndInk(const ParityFrame& frame, int columnPx, int aboveRow, int inkLeftPx, int inkRightPx, int searchRows)
+{
+    const auto apart = [](uint32_t a, uint32_t b, int threshold) noexcept
+    {
+        for (uint32_t shift = 0u; shift < 24u; shift += 8u)
+            if (std::abs(static_cast<int>((a >> shift) & 0xFFu) - static_cast<int>((b >> shift) & 0xFFu)) > threshold)
+                return true;
+        return false;
+    };
+    EdgeAndInk result;
+    const uint32_t above = CrispGeometry::PixelOf(frame, columnPx, aboveRow);
+    for (int y = aboveRow + 1; y < aboveRow + searchRows && result.edge < 0; ++y)
+        if (apart(CrispGeometry::PixelOf(frame, columnPx, y), above, 24))
+            result.edge = y;
+    for (int y = result.edge + 2; result.edge >= 0 && y < result.edge + searchRows && result.ink < 0; ++y)
+        for (int x = inkLeftPx; x <= inkRightPx; ++x)
+            if (apart(CrispGeometry::PixelOf(frame, x, y), CrispGeometry::PixelOf(frame, columnPx, y), 64))
+            {
+                result.ink = y;
+                break;
+            }
+    return result;
+}
+
+template <typename Scene, typename MakeScene> void RunOverlaySurfacesInSlidingSubtree(MakeScene make, std::string_view host)
+{
+    const D2D1_RECT_F kComboDip{440.0f, 20.0f, 620.0f, 52.0f};
+    const D2D1_RECT_F kPagesDip{20.0f, 40.0f, 420.0f, 300.0f};
+    std::vector<std::string> failures;
+    std::vector<std::string> open;
+    size_t frames     = 0u;
+    bool pixelsDiffer = false;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        const auto build  = [&](Scene& scene, DxUi::Panel*& moved, DxUi::ComboBox*& combo)
+        {
+            scene.SetDpi(dpi);
+            DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+            theme.reducedMotion      = false;
+            theme.overlayMaterial    = DxUi::OverlayMaterial::Acrylic;
+            scene.Host().SetTheme(theme);
+            auto root = std::make_unique<DxUi::Panel>();
+            moved     = root->AddChild<DxUi::Panel>();
+            moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+            combo = moved->AddChild<DxUi::ComboBox>();
+            combo->SetBounds(kComboDip);
+            combo->SetItems({{L"a", L"Alpha gyp"}, {L"b", L"Beta"}, {L"c", L"Gamma"}});
+            auto* pages = moved->AddChild<DxUi::PageHost>();
+            pages->SetBounds(kPagesDip);
+            auto page = std::make_unique<DxUi::Panel>();
+            page->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(26.0f, 46.0f, 414.0f, 294.0f));
+            page->AddChild<DxUi::Label>(L"Page caption gyp")->SetBounds(D2D1::RectF(36.0f, 60.0f, 300.0f, 84.0f));
+            pages->SetPage(std::move(page));
+            scene.slots[0] = root.get();
+            scene.slots[1] = moved;
+            scene.SetRoot(std::move(root));
+            scene.Advance(16u);
+            static_cast<void>(scene.Capture(false));
+            auto next = std::make_unique<DxUi::Panel>();
+            next->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(26.0f, 46.0f, 414.0f, 294.0f));
+            next->AddChild<DxUi::Label>(L"Page caption gyp")->SetBounds(D2D1::RectF(36.0f, 60.0f, 300.0f, 84.0f));
+            pages->SetPage(std::move(next), L"");
+            if (! pages->HasActiveTransition())
+                Fail("W5.13 overlay surfaces: the page change starts no transition");
+            pages->DebugFreezeTransitionProgress(0.5f);
+            scene.Advance(16u);
+            static_cast<void>(scene.Capture(false));
+            const D2D1_POINT_2F at = D2D1::Point2F((kComboDip.left + kComboDip.right) * 0.5f, (kComboDip.top + kComboDip.bottom) * 0.5f);
+            scene.Pointer(ParityPointer::Down, at);
+            scene.Pointer(ParityPointer::Up, at);
+            for (int settle = 0; settle < 40; ++settle)
+                scene.Advance(16u);
+            if (! combo->IsPopupOpen())
+                Fail("W5.13 overlay surfaces: the ComboBox's list did not open");
+        };
+        // The rows, frame by frame, on the new path and (for comparison) on the old one. The list's rows are enforced on the new
+        // path; the page's rows (a PageHost transition's snapshots) are measured and printed as OPEN on both (kEnforceOpenIdentityCases).
+        for (const bool deviceScale : {true, false})
+        {
+            DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+            const auto restore           = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+            std::unique_ptr<Scene> scene = make();
+            if constexpr (requires { scene->ShowWithoutActivation(); })
+                scene->ShowWithoutActivation();
+            DxUi::Panel* moved    = nullptr;
+            DxUi::ComboBox* combo = nullptr;
+            build(*scene, moved, combo);
+            const D2D1_RECT_F list = combo->DebugGetPopupBounds();
+            int listGap = -1, pageGap = -1;
+            size_t listMoved = 0u, pageMoved = 0u;
+            std::string firstPageMoved;
+            for (int frameIndex = 0; frameIndex < 41; ++frameIndex)
+            {
+                moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 0.37f * static_cast<float>(frameIndex)));
+                scene->Advance(16u);
+                const ParityFrame frame = scene->Capture(false);
+                const float dy          = DxUi::RenderEffectsAccess::Current(*moved).matrix._32;
+                const auto px           = [scale](float dip) noexcept { return static_cast<int>(std::floor(dip * scale)); };
+                const EdgeAndInk listRows =
+                    MeasureEdgeAndInk(frame, px(list.left + 4.0f), px(list.top + dy - 3.0f), px(list.left + 10.0f), px(list.left + 120.0f), px(40.0f));
+                const EdgeAndInk pageRows = MeasureEdgeAndInk(frame, px(380.0f), px(46.0f + dy - 3.0f), px(36.0f), px(300.0f), px(48.0f));
+                const std::string where   = std::format("{} dpi, {} path, frame {} (offset {:.4f} DIP)", dpi, deviceScale ? "new" : "old", frameIndex, dy);
+                frames += deviceScale ? 1u : 0u;
+                const auto check = [&](std::string_view name, const EdgeAndInk& rows, int& gap, size_t& movedFrames, std::string* first)
+                {
+                    if (rows.edge < 0 || rows.ink < 0)
+                        failures.push_back(std::format("{}: the {}'s edge or ink was not found ({}, {})", where, name, rows.edge, rows.ink));
+                    else if (gap < 0)
+                        gap = rows.ink - rows.edge;
+                    else if (rows.ink - rows.edge != gap)
+                    {
+                        ++movedFrames;
+                        const std::string line =
+                            std::format("{}: the {}'s first ink row is {} rows under its edge, {} in frame 0", where, name, rows.ink - rows.edge, gap);
+                        if (first && first->empty())
+                            *first = line;
+                        if (! first && deviceScale)
+                            failures.push_back(line);
+                    }
+                };
+                check("list", listRows, listGap, listMoved, nullptr);
+                check("page", pageRows, pageGap, pageMoved, &firstPageMoved);
+            }
+            std::cout << "  " << host << " W5.13 overlay surfaces " << dpi << " dpi, " << (deviceScale ? "new" : "old")
+                      << " path: the list's text moved against its edge in " << listMoved << " of 40 frames, the page's in " << pageMoved << '\n';
+            if (pageMoved != 0u)
+                (kEnforceOpenIdentityCases && deviceScale ? failures : open)
+                    .push_back(std::format("{} of 40 frames, the PageHost transition's text moved against its card; first: {}", pageMoved, firstPageMoved));
+        } // The pixels under a whole translation, on both paths.
+        const auto capture = [&](bool deviceScale)
+        {
+            DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+            const auto restore           = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+            std::unique_ptr<Scene> scene = make();
+            if constexpr (requires { scene->ShowWithoutActivation(); })
+                scene->ShowWithoutActivation();
+            DxUi::Panel* moved    = nullptr;
+            DxUi::ComboBox* combo = nullptr;
+            build(*scene, moved, combo);
+            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+            scene->Advance(16u);
+            return scene->Capture(false);
+        };
+        const ParityFrame now    = capture(true);
+        const ParityFrame before = capture(false);
+        const std::vector<IdentityElement> elements{
+            {"ComboBox and its list", D2D1::RectF(kComboDip.left - 8.0f, kComboDip.top, kComboDip.right + 8.0f, 200.0f)}, {"PageHost", kPagesDip}};
+        const IdentityResult result = ComparePixelIdentity(now, before, elements, scale, D2D1::Point2F(0.0f, 4.0f));
+        std::cout << "  " << host << " W5.13 overlay surfaces " << dpi << " dpi, static 4 DIP down: " << DescribeIdentity(result) << '\n';
+        if (result.pixels != 0u)
+        {
+            pixelsDiffer           = true;
+            const std::string line = std::format("{} dpi, static 4 DIP down: {}", dpi, DescribeIdentity(result));
+            (kEnforceOpenIdentityCases ? failures : open).push_back(line);
+        }
+    }
+    for (const std::string& line : open)
+        std::cout << "  OPEN " << host << " W5.13 overlay surfaces " << line << '\n';
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 overlay surfaces " << failure << '\n';
+    if (! failures.empty())
+        Fail(
+            std::format("W5.13: an open blurred list or a PageHost transition in a sliding subtree failed in {} way(s) on the {} host", failures.size(), host));
+    std::cout << "PASS W5.13 " << host << " an open blurred list and a PageHost transition in a sliding subtree keep their text rows in " << frames
+              << " frames, "
+              << (pixelsDiffer ? "pixels against the old path under a whole translation OPEN" : "and equal the old path's pixels under a whole translation")
+              << (open.empty() ? "\n" : " (OPEN lines above)\n");
 }
 } // namespace CrispMotion

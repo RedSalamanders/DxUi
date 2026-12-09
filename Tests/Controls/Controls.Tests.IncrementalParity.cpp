@@ -527,6 +527,22 @@ void TestNativeSlidingCardKeepsTextOnItsBorder()
     CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native");
 }
 
+// W5.13 round 3b-1, point 5 (review M3): the window-host twins of the nested and scrolled cases, and an open blurred list and a
+// PageHost transition inside a sliding subtree (Embedded.Tests.CrispMotion.h).
+void TestNativeNestedSlidingCardKeepsTextOnItsBorder()
+{
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native", CrispMotion::SlidingCardPlace::InSlidingPanel);
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native", CrispMotion::SlidingCardPlace::InScrolledPanel);
+}
+void TestNativeScrolledCardKeepsTextOnItsBorder()
+{
+    CrispMotion::RunScrolledCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native");
+}
+void TestNativeOverlaySurfacesInSlidingSubtree()
+{
+    CrispMotion::RunOverlaySurfacesInSlidingSubtree<NativeParityScene>(MakeNativeScene, "native");
+}
+
 // W5.13 round 3b-1, point 1 (review M2): the wide scene's pixels on both paths on the window host, with ClearType. The test
 // replaces the font-smoothing setting the host reads with ClearType (DebugSetFontSmoothingForTest; the system setting is
 // not changed and is printed); the host binds its monitor's rendering parameters (ControlHost::ApplyTextRendering).
@@ -1164,6 +1180,9 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeTranslationSnapsY);
     DXUI_RUN_TEST(TestNativeSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeTranslatedPixelIdentity);
+    DXUI_RUN_TEST(TestNativeNestedSlidingCardKeepsTextOnItsBorder);
+    DXUI_RUN_TEST(TestNativeScrolledCardKeepsTextOnItsBorder);
+    DXUI_RUN_TEST(TestNativeOverlaySurfacesInSlidingSubtree);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);

@@ -596,8 +596,16 @@ inline void TestEmbeddedNestedTranslationLandsOnWholePixels(GraphicsFixture& gpu
         make, "embedded", CrispMotion::SlidingCardPlace::InSlidingPanel, 60.4f);
 }
 
+// Point 5 (review M3): an open blurred ComboBox list and a PageHost transition inside a sliding subtree.
+inline void TestEmbeddedOverlaySurfacesInSlidingSubtree(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunOverlaySurfacesInSlidingSubtree<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedOverlaySurfacesInSlidingSubtree(gpu);
     TestEmbeddedNestedTranslationLandsOnWholePixels(gpu);
     TestEmbeddedTranslationInsideScaledAncestorDrawsAsBefore(gpu);
     TestEmbeddedDeviceScaleRestoresTheExactDpi(gpu);
