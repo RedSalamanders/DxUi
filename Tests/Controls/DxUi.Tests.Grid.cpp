@@ -408,6 +408,66 @@ void TestGridHoverLeaveContainsAThrowingGroupGetter()
 {
     GridHoverGroupGetterFixture(false);
 }
+
+// W10.1 review L8: a pointer move whose hovered cell does not resolve (here the model drops a column while it is asked for the
+// cell, without NotifyDataChanged) still leaves the hover state and the picture in agreement: the move either keeps the row
+// hovered before, or repaints for the row it now hovers.
+void TestGridHoverOfAnUnresolvedCellRepaints()
+{
+    using namespace DxUi;
+
+    class ShrinkingModel final : public IGridModel
+    {
+    public:
+        mutable size_t columns = 2u;
+        bool shrinkOnCellQuery{};
+        [[nodiscard]] size_t GetRowCount() const noexcept override
+        {
+            return 6u;
+        }
+        [[nodiscard]] size_t GetColumnCount() const noexcept override
+        {
+            return columns;
+        }
+        [[nodiscard]] GridColumnDesc GetColumn(size_t column) const override
+        {
+            return GridColumnDesc{.id = std::to_wstring(column), .title = L"Value", .widthDip = 100.0f};
+        }
+        void GetCellData(size_t, size_t, GridCellData& outCell) const override
+        {
+            if (shrinkOnCellQuery)
+                columns = 1u;
+            outCell.text = L"value";
+        }
+        [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+        {
+            return rowId < 6u ? std::optional<size_t>{static_cast<size_t>(rowId)} : std::nullopt;
+        }
+    } model;
+
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* grid = root->AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 200.0f));
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    const auto centre                       = [](const D2D1_RECT_F& r) { return D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f); };
+    const std::optional<D2D1_RECT_F> first  = grid->GetVisibleCellRect(1u, 0u);
+    const std::optional<D2D1_RECT_F> second = grid->GetVisibleCellRect(2u, 1u);
+    Require(first.has_value() && second.has_value(), "the cells are visible");
+    static_cast<void>(grid->OnMouseMove(host, centre(*first), 0u));
+    Require(grid->DebugGetHoveredRow() == std::optional<size_t>{1u}, "the pointer hovers the second row");
+    model.shrinkOnCellQuery = true;
+    const uint64_t before   = host.DebugGetInvalidateCount();
+    static_cast<void>(grid->OnMouseMove(host, centre(*second), 0u));
+    const std::optional<size_t> hovered = grid->DebugGetHoveredRow();
+    const uint64_t invalidations        = host.DebugGetInvalidateCount() - before;
+    Require(hovered == std::optional<size_t>{1u} || invalidations > 0u,
+            std::format("W10.1 review L8: the move hovers row {} and invalidates {} time(s): the picture keeps the old hover",
+                        hovered ? std::to_string(*hovered) : std::string("none"),
+                        invalidations)
+                .c_str());
+}
 template <int Kind> void GridGetterFailureChild()
 {
     if constexpr (Kind == 1)
@@ -6408,6 +6468,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridKeyboardCheckboxQueryContainsModelGetterExceptions);
     DXUI_RUN_TEST(TestGridNoexceptGeometryContainsThrowingGroupGetter);
     DXUI_RUN_TEST(TestGridHoverLeaveContainsAThrowingGroupGetter);
+    DXUI_RUN_TEST(TestGridHoverOfAnUnresolvedCellRepaints);
     DXUI_RUN_TEST(TestGridSetModelDetectsSamePointerReentrantReplacement);
     DXUI_RUN_TEST(TestGridNotifyDataChangedStopsAfterAGroupGetterReplacesItsRoot);
     DXUI_RUN_TEST(TestGridNotifyDataChangedStopsAfterAGroupGetterReplacesItsModel);

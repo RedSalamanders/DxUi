@@ -6054,6 +6054,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     _hoveredRow.reset();
     _hoveredColumn.reset();
     std::wstring tooltipText;
+    bool columnUnresolved = false; // W10.1 review L8
     if (hit.zone == HitZone::Cell)
     {
         _hoveredRow    = hit.rowIndex;
@@ -6062,74 +6063,86 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         GridCellData& cellData             = *cellDataLoan;
         const GridColumnDesc* cachedColumn = nullptr;
         if (! model || ! TryControlCallback([&] { model->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent() ||
-            ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent() || ! cachedColumn)
+            ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent())
         {
             return false;
         }
-        const GridColumnDesc& columnDesc = *cachedColumn;
-        const D2D1_RECT_F contentRect    = GetContentRect();
-        if (! guard.IsCurrent())
+        // W10.1 review L8: a cell whose column no longer resolves (the model dropped it without NotifyDataChanged) shows no
+        // tooltip, but the row stays hovered: the pointer is over it, and Paint draws a row's hover without that cell. The
+        // move goes on to repaint the whole Grid below (its columns changed under it), so the picture follows the hover state.
+        columnUnresolved = cachedColumn == nullptr;
+        if (cachedColumn)
         {
-            return false;
-        }
-        bool visibleTextClipped = false;
-        if (UsesMultilineCellText(cellData))
-        {
-            // Paint lays multiline text out against the full cell rectangle, so
-            // the tooltip consults that same prepared layout and its omissions.
-            const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
-            visibleTextClipped                      = IsMultilineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
-        }
-        else
-        {
-            // Paint lays single-line captions out against the full cell too (since the multiline clamp), so the
-            // tooltip reads that same layout and treats a caption the viewport cuts as clipped.
-            const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
-            visibleTextClipped                      = IsSingleLineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
-        }
-        const bool repeatedExplicitTooltip =
-            ! cellData.tooltipText.empty() && (cellData.tooltipText == cellData.text || cellData.tooltipText == BuildGridCellCopyText(cellData));
-        if (! cellData.tooltipText.empty())
-        {
-            if (! repeatedExplicitTooltip || visibleTextClipped)
+            const GridColumnDesc& columnDesc = *cachedColumn;
+            const D2D1_RECT_F contentRect    = GetContentRect();
+            if (! guard.IsCurrent())
             {
-                tooltipText = std::move(cellData.tooltipText);
+                return false;
             }
-        }
-        else if (visibleTextClipped)
-        {
-            tooltipText = std::move(cellData.text);
+            bool visibleTextClipped = false;
+            if (UsesMultilineCellText(cellData))
+            {
+                // Paint lays multiline text out against the full cell rectangle, so
+                // the tooltip consults that same prepared layout and its omissions.
+                const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
+                visibleTextClipped                      = IsMultilineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
+            }
+            else
+            {
+                // Paint lays single-line captions out against the full cell too (since the multiline clamp), so the
+                // tooltip reads that same layout and treats a caption the viewport cuts as clipped.
+                const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
+                visibleTextClipped                      = IsSingleLineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
+            }
+            const bool repeatedExplicitTooltip =
+                ! cellData.tooltipText.empty() && (cellData.tooltipText == cellData.text || cellData.tooltipText == BuildGridCellCopyText(cellData));
+            if (! cellData.tooltipText.empty())
+            {
+                if (! repeatedExplicitTooltip || visibleTextClipped)
+                {
+                    tooltipText = std::move(cellData.tooltipText);
+                }
+            }
+            else if (visibleTextClipped)
+            {
+                tooltipText = std::move(cellData.text);
+            }
         }
     }
     else if (hit.zone == HitZone::Header)
     {
         _hoveredColumn                     = hit.columnIndex;
         const GridColumnDesc* cachedColumn = nullptr;
-        if (! model || ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent() || ! cachedColumn)
+        if (! model || ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent())
         {
             return false;
         }
-        const GridColumnDesc& column  = *cachedColumn;
         const D2D1_RECT_F contentRect = GetContentRect();
         if (! guard.IsCurrent())
         {
             return false;
         }
-        const D2D1_RECT_F headerBounds                = D2D1::RectF(GetBounds().left, GetBounds().top, contentRect.right, GetBounds().top + _headerHeightDip);
-        const D2D1_RECT_F headerClipRect              = ClipRectToRect(hit.rectDip, headerBounds);
-        const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, host.GetAnimationTickMs());
-        float titleRight                              = headerClipRect.right - 8.0f;
-        if (sortGlyphState.reservesSpace)
+        // W10.1 review L8: a column that no longer resolves shows no tooltip; its hover still repaints below.
+        columnUnresolved = cachedColumn == nullptr;
+        if (cachedColumn)
         {
-            titleRight -= 18.0f;
-        }
-        const D2D1_RECT_F titleRect =
-            D2D1::RectF(headerClipRect.left + 8.0f, headerClipRect.top + 2.0f, std::max(headerClipRect.left + 24.0f, titleRight), headerClipRect.bottom - 2.0f);
-        const float titleWidthDip  = std::max(0.0f, titleRect.right - titleRect.left);
-        const float titleHeightDip = std::max(1.0f, titleRect.bottom - titleRect.top);
-        if (titleWidthDip <= 0.5f || MeasureSingleLineTextWidthDip(&host, column.title, FontRole::Header, titleHeightDip) > (titleWidthDip + 0.5f))
-        {
-            tooltipText = column.title;
+            const GridColumnDesc& column     = *cachedColumn;
+            const D2D1_RECT_F headerBounds   = D2D1::RectF(GetBounds().left, GetBounds().top, contentRect.right, GetBounds().top + _headerHeightDip);
+            const D2D1_RECT_F headerClipRect = ClipRectToRect(hit.rectDip, headerBounds);
+            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, host.GetAnimationTickMs());
+            float titleRight                              = headerClipRect.right - 8.0f;
+            if (sortGlyphState.reservesSpace)
+            {
+                titleRight -= 18.0f;
+            }
+            const D2D1_RECT_F titleRect = D2D1::RectF(
+                headerClipRect.left + 8.0f, headerClipRect.top + 2.0f, std::max(headerClipRect.left + 24.0f, titleRight), headerClipRect.bottom - 2.0f);
+            const float titleWidthDip  = std::max(0.0f, titleRect.right - titleRect.left);
+            const float titleHeightDip = std::max(1.0f, titleRect.bottom - titleRect.top);
+            if (titleWidthDip <= 0.5f || MeasureSingleLineTextWidthDip(&host, column.title, FontRole::Header, titleHeightDip) > (titleWidthDip + 0.5f))
+            {
+                tooltipText = column.title;
+            }
         }
     }
 
@@ -6144,7 +6157,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     // draws a hovered column only while no row is hovered. A change of the hovered row or cell alone repaints the row left and
     // the row entered; the header's hover, a scrollbar's hot state and a tooltip repaint the whole Grid.
     const bool headerHoverInvolved = (previousHoveredColumn && ! previousHoveredRow) || (_hoveredColumn && ! _hoveredRow);
-    if (scrollbarHotChanged || tooltipChanged || (hoverChanged && headerHoverInvolved))
+    if (scrollbarHotChanged || tooltipChanged || (hoverChanged && (headerHoverInvolved || columnUnresolved)))
     {
         Invalidate(host);
     }
