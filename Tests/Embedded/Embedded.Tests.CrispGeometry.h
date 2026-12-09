@@ -129,6 +129,8 @@ inline void TestEmbeddedWholeTranslationPixelsUnchanged(GraphicsFixture& gpu)
     for (const UINT dpi : {120u, 144u, 168u})
     {
         const float wholeDip = dpi == 144u ? 2.0f : 4.0f;
+        // At rest: a static translation, set before the first frame and never moved (round 3b-1: the form without a transform
+        // never took the new path). Vertical and diagonal: a slide (spring.spatial) from rest that has landed there.
         for (const int form : {0, 1, 2}) // at rest, vertical, diagonal
         {
             const auto capture = [&](bool deviceScale)
@@ -138,7 +140,9 @@ inline void TestEmbeddedWholeTranslationPixelsUnchanged(GraphicsFixture& gpu)
                 const auto model   = std::make_shared<CrispGridTests::CrispGridModel>(); // outlives the scene's grid
                 EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
                 scene.SetDpi(dpi);
-                scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+                DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+                theme.reducedMotion      = false;
+                scene.Host().SetTheme(theme);
                 auto root   = std::make_unique<DxUi::Panel>();
                 auto* moved = root->AddChild<DxUi::Panel>();
                 moved->SetBounds(D2D1::RectF(8.0f, 8.0f, 600.0f, 440.0f));
@@ -163,14 +167,25 @@ inline void TestEmbeddedWholeTranslationPixelsUnchanged(GraphicsFixture& gpu)
                 combo->SetBounds(D2D1::RectF(20.0f, 264.0f, 200.0f, 296.0f));
                 combo->SetItems({{L"a", L"Alpha"}, {L"b", L"Beta"}, {L"c", L"Gamma"}});
                 const float tx = form == 2 ? wholeDip : 0.0f;
-                const float ty = form != 0 ? wholeDip : 0.0f;
-                if (form != 0)
+                const float ty = wholeDip;
+                if (form == 0)
                     moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(tx, ty));
                 scene.slots[0] = root.get();
                 scene.slots[1] = moved;
                 scene.SetRoot(std::move(root));
                 scene.Advance(16u);
                 static_cast<void>(scene.Capture(false));
+                if (form != 0)
+                {
+                    moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(tx, ty), DxUi::PropertyMotion::SpringSpatial);
+                    for (int frame = 0; frame < 150; ++frame)
+                        scene.Advance(16u);
+                    static_cast<void>(scene.Capture(false));
+                }
+                // Every form is drawn under its translation, at rest: the new path is taken (the review's form 0 never was).
+                const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*moved);
+                if (! sample.transformed || sample.matrix._31 != tx || sample.matrix._32 != ty)
+                    IncrementalParity::Fail(std::format("W5.13 whole translation {} dpi form {}: the panel is not at rest at ({}, {})", dpi, form, tx, ty));
                 // The ComboBox's list open: its popup material surface (shadow, backdrop) paints in the translated subtree.
                 scene.Pointer(IncrementalParity::ParityPointer::Down, D2D1::Point2F(110.0f + tx, 280.0f + ty));
                 scene.Pointer(IncrementalParity::ParityPointer::Up, D2D1::Point2F(110.0f + tx, 280.0f + ty));
@@ -277,8 +292,16 @@ inline void TestEmbeddedSameColourShapesKeepTheirStatedSize(GraphicsFixture& gpu
     std::cout << "PASS W5.13 embedded the ProgressBar track and the ComboBox focus accent are their stated size at 100 and 150%\n";
 }
 
+// W5.13 round 3b-1, point 1 (review M2): the wide scene's pixels on both paths, grayscale text (Embedded.Tests.CrispMotion.h).
+inline void TestEmbeddedTranslatedPixelIdentity(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunTranslatedPixelIdentity<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedTranslatedPixelIdentity(gpu);
     TestEmbeddedHairlinesAreWholeDevicePixels(gpu);
     TestEmbeddedSlidingCardKeepsTextOnItsBorder(gpu);
     TestEmbeddedNestedSlidingCardKeepsTextOnItsBorder(gpu);

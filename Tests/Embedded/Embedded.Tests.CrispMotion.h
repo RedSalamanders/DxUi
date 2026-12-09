@@ -18,12 +18,19 @@
 // transform, so the translation DirectWrite adds is whole device pixels.
 #include <DxUi/DxUi.h>
 
+#include "Support/RetainedCaches.Tests.Hooks.h"
+
+#include <algorithm>
+#include <array>
+#include <climits>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace CrispMotion
@@ -319,5 +326,333 @@ template <typename Scene, typename MakeScene> void RunScrolledCardKeepsTextOnIts
                          failures.size(),
                          host));
     std::cout << "PASS W5.13 " << host << " a card scrolled by whole device pixels keeps a whole border row at every scale, and its text's rows at 100%\n";
+}
+// W5.13 round 3b-1, point 1 (review M2): does the same scene draw the same pixels on the new path (a translated subtree painted
+// at 96 DPI with the pixel scale in its world transform, RenderEffectsAccess::Push) and on the old one
+// (Detail::SetTranslatedSubtreeAtDeviceScaleForTest(false))? A Panel holding text in every font role of the theme, icon-font
+// glyphs (a Label in the Icon roles, a Button's leading icon), colour emoji, monospace text, text at opacity 0.5 (a layer), a
+// focused TextField with a selection and its caret (steady), a Checkbox, a Toggle, a Slider, a ProgressBar, a TabControl and a
+// Tree is translated, at 125, 150 and 175%: by a static 4 DIP down (set before the first frame, never moved), and by slides
+// (spring.spatial, landed) of 1, 2 and 7 DIP down and of 2 DIP down and right. Each pair is compared pixel for pixel: the count
+// of differing pixels, the largest channel difference, the box of the differing pixels and the elements they belong to.
+// What is identical is asserted; what differs is printed as OPEN with its numbers and not enforced (kEnforceOpenIdentityCases;
+// the measurement, not a target: W5.13 round 3b-1 does not chase it in the product).
+struct IdentityCase final
+{
+    std::string_view name;
+    float dx   = 0.0f;
+    float dy   = 0.0f;
+    bool slide = true; // reached by a slide from rest that has landed; false: static from the first frame
+};
+inline constexpr std::array<IdentityCase, 5u> kIdentityCases{IdentityCase{"static 4 DIP down", 0.0f, 4.0f, false},
+                                                             IdentityCase{"slide 1 DIP down", 0.0f, 1.0f, true},
+                                                             IdentityCase{"slide 2 DIP down", 0.0f, 2.0f, true},
+                                                             IdentityCase{"slide 7 DIP down", 0.0f, 7.0f, true},
+                                                             IdentityCase{"slide 2 DIP diagonal", 2.0f, 2.0f, true}};
+
+struct IdentityElement final
+{
+    std::string name;
+    D2D1_RECT_F dip{};
+};
+
+struct IdentityResult final
+{
+    size_t pixels = 0u;
+    int largest   = 0;
+    RECT box{INT_MAX, INT_MAX, INT_MIN, INT_MIN};
+    std::vector<std::tuple<std::string, size_t, int>> elements; // per element, in scene order: differing pixels, largest difference
+    // Inside the box: the fewest pixels that differ from the old path's frame moved by one row up or down (text drawn a row
+    // apart rather than drawn differently shows far fewer here; the boxes then differ at their edges).
+    size_t rowShifted = 0u;
+};
+
+[[nodiscard]] inline IdentityResult ComparePixelIdentity(
+    const ParityFrame& now, const ParityFrame& before, const std::vector<IdentityElement>& elements, float scale, D2D1_POINT_2F drawnDip)
+{
+    IdentityResult result;
+    if (now.widthPx != before.widthPx || now.heightPx != before.heightPx || now.bgra.size() != before.bgra.size())
+    {
+        result.pixels = SIZE_MAX;
+        return result;
+    }
+    std::vector<size_t> counts(elements.size() + 1u, 0u);
+    std::vector<int> largestOf(elements.size() + 1u, 0);
+    for (UINT y = 0u; y < now.heightPx; ++y)
+        for (UINT x = 0u; x < now.widthPx; ++x)
+        {
+            const size_t at = (static_cast<size_t>(y) * now.widthPx + x) * 4u;
+            int largest     = 0;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                largest = (std::max)(largest, std::abs(static_cast<int>(now.bgra[at + channel]) - static_cast<int>(before.bgra[at + channel])));
+            if (largest == 0)
+                continue;
+            ++result.pixels;
+            result.largest    = (std::max)(result.largest, largest);
+            result.box.left   = (std::min)(result.box.left, static_cast<LONG>(x));
+            result.box.top    = (std::min)(result.box.top, static_cast<LONG>(y));
+            result.box.right  = (std::max)(result.box.right, static_cast<LONG>(x) + 1);
+            result.box.bottom = (std::max)(result.box.bottom, static_cast<LONG>(y) + 1);
+            size_t owner      = elements.size();
+            for (size_t index = 0u; index < elements.size(); ++index)
+            {
+                const D2D1_RECT_F& r = elements[index].dip;
+                // The element where it is drawn, grown by 2 DIP (focus rings, ink that escapes its box).
+                const float left = (r.left + drawnDip.x - 2.0f) * scale, right = (r.right + drawnDip.x + 2.0f) * scale;
+                const float top = (r.top + drawnDip.y - 2.0f) * scale, bottom = (r.bottom + drawnDip.y + 2.0f) * scale;
+                if (static_cast<float>(x) + 0.5f >= left && static_cast<float>(x) + 0.5f < right && static_cast<float>(y) + 0.5f >= top &&
+                    static_cast<float>(y) + 0.5f < bottom)
+                {
+                    owner = index;
+                    break;
+                }
+            }
+            ++counts[owner];
+            largestOf[owner] = (std::max)(largestOf[owner], largest);
+        }
+    for (size_t index = 0u; index < counts.size(); ++index)
+        if (counts[index] != 0u)
+            result.elements.emplace_back(
+                index < elements.size() ? elements[index].name : std::string("outside every element"), counts[index], largestOf[index]);
+    if (result.pixels == 0u)
+        return result;
+    result.rowShifted = SIZE_MAX;
+    for (const int shift : {-1, 1})
+    {
+        size_t differing = 0u;
+        for (LONG y = (std::max)(result.box.top, 1L); y < (std::min)(result.box.bottom, static_cast<LONG>(now.heightPx) - 1); ++y)
+            for (LONG x = result.box.left; x < result.box.right; ++x)
+            {
+                const size_t at      = (static_cast<size_t>(y) * now.widthPx + static_cast<size_t>(x)) * 4u;
+                const size_t shifted = (static_cast<size_t>(y + shift) * now.widthPx + static_cast<size_t>(x)) * 4u;
+                if (std::memcmp(&now.bgra[at], &before.bgra[shifted], 4u) != 0)
+                    ++differing;
+            }
+        result.rowShifted = (std::min)(result.rowShifted, differing);
+    }
+    return result;
+}
+
+[[nodiscard]] inline std::string DescribeIdentity(const IdentityResult& result)
+{
+    if (result.pixels == 0u)
+        return "0 pixels differ";
+    std::string text = std::format("{} pixels differ, largest channel difference {}, box ({}, {})-({}, {}) px:",
+                                   result.pixels,
+                                   result.largest,
+                                   result.box.left,
+                                   result.box.top,
+                                   result.box.right,
+                                   result.box.bottom);
+    for (const auto& [name, count, largest] : result.elements)
+        text += std::format(" {} {} (largest {});", name, count, largest);
+    return text + std::format(" {} differ in the box against the old path's frame moved by one row", result.rowShifted);
+}
+
+class IdentityTreeModel final : public DxUi::ITreeModel
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 6u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        static constexpr std::array<uint32_t, 6u> kDepth{0u, 1u, 1u, 2u, 0u, 1u};
+        item.id          = visibleIndex + 1u;
+        item.text        = std::format(L"Tree row {} gyp", visibleIndex);
+        item.depth       = kDepth[visibleIndex];
+        item.hasChildren = visibleIndex == 0u || visibleIndex == 2u || visibleIndex == 4u;
+        item.expanded    = visibleIndex != 4u;
+        item.iconText    = visibleIndex % 2u == 0u ? L"" : L"";
+    }
+};
+
+// The scene (the model outlives it), in `moved` (the translated Panel, at the view's origin); returns its elements with their bounds.
+[[nodiscard]] inline std::vector<IdentityElement> BuildIdentityScene(DxUi::Panel& moved, DxUi::ITreeModel& model, DxUi::TextField*& field)
+{
+    std::vector<IdentityElement> elements;
+    const auto place = [&](DxUi::Control* control, std::string name, D2D1_RECT_F rect)
+    {
+        control->SetBounds(rect);
+        elements.push_back({std::move(name), rect});
+    };
+    struct Role final
+    {
+        DxUi::FontRole role;
+        const wchar_t* text;
+        const char* name;
+        float height;
+    };
+    static constexpr std::array<Role, 12u> kRoles{Role{DxUi::FontRole::Body, L"Body text gyp 0123", "Body", 20.0f},
+                                                  Role{DxUi::FontRole::BodyStrong, L"Body strong gyp", "BodyStrong", 22.0f},
+                                                  Role{DxUi::FontRole::BodyLarge, L"Body large gyp", "BodyLarge", 26.0f},
+                                                  Role{DxUi::FontRole::ListItem, L"List item gyp", "ListItem", 18.0f},
+                                                  Role{DxUi::FontRole::Small, L"Small caption gyp", "Small", 18.0f},
+                                                  Role{DxUi::FontRole::Subtitle, L"Subtitle gyp", "Subtitle", 30.0f},
+                                                  Role{DxUi::FontRole::Title, L"Title gyp", "Title", 38.0f},
+                                                  Role{DxUi::FontRole::TitleLarge, L"Tgy", "TitleLarge", 54.0f},
+                                                  Role{DxUi::FontRole::Monospace, L"mono 0O1lI {}", "Monospace", 20.0f},
+                                                  Role{DxUi::FontRole::Icon, L"  ", "Icon glyphs", 20.0f},
+                                                  Role{DxUi::FontRole::IconLarge, L"", "IconLarge glyph", 36.0f},
+                                                  Role{DxUi::FontRole::Body, L"Emoji \U0001F600\U0001F44D\U0001F308", "Colour emoji", 24.0f}};
+    float y = 6.0f;
+    for (const Role& role : kRoles)
+    {
+        auto* label = moved.AddChild<DxUi::Label>(role.text);
+        label->SetFontRole(role.role);
+        place(label, role.name, D2D1::RectF(12.0f, y, 340.0f, y + role.height));
+        y += role.height + 2.0f;
+    }
+    auto* faded = moved.AddChild<DxUi::Label>(L"Faded text at 0.5 gyp");
+    faded->SetOpacity(0.5f);
+    place(faded, "Label at opacity 0.5", D2D1::RectF(12.0f, y, 340.0f, y + 20.0f));
+    y += 24.0f;
+    auto* button = moved.AddChild<DxUi::Button>(L"Icon button");
+    button->SetLeadingIcon(L"");
+    place(button, "Button with icon", D2D1::RectF(12.0f, y, 160.0f, y + 32.0f));
+    field = moved.AddChild<DxUi::TextField>(L"Field text gyp");
+    place(field, "TextField", D2D1::RectF(170.0f, y, 340.0f, y + 32.0f));
+    auto* checkbox = moved.AddChild<DxUi::Checkbox>(L"Checked box");
+    checkbox->SetChecked(true);
+    place(checkbox, "Checkbox", D2D1::RectF(360.0f, 6.0f, 640.0f, 30.0f));
+    auto* toggle = moved.AddChild<DxUi::Toggle>(L"Toggle on");
+    toggle->SetChecked(true);
+    place(toggle, "Toggle", D2D1::RectF(360.0f, 34.0f, 640.0f, 66.0f));
+    auto* slider = moved.AddChild<DxUi::Slider>();
+    slider->SetMinimum(0.0);
+    slider->SetMaximum(100.0);
+    slider->SetValue(40.0);
+    place(slider, "Slider", D2D1::RectF(360.0f, 70.0f, 640.0f, 102.0f));
+    auto* progress = moved.AddChild<DxUi::ProgressBar>();
+    progress->SetMinimum(0.0);
+    progress->SetMaximum(100.0);
+    progress->SetValue(60.0);
+    place(progress, "ProgressBar", D2D1::RectF(360.0f, 106.0f, 640.0f, 122.0f));
+    auto* tabs = moved.AddChild<DxUi::TabControl>();
+    static_cast<void>(tabs->AddTab<DxUi::Label>(L"First tab", L"Tab body gyp"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Second"));
+    place(tabs, "TabControl", D2D1::RectF(360.0f, 128.0f, 640.0f, 228.0f));
+    auto* tree = moved.AddChild<DxUi::Tree>();
+    tree->SetModel(&model);
+    place(tree, "Tree", D2D1::RectF(360.0f, 234.0f, 640.0f, 420.0f));
+    return elements;
+}
+
+// What differs (measured, W5.13 round 3b-1), printed as OPEN with its numbers and not enforced; true enforces it too:
+// - colour emoji under a translation drawn at whole DIPs (every other element is identical there, and enforced);
+// - a translation drawn between DIPs (1 DIP at 125% is drawn at 0.8 DIP, one device pixel): there the old path drew the
+//   text off its row, which is what the new path corrects, so every text-bearing element differs.
+inline constexpr bool kEnforceOpenIdentityCases = false;
+
+// The text rendering the host's device context draws with, as it is after a frame (antialias mode and parameters).
+[[nodiscard]] inline std::string DescribeTextRendering(DxUi::ControlHost& host)
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return "no device context";
+    const D2D1_TEXT_ANTIALIAS_MODE mode = dc->GetTextAntialiasMode();
+    const char* const modeName          = mode == D2D1_TEXT_ANTIALIAS_MODE_DEFAULT     ? "DEFAULT"
+                                          : mode == D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE ? "CLEARTYPE"
+                                          : mode == D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE ? "GRAYSCALE"
+                                                                                       : "ALIASED";
+    wil::com_ptr_nothrow<IDWriteRenderingParams> params;
+    dc->GetTextRenderingParams(params.put());
+    if (! params)
+        return std::format("antialias {}, no rendering parameters (Direct2D's defaults)", modeName);
+    return std::format("antialias {}, rendering parameters: mode {}, gamma {:.2f}, enhanced contrast {:.2f}, ClearType level {:.2f}, pixel geometry {}",
+                       modeName,
+                       static_cast<int>(params->GetRenderingMode()),
+                       params->GetGamma(),
+                       params->GetEnhancedContrast(),
+                       params->GetClearTypeLevel(),
+                       static_cast<int>(params->GetPixelGeometry()));
+}
+
+template <typename Scene, typename MakeScene> void RunTranslatedPixelIdentity(MakeScene make, std::string_view host)
+{
+    std::vector<std::string> failures;
+    std::vector<std::string> open;
+    std::string textRendering;
+    size_t identical = 0u;
+    for (const UINT dpi : {120u, 144u, 168u})
+        for (size_t caseIndex = 0u; caseIndex < kIdentityCases.size(); ++caseIndex)
+        {
+            const IdentityCase& identityCase = kIdentityCases[caseIndex];
+            std::vector<IdentityElement> elements;
+            D2D1_POINT_2F drawn{};
+            const auto capture = [&](bool deviceScale)
+            {
+                DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+                const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+                IdentityTreeModel model; // outlives the scene's Tree
+                std::unique_ptr<Scene> scene = make();
+                if constexpr (requires { scene->ShowWithoutActivation(); })
+                    scene->ShowWithoutActivation();
+                scene->SetDpi(dpi);
+                DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+                theme.reducedMotion      = false;
+                scene->Host().SetTheme(theme);
+                scene->Host().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{INFINITE, 0u}); // a steady caret
+                auto root   = std::make_unique<DxUi::Panel>();
+                auto* moved = root->AddChild<DxUi::Panel>();
+                moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+                DxUi::TextField* field         = nullptr;
+                elements                       = BuildIdentityScene(*moved, model, field);
+                const D2D1_MATRIX_3X2_F target = D2D1::Matrix3x2F::Translation(identityCase.dx, identityCase.dy);
+                if (! identityCase.slide)
+                    moved->SetRenderTransform(target);
+                scene->slots[0] = root.get();
+                scene->slots[1] = moved;
+                scene->SetRoot(std::move(root));
+                scene->Host().SetFocusControl(field, false);
+                field->SetSelectionRange(0u, 5u);
+                scene->Advance(16u);
+                static_cast<void>(scene->Capture(false));
+                if (identityCase.slide)
+                    moved->SetRenderTransform(target, DxUi::PropertyMotion::SpringSpatial);
+                for (int frame = 0; frame < 150; ++frame)
+                    scene->Advance(16u);
+                ParityFrame frame                              = scene->Capture(false);
+                const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*moved);
+                if (! sample.transformed || sample.matrix._31 != identityCase.dx)
+                    Fail(std::format("W5.13 pixel identity {} {} dpi {}: the panel is not at rest at its translation", host, dpi, identityCase.name));
+                drawn = D2D1::Point2F(sample.matrix._31, sample.matrix._32);
+                if (deviceScale && textRendering.empty())
+                    textRendering = DescribeTextRendering(scene->Host());
+                return frame;
+            };
+            const ParityFrame now       = capture(true);
+            const ParityFrame before    = capture(false);
+            const float scale           = static_cast<float>(dpi) / 96.0f;
+            const IdentityResult result = ComparePixelIdentity(now, before, elements, scale, drawn);
+            const std::string where     = std::format("{} dpi, {} (drawn at {:.4f}, {:.4f} DIP)", dpi, identityCase.name, drawn.x, drawn.y);
+            std::cout << "  " << host << " W5.13 pixel identity " << where << ": " << DescribeIdentity(result) << '\n';
+            // A translation drawn at whole DIPs: every element is identical, colour emoji OPEN. Drawn between DIPs (the snap
+            // put it on whole device pixels that are not whole DIPs): the old path draws its text elsewhere, OPEN as a whole.
+            const bool wholeDip = drawn.x == std::round(drawn.x) && drawn.y == std::round(drawn.y);
+            size_t enforced     = 0u;
+            for (const auto& [name, count, largest] : result.elements)
+                if (! wholeDip || name != "Colour emoji")
+                    enforced += count;
+            if (result.pixels == 0u)
+                ++identical;
+            else if (kEnforceOpenIdentityCases || (wholeDip && enforced != 0u))
+                failures.push_back(std::format("{}: {}", where, DescribeIdentity(result)));
+            else
+                open.push_back(std::format("{}{}: {}", where, wholeDip ? " (colour emoji)" : " (between DIPs)", DescribeIdentity(result)));
+        }
+    std::cout << "  " << host << " W5.13 pixel identity text rendering: " << textRendering << '\n';
+    for (const std::string& line : open)
+        std::cout << "  OPEN " << host << " W5.13 pixel identity " << line << '\n';
+    if (! open.empty())
+        std::cout << "OPEN W5.13 " << host << " " << open.size() << " translated scene(s) draw different pixels on the paint at device scale and without it\n";
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 pixel identity " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format(
+            "W5.13: {} translated scene(s) on the {} host draw different pixels on the paint at device scale and without it", failures.size(), host));
+    std::cout << "PASS W5.13 " << host << " pixel identity: " << identical << " of " << 3u * kIdentityCases.size()
+              << " translated scenes identical on both paths, the others OPEN (" << textRendering << ")\n";
 }
 } // namespace CrispMotion

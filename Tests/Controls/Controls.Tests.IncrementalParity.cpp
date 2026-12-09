@@ -527,6 +527,22 @@ void TestNativeSlidingCardKeepsTextOnItsBorder()
     CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native");
 }
 
+// W5.13 round 3b-1, point 1 (review M2): the wide scene's pixels on both paths on the window host, with ClearType. The test
+// replaces the font-smoothing setting the host reads with ClearType (DebugSetFontSmoothingForTest; the system setting is
+// not changed and is printed); the host binds its monitor's rendering parameters (ControlHost::ApplyTextRendering).
+void TestNativeTranslatedPixelIdentity()
+{
+    BOOL smoothing = FALSE;
+    UINT type      = 0u;
+    static_cast<void>(SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0u, &smoothing, 0u));
+    static_cast<void>(SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0u, &type, 0u));
+    std::cout << "  native W5.13 pixel identity: the system's font smoothing is " << (smoothing ? "on" : "off") << ", type "
+              << (type == FE_FONTSMOOTHINGCLEARTYPE ? "ClearType" : "standard") << "; the test runs with ClearType\n";
+    DebugSetFontSmoothingForTest(FontSmoothingForTest::ClearType);
+    const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
+    CrispMotion::RunTranslatedPixelIdentity<NativeParityScene>(MakeNativeScene, "native");
+}
+
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
 void TestNativeRootAtOpacityZeroPaintsNothing()
 {
@@ -1147,6 +1163,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeHairlinesAreWholeDevicePixels);
     DXUI_RUN_TEST(TestNativeTranslationSnapsY);
     DXUI_RUN_TEST(TestNativeSlidingCardKeepsTextOnItsBorder);
+    DXUI_RUN_TEST(TestNativeTranslatedPixelIdentity);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);
