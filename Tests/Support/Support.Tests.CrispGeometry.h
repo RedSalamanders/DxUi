@@ -343,22 +343,45 @@ inline constexpr bool kWalkGridOpenFindings = false;
     return failures;
 }
 
+// A host whose surface is painted at a float DPI (the embedded view: Prepare takes the application's composition scale) is also
+// checked at 127.5 DPI, between whole DPIs: the helpers snap with the DPI the surface is painted at (W5.13 review M2).
+template <typename Scene>
+concept PaintsAtFloatDpi = requires(Scene& scene) { scene.SetPaintDpi(127.5f); };
+
+template <typename Scene> [[nodiscard]] std::vector<float> CrispDpis()
+{
+    std::vector<float> dpis;
+    for (const UINT dpi : kDpis)
+        dpis.push_back(static_cast<float>(dpi));
+    if constexpr (PaintsAtFloatDpi<Scene>)
+        dpis.push_back(127.5f);
+    return dpis;
+}
+
+template <typename Scene> void SetCrispDpi(Scene& scene, float dpi)
+{
+    if constexpr (PaintsAtFloatDpi<Scene>)
+        scene.SetPaintDpi(dpi);
+    else
+        scene.SetDpi(static_cast<UINT>(dpi));
+}
+
 // The gate on one host: every scale, Light then High Contrast, each on a freshly built scene.
 template <typename Scene, typename MakeScene> void RunCrispHairlines(MakeScene make, std::string_view host)
 {
     std::vector<std::string> failures;
     for (const bool highContrast : {false, true})
-        for (const UINT dpi : kDpis)
+        for (const float dpi : CrispDpis<Scene>())
         {
             std::unique_ptr<Scene> scene = make();
             std::shared_ptr<ParityGridModel> gridModel;
-            scene->SetDpi(dpi);
+            SetCrispDpi(*scene, dpi);
             const DxUi::ThemePalette theme = CrispTheme(highContrast);
             scene->Host().SetTheme(theme);
             BuildCrispScene(*scene, gridModel);
             const ParityFrame frame                  = scene->Capture(false);
             const std::optional<D2D1_RECT_F> gridRow = static_cast<const DxUi::Grid*>(scene->slots[kCrispGrid])->GetVisibleRowRect(0u);
-            for (std::string& failure : CheckCrispScene(frame, static_cast<float>(dpi), scene->Host().GetTheme(), gridRow))
+            for (std::string& failure : CheckCrispScene(frame, dpi, scene->Host().GetTheme(), gridRow))
                 failures.push_back(std::move(failure));
         }
     for (const std::string& failure : failures)
@@ -366,7 +389,8 @@ template <typename Scene, typename MakeScene> void RunCrispHairlines(MakeScene m
     if (! failures.empty())
         Fail(std::format(
             "W5.13: {} hairline crossing(s) on the {} host are not exactly max(1, round(scale)) device pixels of one colour", failures.size(), host));
-    std::cout << "PASS W5.13 " << host << " hairlines are whole device pixels at 100, 125, 150 and 175% in Light and High Contrast\n";
+    std::cout << "PASS W5.13 " << host << " hairlines are whole device pixels at 100, 125, 150 and 175%" << (PaintsAtFloatDpi<Scene> ? " and at 127.5 DPI" : "")
+              << " in Light and High Contrast\n";
 }
 // W5.13 part 2: a CardPanel holding a Label slides in by an animated pure translation (SpringSpatial, from a fractional
 // offset). In every frame the translation the paint uses (RenderEffectsAccess::Current, which paint, hit testing and the
@@ -376,12 +400,12 @@ template <typename Scene, typename MakeScene> void RunSnappedTranslation(MakeSce
 {
     std::vector<std::string> failures;
     size_t fractionalFrames = 0u;
-    for (const UINT dpi : kDpis)
+    for (const float dpi : CrispDpis<Scene>())
     {
         std::unique_ptr<Scene> scene = make();
         if constexpr (requires { scene->ShowWithoutActivation(); })
             scene->ShowWithoutActivation();
-        scene->SetDpi(dpi);
+        SetCrispDpi(*scene, dpi);
         DxUi::ThemePalette theme = CrispTheme(false);
         theme.reducedMotion      = false;
         scene->Host().SetTheme(theme);
@@ -395,7 +419,7 @@ template <typename Scene, typename MakeScene> void RunSnappedTranslation(MakeSce
         card->SetRenderTransform(D2D1::Matrix3x2F::Translation(13.7f, 37.3f));
         static_cast<void>(scene->Capture(false));
         card->SetRenderTransform(D2D1::Matrix3x2F::Identity(), DxUi::PropertyMotion::SpringSpatial);
-        const float scale = static_cast<float>(dpi) / 96.0f;
+        const float scale = dpi / 96.0f;
         for (int frame = 0; frame < 150; ++frame)
         {
             scene->Advance(16u);

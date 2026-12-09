@@ -532,9 +532,13 @@ D2D1_RECT_F InflateRect(const D2D1_RECT_F& rect, float amountX, float amountY) n
     return D2D1::RectF(rect.left - amountX, rect.top - amountY, rect.right + amountX, rect.bottom + amountY);
 }
 
+// W5.13: the snapping helpers, the hairline width and the translation snap (RenderEffectsAccess::SampleAt) read one scale,
+// PaintExtentAccess::PixelScale: the DPI the surface is painted at (an embedded view's float DPI, which GetDpi() truncates), the
+// host's DPI otherwise. One non-virtual call reading two host fields, as GetDpi() was.
 float SnapDipToPixel(const ControlHost& host, float dip) noexcept
 {
-    return host.PixelsToDip(std::round(host.DipsToPixels(dip)));
+    const float scale = PaintExtentAccess::PixelScale(host);
+    return std::round(dip * scale) / scale;
 }
 
 D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept
@@ -546,13 +550,13 @@ namespace
 {
 [[nodiscard]] float HairlineWidthPx(const ControlHost& host) noexcept
 {
-    return (std::max)(1.0f, std::round(host.DipsToPixels(1.0f)));
+    return (std::max)(1.0f, std::round(PaintExtentAccess::PixelScale(host)));
 }
 } // namespace
 
 float HairlineWidthDip(const ControlHost& host) noexcept
 {
-    return host.PixelsToDip(HairlineWidthPx(host));
+    return HairlineWidthPx(host) / PaintExtentAccess::PixelScale(host);
 }
 
 HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept
@@ -579,9 +583,10 @@ float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward
 
 float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept
 {
+    const float scale   = PaintExtentAccess::PixelScale(host);
     const float widthPx = HairlineWidthPx(host);
-    const float startPx = std::round(host.DipsToPixels(centerDip) - widthPx * 0.5f);
-    return host.PixelsToDip(startPx + widthPx * 0.5f);
+    const float startPx = std::round(centerDip * scale - widthPx * 0.5f);
+    return (startPx + widthPx * 0.5f) / scale;
 }
 
 void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounded, const D2D1_COLOR_F& color) noexcept
