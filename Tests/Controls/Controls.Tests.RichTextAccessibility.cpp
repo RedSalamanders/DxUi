@@ -3276,6 +3276,88 @@ void TestRichTextAccessibilityEmbeddedCodeCopy()
 {
     EmbeddedCase([](bool embedded) { SemanticCodeCopyAction(embedded); });
 }
+// W5.3: a code block and its copy button under a translated editor are found, and reported, where they are shown. The elements'
+// rectangles are stored in the editor's own coordinates and resolve through the editor's scope, as its own rectangle does.
+void TestRichTextAccessibilityWindowCodeElementsFollowRenderTransform()
+{
+    RichAccessibilityFixture fixture(false, true, true);
+    auto appearance                 = fixture.editor->GetAppearance();
+    appearance.markdownPresentation = RichText::MarkdownPresentationStyle::Subtle;
+    fixture.editor->SetAppearance(appearance);
+    fixture.editor->SetText(L"```cpp\nint x;\n```\n");
+    fixture.editor->SetOnCodeCopyRequested([](std::wstring_view) {}, L"Copy example code");
+    fixture.Publish();
+
+    const auto rectOf = [](IRawElementProviderFragment& fragment, const char* context)
+    {
+        UiaRect rect{};
+        RequireSucceeded(fragment.get_BoundingRectangle(&rect), context);
+        return rect;
+    };
+    const auto at = [&](double x, double y, const char* context)
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragment> found;
+        RequireSucceeded(fixture.provider->ElementProviderFromPoint(x, y, found.put()), context);
+        Require(found != nullptr, context);
+        return found;
+    };
+
+    auto root = fixture.Simple();
+    auto copy = FindNamedSemanticPart(*root.get(), L"Copy example code");
+    Require(copy != nullptr, "the code copy button is exposed before the transform");
+    wil::com_ptr_nothrow<IRawElementProviderFragment> copyFragment, codeFragment;
+    RequireSucceeded(copy.query_to(copyFragment.put()), "copy button fragment");
+    RequireSucceeded(copyFragment->Navigate(NavigateDirection_Parent, codeFragment.put()), "copy button owner");
+    Require(codeFragment != nullptr, "the code element owns its copy button");
+    const UiaRect copyBefore = rectOf(*copyFragment.get(), "copy button rectangle before the transform");
+    const UiaRect codeBefore = rectOf(*codeFragment.get(), "code element rectangle before the transform");
+    Require(copyBefore.width > 0.0 && codeBefore.width > 0.0, "both elements are on screen before the transform");
+
+    constexpr float kDx = 40.0f;
+    constexpr float kDy = 30.0f;
+    fixture.editor->SetRenderTransform(D2D1::Matrix3x2F::Translation(kDx, kDy), PropertyMotion::Immediate);
+    fixture.Publish();
+    const double dx = static_cast<double>(std::lround(fixture.controls->DipsToPixels(kDx)));
+    const double dy = static_cast<double>(std::lround(fixture.controls->DipsToPixels(kDy)));
+
+    const auto sameRect = [](const UiaRect& a, const UiaRect& b) noexcept
+    {
+        return std::abs(a.left - b.left) <= 1.5 && std::abs(a.top - b.top) <= 1.5 && std::abs(a.width - b.width) <= 1.5 && std::abs(a.height - b.height) <= 1.5;
+    };
+    const UiaRect copyShown = {copyBefore.left + dx, copyBefore.top + dy, copyBefore.width, copyBefore.height};
+    const UiaRect codeShown = {codeBefore.left + dx, codeBefore.top + dy, codeBefore.width, codeBefore.height};
+
+    // The copy button, where it is shown.
+    auto hitCopy = at(copyShown.left + copyShown.width * 0.5, copyShown.top + copyShown.height * 0.5, "element at the shown copy button");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> hitCopySimple;
+    RequireSucceeded(hitCopy.query_to(hitCopySimple.put()), "element at the shown copy button is a provider");
+    Require(ReadProviderStringProperty(*hitCopySimple.get(), UIA_NamePropertyId, "name of the element at the shown copy button") == L"Copy example code",
+            "the element at the shown position of the copy button is the copy element");
+    const UiaRect copyReported = rectOf(*hitCopy.get(), "copy button rectangle under the transform");
+    if (! sameRect(copyReported, copyShown))
+        std::cout << "  W5.3 copy rectangle (" << copyReported.left << ", " << copyReported.top << ") expected (" << copyShown.left << ", " << copyShown.top
+                  << ")\n";
+    Require(sameRect(copyReported, copyShown), "the copy element's bounding rectangle is the shown rectangle");
+
+    // The code block outside the button, where it is shown: the left edge of its row.
+    auto hitCode = at(codeShown.left + 2.0, codeShown.top + codeShown.height * 0.5, "element at the shown code block");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> hitCodeSimple;
+    RequireSucceeded(hitCode.query_to(hitCodeSimple.put()), "element at the shown code block is a provider");
+    Require(ReadProviderStringProperty(*hitCodeSimple.get(), UIA_NamePropertyId, "name of the element at the shown code block") != L"Copy example code",
+            "the element at the shown left edge of the code block is not the copy button");
+    const UiaRect codeReported = rectOf(*hitCode.get(), "code element rectangle under the transform");
+    if (! sameRect(codeReported, codeShown))
+        std::cout << "  W5.3 code rectangle (" << codeReported.left << ", " << codeReported.top << ") expected (" << codeShown.left << ", " << codeShown.top
+                  << ")\n";
+    Require(sameRect(codeReported, codeShown), "the code element found at its shown position reports the shown rectangle");
+
+    // Where the copy button was before it moved shows no copy button now.
+    auto hitOld = at(copyBefore.left + copyBefore.width * 0.5, copyBefore.top + copyBefore.height * 0.5, "element at the former copy button position");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> hitOldSimple;
+    RequireSucceeded(hitOld.query_to(hitOldSimple.put()), "element at the former copy button position is a provider");
+    Require(ReadProviderStringProperty(*hitOldSimple.get(), UIA_NamePropertyId, "name of the element at the former position") != L"Copy example code",
+            "the former position of the copy button no longer answers with it");
+}
 void SemanticFootnoteNavigation(bool embedded)
 {
     using namespace RichText;
@@ -4139,6 +4221,7 @@ void RunRichTextAccessibilityTests()
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowFootnoteNavigation);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowCodeCopy);
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedCodeCopy);
+    DXUI_RUN_TEST(TestRichTextAccessibilityWindowCodeElementsFollowRenderTransform);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowLinkActivation);
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedLinkActivation);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowDiagramAlternatives);

@@ -1903,6 +1903,8 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
                                                                     size_t treeVisibleIndex,
                                                                     uint64_t gridRowId,
                                                                     size_t gridColumnIndex) noexcept;
+[[nodiscard]] const AccessibilityScrollScope* FindSnapshotControlScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept;
+[[nodiscard]] std::optional<D2D1_RECT_F> ResolveInControlScope(const AccessibilityScrollScope* scope, const D2D1_RECT_F& rect) noexcept;
 [[nodiscard]] std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(const AccessibilitySnapshot& snapshot,
                                                                                            AccessibilityFragmentKind kind,
                                                                                            const ControlPath& path,
@@ -4380,6 +4382,20 @@ std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapsho
 {
     const AccessibilityPointHitSnapshot* const hit = FindSnapshotPointHitRecord(snapshot, kind, path, treeVisibleIndex, gridRowId, gridColumnIndex);
     return hit ? ResolveAccessibilityHitRect(snapshot, *hit) : std::nullopt;
+}
+
+// W5.3: the scope a control's own fragment lies in (its render effects, the scrolls around it): what takes a rectangle in the
+// control's own coordinates to the window as shown. None when the control has no fragment or its scope is not shown.
+const AccessibilityScrollScope* FindSnapshotControlScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
+{
+    const AccessibilityPointHitSnapshot* const hit = FindSnapshotPointHitRecord(snapshot, AccessibilityFragmentKind::Control, path, 0u, 0u, 0u);
+    const auto& scopes                             = snapshot.scrollScopes;
+    return hit && hit->scope < scopes.size() && scopes[hit->scope].shown ? &scopes[hit->scope] : nullptr;
+}
+
+std::optional<D2D1_RECT_F> ResolveInControlScope(const AccessibilityScrollScope* scope, const D2D1_RECT_F& rect) noexcept
+{
+    return scope ? ApplyAccessibilityPointHitContext(rect, scope->context) : std::nullopt;
 }
 
 // A control's identity in runtime ids: a process-wide serial kept in its lifetime token (whose value is otherwise
@@ -12042,15 +12058,24 @@ HRESULT AccessibilityProvider::ElementProviderFromPoint(double x, double y, IRaw
                                                          ? RootIdentityForSnapshot(*snapshot)
                                                          : (hitRecord ? CaptureControlIdentity(*hitRecord) : AccessibilityControlIdentity{});
     if (hitRecord && hitRecord->HasCurrentRichSemantic())
+    {
+        // W5.3: the elements' rectangles are in the editor's own coordinates; the point is as shown.
+        const AccessibilityScrollScope* const editorScope = FindSnapshotControlScope(*snapshot, hitRecord->path);
+        const auto isIn                                   = [&](const std::optional<D2D1_RECT_F>& rect) noexcept
+        {
+            const std::optional<D2D1_RECT_F> shown = rect ? ResolveInControlScope(editorScope, *rect) : std::nullopt;
+            return shown && PointInRect(*shown, pointDip);
+        };
         for (size_t index = hitRecord->Text().controlRichText->bounds.size(); index > 1u; --index)
-            if (const auto& bounds = hitRecord->Text().controlRichText->bounds[index - 1u]; bounds && PointInRect(*bounds, pointDip))
+            if (isIn(hitRecord->Text().controlRichText->bounds[index - 1u]))
             {
                 const auto element = index - 1u;
-                const bool copy    = element < hitRecord->Text().controlRichText->copyBounds.size() && hitRecord->Text().controlRichText->copyBounds[element] &&
-                                     PointInRect(*hitRecord->Text().controlRichText->copyBounds[element], pointDip);
-                auto peer          = RichSemanticElementProvider::Create(_target, _hwnd, *hitRecord, element, copy);
+                const bool copy =
+                    element < hitRecord->Text().controlRichText->copyBounds.size() && isIn(hitRecord->Text().controlRichText->copyBounds[element]);
+                auto peer = RichSemanticElementProvider::Create(_target, _hwnd, *hitRecord, element, copy);
                 return peer ? peer.query_to(outProvider) : S_OK;
             }
+    }
 
     switch (hit->kind)
     {

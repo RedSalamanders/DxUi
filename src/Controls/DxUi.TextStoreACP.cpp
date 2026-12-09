@@ -576,7 +576,14 @@ public:
         }
 
         // The nearest caret position for any point; the store applies the GetACPFromPoint flags and character boxes.
-        const D2D1_POINT_2F queryPoint = D2D1::Point2F(pointDip->x, pointDip->y);
+        // W5.3: the point is as shown; the control hit tests in its laid out space. A transform that cannot be inverted shows
+        // nothing of the control, so the point is not one it can use (as for a screen point outside the window).
+        const std::optional<D2D1_POINT_2F> mappedPoint = RenderEffectsAccess::PointFor(control, D2D1::Point2F(pointDip->x, pointDip->y));
+        if (! mappedPoint)
+        {
+            return TS_E_INVALIDPOS;
+        }
+        const D2D1_POINT_2F queryPoint = *mappedPoint;
         if (const std::optional<size_t> hitIndex = control->TryHitTestTextInputPoint(*_host, queryPoint); hitIndex.has_value())
         {
             *pacp = ToAcp((std::min)(hitIndex.value(), state.View().size()));

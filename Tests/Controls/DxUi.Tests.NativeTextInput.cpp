@@ -8653,6 +8653,74 @@ void TestNativeTextInputTextStoreMultilinePointMapsToLineCaretAcp()
     RequireSucceeded(store->UnadviseSink(&sink), "native text store multiline point unadvises the sink");
 }
 
+// W5.3: the text service asks "which character is at this screen point" about the field as shown, the same space its extents
+// answer in. The centre of the extent of character k, handed back, must answer k under a translation and under a scale.
+void TestNativeTextInputTextStorePointQueryFollowsRenderTransform()
+{
+    using namespace DxUi;
+
+    const D2D1_MATRIX_3X2_F transforms[] = {D2D1::Matrix3x2F::Translation(40.0f, 30.0f), D2D1::Matrix3x2F::Scale(0.5f, 0.5f)};
+    const char* const names[]            = {"translated by (40, 30)", "scaled by 0.5 about its centre"};
+    for (size_t variant = 0u; variant < std::size(transforms); ++variant)
+    {
+        AttachedHostWindow window;
+        static_cast<void>(ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE));
+        window.Host().SetTextInputBackend(TextInputBackend::Native);
+
+        auto root   = std::make_unique<Panel>();
+        auto* field = root->AddChild<TextField>(L"MWOHNK");
+        field->SetBounds(D2D1::RectF(20.0f, 18.0f, 220.0f, 50.0f));
+
+        window.Host().SetRoot(std::move(root));
+        window.Host().SetFocusControl(field);
+        window.Host().SyncTextInput(field);
+        field->SetRenderTransform(transforms[variant]);
+
+        NativeTextStoreTestSink sink;
+        wil::com_ptr_nothrow<ITextStoreACP> store;
+        store.attach(window.Host().DebugCreateNativeTextInputTextStoreForTest());
+        Require(store != nullptr, "native text store transformed point creates the text store");
+        RequireSucceeded(store->AdviseSink(__uuidof(ITextStoreACPSink), &sink, TS_AS_LAYOUT_CHANGE), "native text store transformed point accepts a sink");
+
+        const LONG characters = static_cast<LONG>(field->GetText().size());
+        std::vector<LONG> answers(static_cast<size_t>(characters), -1);
+        std::vector<HRESULT> results(static_cast<size_t>(characters), E_UNEXPECTED);
+        HRESULT callbackHr = E_UNEXPECTED;
+        sink.onLockGranted = [&](DWORD /*lockFlags*/) noexcept
+        {
+            TsViewCookie activeView = 0u;
+            callbackHr              = store->GetActiveView(&activeView);
+            if (FAILED(callbackHr))
+                return callbackHr;
+            for (LONG k = 0; k < characters; ++k)
+            {
+                RECT extent{};
+                BOOL clipped = FALSE;
+                callbackHr   = store->GetTextExt(activeView, k, k + 1, &extent, &clipped);
+                if (FAILED(callbackHr))
+                    return callbackHr;
+                const POINT centre{(extent.left + extent.right) / 2, (extent.top + extent.bottom) / 2};
+                results[static_cast<size_t>(k)] = store->GetACPFromPoint(activeView, &centre, 0u, &answers[static_cast<size_t>(k)]);
+            }
+            return S_OK;
+        };
+
+        HRESULT sessionHr = E_UNEXPECTED;
+        RequireSucceeded(store->RequestLock(TS_LF_READ, &sessionHr), "native text store transformed point dispatches a read lock");
+        RequireSucceeded(sessionHr, "native text store transformed point lock callback succeeds");
+        RequireSucceeded(callbackHr, "native text store transformed point measures every character");
+        for (LONG k = 0; k < characters; ++k)
+        {
+            RequireSucceeded(results[static_cast<size_t>(k)], names[variant]);
+            if (answers[static_cast<size_t>(k)] != k)
+                std::cerr << "    [W5.3] " << names[variant] << ": the centre of character " << k << " answers " << answers[static_cast<size_t>(k)] << '\n';
+            Require(answers[static_cast<size_t>(k)] == k, "native text store point query answers the character at its shown position under a render transform");
+        }
+
+        RequireSucceeded(store->UnadviseSink(&sink), "native text store transformed point unadvises the sink");
+    }
+}
+
 void TestNativeTextInputTextStoreWrappedPointMapsToVisualLineCaretAcp()
 {
     using namespace DxUi;
@@ -10103,6 +10171,7 @@ void RunNativeTextInputTests()
     DXUI_RUN_TEST(TestNativeTextInputTextStoreMultilineTextExtUsesCaretLineGeometry);
     DXUI_RUN_TEST(TestNativeTextInputTextStoreWrappedTextExtSpansVisualLineGeometry);
     DXUI_RUN_TEST(TestNativeTextInputTextStoreMultilinePointMapsToLineCaretAcp);
+    DXUI_RUN_TEST(TestNativeTextInputTextStorePointQueryFollowsRenderTransform);
     DXUI_RUN_TEST(TestNativeTextInputTextStoreWrappedPointMapsToVisualLineCaretAcp);
     DXUI_RUN_TEST(TestNativeTextInputTextStoreReportsNoLayoutForEmptyBounds);
     DXUI_RUN_TEST(TestNativeTextInputTextStoreInsertAtSelectionMutatesRetainedTextWithoutEcho);
