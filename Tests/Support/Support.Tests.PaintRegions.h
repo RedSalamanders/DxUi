@@ -817,4 +817,77 @@ template <UINT Dpi, bool FolderView, typename Scene> [[nodiscard]] ParityScript<
 {
     return {FolderView ? "grid-hover-folder-view" : "grid-hover", kProbeSeed, 20u, &BuildHoverGrid<Scene, FolderView>, &StepHoverGrid<Dpi, Scene>};
 }
+
+// Scripts "grid-hover-scroll-panel", "grid-hover-view-edge" and "grid-hover-translated" (W10.1 review M2): the grid-hover
+// steps over a Grid that a ScrollPanel's viewport cuts (its lower half lies outside it), one that reaches past the view's
+// bottom edge, and one under a pure-translation render transform of fractional DIPs. Then the Grid scrolls its spinner's
+// row out of its own view and the spinner's loop ticks: the Grid's own invalidation paints all of it that can be seen
+// (H2), and every frame of the incremental scene is still compared with a whole fresh one.
+enum class HoverGridPlace
+{
+    ScrollPanel,
+    ViewEdge,
+    Translated,
+};
+template <typename Scene, HoverGridPlace Place> void BuildPlacedHoverGrid(Scene& scene)
+{
+    DxUi::ThemePalette theme = ParityTheme(false);
+    theme.reducedMotion      = false; // the spinner cell loops
+    scene.Host().SetTheme(theme);
+    auto root        = std::make_unique<DxUi::Panel>();
+    DxUi::Grid* grid = nullptr;
+    if constexpr (Place == HoverGridPlace::ScrollPanel)
+    {
+        auto* viewport = root->AddChild<DxUi::ScrollPanel>();
+        grid           = viewport->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+        viewport->SetContentHeight(470.0f);
+        viewport->SetBounds(D2D1::RectF(20.0f, 12.0f, 520.0f, 240.0f));
+    }
+    else if constexpr (Place == HoverGridPlace::ViewEdge)
+    {
+        grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 300.0f, 500.0f, 756.0f));
+    }
+    else
+    {
+        grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+        grid->SetRenderTransform(D2D1::Matrix3x2F::Translation(13.7f, 7.3f));
+    }
+    grid->SetModel(&g_hoverGridModel);
+    const std::array<uint64_t, 1u> selected{4u};
+    grid->SetSelectedRowIds(selected);
+    scene.slots[kHoverGridRoot] = root.get();
+    scene.slots[kHoverGrid]     = grid;
+    scene.SetRoot(std::move(root));
+}
+template <UINT Dpi, typename Scene> void StepPlacedHoverGrid(Scene& scene, Rng& rng, size_t step)
+{
+    auto* grid = static_cast<DxUi::Grid*>(scene.slots[kHoverGrid]);
+    switch (step)
+    {
+        case 21u:
+            NoteStep("the Grid scrolls its spinner's row out of its own view");
+            grid->EnsureRowVisible(HoverGridModel::kRows - 1u);
+            break;
+        case 22u:
+        case 23u:
+            NoteStep("a tick of the spinner's loop after its row left the view");
+            scene.Advance(120u);
+            break;
+        case 24u:
+            NoteStep("the Grid scrolls back to its first rows");
+            grid->EnsureRowVisible(0u);
+            break;
+        default: StepHoverGrid<Dpi, Scene>(scene, rng, step); break;
+    }
+}
+template <UINT Dpi, HoverGridPlace Place, typename Scene> [[nodiscard]] ParityScript<Scene> PlacedGridHoverScript()
+{
+    constexpr const char* name = Place == HoverGridPlace::ScrollPanel ? "grid-hover-scroll-panel"
+                                 : Place == HoverGridPlace::ViewEdge  ? "grid-hover-view-edge"
+                                                                      : "grid-hover-translated";
+    return {name, kProbeSeed, 24u, &BuildPlacedHoverGrid<Scene, Place>, &StepPlacedHoverGrid<Dpi, Scene>};
+}
 } // namespace PaintRegionScript

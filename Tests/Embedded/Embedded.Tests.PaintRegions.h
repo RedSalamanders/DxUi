@@ -1954,10 +1954,19 @@ __declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
     RunParityScript(PaintRegionScript::GridHoverScript<144u, false, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
     RunParityScript(PaintRegionScript::GridHoverScript<96u, true, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
     RunParityScript(PaintRegionScript::GridHoverScript<144u, true, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    // W10.1 review M2: the Grid a ScrollPanel's viewport cuts, the Grid past the view's edge and the translated Grid.
+    using PaintRegionScript::HoverGridPlace;
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<96u, HoverGridPlace::ScrollPanel, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<144u, HoverGridPlace::ScrollPanel, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<96u, HoverGridPlace::ViewEdge, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<120u, HoverGridPlace::ViewEdge, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<120u, HoverGridPlace::Translated, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<144u, HoverGridPlace::Translated, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
     const DxUi::Detail::WorkCounters work = scope.Delta();
     std::cout << "  grid hover: " << work.frame.paintRegionRects << " region rectangles, " << work.frame.paintRegionFull << " whole frames\n";
     Check(work.frame.paintRegionRects > 0u, "W10.1: the grid-hover scripts compare region frames");
-    std::cout << "PASS W10.1 Grid hover scripts: rows, selection, focus ring, checkbox cell, group header, spinner, leave; 0 differences\n";
+    std::cout << "PASS W10.1 Grid hover scripts: rows, selection, focus ring, checkbox cell, group header, spinner, leave; cut by a "
+                 "ScrollPanel viewport, past the view's edge, translated; 0 differences\n";
 }
 
 inline void Run(GraphicsFixture& gpu)
@@ -2174,10 +2183,120 @@ __declspec(noinline) inline void TestVerifierLeavesGridBookkeeping(GraphicsFixtu
     std::cout << "PASS W10.1 the frame verifier's reference paints change nothing of the Grid's bookkeeping\n";
 }
 
+// The grid-hover model, counting the cells it is asked for.
+class CountingHoverGridModel final : public DxUi::IGridModel
+{
+public:
+    mutable size_t cellCalls = 0u;
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetRowCount();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetColumnCount();
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetColumn(column);
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        ++cellCalls;
+        PaintRegionScript::g_hoverGridModel.GetCellData(row, column, cell);
+    }
+    [[nodiscard]] size_t GetGroupCount() const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetGroupCount();
+    }
+    [[nodiscard]] DxUi::GridGroupDesc GetGroup(size_t groupIndex) const override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetGroup(groupIndex);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.FindRowByStableId(id);
+    }
+};
+
+// W10.1 review M2: the counter test of slice E with rows between device pixels. At 120 and 144 DPI, the Grid scrolled 7.3 DIP,
+// the pointer moves from one row to the next. The region is the two rows' rectangles snapped outward to device pixels, and
+// the Grid draws every row whose rectangle meets it: the bound on the cells it asks the model for is the columns times the
+// rows whose rectangle meets that snapped region (the two rows and at most one neighbour on each side, which shares a pixel
+// row with them), plus the hovered cell's own two queries of the move (Grid::OnMouseMove, once from ControlHost::UpdateHover
+// and once from EmbeddedHost::DispatchPointer). The frame verifier is off, as in the counter test of slice E.
+__declspec(noinline) inline void TestGridHoverCountsBetweenPixels(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify       = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    constexpr size_t kHoverQueries = 2u;
+    for (const UINT dpi : {120u, 144u})
+    {
+        EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(dpi);
+        DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+        theme.scrollEdgeFadeDip  = 0.0f; // no clip-dependent fade grows the region
+        scene.Host().SetTheme(theme);
+        CountingHoverGridModel model;
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+        grid->SetModel(&model);
+        scene.SetRoot(std::move(root));
+        Frame(scene);
+        grid->DebugSetVerticalScrollOffset(7.3);
+        scene.Host().Invalidate();
+        Frame(scene);
+        const float scale  = static_cast<float>(dpi) / 96.0f;
+        const auto rowRect = [&](size_t row)
+        {
+            const std::optional<D2D1_RECT_F> rect = grid->GetVisibleRowRect(row);
+            Check(rect.has_value(), "the hovered row is visible");
+            return *rect;
+        };
+        const auto moveTo = [&](size_t row)
+        {
+            const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, 0u);
+            Check(cell.has_value(), "the hovered cell is visible");
+            scene.Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+            Frame(scene);
+        };
+        moveTo(7u);
+        size_t most = 0u, mostBound = 0u;
+        for (size_t row = 7u; row < 12u; ++row)
+        {
+            const D2D1_RECT_F left = rowRect(row), entered = rowRect(row + 1u);
+            const float regionTop    = std::floor((std::min)(left.top, entered.top) * scale) / scale;
+            const float regionBottom = std::ceil((std::max)(left.bottom, entered.bottom) * scale) / scale;
+            size_t rowsMet           = 0u;
+            for (size_t other = 0u; other < PaintRegionScript::HoverGridModel::kRows; ++other)
+                if (const std::optional<D2D1_RECT_F> rect = grid->GetVisibleRowRect(other); rect && rect->top < regionBottom && regionTop < rect->bottom)
+                    ++rowsMet;
+            const size_t bound = rowsMet * grid->GetVisibleColumnCount() + kHoverQueries;
+            const DxUi::Detail::WorkCounterScope scope;
+            model.cellCalls = 0u;
+            moveTo(row + 1u);
+            const DxUi::Detail::WorkCounters work = scope.Delta();
+            std::cout << "  Grid hover at " << dpi << " DPI, row " << row << " to " << row + 1u << ": " << work.frame.paintRegionRects << " region rectangles, "
+                      << work.frame.pixelsPainted << " pixels, " << model.cellCalls << " cells asked (bound " << bound << ", " << rowsMet
+                      << " rows meet the region)\n";
+            Check(work.frame.paintRegionFull == 0u && work.frame.paintRegionRects != 0u, "a hover change between pixel rows repaints a region");
+            Check(model.cellCalls <= bound, "a hover change asks only for the cells of the rows that meet its snapped region");
+            most      = (std::max)(most, model.cellCalls);
+            mostBound = (std::max)(mostBound, bound);
+        }
+        std::cout << "  Grid hover at " << dpi << " DPI between pixel rows: at most " << most << " cells asked (bound at most " << mostBound << ")\n";
+    }
+    std::cout << "PASS W10.1 a Grid hover change between pixel rows asks only for the rows its snapped region meets (120 and 144 DPI)\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
     TestVerifierLeavesGridBookkeeping(gpu);
+    TestGridHoverCountsBetweenPixels(gpu);
 }
 } // namespace GridCutRegions
 
