@@ -21,7 +21,10 @@
     exactly on its target. Scale, rotation and skew are drawn as before. Hit testing and UI Automation follow the
     drawn position. At 125%, 150% and 175% such a subtree is drawn at 96 DPI with the display scale in its
     transform, so its text keeps its pixel row against its box in every frame too (before, it was one pixel off in
-    about a third of the frames of a slow slide); at rest and without a render transform nothing changes.
+    about a third of the frames of a slow slide). This holds at rest under a static translation too; where that
+    translation is whole DIPs the pixels are the same as before (colour emoji can differ by a few levels), and
+    elsewhere the text is drawn on its row and so differs from before. A translated control inside a scaled or rotated
+    ancestor is drawn as before, and without a render transform nothing changes.
   - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
     inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
     cover part of the separator above them.

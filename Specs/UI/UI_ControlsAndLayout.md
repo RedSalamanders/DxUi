@@ -391,10 +391,18 @@ form-presentation pointer, which now lives beside it).
   world's translation unscaled, then rounds it on whole device pixels, so the text keeps its row against its box. At a
   whole scale above 1 (200%) the subtree is painted as before, since the same paint there rasterizes the glyphs
   differently: a translation of an odd number of device pixels can still draw the text one device pixel off (open).
-  A translated subtree nested in it composes into the same world. The popup material and transient surfaces and a
-  `PageHost` transition inside such a subtree are painted at the surface's DPI as before. A `ScrollPanel`'s offset is not
-  a render transform: content scrolled by an offset that is not whole DIPs can still draw its text one device pixel off
-  its box at 125 and 150% (open), and a translated control there moves its text onto its row once it has a transform.
+  This applies at rest too, to a static non-zero translation. It applies only where the world the control is drawn in
+  is itself axis-aligned at unit scale: a translated control inside a scaled or rotated ancestor is drawn as before. A
+  translated subtree nested in it composes into the same world, its Y rounded onto whole device pixels as the outer.
+  The host keeps this state (the context, the DPI it had and the scale moved into the world); it is never inferred from
+  a context's DPI, and the DPI put back is exactly the one found. The popup material and transient surfaces and a
+  `PageHost` transition inside such a subtree are painted at that DPI as before. Measured on both hosts (W5.13 round
+  3b-1), the window host with ClearType: under a translation drawn at whole DIPs both ways of painting give the same
+  pixels, colour emoji excepted (at most 4 levels a channel at 150 and 175%); under one the snap draws between DIPs
+  every text differs, since the old paint put it off its row. A `ScrollPanel`'s offset is not a render transform:
+  content scrolled by an offset that is not whole DIPs can still draw its text one device pixel off its box at 125 and
+  150% (open), and a translated control there moves its text against its box on the frame it takes a transform (one
+  row down at 125%, one up at 175%, none at 150%, by three device pixels of scroll).
 - The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is
