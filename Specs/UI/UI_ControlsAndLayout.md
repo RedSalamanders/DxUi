@@ -324,7 +324,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   mark, and clearing "checked and indeterminate" draws no mark on the way.
 - In High Contrast the focus ring and the focus tint do not fade (W5.4, assumption A11): the Button family draws them
   opaque on the frame focus shows and removes them on the frame it leaves. Its focus field lands at once there, and a fade
-  in flight when High Contrast arrives is drawn at its target from the next frame.
+  in flight when High Contrast arrives is drawn at its target from the next frame. The focus rings of the `Slider`,
+  `PageIndicator`, `TabControl`, `Splitter`, `ColorSwatch` and `ColorPicker` do the same.
 - A colour pair keeps one space through its motion (W5.2) also where its drawn ends move with another field's progress
   (the Button family's press and checked mixes, whose ends carry the hover and focus blends and the press mix): its space
   is chosen from the pair's ends at rest, every other field at its target, which change only when a field starts, never
@@ -332,6 +333,22 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
 - Every Button variant draws its press, hover and focus from their fields (W5.4): the `Selector` chrome mixes its released
   and pressed styles by the press progress and fades its focus ring with the focus progress, and the `Hyperlink` underline
   fades with the hover progress. The press field's target is the pressed look, a press or an open drop-down list.
+- The state changes of the controls that have moved (W5.4, first slice) and their tokens; each is a row of the catalog
+  test (`Tests/Support/Support.Tests.ControlMotionRows.h`). A state change not listed here lands at once.
+  - `Button`: hover tint, focus tint and ring, press: `spring.micro`; disclosure chevron: `spring.control`.
+  - `Toggle`: knob position, track fill and border: `spring.control`; hover tint, knob diameter, focus ring: `spring.micro`.
+  - `Checkbox`: indicator fill, check mark, indeterminate dash: `spring.control`; hover tint, press, focus ring: `spring.micro`.
+  - `RadioButton`: selected dot: `spring.control`; hover tint, press, focus ring: `spring.micro`.
+  - `Slider`: value after a key, `RequestValue` or a press on the track: `spring.control`; thumb hover and press, touch
+    halo, focus ring: `spring.micro`.
+  - `ProgressBar`: determinate value: `spring.control`; indeterminate sweep: `curve.loop`.
+  - `ThroughputGraph`: newest value and current-value marker: `spring.control`.
+  - `PageIndicator`: selected dot: `spring.spatial`; focus ring: `spring.micro`.
+  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`.
+  - `Splitter`: hover, drag grip, focus ring, a subtle separator's handle: `spring.micro`.
+  - `NumericStepper`: each step button's hover and press (its field's focus is the `TextField`'s): `spring.micro`.
+  - `ColorSwatch`: hover, press, focus border and ring: `spring.micro`.
+  - `ColorPicker`: its focus ring: `spring.micro`.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the

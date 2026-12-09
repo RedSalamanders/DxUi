@@ -1934,8 +1934,8 @@ matches the map's current format prepares once again. A retained layout keyed wi
 layout) stays valid because a configured format is a pure function of its key and the host's typography revision.
 Raw format and brush pointers are borrowed only within the call that obtained them.
 
-A color transition in progress (a `Tree` row's fade, a `Button`, `Toggle`, `Checkbox` or `RadioButton` hover or focus
-blend) paints under a `TransitionBrushScope`: a color the keyed map does not hold is then drawn through the host's
+A color transition in progress (a `Tree` row's fade, or the hover, press or focus blend of a `Button`, `Toggle`, `Checkbox`
+or `RadioButton`) paints under a `TransitionBrushScope`: a color the keyed map does not hold is then drawn through the host's
 transition brushes instead of becoming a keyed entry. Each such request in a frame takes a brush no earlier request of
 that frame took and sets its color with `SetColor`; the next frame reuses the same brushes (`frame.brushColorReuses`),
 so a running transition creates no brush after its first frame and the keyed map stops growing by one brush per
@@ -1946,8 +1946,12 @@ by last use like any entry), so a transition and a steady paint of one key draw 
 brush is never given another color; code that sets its own colors before each draw (`DrawButtonChrome`) takes a
 transition brush. Nothing may retain a transition brush beyond the frame; drawing retained across frames (a command
 list kept between frames) uses keyed brushes, which a control that keeps one holds by `com_ptr` (as the rich editor's
-callout, properties and diagram label brushes are). At most 64 transition brushes exist per host; beyond them requests
-use the keyed map.
+callout, properties and diagram label brushes are). The pool grows once to a frame's need, at most 1,024 brushes per host
+(`kTransitionBrushPoolLimit`, about 140 Button-family controls moving in one frame), so the frames of a motion after its
+first create none; past the limit a request is served by one shared fallback brush and counted in
+`frame.transitionBrushFallbacks`, never by a keyed entry. At the end of a painted frame that drew no transition color
+(`EndTransitionBrushFrame`) the pool returns to its first 64 brushes when that frame was whole, when no motion is pending
+in the frame schedule, or after 8 such frames in a row.
 
 Both maps are dropped exactly where they were before: a detached host keeps neither; a device loss, a shared device
 generation change, a theme change and an embedded device replacement release every brush (keyed and transition); DPI
