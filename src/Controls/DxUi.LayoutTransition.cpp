@@ -245,6 +245,43 @@ void LayoutTransitionRecorder::RemoveBand(size_t index) noexcept
     --_bandCount;
 }
 
+void LayoutTransitionRecorder::LandArrivedBands(uint64_t nowUs, bool whileOthersMove) noexcept
+{
+    const auto arrived = [&](const Band& band) noexcept
+    {
+        if (band.offset.IsAtRest() || nowUs >= band.settleUs)
+            return true;
+        const float start = band.offset.SampleUnlanded(band.offset.StartUs()).value;
+        const float now   = SampleLayoutMotion(band.offset, band.settleUs, nowUs).value;
+        return start != 0.0f && now * start <= 0.0f;
+    };
+    if (whileOthersMove)
+    {
+        // Only beside a band that still moves: a band alone keeps its spring to its settle instant.
+        bool moving = false;
+        for (size_t index = 0u; index < _bandCount; ++index)
+            moving = moving || ! arrived(_bands[index]);
+        if (! moving)
+            return;
+    }
+    for (size_t index = 0u; index < _bandCount;)
+    {
+        if (arrived(_bands[index]))
+            RemoveBand(index);
+        else
+            ++index;
+    }
+    NoteBandSettle();
+}
+
+void LayoutTransitionRecorder::NoteBandSettle() noexcept
+{
+    _bandSettleUs = 0u;
+    for (size_t index = 0u; index < _bandCount; ++index)
+        _bandSettleUs = (std::max)(_bandSettleUs, _bands[index].settleUs);
+    _settleUs = (std::max)(_itemSettleUs, _bandSettleUs);
+}
+
 bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
     if (! policy.ShouldAnimate() || ! std::isfinite(change.extent))
@@ -254,6 +291,8 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         _settleUs     = _itemSettleUs;
         return false;
     }
+    // M3: a band past its first arrival lands before the change, so a merge never sums an overshoot the adopter did not draw.
+    LandArrivedBands(nowUs, false);
     const uint64_t at = change.at;
     // An index through the change: past a removal it moves back (one inside it becomes `at`), past an insertion forward.
     const auto through = [&](uint64_t index) noexcept -> uint64_t
@@ -328,10 +367,7 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         _bands[position] = band;
         ++_bandCount;
     }
-    _bandSettleUs = 0u;
-    for (size_t index = 0u; index < _bandCount; ++index)
-        _bandSettleUs = (std::max)(_bandSettleUs, _bands[index].settleUs);
-    _settleUs = (std::max)(_itemSettleUs, _bandSettleUs);
+    NoteBandSettle();
     return _bandCount != 0u;
 }
 
@@ -390,6 +426,16 @@ bool LayoutTransitionRecorder::Advance(uint64_t nowUs, const MotionPolicy& polic
     {
         Land();
         return false;
+    }
+    // M3: a band that reached its rest while others move lands there.
+    if (_bandCount != 0u)
+    {
+        LandArrivedBands(nowUs, true);
+        if (IsAtRest())
+        {
+            Land();
+            return false;
+        }
     }
     return true;
 }

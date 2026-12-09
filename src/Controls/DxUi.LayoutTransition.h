@@ -219,6 +219,11 @@ private:
     [[nodiscard]] const LayoutGhost* FindGhost(uint64_t id) const noexcept;
     void NoteSettle(const MotionValue& motion) noexcept;
     void RemoveBand(size_t index) noexcept;
+    // M3: lands every band that has reached its rest at nowUs (its offset crossed 0 from where it started, or it settled):
+    // an adopter that draws no overshoot shows it at rest, so a later change neither sums nor shows that overshoot. With
+    // `whileOthersMove` (Advance) only when another band still moves: a band alone keeps its spring to its settle instant.
+    void LandArrivedBands(uint64_t nowUs, bool whileOthersMove) noexcept;
+    void NoteBandSettle() noexcept;
 
     std::vector<Before> _before;
     std::vector<After> _after;

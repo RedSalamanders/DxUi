@@ -652,7 +652,9 @@ offsets, so nothing asks for layout during the glide. Two forms share it:
   insertion's items are revealed, a removal's can be drawn from one picture. At most four bands are held, inline.
 
 A change mid-glide starts every motion from the item's current place and velocity: nothing jumps and the speed is
-continuous; two bands that move the same items are merged into one whose motion is their sum. An adopter may give the
+continuous; two bands that move the same items are merged into one whose motion is their sum. A band past its first
+arrival lands at a change, and while other bands still move, so a later change never adds an overshoot that an adopter
+drawing no overshoot (the `Tree`) did not show; a band alone keeps its spring to its settle instant. An adopter may give the
 distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):
 at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the token's 0.001 DIP, and a 5,600 DIP band
 after 884 ms instead of 1,334 ms.
