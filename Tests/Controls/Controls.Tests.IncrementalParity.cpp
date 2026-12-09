@@ -564,6 +564,14 @@ void TestNativeTranslatedPixelIdentity()
     const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
     CrispMotion::RunTranslatedPixelIdentity<NativeParityScene>(MakeNativeScene, "native");
 }
+// W5.13 round 3b-2, point 3: the rigid move on the window host with ClearType (forced as above; the system setting is not
+// changed): a static translation of k device pixels draws the untransformed frame moved by k rows and columns.
+void TestNativeRigidMove()
+{
+    DebugSetFontSmoothingForTest(FontSmoothingForTest::ClearType);
+    const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
+    CrispMotion::RunRigidMove<NativeParityScene>(MakeNativeScene, "native");
+}
 
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
 void TestNativeRootAtOpacityZeroPaintsNothing()
@@ -1186,6 +1194,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeTranslationSnapsY);
     DXUI_RUN_TEST(TestNativeSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeTranslatedPixelIdentity);
+    DXUI_RUN_TEST(TestNativeRigidMove);
     DXUI_RUN_TEST(TestNativeNestedSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeScrolledCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeOverlaySurfacesInSlidingSubtree);

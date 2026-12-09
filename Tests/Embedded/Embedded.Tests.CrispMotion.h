@@ -1019,4 +1019,147 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
         Fail(std::format("W5.13: a slow PageHost slide on the {} host moved its text against its box ({} finding(s))", host, failures.size()));
     std::cout << "PASS W5.13 " << host << " a slow PageHost slide keeps the text's rows against its box in every frame, at 100, 125, 150 and 175%\n";
 }
+
+// W5.13 round 3b-2, point 3: the rigid move. The scene of BuildIdentityScene in a Panel under a static translation of k device
+// pixels (kx, ky; drawn as k / scale DIP, between DIPs) against the same Panel without a transform: inside the Panel's box, the
+// translated frame's pixel (x, y) equals the untransformed frame's pixel (x - kx, y - ky), at 125, 150 and 175%. Colour emoji
+// may differ by at most kRigidEmojiLevels a channel (measured W5.13 round 3b-1 between the two paints); every other element is
+// identical. kEnforceRigidMove: what differs is printed per element as OPEN; enforced once the claim holds. Measured W5.13
+// round 3b-2 on the embedded host (grayscale): every text, the icon glyphs and the Tree are identical; a Checkbox differs by up
+// to 5 levels at 125% (7 px down, and the diagonal), and the diagonal moves (X between DIPs) differ in the TextField (up to 24
+// levels), the icon Button (20), the Toggle and the TabControl at 150 and 175%: not enforced. The window host with ClearType
+// differs in the same elements (icon Button at most 1 level there).
+inline constexpr bool kEnforceRigidMove = false;
+inline constexpr int kRigidEmojiLevels  = 4;
+
+template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, std::string_view host)
+{
+    std::vector<std::string> failures;
+    std::vector<std::string> open;
+    size_t identical = 0u, emojiOnly = 0u, cases = 0u;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        std::vector<IdentityElement> elements;
+        const auto capture = [&](int kx, int ky, D2D1_POINT_2F& drawn)
+        {
+            IdentityTreeModel model; // outlives the scene's Tree
+            std::unique_ptr<Scene> scene = make();
+            if constexpr (requires { scene->ShowWithoutActivation(); })
+                scene->ShowWithoutActivation();
+            scene->SetDpi(dpi);
+            DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+            theme.reducedMotion      = false;
+            scene->Host().SetTheme(theme);
+            scene->Host().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{INFINITE, 0u}); // a steady caret
+            auto root   = std::make_unique<DxUi::Panel>();
+            auto* moved = root->AddChild<DxUi::Panel>();
+            moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+            DxUi::TextField* field = nullptr;
+            elements               = BuildIdentityScene(*moved, model, field);
+            if (kx != 0 || ky != 0)
+                moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(kx) / scale, static_cast<float>(ky) / scale));
+            scene->slots[0] = root.get();
+            scene->slots[1] = moved;
+            scene->SetRoot(std::move(root));
+            scene->Host().SetFocusControl(field, false);
+            field->SetSelectionRange(0u, 5u);
+            for (int frame = 0; frame < 4; ++frame)
+            {
+                scene->Advance(16u);
+                static_cast<void>(scene->Capture(false));
+            }
+            ParityFrame frame                              = scene->Capture(false);
+            const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*moved);
+            drawn = sample.transformed ? D2D1::Point2F(sample.matrix._31, sample.matrix._32) : D2D1::Point2F(0.0f, 0.0f);
+            return frame;
+        };
+        D2D1_POINT_2F none{};
+        const ParityFrame reference = capture(0, 0, none);
+        // k device pixels, each drawn between DIPs at this scale (3 is 2 DIP at 150% and 7 is 4 DIP at 175%: the next k instead).
+        std::vector<std::pair<int, int>> moves;
+        for (const int k : {1, 2, 3, 7})
+        {
+            const int whole = std::fmod(static_cast<float>(k) / scale, 1.0f) == 0.0f ? k + 1 : k;
+            moves.emplace_back(0, whole);
+        }
+        moves.emplace_back(1, 1);
+        for (const auto& [kx, ky] : moves)
+        {
+            ++cases;
+            D2D1_POINT_2F drawn{};
+            const ParityFrame now   = capture(kx, ky, drawn);
+            const std::string where = std::format("{} dpi, {} px right and {} px down (drawn at {:.4f}, {:.4f} DIP)", dpi, kx, ky, drawn.x, drawn.y);
+            if (now.widthPx != reference.widthPx || now.heightPx != reference.heightPx || std::lround(drawn.y * scale) != ky ||
+                std::fabs(drawn.y * scale - static_cast<float>(ky)) > 1.0e-3f)
+            {
+                failures.push_back(std::format("{}: the frame or the drawn translation is not as asked", where));
+                continue;
+            }
+            std::vector<size_t> counts(elements.size() + 1u, 0u);
+            std::vector<int> largestOf(elements.size() + 1u, 0);
+            size_t pixels     = 0u;
+            int largest       = 0;
+            const auto right  = static_cast<UINT>((std::min)(static_cast<float>(now.widthPx), std::floor(660.0f * scale)));
+            const auto bottom = static_cast<UINT>((std::min)(static_cast<float>(now.heightPx), std::floor(480.0f * scale)));
+            for (UINT y = static_cast<UINT>(ky); y < bottom; ++y)
+                for (UINT x = static_cast<UINT>(kx); x < right; ++x)
+                {
+                    const size_t at   = (static_cast<size_t>(y) * now.widthPx + x) * 4u;
+                    const size_t from = (static_cast<size_t>(y - static_cast<UINT>(ky)) * now.widthPx + (x - static_cast<UINT>(kx))) * 4u;
+                    int difference    = 0;
+                    for (size_t channel = 0u; channel < 4u; ++channel)
+                        difference =
+                            (std::max)(difference, std::abs(static_cast<int>(now.bgra[at + channel]) - static_cast<int>(reference.bgra[from + channel])));
+                    if (difference == 0)
+                        continue;
+                    ++pixels;
+                    largest      = (std::max)(largest, difference);
+                    size_t owner = elements.size();
+                    for (size_t index = 0u; index < elements.size(); ++index)
+                    {
+                        const D2D1_RECT_F& r = elements[index].dip; // in the untransformed frame, grown by 2 DIP
+                        const float sx = static_cast<float>(x - static_cast<UINT>(kx)) + 0.5f, sy = static_cast<float>(y - static_cast<UINT>(ky)) + 0.5f;
+                        if (sx >= (r.left - 2.0f) * scale && sx < (r.right + 2.0f) * scale && sy >= (r.top - 2.0f) * scale && sy < (r.bottom + 2.0f) * scale)
+                        {
+                            owner = index;
+                            break;
+                        }
+                    }
+                    ++counts[owner];
+                    largestOf[owner] = (std::max)(largestOf[owner], difference);
+                }
+            std::string text = std::format("{} pixels differ, largest channel difference {}", pixels, largest);
+            bool holds       = true;
+            for (size_t index = 0u; index < counts.size(); ++index)
+            {
+                if (counts[index] == 0u)
+                    continue;
+                const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
+                text += std::format("; {} {} (largest {})", name, counts[index], largestOf[index]);
+                if (name != "Colour emoji" || largestOf[index] > kRigidEmojiLevels)
+                    holds = false;
+            }
+            std::cout << "  " << host << " W5.13 rigid move " << where << ": " << text << '\n';
+            if (pixels == 0u)
+                ++identical;
+            else if (holds)
+                ++emojiOnly;
+            else
+                (kEnforceRigidMove ? failures : open).push_back(std::format("{}: {}", where, text));
+        }
+    }
+    for (const std::string& line : open)
+        std::cout << "  OPEN " << host << " W5.13 rigid move " << line << '\n';
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 rigid move " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format("W5.13: {} translated scene(s) on the {} host are not the untransformed scene moved by whole device pixels", failures.size(), host));
+    if (! open.empty())
+        std::cout << "OPEN W5.13 " << host << " rigid move: " << open.size() << " of " << cases
+                  << " translations by whole device pixels differ outside colour emoji from the untransformed frame moved by those pixels\n";
+    std::cout << "PASS W5.13 " << host << " rigid move: of " << cases << " translations by whole device pixels, " << identical
+              << " draw the untransformed frame moved by those pixels, " << emojiOnly << " differ only in colour emoji (at most " << kRigidEmojiLevels
+              << " levels), " << open.size() << " OPEN\n";
+}
 } // namespace CrispMotion

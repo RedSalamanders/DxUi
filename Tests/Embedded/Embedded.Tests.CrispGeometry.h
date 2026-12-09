@@ -839,8 +839,16 @@ inline void TestEmbeddedOverlaySurfacesInSlidingSubtree(GraphicsFixture& gpu)
     CrispMotion::RunOverlaySurfacesInSlidingSubtree<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
 }
 
+// Round 3b-2, point 3: the rigid move on the embedded host (grayscale text), Embedded.Tests.CrispMotion.h.
+inline void TestEmbeddedRigidMove(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunRigidMove<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedRigidMove(gpu);
     TestEmbeddedGridIconDelegateSeesTheSurfaceDpi(gpu);
     TestEmbeddedRuleFollowingPaintIsUnchanged(gpu);
     TestEmbeddedOverlaySurfacesInSlidingSubtree(gpu);
