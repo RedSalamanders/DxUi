@@ -771,24 +771,32 @@ public:
     ~GlideView()                           = default;
 };
 
+// W5.5 (review M6): what an animated frame may allocate for each text layout it creates (a row new to the view). Measured
+// with allocation call stacks on FX11's expands (Debug): a layout's entry in the host's layout table, its glyph-run capture
+// and that capture's two vectors (their debug proxies), and the table's text storage when it grows; nothing else. One
+// allocation beyond that is seen once per host: the first fading row grows the host's transition brush table (8 bytes).
+inline constexpr uint64_t kAllocationsPerNewLayout = 5u;
+inline constexpr int64_t kFirstFadeAllocations     = 1;
+
 // One toggle played at `rate` from its request to 300 ms after it settles: what the gate counts.
 struct GlidePlay
 {
-    size_t animatedFrames       = 0u; // frames after the toggle's own frame that started with the glide running
-    size_t allocatingFrames     = 0u; // of those, frames that allocated
-    size_t allocatingLayoutFree = 0u; // of those, frames that allocated and created no text layout (a row new to the view)
-    uint64_t allocations        = 0u; // over the animated frames
-    uint64_t textLayoutsCreated = 0u; // over the animated frames: rows that came into view
-    uint64_t layoutCalls        = 0u; // Measure and Arrange calls over the animated frames
-    uint64_t toggleReads        = 0u; // model rows the toggle and its own frame read outside Paint (the picture's included)
-    size_t toggleAllocations    = 0u; // C++ allocations of the toggle and its own frame
-    size_t ticksAfterSettle     = 0u;
-    size_t heldBytes            = 0u; // the glide's block and buffers, after the toggle
-    uint64_t ghostBytes         = 0u;
-    uint64_t settleMs           = 0u;   // from the toggle to the frame at which the glide had landed
-    float worstSeamPx           = 0.0f; // the largest gap or overlap between a collapse's picture and the rows below it, device px
-    float worstSnapPx           = 0.0f; // the largest distance of a drawn offset from a whole device pixel
-    float worstGapPx            = 0.0f; // the largest gap above a moving segment (rows pulled down past the row above them)
+    size_t animatedFrames        = 0u; // frames after the toggle's own frame that started with the glide running
+    size_t allocatingFrames      = 0u; // of those, frames that allocated
+    size_t allocatingLayoutFree  = 0u; // of those, frames that allocated and created no text layout (a row new to the view)
+    uint64_t allocations         = 0u; // over the animated frames
+    uint64_t textLayoutsCreated  = 0u; // over the animated frames: rows that came into view
+    uint64_t layoutCalls         = 0u; // Measure and Arrange calls over the animated frames
+    uint64_t toggleReads         = 0u; // model rows the toggle and its own frame read outside Paint (the picture's included)
+    size_t toggleAllocations     = 0u; // C++ allocations of the toggle and its own frame
+    int64_t worstNewLayoutExcess = 0;  // over the animated frames: the most a frame allocated beyond kAllocationsPerNewLayout a layout
+    size_t ticksAfterSettle      = 0u;
+    size_t heldBytes             = 0u; // the glide's block and buffers, after the toggle
+    uint64_t ghostBytes          = 0u;
+    uint64_t settleMs            = 0u;   // from the toggle to the frame at which the glide had landed
+    float worstSeamPx            = 0.0f; // the largest gap or overlap between a collapse's picture and the rows below it, device px
+    float worstSnapPx            = 0.0f; // the largest distance of a drawn offset from a whole device pixel
+    float worstGapPx             = 0.0f; // the largest gap above a moving segment (rows pulled down past the row above them)
 };
 
 // The drawer look at one instant (point 3c): each segment's offset is a whole number of device pixels; rows below a band
@@ -857,6 +865,9 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
             play.layoutCalls += layout;
             play.allocatingFrames += made != 0u ? 1u : 0u;
             play.allocatingLayoutFree += made != 0u && work.resources.textLayout.created == 0u ? 1u : 0u;
+            play.worstNewLayoutExcess =
+                (std::max)(play.worstNewLayoutExcess,
+                           static_cast<int64_t>(made) - static_cast<int64_t>(kAllocationsPerNewLayout * work.resources.textLayout.created));
             if (! glide.Moving())
             {
                 landed        = true;
@@ -931,13 +942,16 @@ inline void TestTreeGlideGateOnFx11()
                           << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle, glide " << play.heldBytes
                           << " bytes, ghost " << play.ghostBytes << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx
                           << " px; the toggle's frame read " << play.toggleReads << " rows (bound " << toggleReadBound << ") and allocated "
-                          << play.toggleAllocations << " times\n";
+                          << play.toggleAllocations << " times; worst animated frame " << play.worstNewLayoutExcess << " allocations beyond "
+                          << kAllocationsPerNewLayout << " a new layout\n";
                 // W5.5 (review M4): what a kept or copied row record would show. A toggle reads the toggled item and the rows its
                 // picture shows (H1: at most a viewport's and one more per band, twice), never the folder's or the model's rows,
                 // and its own frame's allocations do not grow with the model (TestTreeGlideBytesDoNotGrowWithTheModel).
                 Check(play.toggleReads <= toggleReadBound, "W5.5 gate: a toggle reads no more rows than the viewport shows");
                 CheckLandingWindow(play.settleMs, rate, expand ? "an expand of 49 rows" : "a collapse of 49 rows");
                 Check(play.allocatingLayoutFree == 0u, "W5.5 gate: an animated frame that lays out no row new to the view allocates nothing");
+                Check(play.worstNewLayoutExcess <= kFirstFadeAllocations,
+                      "W5.5 gate: an animated frame allocates only for the rows new to the view it lays out (at most kAllocationsPerNewLayout each)");
                 Check(play.layoutCalls == 0u, "W5.5 gate: no Measure and no Arrange during the glide");
                 Check(play.ticksAfterSettle == 0u, "W5.5 gate: no tick after the glide settles");
                 Check(expand ? play.ghostBytes == 0u : play.ghostBytes > 0u, "W5.5 gate: a collapse draws its leaving rows from one picture");
