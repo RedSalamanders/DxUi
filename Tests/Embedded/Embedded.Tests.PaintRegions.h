@@ -2200,10 +2200,57 @@ __declspec(noinline) inline void TestVerifierLeavesGridBookkeeping(GraphicsFixtu
                                               on.textGeneration,
                                               flag(on.animatedVisibleCells)));
     }
+    // W10.1 round G2: what the reference paints may still change, the retained cell layouts and glyph runs (created, or their
+    // last use refreshed, by a paint the region frame did not make): a scroll in steps takes rows out of the Grid's view and
+    // brings others in, each step followed by a hover; after each, what the Grid retains and what its sweep left are the same
+    // with the verifier on as with it off.
+    const auto retained = [](const DxUi::Grid& grid)
+    {
+        const DxUi::Grid::GridDebugTextLayoutStatistics held = grid.DebugGetTextLayoutStatistics();
+        return std::format("{} layouts in {} entries, {} omitted tails in {}, {} glyph-run cells, {} refused, {} spares, {} text units, generation {}",
+                           held.retainedLayouts,
+                           held.capacity,
+                           held.displayLayouts,
+                           held.displayCapacity,
+                           held.glyphRunCells,
+                           held.glyphRunRefusals,
+                           held.glyphRunSpares,
+                           held.textUnits,
+                           grid.DebugGetPaintBookkeeping().textGeneration);
+    };
+    size_t retainedSteps = 0u;
+    // The grid-hover rows (single-line cells: glyph runs), then the multiline-ink rows (retained multiline layouts).
+    constexpr std::array<size_t, 11u> kScrollRows{12u, 24u, 36u, 48u, 59u, 30u, 0u, 8u, 15u, 4u, 0u};
+    for (size_t step = 0u; step < kScrollRows.size(); ++step)
+    {
+        const size_t row = kScrollRows[step];
+        for (size_t index = 0u; index < scenes.size(); ++index)
+        {
+            DxUi::Detail::SetPaintRegionVerificationForTest(index == 1u);
+            if (step == 7u)
+            {
+                grids[index]->SetModel(&PaintRegionScript::g_multilineInkGridModel);
+                Frame(*scenes[index]);
+            }
+            grids[index]->EnsureRowVisible(row);
+            Frame(*scenes[index]);
+            if (const std::optional<D2D1_RECT_F> cell = grids[index]->GetVisibleCellRect(row, 0u))
+            {
+                scenes[index]->Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+                Frame(*scenes[index]);
+            }
+        }
+        const std::string off = retained(*grids[0]), on = retained(*grids[1]);
+        std::cout << "  scroll to row " << row << " and a hover: verifier off: " << off << "\n";
+        if (off != on)
+            differences.push_back(std::format("scroll to row {} and a hover: verifier off: {}; on: {}", row, off, on));
+        ++retainedSteps;
+    }
     for (const std::string& difference : differences)
         std::cerr << "  " << difference << '\n';
     Check(differences.empty(), "the frame verifier's reference paints leave the Grid's bookkeeping as the region frames left it");
-    std::cout << "PASS W10.1 the frame verifier's reference paints change nothing of the Grid's bookkeeping\n";
+    std::cout << "PASS W10.1 the frame verifier's reference paints change nothing of the Grid's bookkeeping (" << retainedSteps
+              << " scroll steps: retained layouts, glyph runs and the sweep's result the same)\n";
 }
 
 // The grid-hover model, counting the cells it is asked for.
