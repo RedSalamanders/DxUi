@@ -4835,8 +4835,14 @@ void Grid::Paint(ControlHost& host) const
         // geometry changed under it included, inside the bounds clip (popped after it) and after the header and body clips
         // (declared later, so popped before it). It reads only this paint's locals and the host, never the Grid, which a model
         // callback may have destroyed.
-        const auto drawBorderLast = wil::scope_exit([&]() noexcept
+        // W5.13: not while an exception unwinds the paint (a model getter that threw, on its way to the failure policy below):
+        // GetSolidBrush may throw, and a throw out of this noexcept scope during unwinding would end the process before the
+        // failure is reported. That paint is abandoned anyway, so it needs no border.
+        const int exceptionsAtBorderScope = std::uncaught_exceptions();
+        const auto drawBorderLast         = wil::scope_exit([&]() noexcept
         {
+            if (std::uncaught_exceptions() > exceptionsAtBorderScope)
+                return;
             if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
             {
                 const HairlineBorder border = ResolveHairlineBorder(host, bounds, 0.0f);
