@@ -1661,9 +1661,11 @@ void Tree::Paint(ControlHost& host) const
     auto* const dc = host.GetDeviceContext();
     if (dc)
     {
-        // W5.5: where a collapse's ghost, rendered at the change outside paint, is placed.
+        // W5.5: where a collapse's ghost, rendered at the change outside paint, is placed. In DIPs: under a translated subtree
+        // painted at device scale (W5.13) the context's world holds the pixel scale, which DipWorld takes back out.
         D2D1_MATRIX_3X2_F world{};
         dc->GetTransform(&world);
+        world                  = PaintExtentAccess::DipWorld(host, world);
         const bool translation = world._11 == 1.0f && world._12 == 0.0f && world._21 == 0.0f && world._22 == 1.0f;
         _lastPaintTranslation  = translation ? std::optional(D2D1::Point2F(world._31, world._32)) : std::nullopt;
         dc->PushAxisAlignedClip(contentRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1749,6 +1751,8 @@ void Tree::Paint(ControlHost& host) const
                 // The picture shows between the row above it and the rows below it: they neither overlap nor part.
                 const Detail::LayoutRect& at = glide.ghostDest;
                 const D2D1_RECT_F clip = D2D1::RectF(contentRect.left, clipTop, contentRect.right, (std::min)(contentRect.bottom, glide.ghostRowsBelowTop));
+                // The picture is at the host's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
+                const PaintExtentAccess::HostScaleScope hostScale(host);
                 if (clip.bottom > clip.top)
                     PageTransitionAccess::DrawSnapshot(*dc,
                                                        *_layoutTransition->ghost.bitmap,

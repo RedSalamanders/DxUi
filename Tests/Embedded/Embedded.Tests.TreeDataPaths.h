@@ -645,11 +645,28 @@ inline void TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded()
 // FX11's embedded variant (its size), its frozen clock origin and its frame times at each rate, with FX9's synthetic tree
 // (10,000 rows, or 1,000 for the bytes clause) in its gate form: folders toggle through its delegate, texts are written in
 // place (Fx9::SyntheticTreeModel). A folder every 50 rows, each with 49 rows below it. BasicGlideView takes any model that is
-// also its delegate and has Bind(Tree*).
+// also its delegate and has Bind(Tree*). Made with InParentPanel, the Tree sits in a Panel over the whole view (Parent()), the
+// one a test moves.
+struct InParentPanel
+{
+};
 template <typename Model> class BasicGlideView
 {
+    struct Build
+    {
+        bool inParentPanel = false;
+    };
+
 public:
-    template <typename... Args> explicit BasicGlideView(float dpi, Args&&... args) : _model(std::forward<Args>(args)...), _dpi(dpi)
+    template <typename... Args> explicit BasicGlideView(float dpi, Args&&... args) : BasicGlideView(Build{false}, dpi, std::forward<Args>(args)...)
+    {
+    }
+    template <typename... Args> BasicGlideView(InParentPanel, float dpi, Args&&... args) : BasicGlideView(Build{true}, dpi, std::forward<Args>(args)...)
+    {
+    }
+
+private:
+    template <typename... Args> BasicGlideView(Build build, float dpi, Args&&... args) : _model(std::forward<Args>(args)...), _dpi(dpi)
     {
         const auto& variant = PerformanceFixtures::Fx11::kVariants[0];
         _width              = static_cast<UINT>(static_cast<float>(variant.width) * dpi / 96.0f);
@@ -661,8 +678,15 @@ public:
         Hr(DxUi::GraphicsDevice::Create(_gpu.device.get(), graphics), "glide graphics");
         Hr(_view.Attach(graphics, StoppedTestClock()), "glide host");
         SetReducedMotion(false);
-        auto root = std::make_unique<DxUi::Panel>();
-        _tree     = root->AddChild<DxUi::Tree>();
+        auto root           = std::make_unique<DxUi::Panel>();
+        DxUi::Panel* holder = root.get();
+        if (build.inParentPanel)
+        {
+            _parent = root->AddChild<DxUi::Panel>();
+            _parent->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(variant.width), static_cast<float>(variant.height)));
+            holder = _parent;
+        }
+        _tree = holder->AddChild<DxUi::Tree>();
         _tree->SetBounds(D2D1::RectF(8.0f, 8.0f, 308.0f, static_cast<float>(variant.height) - 8.0f));
         _tree->SetModel(&_model);
         _tree->SetDelegate(&_model);
@@ -674,6 +698,8 @@ public:
             Frame();
         }
     }
+
+public:
     BasicGlideView(const BasicGlideView&)            = delete;
     BasicGlideView& operator=(const BasicGlideView&) = delete;
     BasicGlideView(BasicGlideView&&)                 = delete;
@@ -716,6 +742,10 @@ public:
     {
         return *_tree;
     }
+    [[nodiscard]] DxUi::Panel* Parent() noexcept
+    {
+        return _parent;
+    }
     [[nodiscard]] float PixelsPerDip() const noexcept
     {
         return _dpi / 96.0f;
@@ -752,8 +782,9 @@ private:
     GraphicsFixture _gpu;
     Model _model;
     DxUi::EmbeddedHost _view; // destroyed before the model it borrows
-    DxUi::Tree* _tree = nullptr;
-    float _dpi        = 96.0f;
+    DxUi::Tree* _tree    = nullptr;
+    DxUi::Panel* _parent = nullptr;
+    float _dpi           = 96.0f;
     UINT _width = 0u, _height = 0u;
     uint64_t _now = PerformanceFixtures::kClockOriginMs;
 };
@@ -1637,6 +1668,122 @@ inline void TestTreeCollapsePictureGoesWithItsDevice()
           "W5.5 L2: the frame after a device replacement holds no picture of the old device");
 }
 
+// Round 2b, point 1 (W5.13 review H1): at 125, 150 and 175 % a subtree under a pure translation is painted at 96 DPI with the
+// pixel scale in the world (RenderEffectsAccess::Push). A collapse of FX9's first folder in a Panel over the view: without a
+// transform (the reference); under a static translation of 4 DIP set before the collapse; under the same translation set just
+// after it (a picture made before the transform began); and in a Panel sliding down (spring.spatial). Each collapse makes its
+// picture, and under the static translation every frame of the glide is the reference moved by the translation, pixel for pixel.
+inline void TestTreeCollapsePictureUnderATranslatedParent()
+{
+    using View                = BasicGlideView<PerformanceFixtures::Fx9::SyntheticTreeModel>;
+    namespace Fx11            = PerformanceFixtures::Fx11;
+    constexpr float kShiftDip = 4.0f;
+    enum class Form : uint8_t
+    {
+        None,
+        StaticBefore,
+        StaticAfter,
+        Sliding,
+    };
+    constexpr std::array<const char*, 4u> kFormNames{"no transform", "static translation", "translation set after the collapse", "sliding parent"};
+    std::vector<std::string> failures;
+    for (const float dpi : {120.0f, 144.0f, 168.0f})
+    {
+        UINT width      = 0u;
+        const auto play = [&](Form form, uint64_t& ghostBytes)
+        {
+            View glide(InParentPanel{}, dpi, size_t{1'000u});
+            width = glide.Width();
+            if (form == Form::StaticBefore)
+                glide.Parent()->SetRenderTransform(D2D1::Matrix3x2F::Translation(kShiftDip, kShiftDip));
+            else if (form == Form::Sliding)
+                glide.Parent()->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 40.0f), DxUi::PropertyMotion::SpringSpatial);
+            for (size_t frame = 0u; form != Form::None && form != Form::StaticAfter && frame < 3u; ++frame)
+            {
+                static_cast<void>(glide.Advance(16u));
+                glide.Frame();
+            }
+            if (form == Form::Sliding)
+            {
+                const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*glide.Parent());
+                Check(sample.transformed && sample.matrix._32 > 0.0f && sample.matrix._32 < 40.0f, "W5.5 r2b point 1: the parent slides at the collapse");
+            }
+            Check(glide.Tree().RequestExpandedState(0u, false), "W5.5 r2b point 1: the folder collapses");
+            if (form == Form::StaticAfter)
+                glide.Parent()->SetRenderTransform(D2D1::Matrix3x2F::Translation(kShiftDip, kShiftDip));
+            std::vector<std::vector<uint8_t>> frames;
+            glide.Frame();
+            ghostBytes = glide.Moving() ? DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) : 0u;
+            frames.push_back(glide.Pixels());
+            for (size_t step = 1u; step <= 20u; ++step)
+            {
+                static_cast<void>(glide.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u)));
+                glide.Frame();
+                frames.push_back(glide.Pixels());
+            }
+            return frames;
+        };
+        uint64_t referenceGhost = 0u;
+        const auto reference    = play(Form::None, referenceGhost);
+        Check(referenceGhost > 0u, "W5.5 r2b point 1: the reference collapse makes its picture");
+        const float scale  = dpi / 96.0f;
+        const auto shift   = static_cast<size_t>(std::lround(kShiftDip * scale));
+        const auto left    = static_cast<size_t>(std::floor(8.0f * scale));
+        const auto right   = static_cast<size_t>(std::ceil(308.0f * scale));
+        const size_t top   = left;
+        const auto bottom  = static_cast<size_t>(std::ceil((static_cast<float>(Fx11::kVariants[0].height) - 8.0f) * scale));
+        const auto inset   = static_cast<size_t>(std::ceil(4.0f * scale));
+        const size_t lines = reference[0].size() / (static_cast<size_t>(width) * 4u);
+        for (const Form form : {Form::StaticBefore, Form::StaticAfter, Form::Sliding})
+        {
+            uint64_t ghostBytes = 0u;
+            const auto frames   = play(form, ghostBytes);
+            const char* name    = kFormNames[static_cast<size_t>(form)];
+            std::cout << "W5.5 r2b point 1 (" << dpi << " DPI, " << name << "): picture " << ghostBytes << " bytes (reference " << referenceGhost << ")";
+            if (ghostBytes == 0u)
+                failures.push_back(std::format("{} DPI, {}: the collapse made no picture", dpi, name));
+            if (form == Form::Sliding)
+            {
+                std::cout << "\n";
+                continue;
+            }
+            // Inside the Tree's frame (its bounds inset by 4 DIP: the rows, the picture and the scrollbar), and on the frame
+            // itself, whose rounded corners W5.13's split scale rasterizes differently at 150 % (13 pixels a frame, at rest too:
+            // not the glide's, printed only).
+            size_t differingFrames = 0u, differingPixels = 0u, framePixels = 0u;
+            for (size_t frame = 0u; frame < frames.size(); ++frame)
+            {
+                size_t pixels = 0u;
+                for (size_t y = top; y + shift < lines && y < bottom; ++y)
+                    for (size_t x = left; x < right; ++x)
+                    {
+                        const size_t at    = (y * width + x) * 4u;
+                        const size_t moved = ((y + shift) * width + x + shift) * 4u;
+                        if (std::memcmp(reference[frame].data() + at, frames[frame].data() + moved, 4u) == 0)
+                            continue;
+                        const bool inside = x >= left + inset && x + inset < right && y >= top + inset && y + inset < bottom;
+                        pixels += inside ? 1u : 0u;
+                        framePixels += inside ? 0u : 1u;
+                    }
+                differingPixels += pixels;
+                differingFrames += pixels != 0u ? 1u : 0u;
+            }
+            std::cout << ", " << frames.size() << " frames, " << differingFrames << " differ inside the Tree's frame from the reference moved by " << shift
+                      << " px (" << differingPixels << " pixels; " << framePixels << " on the frame's corners)\n";
+            if (differingPixels != 0u)
+                failures.push_back(std::format("{} DPI, {}: {} of {} frames differ from the reference moved by the translation ({} pixels)",
+                                               dpi,
+                                               name,
+                                               differingFrames,
+                                               frames.size(),
+                                               differingPixels));
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 r2b point 1: " << failure << '\n';
+    Check(failures.empty(), "W5.5 r2b point 1: a collapse under a translated parent makes its picture and draws the reference moved by the translation");
+}
+
 // The W5.5 review corrections, by name (--test-tree-glide <name>, no window); "all" runs each. Returns 1 for an unknown name.
 inline int RunCorrection(std::wstring_view name)
 {
@@ -1649,6 +1796,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace", &TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace},
         {L"TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide", &TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide},
         {L"TestTreeCollapsePictureGoesWithItsDevice", &TestTreeCollapsePictureGoesWithItsDevice},
+        {L"TestTreeCollapsePictureUnderATranslatedParent", &TestTreeCollapsePictureUnderATranslatedParent},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
