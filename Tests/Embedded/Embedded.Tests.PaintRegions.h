@@ -1956,6 +1956,7 @@ __declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
     RunParityScript(PaintRegionScript::GridHoverScript<144u, true, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
     const DxUi::Detail::WorkCounters work = scope.Delta();
     std::cout << "  grid hover: " << work.frame.paintRegionRects << " region rectangles, " << work.frame.paintRegionFull << " whole frames\n";
+    Check(work.frame.paintRegionRects > 0u, "W10.1: the grid-hover scripts compare region frames");
     std::cout << "PASS W10.1 Grid hover scripts: rows, selection, focus ring, checkbox cell, group header, spinner, leave; 0 differences\n";
 }
 

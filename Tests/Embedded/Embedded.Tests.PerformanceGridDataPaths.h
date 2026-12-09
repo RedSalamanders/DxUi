@@ -21,6 +21,9 @@
 // - --fx3-frame-hashes <variant> <output>: one FNV-1a hash of the prepared surface per FX3 step, in phase order: the pixel
 //   receipt that compares a build before the change with one after it (Measurements/PerformanceAndMotion_2026-11-13/W2.5).
 #include "Embedded.Tests.PerformanceFixtures.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
+
+#include <wil/resource.h>
 
 #include <cstdio>
 #include <fstream>
@@ -328,6 +331,11 @@ __declspec(noinline) inline void TestFx9GridHoverRepaintsOnlyItsRows()
     EmbeddedInstance instance;
     instance.Instantiate(Fx9::kDefinition);
     Hr(instance.Create(device.device.get(), variant), "FX9 hover rows scene build");
+    // The frame verifier of a test program repaints every region frame whole for its comparison, which would count the Tree's
+    // rows and every Grid cell again; the parity scripts ("grid-hover") check these pixels.
+    const bool verifying = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerifier = wil::scope_exit([verifying]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(verifying); });
     for (size_t step = 0u; step < Fx9::kDefinition.phases[0].steps; ++step)
     {
         instance.Step(0u, step);

@@ -6916,6 +6916,7 @@ private:
     [[nodiscard]] std::optional<size_t> ResolveHeaderBusyColumn() const noexcept;
     bool UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
+    void InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previousRow, std::optional<uint64_t> row) const;
     [[nodiscard]] size_t GetModelColumnIndexForDisplayIndex(size_t displayIndex) const noexcept;
     [[nodiscard]] size_t ResolveHeaderReorderTargetDisplayIndex(float xDip) const noexcept;
     void MoveColumnToDisplayIndex(size_t columnIndex, size_t targetDisplayIndex) noexcept;

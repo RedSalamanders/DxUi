@@ -6055,11 +6055,50 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     {
         return hit.zone != HitZone::None;
     }
-    if (scrollbarHotChanged || hoverChanged || tooltipChanged)
+    // W10.1 slice E: the body draws the hovered row (its fill, its checkbox cells) and nothing of the hovered column; the header
+    // draws a hovered column only while no row is hovered. A change of the hovered row or cell alone repaints the row left and
+    // the row entered; the header's hover, a scrollbar's hot state and a tooltip repaint the whole Grid.
+    const bool headerHoverInvolved = (previousHoveredColumn && ! previousHoveredRow) || (_hoveredColumn && ! _hoveredRow);
+    if (scrollbarHotChanged || tooltipChanged || (hoverChanged && headerHoverInvolved))
     {
         Invalidate(host);
     }
+    else if (hoverChanged)
+    {
+        InvalidateHoverRows(host, previousHoveredRow, _hoveredRow);
+    }
     return hit.zone != HitZone::None;
+}
+
+void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previousRow, std::optional<uint64_t> row) const
+{
+    const Failure::Scope outerFailureScope;
+    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const IGridModel* const model = _model;
+    const size_t rowCount         = model ? model->GetRowCount() : 0u;
+    if (! guard.IsCurrent())
+        return;
+    const std::span<const GridGroupDesc> groups = ResolveOrderedGroups();
+    if (! guard.IsCurrent())
+        return;
+    const D2D1_RECT_F bodyRect = GetContentRect(groups);
+    if (! guard.IsCurrent())
+        return;
+    // Each row as Paint clips it to the body: its fill, separator, checkbox cells and focus ring all lie inside that rectangle
+    // (the fill snapped to device pixels, which the region snaps outward to). A row out of view repaints nothing.
+    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+    VisitVisibleBodyItems(groups,
+                          bodyRect,
+                          rowCount,
+                          [&](const VisibleBodyItem& item) noexcept
+    {
+        if (item.kind != VisibleBodyItem::Kind::Row || (previousRow != item.rowIndex && row != item.rowIndex))
+            return true;
+        const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
+        if (IsNonEmptyRect(visibleItemRect))
+            PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
+        return true;
+    });
 }
 
 bool Grid::OnMouseLeave(ControlHost& host)
@@ -6069,6 +6108,10 @@ bool Grid::OnMouseLeave(ControlHost& host)
     const GridModelQueryGuard guard(*this, lifetime, _model);
     const bool hadHoverOrHotState = _hoveredRow.has_value() || _hoveredColumn.has_value() || _verticalScrollbarHotPart != ScrollbarHotPart::None ||
                                     _horizontalScrollbarHotPart != ScrollbarHotPart::None;
+    // W10.1 slice E: a hovered row alone (no header hover, no hot scrollbar part) repaints only that row when the pointer leaves.
+    const std::optional<uint64_t> previousHoveredRow = _hoveredRow;
+    const bool rowHoverOnly =
+        previousHoveredRow.has_value() && _verticalScrollbarHotPart == ScrollbarHotPart::None && _horizontalScrollbarHotPart == ScrollbarHotPart::None;
     _hoveredRow.reset();
     _hoveredColumn.reset();
     UpdateScrollbarHotState(HitInfo{});
@@ -6078,7 +6121,11 @@ bool Grid::OnMouseLeave(ControlHost& host)
     {
         return true;
     }
-    if (hadHoverOrHotState || tooltipChanged)
+    if (rowHoverOnly && ! tooltipChanged)
+    {
+        InvalidateHoverRows(host, previousHoveredRow, std::nullopt);
+    }
+    else if (hadHoverOrHotState || tooltipChanged)
     {
         Invalidate(host);
     }

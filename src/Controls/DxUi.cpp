@@ -3635,6 +3635,15 @@ bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X
     return ! (box.left < clip.right && clip.left < box.right && box.top < clip.bottom && clip.top < box.bottom);
 }
 
+bool PaintExtentAccess::PaintsPartOf(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+{
+    if (! host._paintAreaBounded || ! host._paintClipBounded)
+        return false;
+    const D2D1_RECT_F box  = TransformBox(transform, rect);
+    const D2D1_RECT_F clip = host._paintClipDip;
+    return ! (clip.left <= box.left && clip.top <= box.top && box.right <= clip.right && box.bottom <= clip.bottom);
+}
+
 bool PaintExtentAccess::ClipEnclosedBy(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
 {
     if (! host._paintClipBounded || transform._12 != 0.0f || transform._21 != 0.0f)
