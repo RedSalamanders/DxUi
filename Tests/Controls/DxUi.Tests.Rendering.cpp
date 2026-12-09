@@ -2414,8 +2414,13 @@ void TestAttachedLargeGridPaintReusesCellDataStringStorage()
     grid->SetModel(&model);
     window.Host().SetRoot(std::move(root));
 
+    model.ResetProbe();
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
     window.PumpMessages();
+    // W10.1 review L3: the positive control. The first paint hands the model a cell with no storage yet, and the probe sees it
+    // grow: a probe that saw nothing would pass the reuse check below as well.
+    Require(model.CellDataReadCount() > 1u, "attached large grid first paint reads multiple visible cells");
+    Require(model.FreshTextStorageCount() > 0u, "attached large grid first paint grows GridCellData text storage (the probe sees growth)");
 
 #ifdef _DEBUG
     const uint64_t initialRenderCount = window.Host().DebugGetRenderCount();
