@@ -18,3 +18,7 @@ void TestCompositionLayerComposedReadEqualsLayersOffOnWarp();
 // The image the system composes with the layer (the off-screen, non-activating presented-frame capture) equals the CPU composite
 // within the same bound.
 void TestCompositionLayerPresentedImageEqualsCompositeOnWarp();
+// Measurements only (printed, not judged): the layer's BeginDraw to EndDraw and WaitForCommitCompletion for a 400 by 300 DIP
+// layer and a full-window layer at 96 and 192 DPI, median and worst of 50, on WARP and on the default adapter; on a hardware
+// default adapter, the process's local video memory before and after the promotion.
+void TestCompositionLayerCostsAreMeasured();

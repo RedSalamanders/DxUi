@@ -9,6 +9,7 @@
 #include "Support.Tests.TestWindowActivationGuard.h"
 
 #include <DxUi/Embedded.h>
+#include <dxgi1_4.h>
 
 #include <algorithm>
 #include <array>
@@ -71,6 +72,10 @@ public:
     {
         DeclarePaintOverhang();
     }
+    void Repaint() const noexcept
+    {
+        RequestInvalidate();
+    }
     [[nodiscard]] DxUi::PaintOverhang GetPaintOverhang(const DxUi::ControlHost&) const noexcept override
     {
         return DxUi::PaintOverhang{8.0f, 8.0f, 8.0f, 8.0f};
@@ -110,22 +115,22 @@ struct Scene final
     Card* card              = nullptr;
 };
 
-Scene BuildScene(DxUi::ControlHost& host, bool flips = false)
+Scene BuildScene(DxUi::ControlHost& host, bool flips = false, D2D1_RECT_F cardDip = kCardDip, D2D1_SIZE_F viewDip = {kViewWidthDip, kViewHeightDip})
 {
     auto root = std::make_unique<DxUi::Panel>();
     Scene scene;
     auto* stripes = root->AddChild<Stripes>();
     Require(stripes != nullptr, "the stripes are added");
-    stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, viewDip.width, viewDip.height));
     scene.popup = root->AddChild<DxUi::PopupLayer>();
     Require(scene.popup != nullptr, "the popup layer is added");
-    scene.popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    scene.popup->SetBounds(D2D1::RectF(0.0f, 0.0f, viewDip.width, viewDip.height));
     scene.card = scene.popup->AddChild<Card>(flips);
     Require(scene.card != nullptr, "the card is added");
-    scene.card->SetBounds(kCardDip);
+    scene.card->SetBounds(cardDip);
     auto* label = scene.card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
     Require(label != nullptr, "the card's label is added");
-    label->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 30.0f, kCardDip.right - 12.0f, kCardDip.top + 54.0f));
+    label->SetBounds(D2D1::RectF(cardDip.left + 12.0f, cardDip.top + 30.0f, cardDip.right - 12.0f, cardDip.top + 54.0f));
     host.SetRoot(std::move(root));
     return scene;
 }
@@ -166,16 +171,16 @@ void PumpFrames(AttachedHostWindow& window)
     }
 }
 
-[[nodiscard]] SIZE ClientPx(UINT dpi) noexcept
+[[nodiscard]] SIZE ClientPx(UINT dpi, D2D1_SIZE_F viewDip = {kViewWidthDip, kViewHeightDip}) noexcept
 {
     const float scale = static_cast<float>(dpi) / 96.0f;
-    return SIZE{static_cast<LONG>(std::lround(kViewWidthDip * scale)), static_cast<LONG>(std::lround(kViewHeightDip * scale))};
+    return SIZE{static_cast<LONG>(std::lround(viewDip.width * scale)), static_cast<LONG>(std::lround(viewDip.height * scale))};
 }
 
 // Shows the window off-screen without activation at `dpi` (whatever the monitor says), its client area the view.
-void Place(AttachedHostWindow& window, UINT dpi)
+void Place(AttachedHostWindow& window, UINT dpi, D2D1_SIZE_F viewDip = {kViewWidthDip, kViewHeightDip})
 {
-    const SIZE client = ClientPx(dpi);
+    const SIZE client = ClientPx(dpi, viewDip);
     Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), client), "the layer window shows off-screen without activation");
     RECT outer{};
     GetWindowRect(window.Hwnd(), &outer);
@@ -584,5 +589,100 @@ void TestCompositionLayerPresentedImageEqualsCompositeOnWarp()
         std::cerr << "    [W5.9] presented image against the CPU composite: " << described << '\n';
         Require(status == DxUi::TestSupport::PresentedCaptureStatus::Captured, "the image the system composes with the layer equals the CPU composite");
     });
+}
+
+namespace
+{
+// The process's local video memory usage on the default adapter, and whether that adapter is hardware.
+[[nodiscard]] uint64_t DefaultAdapterLocal(bool& hardware)
+{
+    hardware = false;
+    wil::com_ptr<IDXGIFactory1> factory;
+    wil::com_ptr<IDXGIAdapter1> adapter;
+    wil::com_ptr<IDXGIAdapter3> adapter3;
+    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+    DXGI_ADAPTER_DESC1 description{};
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) || FAILED(factory->EnumAdapters1(0u, adapter.put())) ||
+        FAILED(adapter->GetDesc1(&description)) || FAILED(adapter->QueryInterface(IID_PPV_ARGS(adapter3.put()))) ||
+        FAILED(adapter3->QueryVideoMemoryInfo(0u, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)))
+        return 0u;
+    hardware = (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0u;
+    return local.CurrentUsage;
+}
+
+[[nodiscard]] std::string MedianAndWorst(std::vector<double> samples)
+{
+    if (samples.empty())
+        return "no samples";
+    std::sort(samples.begin(), samples.end());
+    return std::format("median {:.1f} us, worst {:.1f} us", samples[samples.size() / 2u], samples.back());
+}
+} // namespace
+
+void TestCompositionLayerCostsAreMeasured()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    constexpr D2D1_SIZE_F kView{640.0f, 400.0f};
+    constexpr size_t kSamples = 50u;
+    for (const bool warp : {true, false})
+    {
+        RunOnFixtureThread([&]
+        {
+            const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+            Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+            for (const bool fullWindow : {false, true})
+                for (const UINT dpi : {96u, 192u})
+                {
+                    const D2D1_RECT_F card = fullWindow ? D2D1::RectF(0.0f, 0.0f, kView.width, kView.height) : D2D1::RectF(120.0f, 50.0f, 520.0f, 350.0f);
+                    auto window            = std::make_unique<AttachedHostWindow>(DxUi::WindowHost::PresentationMode::CompositionSwapChain, warp);
+                    window->AllowOuterSizeBeyondDesktop(SIZE{8192, 8192});
+                    DxUi::WindowHost& host = window->Host();
+                    auto theme             = host.GetTheme();
+                    theme.reducedMotion    = true;
+                    host.SetTheme(theme);
+                    const Scene scene = BuildScene(host, false, card, kView);
+                    Place(*window, dpi, kView);
+                    bool hardware               = false;
+                    const uint64_t memoryBefore = warp ? 0u : DefaultAdapterLocal(hardware);
+                    Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+                    PumpFrames(*window);
+                    const uint64_t memoryAfter = warp ? 0u : DefaultAdapterLocal(hardware);
+                    std::vector<double> draws;
+                    std::vector<double> waits;
+                    for (size_t sample = 0u; sample < kSamples; ++sample)
+                    {
+                        scene.card->Repaint();
+                        PumpFrames(*window);
+                        const auto layers = Layers(host);
+                        Require(layers.layers.size() == 1u && layers.layers.front().paints >= sample + 2u, "every invalidation of the card paints its layer");
+                        draws.push_back(layers.layers.front().drawMicroseconds);
+                        waits.push_back(DxUi::Detail::DebugWaitForLayerCommitForTest(host));
+                    }
+                    const auto layers = Layers(host);
+                    std::string line = std::format("    [W5.9] cost {} {} layer {}x{} px ({} B) at {} DPI: BeginDraw to EndDraw {}; WaitForCommitCompletion {}",
+                                                   warp ? "WARP" : "default adapter",
+                                                   fullWindow ? "full-window" : "400x300 DIP",
+                                                   layers.layers.front().sizePx.cx,
+                                                   layers.layers.front().sizePx.cy,
+                                                   layers.bytes,
+                                                   dpi,
+                                                   MedianAndWorst(draws),
+                                                   MedianAndWorst(waits));
+                    if (! warp && hardware)
+                        line += std::format("; local video memory {} B before, {} B after the promotion ({:+} B)",
+                                            memoryBefore,
+                                            memoryAfter,
+                                            static_cast<int64_t>(memoryAfter) - static_cast<int64_t>(memoryBefore));
+                    else if (! warp)
+                        line += "; the default adapter is not hardware: no video memory reading";
+                    line += '\n';
+                    std::cerr << line;
+                }
+        });
+    }
 }
 #pragma warning(pop)

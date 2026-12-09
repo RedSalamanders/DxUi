@@ -27,6 +27,13 @@ namespace
 thread_local bool t_layersEnabled = true;
 thread_local bool t_layerRecords  = false;
 
+[[nodiscard]] double TicksToMicroseconds(uint64_t ticks) noexcept
+{
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    return frequency.QuadPart > 0 ? static_cast<double>(ticks) * 1'000'000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
+}
+
 // The fewest device pixels (at most 31) whose length in DIPs is whole at `scale`: 1 at a whole scale, 3 at 150 %, 5 at 125 %.
 [[nodiscard]] float WholeDipPeriod(float scale) noexcept
 {
@@ -82,6 +89,7 @@ struct CompositionLayer final
     uint64_t bytes        = 0u;
     uint64_t paints       = 0u;
     uint64_t paintedFrame = 0u;
+    uint64_t drawTicks    = 0u; // QueryPerformanceCounter ticks of the last paint, BeginDraw to EndDraw
     bool visualAdded      = false;
     Detail::LiveResourceCount live;
     WindowHostBitmapCapture record;
@@ -304,6 +312,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     wil::com_ptr_nothrow<IDCompositionSurface> content = layer.content;
     const std::weak_ptr<int> ownerLifetime             = layer.ownerLifetime;
 
+    LARGE_INTEGER drawStarted{};
+    QueryPerformanceCounter(&drawStarted);
     POINT offset{};
     wil::com_ptr_nothrow<IDXGISurface> drawSurface;
     if (FAILED(content->BeginDraw(nullptr, IID_PPV_ARGS(drawSurface.put()), &offset)) || ! drawSurface)
@@ -387,6 +397,9 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     if (SUCCEEDED(drawn) && t_layerRecords)
         RecordLayer(*drawSurface, offset, layer);
     endSurface.reset();
+    LARGE_INTEGER drawEnded{};
+    QueryPerformanceCounter(&drawEnded);
+    layer.drawTicks       = static_cast<uint64_t>(drawEnded.QuadPart - drawStarted.QuadPart);
     layer.surfaceOffsetPx = offset;
     layer.paintedFrame    = layers.frame;
     ++layer.paints;
@@ -477,13 +490,14 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
         return described;
     for (const auto& layer : host._compositionLayers->layers)
     {
-        described.layers.push_back(Detail::CompositionLayerForTest{.owner           = layer->owner,
-                                                                   .sizePx          = layer->sizePx,
-                                                                   .originPx        = layer->originPx,
-                                                                   .surfaceOffsetPx = layer->surfaceOffsetPx,
-                                                                   .bytes           = layer->bytes,
-                                                                   .paints          = layer->paints,
-                                                                   .record          = layer->record});
+        described.layers.push_back(Detail::CompositionLayerForTest{.owner            = layer->owner,
+                                                                   .sizePx           = layer->sizePx,
+                                                                   .originPx         = layer->originPx,
+                                                                   .surfaceOffsetPx  = layer->surfaceOffsetPx,
+                                                                   .bytes            = layer->bytes,
+                                                                   .paints           = layer->paints,
+                                                                   .drawMicroseconds = TicksToMicroseconds(layer->drawTicks),
+                                                                   .record           = layer->record});
         described.bytes += layer->bytes;
     }
     return described;
@@ -524,8 +538,25 @@ bool CompositionLayersAccess::CaptureComposed(ControlHost& host, WindowHostBitma
     return true;
 }
 
+double CompositionLayersAccess::WaitForCommit(ControlHost& host) noexcept
+{
+    if (! host._dcompDevice)
+        return -1.0;
+    LARGE_INTEGER started{};
+    QueryPerformanceCounter(&started);
+    static_cast<void>(host._dcompDevice->WaitForCommitCompletion());
+    LARGE_INTEGER ended{};
+    QueryPerformanceCounter(&ended);
+    return TicksToMicroseconds(static_cast<uint64_t>(ended.QuadPart - started.QuadPart));
+}
+
 namespace Detail
 {
+double DebugWaitForLayerCommitForTest(ControlHost& host) noexcept
+{
+    return CompositionLayersAccess::WaitForCommit(host);
+}
+
 bool DebugPromoteForTest(ControlHost& host, const Control& control) noexcept
 {
     return CompositionLayersAccess::Promote(host, control);

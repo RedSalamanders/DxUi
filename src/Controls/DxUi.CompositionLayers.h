@@ -21,8 +21,9 @@ struct CompositionLayerForTest final
     SIZE sizePx{};
     POINT originPx{};        // the layer's place in the view, device pixels
     POINT surfaceOffsetPx{}; // where DirectComposition's last BeginDraw put the update in its surface
-    uint64_t bytes  = 0u;
-    uint64_t paints = 0u;
+    uint64_t bytes          = 0u;
+    uint64_t paints         = 0u;
+    double drawMicroseconds = 0.0;  // the last paint, from the surface's BeginDraw to its EndDraw
     WindowHostBitmapCapture record; // premultiplied BGRA of sizePx; empty unless records were on at its last paint
 };
 struct CompositionLayersForTest final
@@ -60,6 +61,7 @@ struct CompositionLayersAccess final
     static bool Demote(ControlHost& host, const Control& control) noexcept;
     [[nodiscard]] static Detail::CompositionLayersForTest Describe(const ControlHost& host);
     [[nodiscard]] static bool CaptureComposed(ControlHost& host, WindowHostBitmapCapture& out);
+    [[nodiscard]] static double WaitForCommit(ControlHost& host) noexcept;
 
 private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
@@ -84,6 +86,9 @@ void DebugSetLayerRecordsForTest(bool enabled) noexcept;
 // What the compositor shows, composed on the CPU: a whole frame of the main surface (DebugCaptureBitmap, with records on), then
 // each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.
 [[nodiscard]] bool DebugCaptureComposedForTest(ControlHost& host, WindowHostBitmapCapture& out);
+// Measurement: IDCompositionDevice2::WaitForCommitCompletion on the host's composition device, in microseconds; a negative
+// value when the host has none.
+[[nodiscard]] double DebugWaitForLayerCommitForTest(ControlHost& host) noexcept;
 // Layers alive in the process (LiveResource::CompositionLayer).
 [[nodiscard]] size_t DebugLiveCompositionLayersForTest() noexcept;
 } // namespace Detail
