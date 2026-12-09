@@ -47,3 +47,6 @@
     `DebugGetPressAnimationProgress`, are read-only probes: they return the progress (0 to 1) the control's last
     tick showed, the target at rest, and drive nothing. `EvaluateEasing` stays a pure public function; no control
     except the `Tree` calls it any longer.
+  - The embedded test program's `--capture-control-motion=<directory>` option writes the catalog rows' pictures frozen
+    at progress 0, 0.5 and 1 (Light, Dark, High Contrast; both directions) as PNG files with a `tiles.tsv` of pixel
+    hashes; the evidence is under `Measurements/PerformanceAndMotion_2026-11-13/W5.4/frozen-progress`.
