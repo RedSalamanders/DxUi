@@ -3707,6 +3707,29 @@ void ControlModelQueryAccess::RevealGridItem(Grid& grid, size_t rowIndex, std::o
         static_cast<void>(grid.RevealColumn(*columnIndex));
 }
 
+ControlModelQueryAccess::GridVerticalProbe ControlModelQueryAccess::ProbeGridVertical(const Grid& grid, size_t rowIndex, double offsetDip)
+{
+    GridVerticalProbe probe;
+    const std::span<const GridGroupDesc> groups = grid.ResolveOrderedGroups();
+    const D2D1_RECT_F bodyRect                  = grid.GetContentRect(groups);
+    probe.rowTopDip                             = grid.GetRowTopDip(groups, rowIndex);
+    probe.bodyHeightDip                         = grid.GetBodyContentHeight(groups);
+    probe.viewportTopDip                        = bodyRect.top;
+    probe.viewportDip                           = static_cast<double>(std::max(0.0f, bodyRect.bottom - bodyRect.top));
+    probe.rawExtentDip                          = grid.GetRawVerticalScrollableExtent(groups);
+    probe.alignedExtentDip                      = grid.GetVerticalScrollableExtent(groups);
+    probe.restingOffsetDip                      = grid.NormalizeVerticalScrollOffset(offsetDip, groups);
+    for (const Grid::VisibleBodyItem& item : grid.BuildVisibleBodyItems(groups, bodyRect))
+    {
+        probe.items.push_back(GridVerticalProbe::Item{.header     = item.kind == Grid::VisibleBodyItem::Kind::GroupHeader,
+                                                      .rowIndex   = item.rowIndex,
+                                                      .groupIndex = item.groupIndex,
+                                                      .topDip     = item.rectDip.top,
+                                                      .bottomDip  = item.rectDip.bottom});
+    }
+    return probe;
+}
+
 bool Grid::RevealColumn(size_t columnIndex)
 {
     const Failure::Scope outerFailureScope;

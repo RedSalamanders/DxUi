@@ -6234,6 +6234,8 @@ void TestGridSetModelReleasesThePreviousBorrowedModelOnReturn()
     Require(fixture.grid->GetFocusedRowId() == 101u && fixture.grid->GetSelectionModel().GetCount() == 1u,
             "geometry and input resolve the replacement model's independently authored identity");
 }
+
+#include "Controls.Tests.GridVirtualRows.h"
 } // namespace
 
 void RunGridTests()
@@ -6387,4 +6389,5 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridDataPathVerificationCatchesAModelThatDoesNotNotify);
     DXUI_RUN_TEST(TestSelectionModelEpochMovesExactlyWhenTheOrderedSelectionChanges);
     DXUI_RUN_TEST(TestSelectionModelAssignInOrderMatchesTheHashSetMembership);
+    DXUI_RUN_TEST(TestGridRowArithmeticMatchesAReferenceWithOneExtentPerItem);
 }

@@ -292,6 +292,28 @@ struct ControlModelQueryAccess
     }
     // Scrolls the grid until the row, and the column when given, is in its viewport. Runs the model's getters.
     static void RevealGridItem(Grid& grid, size_t rowIndex, std::optional<size_t> columnIndex);
+    // W10.1 test seam: the Grid's vertical arithmetic on its current groups, as paint, hit testing and scrolling read it (the
+    // parity tests compare it with a reference that keeps one extent per visible item). Reads the model.
+    struct GridVerticalProbe
+    {
+        struct Item
+        {
+            bool header       = false;
+            size_t rowIndex   = 0u;
+            size_t groupIndex = 0u;
+            float topDip      = 0.0f;
+            float bottomDip   = 0.0f;
+        };
+        double rowTopDip        = 0.0;  // GetRowTopDip of the row asked for
+        double bodyHeightDip    = 0.0;  // GetBodyContentHeight
+        float viewportTopDip    = 0.0f; // the body rectangle the rows scroll in (GetContentRect)
+        double viewportDip      = 0.0;
+        double rawExtentDip     = 0.0; // GetRawVerticalScrollableExtent
+        double alignedExtentDip = 0.0; // GetVerticalScrollableExtent
+        double restingOffsetDip = 0.0; // NormalizeVerticalScrollOffset of the offset asked for
+        std::vector<Item> items;       // BuildVisibleBodyItems at the current offset
+    };
+    [[nodiscard]] static GridVerticalProbe ProbeGridVertical(const Grid& grid, size_t rowIndex, double offsetDip);
     [[nodiscard]] static uint64_t Revision(const Tree& owner) noexcept
     {
         return owner._modelRevision;

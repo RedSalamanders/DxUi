@@ -40,6 +40,7 @@
   "Tests/Controls/Controls.Tests.GridScrollScenario.h",
   "Tests/Controls/Controls.Tests.GridUiaPattern.cpp",
   "Tests/Controls/Controls.Tests.GridUiaPattern.h",
+  "Tests/Controls/Controls.Tests.GridVirtualRows.h",
   "Tests/Controls/Controls.Tests.HostControlRegressions.cpp",
   "Tests/Controls/Controls.Tests.HostControlRegressions.h",
   "Tests/Controls/Controls.Tests.IncrementalParity.cpp",
