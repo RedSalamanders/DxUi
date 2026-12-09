@@ -27,8 +27,8 @@ rendering is the one `FrozenPicturesFollow` checks in the catalog test (`RenderF
 background so that Light text can be read. The folder here was produced with `<directory>` = a scratch folder, and the `off`
 pictures were then left out.
 
-Configuration and adapter: Debug, x64, WARP (Microsoft Basic Render Driver). Source commit: the commit that adds the option,
-`ceaf7dd66` on branch `pm/w5-4-t5b2b` (base `7e40c2026`).
+Configuration and adapter: Debug, x64, WARP (Microsoft Basic Render Driver). Source: the change of plan item W5.4 that adds
+the option, captured on 9 December 2026 before it was merged.
 
 ## Counts
 
