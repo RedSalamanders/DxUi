@@ -4730,15 +4730,19 @@ void Grid::Paint(ControlHost& host) const
             transformDc->GetTransform(&paintTransform);
         }
         const bool regionPaint = PaintExtentAccess::PaintsPartOf(host, *this, paintTransform, GetBounds());
-        bool regionSkippedItem = false;
-        bool drewAnimatedCell  = false;
-        if (! regionPaint)
+        // W10.1 review M1: the frame verifier's reference paint and its repaint of a differing frame change nothing of the Grid:
+        // no text generation, no sweep, no animated-cells flag and no paint statistics, whatever they cover.
+        const bool verifierPaint = Detail::VerifierPaintDropsRequests();
+        const bool wholePaint    = ! regionPaint && ! verifierPaint;
+        bool regionSkippedItem   = false;
+        bool drewAnimatedCell    = false;
+        if (wholePaint)
         {
             ++_cellTextPaintGeneration;
         }
         const auto releaseOffscreenLayouts = wil::scope_exit([&, lifetime]() noexcept
         {
-            if (regionPaint || ! guard.IsCurrent())
+            if (! wholePaint || ! guard.IsCurrent())
             {
                 return;
             }
@@ -4760,7 +4764,7 @@ void Grid::Paint(ControlHost& host) const
                 entry.format.reset();
             });
         });
-        if (! regionPaint)
+        if (wholePaint)
         {
             _animatedVisibleCells = false;
         }
@@ -4782,7 +4786,7 @@ void Grid::Paint(ControlHost& host) const
             return;
         const auto emitPaintPerf = wil::scope_exit([&]() noexcept
         {
-            if (regionPaint || ! guard.IsCurrent())
+            if (! wholePaint || ! guard.IsCurrent())
             {
                 return;
             }
@@ -5135,9 +5139,10 @@ void Grid::Paint(ControlHost& host) const
                 if (cellData.kind == GridCellKind::Spinner)
                 {
                     const bool cellAnimates = ! reducedMotion;
-                    _animatedVisibleCells   = _animatedVisibleCells.value_or(false) || cellAnimates;
-                    drewAnimatedCell        = drewAnimatedCell || cellAnimates;
-                    needsAnimation          = needsAnimation || cellAnimates;
+                    if (! verifierPaint)
+                        _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    drewAnimatedCell = drewAnimatedCell || cellAnimates;
+                    needsAnimation   = needsAnimation || cellAnimates;
                     std::wstring displayText;
                     const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
                     if (cellData.text.empty())
@@ -5163,8 +5168,9 @@ void Grid::Paint(ControlHost& host) const
                 }
                 else if (cellData.kind == GridCellKind::Marquee)
                 {
-                    const bool cellAnimates     = ! reducedMotion && cellData.progress <= 0.0f;
-                    _animatedVisibleCells       = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    const bool cellAnimates = ! reducedMotion && cellData.progress <= 0.0f;
+                    if (! verifierPaint)
+                        _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
                     drewAnimatedCell            = drewAnimatedCell || cellAnimates;
                     needsAnimation              = needsAnimation || cellAnimates;
                     const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
@@ -5358,7 +5364,7 @@ void Grid::Paint(ControlHost& host) const
 
         // W10.1 review H2: a region paint that skipped a body item and drew no animated cell cannot know whether one is still
         // shown: the flag becomes unknown, and the next tick asks the model (HasAnimatedVisibleCells).
-        if (regionPaint && regionSkippedItem && ! drewAnimatedCell)
+        if (regionPaint && ! verifierPaint && regionSkippedItem && ! drewAnimatedCell)
         {
             _animatedVisibleCells.reset();
         }
@@ -5458,6 +5464,11 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
     statistics.tableBytes += (_cellTextLayouts.capacity() * sizeof(CellTextLayoutCache)) + (_cellDisplayLayouts.capacity() * sizeof(CellDisplayLayoutCache));
     statistics.ellipsis = _cellEllipsis != nullptr || _cellEllipsisFormat != nullptr;
     return statistics;
+}
+
+Grid::GridDebugPaintBookkeeping Grid::DebugGetPaintBookkeeping() const noexcept
+{
+    return GridDebugPaintBookkeeping{.textGeneration = _cellTextPaintGeneration, .animatedVisibleCells = _animatedVisibleCells};
 }
 
 void Grid::DebugSetTextLayoutEntryLimit(size_t maxEntries) noexcept

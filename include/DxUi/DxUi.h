@@ -6646,6 +6646,14 @@ public:
         size_t glyphRunSpares    = 0u;    // Cleared run storage kept for the next captures (at most 64).
     };
     [[nodiscard]] GridDebugTextLayoutStatistics DebugGetTextLayoutStatistics() const noexcept;
+    // W10.1: what a whole paint keeps for the next ones (review M1): its text generation, advanced by each whole paint, and
+    // whether an animated cell is shown (none: unknown, for the next tick to ask the model).
+    struct GridDebugPaintBookkeeping
+    {
+        uint64_t textGeneration = 0u;
+        std::optional<bool> animatedVisibleCells;
+    };
+    [[nodiscard]] GridDebugPaintBookkeeping DebugGetPaintBookkeeping() const noexcept;
     // Test seam for this thread's grids (W9.4): false draws single-line cells from their retained layouts, as before the
     // glyph-run cells, so a test compares both draws in one binary. Set it before the grids paint; true by default.
     static void DebugSetGlyphRunCellsEnabled(bool enabled) noexcept;

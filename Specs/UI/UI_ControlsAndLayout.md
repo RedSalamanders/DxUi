@@ -1829,7 +1829,8 @@ only the header and the rows and group headers its clip meets, and asks the mode
 cell's own query of the move); the bookkeeping of the last whole paint stands until the next one: such a paint keeps
 every retained cell layout and glyph run and emits no paint statistics of its own, and it keeps the motion loop going
 until the next tick, which asks the model whether an animated cell is still shown when the paint skipped rows without
-drawing one. A whole paint starts a text generation, sweeps and counts the animated cells as before.
+drawing one. A whole paint starts a text generation, sweeps and counts the animated cells as before. The frame
+verifier's reference paint and its repaint of a differing frame do none of this bookkeeping, whatever they cover.
 
 Rows have one height, so a row's top is its index less the rows of collapsed groups before it, times the row height,
 plus the group headers above it: the copy keeps the collapsed rows before each group, and a top, a visible ordinal and

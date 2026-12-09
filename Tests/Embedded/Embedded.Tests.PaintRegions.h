@@ -2124,9 +2124,60 @@ __declspec(noinline) inline void TestCutGridBookkeeping(GraphicsFixture& gpu)
     std::cout << "PASS W10.1 a Grid cut by a ScrollPanel viewport or the view's edge sweeps and ends its motion loop (verifier off and on)\n";
 }
 
+// W10.1 review M1: the frame verifier's reference paint (and its repaint of a differing frame) changes nothing of the Grid: after
+// each region frame of hover changes, the Grid's text generation and its animated-cells flag are the same with the verifier
+// on as with it off. Debug builds verify frames; elsewhere both scenes are the same run.
+__declspec(noinline) inline void TestVerifierLeavesGridBookkeeping(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    const auto restoreVerify  = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::array<std::unique_ptr<EmbeddedParityScene>, 2u> scenes;
+    std::array<DxUi::Grid*, 2u> grids{};
+    for (size_t index = 0u; index < scenes.size(); ++index)
+    {
+        scenes[index] = std::make_unique<EmbeddedParityScene>(gpu.device.get());
+        grids[index]  = &BuildCutGrid(*scenes[index], Cut::ScrollPanel);
+        DxUi::Detail::SetPaintRegionVerificationForTest(index == 1u);
+        Frame(*scenes[index]);
+    }
+    std::vector<std::string> differences;
+    for (const size_t row : {1u, 2u, 5u, 4u})
+    {
+        uint64_t regionRects = 0u;
+        for (size_t index = 0u; index < scenes.size(); ++index)
+        {
+            DxUi::Detail::SetPaintRegionVerificationForTest(index == 1u);
+            const DxUi::Detail::WorkCounterScope scope;
+            const std::optional<D2D1_RECT_F> cell = grids[index]->GetVisibleCellRect(row, 0u);
+            Check(cell.has_value(), "the hovered row is visible");
+            scenes[index]->Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+            Frame(*scenes[index]);
+            if (index == 0u)
+                regionRects = scope.Delta().frame.paintRegionRects;
+        }
+        Check(regionRects > 0u, "a hover change of the cut Grid is a region frame");
+        const DxUi::Grid::GridDebugPaintBookkeeping off = grids[0]->DebugGetPaintBookkeeping();
+        const DxUi::Grid::GridDebugPaintBookkeeping on  = grids[1]->DebugGetPaintBookkeeping();
+        const auto flag                                 = [](const std::optional<bool>& value) { return value ? (*value ? "true" : "false") : "unknown"; };
+        if (off.textGeneration != on.textGeneration || off.animatedVisibleCells != on.animatedVisibleCells)
+            differences.push_back(std::format("hover onto row {}: verifier off: generation {}, animated cells {}; on: generation {}, animated cells {}",
+                                              row,
+                                              off.textGeneration,
+                                              flag(off.animatedVisibleCells),
+                                              on.textGeneration,
+                                              flag(on.animatedVisibleCells)));
+    }
+    for (const std::string& difference : differences)
+        std::cerr << "  " << difference << '\n';
+    Check(differences.empty(), "the frame verifier's reference paints leave the Grid's bookkeeping as the region frames left it");
+    std::cout << "PASS W10.1 the frame verifier's reference paints change nothing of the Grid's bookkeeping\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
+    TestVerifierLeavesGridBookkeeping(gpu);
 }
 } // namespace GridCutRegions
 
