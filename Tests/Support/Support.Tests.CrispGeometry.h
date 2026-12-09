@@ -158,6 +158,11 @@ struct CrossingResult final
     size_t run = 0u;
     while (edge + run < line.size() && SameColour(line[edge + run], line[edge]))
         ++run;
+    // A rim within two units of the border's colour (the overlay material in High Contrast on the window host: 343737 then
+    // 343939) would join the border's run: the border ends at its expected width, and a border too wide still fails below
+    // as a rim of the wrong width or colour.
+    if (! crossing.rim.empty() && expectedPx > 0 && static_cast<int>(run) > expectedPx)
+        run = static_cast<size_t>(expectedPx);
     size_t inside = edge + run;
     size_t rimRun = 0u;
     if (! crossing.rim.empty())
