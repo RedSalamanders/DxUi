@@ -2391,6 +2391,45 @@ void EndMenuLoopMouseHold(HWND ownerHwnd) noexcept;
 // Forgets the queued messages that no loop took.
 void DebugClearMenuLoopMessagesForTest() noexcept;
 #endif
+namespace Detail
+{
+// Tests only (W10.1): the menu popup's own row arithmetic with no window, device or focus (DxUi.Menu.cpp). It builds a popup
+// over `items` with `theme` at `dpi` as a popup's creation does, with no shadow margin, so a point in popup coordinates is a
+// point on its surface. When `lateRowHeightsDip` is not empty (one entry per item) the rows are then measured late, as
+// PrepareMenuDescriptionLayouts does for described rows: an entry above 0 is that row's height, the rows are built again
+// and the content height is taken from them. Otherwise the content height is the sum the rows give, as ComputeMenuSize's is.
+// The viewport is `menuWidthDip` by `menuHeightDip`. Every query runs the popup's own function.
+class MenuPopupRowsForTest final
+{
+public:
+    MenuPopupRowsForTest(std::span<const MenuFlyoutItem> items,
+                         const ThemePalette& theme,
+                         std::span<const float> lateRowHeightsDip,
+                         float menuWidthDip,
+                         float menuHeightDip,
+                         UINT dpi);
+    ~MenuPopupRowsForTest();
+    MenuPopupRowsForTest(const MenuPopupRowsForTest&)            = delete;
+    MenuPopupRowsForTest& operator=(const MenuPopupRowsForTest&) = delete;
+
+    [[nodiscard]] float ContentHeightDip() const noexcept;
+    [[nodiscard]] bool NeedsScrollbar() const noexcept;
+    [[nodiscard]] float ScrollExtentDip() const noexcept; // GetScrollExtent
+    [[nodiscard]] float ScrollOffsetDip() const noexcept;
+    // The offset set as it is (as the wheel, the track and the thumb set it), then ClampScrollOffset; returns the result.
+    float SetScrollOffsetDip(float offsetDip) noexcept;
+    [[nodiscard]] D2D1_RECT_F ItemRectDip(size_t index) const noexcept;                 // GetItemRect at the content width
+    [[nodiscard]] D2D1_RECT_F VisibleItemRectDip(size_t index) const noexcept;          // GetVisibleItemRect at the current offset
+    [[nodiscard]] std::optional<size_t> HitTest(D2D1_POINT_2F pointDip) const noexcept; // HitTestMenuItem
+    [[nodiscard]] size_t FirstPaintedItem() const noexcept;                             // the paint's first row at the current offset
+    // EnsureItemVisible from the current offset; returns the new offset.
+    float RevealItem(size_t index) noexcept;
+
+private:
+    struct Popup;
+    std::unique_ptr<Popup> _popup;
+};
+} // namespace Detail
 
 inline constexpr PCWSTR kNativeAccessibilityTargetProperty = L"DxUi.ControlHost";
 // Exact attached HWND lookup for library-owned modal loops; never routes child/foreign window input.

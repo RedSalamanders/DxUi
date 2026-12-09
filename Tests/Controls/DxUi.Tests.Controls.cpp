@@ -9,6 +9,7 @@
 #include "Controls.Tests.LayoutScopes.h"
 #include "Controls.Tests.LocalizedLayoutFixture.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls.Tests.MenuPopupRows.h"
 #include "Controls.Tests.PreparationPassInvalidations.h"
 #include "Support.Tests.CountingDirect2D.h"
 #include "Support.Tests.FatalChildren.h"
@@ -3996,6 +3997,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestPhysicalCursorReadbackWaitIsBoundedAndExact);
     DXUI_RUN_TEST(TestExtractedRadioDoesNotUseItsFormerGroup);
     DXUI_RUN_TEST(TestCardPanelCornerRadiusChangeRepaintsTheCorner);
+    RunMenuPopupRowsTests();
     RunIntrinsicLayoutTests();
     RunLayoutScopeTests();
     RunLayoutScopeFailureTests();

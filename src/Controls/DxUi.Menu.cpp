@@ -1178,6 +1178,23 @@ struct MenuPopup
         return D2D1::RectF(kMenuBorderDip, itemOffsetsDip[index], widthDip - kMenuBorderDip, itemOffsetsDip[index + 1u]);
     }
 
+    // The first row the paint reads at the current offset: the row whose span holds the offset (0 above the first row,
+    // itemCount past the last).
+    [[nodiscard]] size_t FindFirstPaintedItem() const noexcept
+    {
+        size_t firstVisibleItem = 0u;
+        if (itemOffsetsDip.size() == itemCount + 1u)
+        {
+            const auto upper = std::upper_bound(itemOffsetsDip.begin(), itemOffsetsDip.end(), scrollOffsetDip);
+            if (upper != itemOffsetsDip.begin())
+            {
+                firstVisibleItem = static_cast<size_t>(std::distance(itemOffsetsDip.begin(), upper) - 1);
+                firstVisibleItem = (std::min)(firstVisibleItem, itemCount);
+            }
+        }
+        return firstVisibleItem;
+    }
+
     [[nodiscard]] RECT GetInteractiveScreenRect() const noexcept
     {
         RECT windowRect{};
@@ -3160,16 +3177,7 @@ public:
         dc->PushAxisAlignedClip(viewportRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
         // Items
-        size_t firstVisibleItem = 0u;
-        if (popup->itemOffsetsDip.size() == popup->itemCount + 1u)
-        {
-            const auto upper = std::upper_bound(popup->itemOffsetsDip.begin(), popup->itemOffsetsDip.end(), popup->scrollOffsetDip);
-            if (upper != popup->itemOffsetsDip.begin())
-            {
-                firstVisibleItem = static_cast<size_t>(std::distance(popup->itemOffsetsDip.begin(), upper) - 1);
-                firstVisibleItem = (std::min)(firstVisibleItem, popup->itemCount);
-            }
-        }
+        const size_t firstVisibleItem = popup->FindFirstPaintedItem();
 
         size_t paintedItemCount = 0u;
         for (size_t i = firstVisibleItem; i < popup->itemCount; ++i)
@@ -6347,6 +6355,102 @@ D2D1_COLOR_F ResolveMenuRowHighlightColor(const ThemePalette& theme) noexcept
     MenuFlyoutItem item;
     item.enabled = true;
     return ResolveMenuItemPaintStyle(theme, ResolveMenuVisualStyle(theme), item, std::wstring_view{}, true).fill;
+}
+
+struct MenuPopupRowsForTest::Popup
+{
+    Popup()                        = default;
+    Popup(const Popup&)            = delete;
+    Popup& operator=(const Popup&) = delete;
+    Popup(Popup&&)                 = delete;
+    Popup& operator=(Popup&&)      = delete;
+    ~Popup()                       = default;
+
+    std::vector<MenuFlyoutItem> items;
+    MenuPopup popup;
+};
+
+MenuPopupRowsForTest::MenuPopupRowsForTest(std::span<const MenuFlyoutItem> items,
+                                           const ThemePalette& theme,
+                                           std::span<const float> lateRowHeightsDip,
+                                           float menuWidthDip,
+                                           float menuHeightDip,
+                                           UINT dpi)
+    : _popup(std::make_unique<Popup>())
+{
+    _popup->items.assign(items.begin(), items.end());
+    MenuPopup& popup = _popup->popup;
+    popup.items      = _popup->items.data();
+    popup.itemCount  = _popup->items.size();
+    popup.dpi        = dpi;
+    popup.host.SetTheme(theme);
+    popup.RebuildItemOffsets();
+    if (! lateRowHeightsDip.empty())
+    {
+        popup.descriptionLayouts.resize(popup.itemCount);
+        for (size_t i = 0; i < popup.itemCount && i < lateRowHeightsDip.size(); ++i)
+            popup.descriptionLayouts[i].heightDip = lateRowHeightsDip[i];
+        popup.RebuildItemOffsets();
+    }
+    popup.contentHeightDip = popup.itemOffsetsDip.back() + kMenuPaddingBottomDip;
+    popup.menuWidthDip     = menuWidthDip;
+    popup.menuHeightDip    = menuHeightDip;
+    popup.ClampScrollOffset();
+}
+
+MenuPopupRowsForTest::~MenuPopupRowsForTest() = default;
+
+float MenuPopupRowsForTest::ContentHeightDip() const noexcept
+{
+    return _popup->popup.contentHeightDip;
+}
+
+bool MenuPopupRowsForTest::NeedsScrollbar() const noexcept
+{
+    return _popup->popup.NeedsScrollbar();
+}
+
+float MenuPopupRowsForTest::ScrollExtentDip() const noexcept
+{
+    return _popup->popup.GetScrollExtent();
+}
+
+float MenuPopupRowsForTest::ScrollOffsetDip() const noexcept
+{
+    return _popup->popup.scrollOffsetDip;
+}
+
+float MenuPopupRowsForTest::SetScrollOffsetDip(float offsetDip) noexcept
+{
+    _popup->popup.scrollOffsetDip = offsetDip;
+    _popup->popup.ClampScrollOffset();
+    return _popup->popup.scrollOffsetDip;
+}
+
+D2D1_RECT_F MenuPopupRowsForTest::ItemRectDip(size_t index) const noexcept
+{
+    return _popup->popup.GetItemRect(index, _popup->popup.GetContentWidthDip());
+}
+
+D2D1_RECT_F MenuPopupRowsForTest::VisibleItemRectDip(size_t index) const noexcept
+{
+    return GetVisibleItemRect(_popup->popup, index);
+}
+
+std::optional<size_t> MenuPopupRowsForTest::HitTest(D2D1_POINT_2F pointDip) const noexcept
+{
+    return HitTestMenuItem(_popup->popup, pointDip);
+}
+
+size_t MenuPopupRowsForTest::FirstPaintedItem() const noexcept
+{
+    return _popup->popup.FindFirstPaintedItem();
+}
+
+float MenuPopupRowsForTest::RevealItem(size_t index) noexcept
+{
+    _popup->popup.EnsureItemVisible(index);
+    return _popup->popup.scrollOffsetDip;
 }
 } // namespace Detail
 
