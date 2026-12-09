@@ -830,6 +830,68 @@ void TestCost()
                 static_cast<unsigned long long>(worstItemAt),
                 static_cast<unsigned long long>(worstRange));
 }
+
+// The menu popup (W10.1 slice B2): reveal with margins against the rule written out with one top per item, on mixed extents,
+// every item from offsets across the list, with no margin, margins that fit and margins that do not.
+void TestRevealWithMargins()
+{
+    using DxUi::Detail::ListOffsetToReveal;
+    using DxUi::Detail::ListOffsetToRevealWithMargins;
+    ListExtents list(40u, 30.0);
+    std::vector<double> tops{0.0};
+    for (uint64_t i = 0; i < 40u; ++i)
+    {
+        const double extent = i % 7u == 3u ? 9.0 : (i % 11u == 5u ? 72.0 : 30.0);
+        if (extent != 30.0)
+            list.SetExtent(i, extent);
+        tops.push_back(tops.back() + extent);
+    }
+    const double viewports[] = {20.0, 100.0, 333.25};
+    const double margins[]   = {0.0, -5.0, 4.0, 4.0 + 123.0, 10'000.0};
+    for (const double viewport : viewports)
+    {
+        for (double offset = -10.0; offset < tops.back() + 20.0; offset += 17.25)
+        {
+            for (uint64_t i = 0; i < 40u; ++i)
+            {
+                Expect(ListOffsetToRevealWithMargins(list, i, offset, viewport, 0.0, 0.0) == ListOffsetToReveal(list, i, offset, viewport),
+                       "reveal with no margin is ListOffsetToReveal",
+                       i);
+                for (const double before : margins)
+                {
+                    for (const double after : margins)
+                    {
+                        double top    = tops[i] - (before > 0.0 ? before : 0.0);
+                        double bottom = tops[i + 1u] + (after > 0.0 ? after : 0.0);
+                        if (bottom - top > viewport)
+                        {
+                            top    = tops[i];
+                            bottom = tops[i + 1u];
+                        }
+                        double expected = offset;
+                        if (bottom - top > viewport || top < offset)
+                            expected = top;
+                        else if (bottom > offset + viewport)
+                            expected = bottom - viewport;
+                        Expect(ListOffsetToRevealWithMargins(list, i, offset, viewport, before, after) == expected,
+                               "reveal with margins equals the per-item rule",
+                               i);
+                    }
+                }
+            }
+        }
+    }
+    uint64_t steps = 0u;
+    {
+        ListExtents many(1'000'000u, 30.0);
+        for (uint64_t i = 0; i < 1'000'000u; i += 50u)
+            many.SetExtent(i, 47.0);
+        const DxUi::Detail::WorkCounterScope work;
+        static_cast<void>(ListOffsetToRevealWithMargins(many, 777'777u, 0.0, 400.0, 4.0, 4.0));
+        steps = work.Delta().lists.listExtentsSteps;
+    }
+    Expect(steps <= 42u, "reveal with margins is two searches over 20,000 exceptions", steps);
+}
 } // namespace
 
 bool TestListExtents()
@@ -841,5 +903,6 @@ bool TestListExtents()
     TestBoundaries();
     TestMemory();
     TestCost();
+    TestRevealWithMargins();
     return g_passed;
 }

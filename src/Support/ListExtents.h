@@ -184,4 +184,11 @@ struct MovedListIndex
 // the same offset inside it.
 [[nodiscard]] ListAnchor MoveListAnchorThroughInsert(const ListAnchor& anchor, uint64_t at, uint64_t count) noexcept;
 [[nodiscard]] ListAnchor MoveListAnchorThroughRemove(const ListAnchor& anchor, uint64_t at, uint64_t count) noexcept;
+
+// The menu popup (W10.1 slice B2). ListOffsetToReveal for item `index` with `marginBefore` above it and `marginAfter` below it
+// brought into view with it (the menu's padding, and the rows before its first or after its last navigable row) when the item
+// and its margins fit in the viewport; otherwise the item alone, as ListOffsetToReveal reveals it. A margin that is not above 0
+// counts as 0. The caller clamps the result.
+[[nodiscard]] double ListOffsetToRevealWithMargins(
+    const ListExtents& list, uint64_t index, double offset, double viewportExtent, double marginBefore, double marginAfter) noexcept;
 } // namespace DxUi::Detail

@@ -22,6 +22,7 @@
 #include <windowsx.h>
 
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 #include "Support/LiveResourceCount.h"
 #include "Support/Trace.h"
 #include "Support/Utilities.h"
@@ -983,7 +984,7 @@ struct MenuPopup
         Thumb,
     };
 
-    MenuPopup() : ownedItems(0u), itemOffsetsDip(0u), descriptionLayouts(0u)
+    MenuPopup() : ownedItems(0u), descriptionLayouts(0u)
     {
     }
     MenuPopup(const MenuPopup&)            = delete;
@@ -994,7 +995,10 @@ struct MenuPopup
     HWND hwnd = nullptr;
     ControlHost host;
     std::vector<MenuFlyoutItem> ownedItems;
-    std::vector<float> itemOffsetsDip;
+    // The rows' extents (W10.1, the private list extents): row i spans [kMenuPaddingTopDip + rows.TopOf(i), that +
+    // rows.ExtentOf(i)) in content coordinates. A standard row has the default extent, so a menu of commands holds no
+    // exception. Built by RebuildRows when the popup opens, on a DPI relayout, and again once its described rows are measured.
+    Detail::ListExtents rows;
     std::vector<MenuDescriptionLayout> descriptionLayouts;
     // What DebugGetContextMenuResources reports for this popup while it lives: itself and the layouts its rows hold.
     Detail::LiveResourceCount livePopup{Detail::LiveResource::MenuPopup, 1u};
@@ -1105,17 +1109,25 @@ struct MenuPopup
         return D2D1::RectF(shadowMargins.leftDip, shadowMargins.topDip, shadowMargins.leftDip + menuWidthDip, shadowMargins.topDip + menuHeightDip);
     }
 
-    [[nodiscard]] float GetScrollExtent() const noexcept
+    // The scroll range over the rows and the padding at both ends, in double.
+    [[nodiscard]] double ScrollableExtentDip() const noexcept
     {
         // A described popup never turns whole-pixel rounding slack into a scroll range.
         if (! descriptionLayouts.empty() && ! NeedsScrollbar())
-            return 0.0f;
-        return (std::max)(0.0f, contentHeightDip - menuHeightDip);
+            return 0.0;
+        return Detail::ListScrollableExtent(rows, menuHeightDip, kMenuPaddingTopDip, kMenuPaddingBottomDip);
     }
 
+    [[nodiscard]] float GetScrollExtent() const noexcept
+    {
+        return static_cast<float>(ScrollableExtentDip());
+    }
+
+    // The offset is kept in float (paint, the hit test and the accessibility bounds subtract it from float rectangles): an
+    // offset computed in double (here, and in EnsureItemVisible) is rounded to float once, when it is stored.
     void ClampScrollOffset() noexcept
     {
-        scrollOffsetDip = (std::clamp)(scrollOffsetDip, 0.0f, GetScrollExtent());
+        scrollOffsetDip = static_cast<float>(Detail::ClampListOffset(scrollOffsetDip, ScrollableExtentDip()));
     }
 
     [[nodiscard]] D2D1_RECT_F GetViewportRect() const noexcept
@@ -1141,58 +1153,64 @@ struct MenuPopup
         return NeedsScrollbar() ? menuWidthDip - kScrollbarThicknessDip : menuWidthDip;
     }
 
-    void RebuildItemOffsets()
+    // One pass over the items, O(n) once per build: every row that is not a standard row of the theme's height (a separator,
+    // a header, a slider, a described row measured late) is set in index order, which appends (O(1) amortised) and
+    // allocates only for those rows. Rows measured late take one more build rather than a SetExtent each (O(E) each).
+    void RebuildRows()
     {
         const ThemePalette& theme   = host.GetTheme();
         const float itemHeightDip   = ResolveMenuItemHeightDip(theme);
         const float headerHeightDip = ResolveMenuHeaderHeightDip(theme);
 
-        itemOffsetsDip.clear();
-        itemOffsetsDip.reserve(itemCount + 1u);
-        float offset = kMenuPaddingTopDip;
-        itemOffsetsDip.push_back(offset);
+        rows = Detail::ListExtents(itemCount, itemHeightDip);
         for (size_t i = 0; i < itemCount; ++i)
         {
+            float extent = itemHeightDip;
             switch (items[i].kind)
             {
-                case MenuItemKind::Separator: offset += kSeparatorHeightDip; break;
-                case MenuItemKind::Header: offset += headerHeightDip; break;
-                case MenuItemKind::Slider: offset += kSliderItemHeightDip; break;
+                case MenuItemKind::Separator: extent = kSeparatorHeightDip; break;
+                case MenuItemKind::Header: extent = headerHeightDip; break;
+                case MenuItemKind::Slider: extent = kSliderItemHeightDip; break;
                 case MenuItemKind::Standard:
                 case MenuItemKind::Toggle:
                 case MenuItemKind::Radio:
                 case MenuItemKind::Info:
-                    offset += ! descriptionLayouts.empty() && descriptionLayouts[i].heightDip > 0.0f ? descriptionLayouts[i].heightDip : itemHeightDip;
+                    extent = ! descriptionLayouts.empty() && descriptionLayouts[i].heightDip > 0.0f ? descriptionLayouts[i].heightDip : itemHeightDip;
                     break;
             }
-            itemOffsetsDip.push_back(offset);
+            if (extent != itemHeightDip)
+                rows.SetExtent(i, extent);
         }
+    }
+
+    [[nodiscard]] bool HasRows() const noexcept
+    {
+        return rows.Count() == itemCount;
+    }
+
+    // The content height the rows give: the rows and the padding at both ends.
+    [[nodiscard]] float RowsContentHeightDip() const noexcept
+    {
+        return static_cast<float>(kMenuPaddingTopDip + rows.Total() + kMenuPaddingBottomDip);
     }
 
     [[nodiscard]] D2D1_RECT_F GetItemRect(size_t index, float widthDip) const noexcept
     {
-        if (index >= itemCount || itemOffsetsDip.size() != itemCount + 1u)
+        if (index >= itemCount || ! HasRows())
         {
             return D2D1::RectF();
         }
-        return D2D1::RectF(kMenuBorderDip, itemOffsetsDip[index], widthDip - kMenuBorderDip, itemOffsetsDip[index + 1u]);
+        const double top = kMenuPaddingTopDip + rows.TopOf(index);
+        return D2D1::RectF(kMenuBorderDip, static_cast<float>(top), widthDip - kMenuBorderDip, static_cast<float>(top + rows.ExtentOf(index)));
     }
 
     // The first row the paint reads at the current offset: the row whose span holds the offset (0 above the first row,
     // itemCount past the last).
     [[nodiscard]] size_t FindFirstPaintedItem() const noexcept
     {
-        size_t firstVisibleItem = 0u;
-        if (itemOffsetsDip.size() == itemCount + 1u)
-        {
-            const auto upper = std::upper_bound(itemOffsetsDip.begin(), itemOffsetsDip.end(), scrollOffsetDip);
-            if (upper != itemOffsetsDip.begin())
-            {
-                firstVisibleItem = static_cast<size_t>(std::distance(itemOffsetsDip.begin(), upper) - 1);
-                firstVisibleItem = (std::min)(firstVisibleItem, itemCount);
-            }
-        }
-        return firstVisibleItem;
+        if (! HasRows())
+            return 0u;
+        return static_cast<size_t>(rows.ItemsIn(static_cast<double>(scrollOffsetDip) - kMenuPaddingTopDip, menuHeightDip).first);
     }
 
     [[nodiscard]] RECT GetInteractiveScreenRect() const noexcept
@@ -1224,30 +1242,21 @@ struct MenuPopup
 
     void EnsureItemVisible(size_t index) noexcept
     {
-        const D2D1_RECT_F itemRect = GetItemRect(index, GetContentWidthDip());
-        if (itemRect.bottom <= itemRect.top || ! NeedsScrollbar())
+        if (index >= itemCount || ! HasRows() || ! (rows.ExtentOf(index) > 0.0) || ! NeedsScrollbar())
         {
             return;
         }
 
         // Before the first navigable row and after the last there is only padding, headers and separators, so reaching
-        // either row (Home, End or a wrapping arrow) brings that edge of the menu into view with it when both fit.
-        float revealTop    = FindFirstNavigableItem() == index ? 0.0f : itemRect.top;
-        float revealBottom = FindLastNavigableItem() == index ? (std::max)(itemRect.bottom, contentHeightDip) : itemRect.bottom;
-        if (revealBottom - revealTop > menuHeightDip)
-        {
-            revealTop    = itemRect.top;
-            revealBottom = itemRect.bottom;
-        }
-        if (revealBottom - revealTop > menuHeightDip || revealTop < scrollOffsetDip)
-        {
-            scrollOffsetDip = revealTop;
-        }
-        else if (revealBottom > (scrollOffsetDip + menuHeightDip))
-        {
-            scrollOffsetDip = revealBottom - menuHeightDip;
-        }
-        ClampScrollOffset();
+        // either row (Home, End or a wrapping arrow) brings that edge of the menu into view with it when both fit. The list
+        // has no padding: its offset is the popup's less the top padding, and the edges are margins around the row.
+        const double rowTop    = rows.TopOf(index);
+        const double rowBottom = rowTop + rows.ExtentOf(index);
+        const double before    = FindFirstNavigableItem() == index ? kMenuPaddingTopDip + rowTop : 0.0;
+        const double after     = FindLastNavigableItem() == index ? (rows.Total() - rowBottom) + kMenuPaddingBottomDip : 0.0;
+        const double revealed =
+            Detail::ListOffsetToRevealWithMargins(rows, index, static_cast<double>(scrollOffsetDip) - kMenuPaddingTopDip, menuHeightDip, before, after);
+        scrollOffsetDip = static_cast<float>(Detail::ClampListOffset(revealed + kMenuPaddingTopDip, ScrollableExtentDip()));
     }
 
     [[nodiscard]] std::optional<size_t> FindNextNavigableItem(size_t from, bool forward) const noexcept
@@ -2784,7 +2793,7 @@ struct MenuDescriptionPreparation
     const bool hasDescriptions = std::any_of(popup.items, popup.items + popup.itemCount, HasMenuDescription);
     if (! hasDescriptions)
     {
-        popup.RebuildItemOffsets();
+        popup.RebuildRows();
         return true;
     }
     try
@@ -2848,8 +2857,8 @@ struct MenuDescriptionPreparation
         }
         popup.descriptionLayouts = std::move(prepared);
         popup.liveRowLayouts     = Detail::LiveResourceCount(Detail::LiveResource::MenuRowLayout, layoutCount);
-        popup.RebuildItemOffsets();
-        popup.contentHeightDip = popup.itemOffsetsDip.back() + kMenuPaddingBottomDip;
+        popup.RebuildRows();
+        popup.contentHeightDip = popup.RowsContentHeightDip();
         ++popup.descriptionPreparationCount;
         return true;
     }
@@ -2896,8 +2905,8 @@ struct MenuDescriptionPreparation
         {
             Failure::FailAllocation();
         }
-        popup.RebuildItemOffsets();
-        popup.contentHeightDip = popup.itemOffsetsDip.back() + kMenuPaddingBottomDip;
+        popup.RebuildRows();
+        popup.contentHeightDip = popup.RowsContentHeightDip();
         ++popup.descriptionPreparationCount;
     }
     sizeDip.height = popup.contentHeightDip;
@@ -3040,18 +3049,18 @@ struct MenuDescriptionPreparation
     }
 
     const float contentY = pointDip.y + popup.scrollOffsetDip - popup.shadowMargins.topDip;
-    if (pointDip.x < popup.shadowMargins.leftDip || pointDip.x >= popup.shadowMargins.leftDip + popup.GetContentWidthDip() ||
-        popup.itemOffsetsDip.size() != popup.itemCount + 1u)
+    if (pointDip.x < popup.shadowMargins.leftDip || pointDip.x >= popup.shadowMargins.leftDip + popup.GetContentWidthDip() || ! popup.HasRows())
     {
         return std::nullopt;
     }
 
-    const auto upper = std::upper_bound(popup.itemOffsetsDip.begin(), popup.itemOffsetsDip.end(), contentY);
-    if (upper == popup.itemOffsetsDip.begin() || upper == popup.itemOffsetsDip.end())
+    // The padding above the first row and below the last holds no row.
+    const double rowsY = static_cast<double>(contentY) - kMenuPaddingTopDip;
+    if (! (rowsY >= 0.0 && rowsY < popup.rows.Total()))
     {
         return std::nullopt;
     }
-    const size_t index = static_cast<size_t>(std::distance(popup.itemOffsetsDip.begin(), upper) - 1);
+    const size_t index = static_cast<size_t>(popup.rows.ItemAt(rowsY).index);
     return popup.IsNavigableItem(index) ? std::optional<size_t>{index} : std::nullopt;
 }
 
@@ -3182,11 +3191,10 @@ public:
         size_t paintedItemCount = 0u;
         for (size_t i = firstVisibleItem; i < popup->itemCount; ++i)
         {
-            const auto& item       = popup->items[i];
-            const float y          = popup->itemOffsetsDip.size() == popup->itemCount + 1u ? popup->itemOffsetsDip[i] : kMenuPaddingTopDip;
-            const float itemHeight = popup->itemOffsetsDip.size() == popup->itemCount + 1u ? popup->itemOffsetsDip[i + 1u] - y : itemHeightDip;
-
-            const D2D1_RECT_F itemRect        = D2D1::RectF(kMenuBorderDip, y, contentWidth - kMenuBorderDip, y + itemHeight);
+            const auto& item = popup->items[i];
+            const D2D1_RECT_F itemRect =
+                popup->HasRows() ? popup->GetItemRect(i, contentWidth)
+                                 : D2D1::RectF(kMenuBorderDip, kMenuPaddingTopDip, contentWidth - kMenuBorderDip, kMenuPaddingTopDip + itemHeightDip);
             const D2D1_RECT_F visibleItemRect = D2D1::RectF(surfaceLeft + itemRect.left,
                                                             surfaceTop + itemRect.top - popup->scrollOffsetDip,
                                                             surfaceLeft + itemRect.right,
@@ -3818,7 +3826,7 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
 
     bool hostDpiHandled = false;
     static_cast<void>(popup.host.HandleMessage(popup.hwnd, WM_DPICHANGED, MAKEWPARAM(static_cast<WORD>(dpi), static_cast<WORD>(dpi)), 0, hostDpiHandled));
-    popup.RebuildItemOffsets();
+    popup.RebuildRows();
 
     POINT surfaceTopLeft{popup.surfaceRectPx.left, popup.surfaceRectPx.top};
     if (suggestedWindowRect)
@@ -3994,7 +4002,7 @@ bool CreateMenuPopupWindow(MenuController& controller,
             DestroyMenuPopupWindow(*popup);
     });
     popup->host.SetTheme(controller.theme);
-    popup->RebuildItemOffsets();
+    popup->RebuildRows();
     // W5.12 (A12): the popup window takes the DWM transient backdrop and DWM's corners, border and shadow around its tight
     // bounds; nothing of the screen is captured. Its own surface draws the theme's fill over the backdrop.
     popup->usesSystemBackdrop = ApplyPopupWindowSystemBackdrop(hwnd, controller.theme.dark);
@@ -5126,7 +5134,8 @@ void TraceMenuPointerRoute(MenuController& controller,
         if (targetPopup && targetPopup->NeedsScrollbar())
         {
             // A notch scrolls one item and a fraction of a notch its share of one, at once (a precision touchpad keeps every
-            // pixel). The menu's offset model is left to W10.1 (W5.7 review point 14).
+            // pixel). The step stays one standard row whatever rows it crosses (the menu's own rule); the clamp is the rows'
+            // extents' (W10.1).
             const float previousScrollOffsetDip = targetPopup->scrollOffsetDip;
             const short wheelDelta              = GET_WHEEL_DELTA_WPARAM(event.wParam);
             const float steps                   = static_cast<float>(wheelDelta) / static_cast<float>(WHEEL_DELTA);
@@ -6384,15 +6393,15 @@ MenuPopupRowsForTest::MenuPopupRowsForTest(std::span<const MenuFlyoutItem> items
     popup.itemCount  = _popup->items.size();
     popup.dpi        = dpi;
     popup.host.SetTheme(theme);
-    popup.RebuildItemOffsets();
+    popup.RebuildRows();
     if (! lateRowHeightsDip.empty())
     {
         popup.descriptionLayouts.resize(popup.itemCount);
         for (size_t i = 0; i < popup.itemCount && i < lateRowHeightsDip.size(); ++i)
             popup.descriptionLayouts[i].heightDip = lateRowHeightsDip[i];
-        popup.RebuildItemOffsets();
+        popup.RebuildRows();
     }
-    popup.contentHeightDip = popup.itemOffsetsDip.back() + kMenuPaddingBottomDip;
+    popup.contentHeightDip = popup.RowsContentHeightDip();
     popup.menuWidthDip     = menuWidthDip;
     popup.menuHeightDip    = menuHeightDip;
     popup.ClampScrollOffset();

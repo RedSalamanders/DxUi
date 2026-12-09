@@ -492,4 +492,21 @@ ListAnchor MoveListAnchorThroughRemove(const ListAnchor& anchor, uint64_t at, ui
 {
     return ListAnchor{MoveListIndexThroughRemove(anchor.index, at, count).index, anchor.offsetInItem};
 }
+
+// The menu popup (W10.1 slice B2).
+double ListOffsetToRevealWithMargins(
+    const ListExtents& list, uint64_t index, double offset, double viewportExtent, double marginBefore, double marginAfter) noexcept
+{
+    const double itemTop    = list.TopOf(index);
+    const double itemBottom = itemTop + list.ExtentOf(index);
+    const double top        = marginBefore > 0.0 ? itemTop - marginBefore : itemTop;
+    const double bottom     = marginAfter > 0.0 ? itemBottom + marginAfter : itemBottom;
+    if (bottom - top > viewportExtent)
+        return ListOffsetToReveal(list, index, offset, viewportExtent);
+    if (top < offset)
+        return top;
+    if (bottom > offset + viewportExtent)
+        return bottom - viewportExtent;
+    return offset;
+}
 } // namespace DxUi::Detail
