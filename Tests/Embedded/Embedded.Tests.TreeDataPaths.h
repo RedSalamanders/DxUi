@@ -1232,8 +1232,10 @@ public:
                 item.parentId      = FolderId(folder);
                 item.depth         = 1u;
                 item.text          = L"Entry " + std::to_wstring(folder) + L"." + std::to_wstring(child);
-                item.hasChildren   = child == at.subAt;
-                item.expanded      = item.hasChildren && at.subExpanded;
+                if (folder == 0u && child == renamedEntry)
+                    item.text += L" renamed";
+                item.hasChildren = child == at.subAt;
+                item.expanded    = item.hasChildren && at.subExpanded;
                 return;
             }
             index -= shown;
@@ -1299,6 +1301,7 @@ public:
 
     mutable size_t reads = 0u;
     size_t toggles       = 0u;
+    size_t renamedEntry  = kNone; // this entry of the first folder reads " renamed" after its text
     Answer answer        = Answer::Apply;
     std::function<void(size_t)> onRead;
 
@@ -1877,6 +1880,107 @@ inline void TestTreeHiddenMidCollapseHoldsNoPicture()
     }
 }
 
+// Round 2b, point 4: during a glide, a frame painted through the paint regions equals a whole frame. Two views of one folder
+// of 8 entries above 10 tail rows (a 200 DIP square Tree), in lockstep at 60 Hz: one paints its regions, the other whole frames from a fresh
+// preparation (the incremental-versus-fresh oracle's switches). Both expand (or collapse) the folder; during the glide the
+// pointer moves over the gliding rows every other frame and, at the sixth frame, one entry's text changes
+// (NotifyDataChanged, the row count kept). Every frame of the glide and two after it are compared, at 96, 120 and 144 DPI.
+inline void TestTreeGlideRegionFramesMatchWholeFrames()
+{
+    namespace Fx11   = PerformanceFixtures::Fx11;
+    const auto whole = [](auto&& operation)
+    {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        operation();
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        DxUi::Detail::SetFreshPreparationForTest(false);
+    };
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 120.0f, 144.0f})
+        for (const bool expand : {true, false})
+        {
+            const std::vector<FolderGlideModel::Folder> folders{{.children = 8u, .expanded = ! expand}};
+            FolderGlideView regions(dpi, folders, size_t{10u});
+            std::optional<FolderGlideView> full;
+            whole([&] { full.emplace(dpi, folders, size_t{10u}); });
+            uint64_t regionRects = 0u, regionWhole = 0u; // what the region view painted: rectangles alone, or the whole view
+            const auto both = [&](auto&& operation)
+            {
+                {
+                    const DxUi::Detail::WorkCounterScope scope;
+                    operation(regions);
+                    regionRects += scope.Delta().frame.paintRegionRects;
+                    regionWhole += scope.Delta().frame.paintRegionFull;
+                }
+                whole([&] { operation(*full); });
+            };
+            // A Tree of a quarter of the view: a region over half the view is painted whole (W4.9), as FX11's Tree would be.
+            both([&](FolderGlideView& view)
+            {
+                view.Tree().SetBounds(D2D1::RectF(8.0f, 8.0f, 208.0f, 208.0f));
+                static_cast<void>(view.Advance(16u));
+                view.Frame();
+            });
+            regionRects = regionWhole = 0u;
+            both([&](FolderGlideView& view) { Check(view.Tree().RequestExpandedState(0u, expand), "point 4: the folder toggles"); });
+            size_t frames = 0u, moving = 0u, differingFrames = 0u, differingPixels = 0u;
+            std::string firstDifference;
+            for (size_t step = 0u; step <= 24u; ++step)
+            {
+                both([&](FolderGlideView& view)
+                {
+                    if (step != 0u)
+                        static_cast<void>(view.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u)));
+                    if (step % 2u == 1u)
+                    {
+                        // Over the rows that glide: the third to the sixth row, a row further each time.
+                        const float y = 8.0f + 28.0f * static_cast<float>(2u + (step / 2u) % 4u) + 10.0f;
+                        static_cast<void>(view.View().DispatchPointer(DxUi::PointerEvent{DxUi::PointerAction::Move, 120.0f, y}));
+                    }
+                    if (step == 6u)
+                    {
+                        view.GetModel().renamedEntry = 1u;
+                        view.Tree().NotifyDataChanged();
+                    }
+                    view.Frame();
+                });
+                moving += regions.Moving() ? 1u : 0u;
+                const std::vector<uint8_t> a = regions.Pixels();
+                const std::vector<uint8_t> b = full->Pixels();
+                Check(a.size() == b.size(), "point 4: both views have one size");
+                size_t pixels = 0u;
+                for (size_t offset = 0u; offset + 4u <= a.size(); offset += 4u)
+                    if (std::memcmp(a.data() + offset, b.data() + offset, 4u) != 0)
+                    {
+                        if (pixels == 0u && firstDifference.empty())
+                        {
+                            const size_t at = offset / 4u;
+                            firstDifference = std::format(" first at step {}, pixel ({}, {})", step, at % regions.Width(), at / regions.Width());
+                        }
+                        ++pixels;
+                    }
+                ++frames;
+                differingPixels += pixels;
+                differingFrames += pixels != 0u ? 1u : 0u;
+            }
+            std::cout << "W5.5 r2b point 4 (" << dpi << " DPI, " << (expand ? "expand" : "collapse") << "): " << frames << " frames, " << moving << " gliding, "
+                      << differingFrames << " differ between region and whole frames (" << differingPixels << " pixels)" << firstDifference
+                      << "; the region view painted " << regionRects << " rectangles alone and " << regionWhole << " whole frames\n";
+            if (regionRects == 0u)
+                failures.push_back(std::format("{} DPI {}: the region view painted no rectangle alone", dpi, expand ? "expand" : "collapse"));
+            if (moving < 10u)
+                failures.push_back(std::format("{} DPI {}: only {} frames glided", dpi, expand ? "expand" : "collapse", moving));
+            if (differingPixels != 0u)
+                failures.push_back(std::format("{} DPI {}: {} frames differ{}", dpi, expand ? "expand" : "collapse", differingFrames, firstDifference));
+            whole([&] { full.reset(); });
+        }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 r2b point 4: " << failure << '\n';
+    Check(failures.empty(), "W5.5 r2b point 4: a region frame during a glide, with the pointer moving and a row's text changing, equals a whole frame");
+}
+
 // The W5.5 review corrections, by name (--test-tree-glide <name>, no window); "all" runs each. Returns 1 for an unknown name.
 inline int RunCorrection(std::wstring_view name)
 {
@@ -1891,6 +1995,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeCollapsePictureGoesWithItsDevice", &TestTreeCollapsePictureGoesWithItsDevice},
         {L"TestTreeCollapsePictureUnderATranslatedParent", &TestTreeCollapsePictureUnderATranslatedParent},
         {L"TestTreeHiddenMidCollapseHoldsNoPicture", &TestTreeHiddenMidCollapseHoldsNoPicture},
+        {L"TestTreeGlideRegionFramesMatchWholeFrames", &TestTreeGlideRegionFramesMatchWholeFrames},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
