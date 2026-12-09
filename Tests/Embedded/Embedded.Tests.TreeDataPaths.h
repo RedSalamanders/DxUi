@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -620,11 +621,12 @@ inline void TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded()
 // ---- W5.5 gate: the Tree's glide on FX11's host and clock over FX9's tree --------------------------------------------------
 // FX11's embedded variant (its size), its frozen clock origin and its frame times at each rate, with FX9's synthetic tree
 // (10,000 rows, or 1,000 for the bytes clause) in its gate form: folders toggle through its delegate, texts are written in
-// place (Fx9::SyntheticTreeModel). A folder every 50 rows, each with 49 rows below it.
-class GlideView final
+// place (Fx9::SyntheticTreeModel). A folder every 50 rows, each with 49 rows below it. BasicGlideView takes any model that is
+// also its delegate and has Bind(Tree*).
+template <typename Model> class BasicGlideView
 {
 public:
-    explicit GlideView(size_t rows, float dpi = 96.0f) : _model(rows), _dpi(dpi)
+    template <typename... Args> explicit BasicGlideView(float dpi, Args&&... args) : _model(std::forward<Args>(args)...), _dpi(dpi)
     {
         const auto& variant = PerformanceFixtures::Fx11::kVariants[0];
         _width              = static_cast<UINT>(static_cast<float>(variant.width) * dpi / 96.0f);
@@ -649,11 +651,11 @@ public:
             Frame();
         }
     }
-    GlideView(const GlideView&)            = delete;
-    GlideView& operator=(const GlideView&) = delete;
-    GlideView(GlideView&&)                 = delete;
-    GlideView& operator=(GlideView&&)      = delete;
-    ~GlideView()
+    BasicGlideView(const BasicGlideView&)            = delete;
+    BasicGlideView& operator=(const BasicGlideView&) = delete;
+    BasicGlideView(BasicGlideView&&)                 = delete;
+    BasicGlideView& operator=(BasicGlideView&&)      = delete;
+    ~BasicGlideView()
     {
         _view.Controls().SetRoot({});
     }
@@ -699,15 +701,51 @@ public:
     {
         return _view;
     }
+    [[nodiscard]] Model& GetModel() noexcept
+    {
+        return _model;
+    }
+    [[nodiscard]] GraphicsFixture& Gpu() noexcept
+    {
+        return _gpu;
+    }
+    // The last composited frame (BGRA, Width() pixels a row).
+    [[nodiscard]] std::vector<uint8_t> Pixels()
+    {
+        std::vector<uint8_t> pixels;
+        Hr(_gpu.Read(pixels), "glide readback");
+        return pixels;
+    }
+    [[nodiscard]] UINT Width() const noexcept
+    {
+        return _width;
+    }
+    [[nodiscard]] bool TickRequested() noexcept
+    {
+        return AnimationRequested(_view.GetAnimationRequest());
+    }
 
 private:
     GraphicsFixture _gpu;
-    PerformanceFixtures::Fx9::SyntheticTreeModel _model;
+    Model _model;
     DxUi::EmbeddedHost _view; // destroyed before the model it borrows
     DxUi::Tree* _tree = nullptr;
     float _dpi        = 96.0f;
     UINT _width = 0u, _height = 0u;
     uint64_t _now = PerformanceFixtures::kClockOriginMs;
+};
+
+class GlideView final : public BasicGlideView<PerformanceFixtures::Fx9::SyntheticTreeModel>
+{
+public:
+    explicit GlideView(size_t rows, float dpi = 96.0f) : BasicGlideView(dpi, rows)
+    {
+    }
+    GlideView(const GlideView&)            = delete;
+    GlideView& operator=(const GlideView&) = delete;
+    GlideView(GlideView&&)                 = delete;
+    GlideView& operator=(GlideView&&)      = delete;
+    ~GlideView()                           = default;
 };
 
 // One toggle played at `rate` from its request to 300 ms after it settles: what the gate counts.
@@ -949,6 +987,502 @@ inline void TestTreeGlideReducedMotionLandsAtOnce()
     }
 }
 
+// ---- W5.5 review corrections (round 1) ---------------------------------------------------------------------------------
+// Top-level folders, each with `children` rows of depth 1 of which one (`subAt`) may be a folder of `subChildren` rows of depth
+// 2, then `tail` top-level rows. It counts its row reads and answers lookups by id itself. Its delegate applies a toggle and
+// publishes it, refuses it (publishes the rows unchanged: the supported refused toggle) or loses the item (publishes rows without
+// the toggled folder: the request fails).
+class FolderGlideModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
+{
+public:
+    static constexpr size_t kNone = static_cast<size_t>(-1);
+    struct Folder
+    {
+        size_t children  = 0u;
+        bool expanded    = false;
+        size_t subAt     = kNone;
+        size_t subChild  = 0u; // the subfolder's row count
+        bool subExpanded = false;
+        bool gone        = false;
+    };
+    enum class Answer : uint8_t
+    {
+        Apply,
+        Refuse,
+        Lose,
+    };
+
+    FolderGlideModel(std::vector<Folder> folders, size_t tail) : _folders(std::move(folders)), _tail(tail)
+    {
+    }
+    void Bind(DxUi::Tree* tree) noexcept
+    {
+        _tree = tree;
+    }
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        size_t count = _tail;
+        for (const Folder& folder : _folders)
+            count += folder.gone ? 0u : 1u + Shown(folder);
+        return count;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        ++reads;
+        if (onRead)
+            onRead(visibleIndex);
+        item         = {};
+        size_t index = visibleIndex;
+        for (size_t folder = 0u; folder < _folders.size(); ++folder)
+        {
+            const Folder& at = _folders[folder];
+            if (at.gone)
+                continue;
+            if (index == 0u)
+            {
+                item.id          = FolderId(folder);
+                item.text        = L"Folder " + std::to_wstring(folder);
+                item.hasChildren = true;
+                item.expanded    = at.expanded;
+                return;
+            }
+            --index;
+            const size_t shown = Shown(at);
+            if (index < shown)
+            {
+                const bool subOpen = at.subAt < at.children && at.subExpanded;
+                if (subOpen && index > at.subAt && index <= at.subAt + at.subChild)
+                {
+                    const size_t sub = index - at.subAt - 1u;
+                    item.id          = FolderId(folder) + (uint64_t{1} << 31u) + sub;
+                    item.parentId    = FolderId(folder) + 1u + at.subAt;
+                    item.depth       = 2u;
+                    item.text        = L"Leaf " + std::to_wstring(folder) + L"." + std::to_wstring(sub);
+                    return;
+                }
+                const size_t child = subOpen && index > at.subAt ? index - at.subChild : index;
+                item.id            = FolderId(folder) + 1u + child;
+                item.parentId      = FolderId(folder);
+                item.depth         = 1u;
+                item.text          = L"Entry " + std::to_wstring(folder) + L"." + std::to_wstring(child);
+                item.hasChildren   = child == at.subAt;
+                item.expanded      = item.hasChildren && at.subExpanded;
+                return;
+            }
+            index -= shown;
+        }
+        item.id   = (uint64_t{1} << 48u) + index;
+        item.text = L"Tail " + std::to_wstring(index);
+    }
+    [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t id) const noexcept override
+    {
+        size_t base = 0u;
+        for (size_t folder = 0u; folder < _folders.size(); ++folder)
+        {
+            const Folder& at = _folders[folder];
+            if (at.gone)
+                continue;
+            const uint64_t folderId = FolderId(folder);
+            const size_t shown      = Shown(at);
+            if (id == folderId)
+                return base;
+            const bool subOpen = at.subAt < at.children && at.subExpanded;
+            if (at.expanded && id > folderId && id <= folderId + at.children)
+            {
+                const auto child = static_cast<size_t>(id - folderId - 1u);
+                return base + 1u + child + (subOpen && child > at.subAt ? at.subChild : 0u);
+            }
+            const uint64_t subBase = folderId + (uint64_t{1} << 31u);
+            if (at.expanded && subOpen && id >= subBase && id < subBase + at.subChild)
+                return base + 1u + at.subAt + 1u + static_cast<size_t>(id - subBase);
+            base += 1u + shown;
+        }
+        const uint64_t tailBase = uint64_t{1} << 48u;
+        if (id >= tailBase && id < tailBase + _tail)
+            return base + static_cast<size_t>(id - tailBase);
+        return std::nullopt;
+    }
+    void OnTreeToggleExpanded(uint64_t itemId, bool expanded) override
+    {
+        ++toggles;
+        for (size_t folder = 0u; folder < _folders.size(); ++folder)
+        {
+            Folder& at = _folders[folder];
+            if (answer == Answer::Lose && itemId == FolderId(folder))
+                at.gone = true;
+            else if (answer == Answer::Apply && itemId == FolderId(folder))
+                at.expanded = expanded;
+            else if (answer == Answer::Apply && at.subAt < at.children && itemId == FolderId(folder) + 1u + at.subAt)
+                at.subExpanded = expanded;
+        }
+        if (_tree)
+            _tree->NotifyDataChanged();
+    }
+    // A change of the row count outside any toggle (one tail row more), published.
+    void AddTailRow()
+    {
+        ++_tail;
+        if (_tree)
+            _tree->NotifyDataChanged();
+    }
+    [[nodiscard]] static constexpr uint64_t FolderId(size_t folder) noexcept
+    {
+        return static_cast<uint64_t>(folder + 1u) << 32u;
+    }
+
+    mutable size_t reads = 0u;
+    size_t toggles       = 0u;
+    Answer answer        = Answer::Apply;
+    std::function<void(size_t)> onRead;
+
+private:
+    [[nodiscard]] static size_t Shown(const Folder& folder) noexcept
+    {
+        if (! folder.expanded)
+            return 0u;
+        return folder.children + (folder.subAt < folder.children && folder.subExpanded ? folder.subChild : 0u);
+    }
+
+    std::vector<Folder> _folders;
+    size_t _tail      = 0u;
+    DxUi::Tree* _tree = nullptr;
+};
+using FolderGlideView = BasicGlideView<FolderGlideModel>;
+
+// Steps the view's clock at 60 Hz for about `milliseconds`, a frame each.
+inline void PlayFor(FolderGlideView& glide, uint64_t milliseconds)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    for (size_t step = 1u; Fx11::FrameTimeMs(60u, step) <= milliseconds; ++step)
+    {
+        static_cast<void>(glide.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u)));
+        glide.Frame();
+    }
+}
+
+// The rows a viewport of the Tree shows (rounded up), and one more.
+[[nodiscard]] inline size_t ViewportRows(DxUi::Tree& tree) noexcept
+{
+    const D2D1_RECT_F bounds = tree.GetBounds();
+    return static_cast<size_t>(std::ceil((bounds.bottom - bounds.top) / 28.0f)) + 1u;
+}
+
+// Where Paint draws row `index` (top, DIPs, the view's coordinates) at the glide's geometry, given the row's top at rest.
+[[nodiscard]] inline float DrawnTop(const DxUi::TreeGlideGeometry& geometry, uint64_t index, float restTop) noexcept
+{
+    size_t segment = 0u;
+    while (segment < geometry.bandCount && geometry.bands[segment].from <= index)
+        ++segment;
+    return restTop + geometry.offsetDip[segment];
+}
+
+// H1: a collapse reads and draws the removed rows the viewport shows, not the folder's size. One folder of 100,000 rows.
+// (a) expanded, 50 ms later collapsed: its rows are still drawn far above the viewport; (b) at rest, scrolled half way, so the
+// folder's own row is above the viewport, collapsed through RequestExpandedState (the keyboard's and UI Automation's call).
+// The bound: the rows a viewport shows, read once to find the run and once to draw it, and a few reads of the toggled row.
+// The old test of this name (TestTreeLargeExpansionSkipsAnimation, the Tree suite) toggled 5,000 rows that never changed count;
+// its checks are kept here: the toggles commit once, selection stays, and no tick is asked after landing.
+inline void TestTreeLargeFolderCollapseReadsOnlyTheViewport()
+{
+    constexpr size_t kChildren = 100'000u;
+    bool withinBound[2]{};
+    for (const bool scrolled : {false, true})
+    {
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = kChildren, .expanded = scrolled}}, size_t{5u});
+        FolderGlideModel& model      = glide.GetModel();
+        const size_t viewport        = ViewportRows(glide.Tree());
+        constexpr uint64_t kSelected = (uint64_t{1} << 48u) + 2u; // a row after the folder
+        glide.Tree().SetSelectedItemId(kSelected);
+        if (scrolled)
+        {
+            glide.Tree().DebugSetVerticalScrollOffset(static_cast<double>(kChildren / 2u) * 28.0);
+            static_cast<void>(glide.Advance(16u));
+            glide.Frame();
+        }
+        else
+        {
+            Check(glide.Tree().RequestExpandedState(0u, true), "H1: the large folder expands");
+            glide.Frame();
+            Check(glide.Moving(), "H1: the large expansion glides");
+            PlayFor(glide, 50u);
+            Check(glide.Moving(), "H1: 50 ms later the expansion still glides");
+        }
+        const size_t before = model.reads;
+        Check(glide.Tree().RequestExpandedState(0u, false), "H1: the large folder collapses");
+        const size_t reads = model.reads - before;
+        const size_t bound = (2u * (viewport + 1u)) + 8u;
+        std::cout << "W5.5 H1: collapse of 100,000 rows " << (scrolled ? "scrolled past its folder" : "50 ms after its expansion") << " read " << reads
+                  << " rows (viewport " << viewport << " rows, bound " << bound << "), picture " << DxUi::TreeTransitionAccess::GhostBytes(glide.Tree())
+                  << " bytes\n";
+        withinBound[scrolled ? 1u : 0u] = reads <= bound;
+        Check(model.toggles == (scrolled ? 1u : 2u) && glide.Tree().IsItemSelected(kSelected), "H1: each toggle commits once and keeps the selection");
+        PlayFor(glide, 1'000u);
+        Check(! glide.Moving() && ! glide.TickRequested(), "H1: the large toggles leave no tick after landing");
+    }
+    Check(withinBound[0], "W5.5 H1 a: a collapse mid-expansion reads the removed rows the viewport shows, not the folder's rows");
+    Check(withinBound[1], "W5.5 H1 b: a collapse of a folder scrolled above the viewport reads the rows the viewport shows");
+}
+
+// H1 c: the picture of the ordinary case (FX9's 49-row folder at the top) shows what was drawn: the frame at the collapse's
+// instant equals the frame before it below the toggled row. Prints its hash (compared before and after the correction).
+inline void TestTreeCollapsePictureIsTheRowsAsDrawn()
+{
+    GlideView glide(1'000u);
+    const std::optional<D2D1_RECT_F> folderRow = glide.Tree().GetVisibleItemHitRect(0u);
+    Check(folderRow.has_value(), "H1 c: the folder's row is shown");
+    const D2D1_RECT_F bounds = glide.Tree().GetBounds();
+    const D2D1_RECT_F below  = D2D1::RectF(bounds.left, folderRow->bottom, bounds.right - 16.0f, bounds.bottom - 4.0f);
+    const uint64_t rest      = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
+    Check(glide.Tree().RequestExpandedState(0u, false), "H1 c: the folder collapses");
+    glide.Frame();
+    Check(glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u, "H1 c: the collapse glides on its picture");
+    const uint64_t shown = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
+    std::cout << "W5.5 H1 c: rows below the folder hash " << std::hex << rest << " at rest, " << shown << " at the collapse's instant" << std::dec << "\n";
+    Check(shown == rest, "W5.5 H1 c: the collapse's first frame draws exactly the rows that were drawn");
+}
+
+// L4: the picture's paint reads the model; a read that publishes a change of another count ends the glide in flight during
+// that paint. The collapse then ends cleanly: nothing reads the released glide (run under the address sanitizer too), the
+// rows land and nothing is held or ticked afterwards.
+inline void TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide()
+{
+    FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 49u}}, size_t{10u});
+    FolderGlideModel& model = glide.GetModel();
+    Check(glide.Tree().RequestExpandedState(0u, true), "L4: the folder expands");
+    glide.Frame();
+    PlayFor(glide, 100u);
+    Check(glide.Moving(), "L4: the expansion still glides when the collapse comes");
+    // The first row read a second time during the collapse is read by the picture's paint (the first reads find the run).
+    std::vector<size_t> seen;
+    bool published = false;
+    model.onRead   = [&](size_t index)
+    {
+        if (published || index == 0u)
+            return;
+        if (std::find(seen.begin(), seen.end(), index) == seen.end())
+        {
+            seen.push_back(index);
+            return;
+        }
+        published = true;
+        model.AddTailRow();
+    };
+    static_cast<void>(glide.Tree().RequestExpandedState(0u, false));
+    model.onRead = nullptr;
+    Check(published, "L4: a read of the picture's paint published a change of another count");
+    glide.Frame();
+    PlayFor(glide, 1'000u);
+    Check(! glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) == 0u && ! glide.TickRequested(),
+          "W5.5 L4: the collapse ends cleanly after the model ended its glide during the picture's paint");
+    std::cout << "W5.5 L4: the picture's paint survived a model that ended the glide (" << model.GetVisibleItemCount() << " rows)\n";
+}
+
+// Plays both views at 60 Hz in step until `test` has landed and one frame more, calling `compare` after each frame.
+template <typename Compare> inline size_t PlayInStep(FolderGlideView& reference, FolderGlideView& test, Compare&& compare)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    size_t frames  = 0u;
+    for (size_t step = 1u; step < 200u; ++step)
+    {
+        const bool moving = test.Moving() || reference.Moving();
+        const uint64_t ms = Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u);
+        static_cast<void>(reference.Advance(ms));
+        static_cast<void>(test.Advance(ms));
+        reference.Frame();
+        test.Frame();
+        compare();
+        ++frames;
+        if (! moving)
+            break;
+    }
+    return frames;
+}
+
+// M1 a: collapse A (its picture glides); 50 ms later a collapse of B that the delegate refuses (it publishes B still expanded).
+// Every frame until the landing equals the same collapse of A without the attempt on B. A failing frame shows B's rows in A's
+// gap (the refused toggle's picture took the place of A's).
+inline void TestTreeRefusedCollapseLeavesTheGlideInFlight()
+{
+    const std::vector<FolderGlideModel::Folder> folders{{.children = 6u, .expanded = true}, {.children = 6u, .expanded = true}};
+    FolderGlideView reference(96.0f, folders, size_t{10u});
+    FolderGlideView test(96.0f, folders, size_t{10u});
+    for (FolderGlideView* view : {&reference, &test})
+    {
+        Check(view->Tree().RequestExpandedState(0u, false), "M1 a: A collapses");
+        view->Frame();
+        PlayFor(*view, 50u);
+        Check(view->Moving(), "M1 a: A's collapse glides");
+    }
+    test.GetModel().answer = FolderGlideModel::Answer::Refuse;
+    Check(! test.Tree().RequestExpandedState(1u, false), "M1 a: the refused collapse of B fails");
+    test.GetModel().answer = FolderGlideModel::Answer::Apply;
+    size_t differing       = 0u;
+    const size_t frames    = PlayInStep(reference, test, [&] { differing += reference.Pixels() == test.Pixels() ? 0u : 1u; });
+    std::cout << "W5.5 M1 a: " << differing << " of " << frames << " frames differ after a refused collapse mid-glide\n";
+    Check(differing == 0u, "W5.5 M1 a: a refused collapse mid-glide changes no frame of the glide in flight");
+}
+
+// M1 b, c: a collapse that does not glide keeps nothing: refused (published unchanged) or failed (the item is gone after the
+// delegate's publication), with no glide in flight. No picture is held (on the embedded host's statistics too) and no tick is
+// asked. A delegate that throws ends the process (Core_FailureHandling.md: a callback exception is fatal), so it leaves no
+// state to check; the failed request stands for it.
+inline void TestTreeCollapseThatDoesNotGlideKeepsNoPicture()
+{
+    size_t keeping = 0u;
+    for (const FolderGlideModel::Answer answer : {FolderGlideModel::Answer::Refuse, FolderGlideModel::Answer::Lose})
+    {
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 6u, .expanded = true}}, size_t{10u});
+        glide.GetModel().answer = answer;
+        Check(! glide.Tree().RequestExpandedState(0u, false), "M1 b: the collapse fails");
+        const uint64_t ghost = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        const uint64_t held  = glide.View().GetStatistics().pageSnapshotBytes;
+        const bool ticks     = glide.TickRequested();
+        std::cout << "W5.5 M1 " << (answer == FolderGlideModel::Answer::Refuse ? "b (refused)" : "c (failed)") << ": picture " << ghost << " bytes, statistics "
+                  << held << " bytes, tick " << ticks << "\n";
+        keeping += ghost == 0u && held == 0u && ! ticks && DxUi::TreeTransitionAccess::HeldBytes(glide.Tree()) == 0u ? 0u : 1u;
+    }
+    Check(keeping == 0u, "W5.5 M1: a collapse that does not glide holds no picture and asks no tick");
+}
+
+// M2: a band inside another band's revealed range keeps that band's clip and fade. A at row 0 (49 rows, the first of them B,
+// a folder of 8) expands; 50 ms later B expands, or (B open from the start) collapses. Each frame is compared with the same
+// expansion of A alone: A's own row is the same (no row of the inner band is drawn over it: a failing frame shows rows drawn
+// from the viewport's top over A's row), and each of A's later rows fully shown in both is the same (drawn at A's fade: a
+// failing frame shows them opaque while A's rows fade in).
+inline void TestTreeNestedBandKeepsTheOuterClipAndFade()
+{
+    for (const bool innerExpands : {true, false})
+    {
+        const FolderGlideModel::Folder folder{.children = 49u, .subAt = 0u, .subChild = 8u, .subExpanded = ! innerExpands};
+        FolderGlideView reference(96.0f, std::vector<FolderGlideModel::Folder>{folder}, size_t{10u});
+        FolderGlideView test(96.0f, std::vector<FolderGlideModel::Folder>{folder}, size_t{10u});
+        const float contentTop   = test.Tree().GetVisibleItemHitRect(0u)->top;
+        const D2D1_RECT_F bounds = test.Tree().GetBounds();
+        for (FolderGlideView* view : {&reference, &test})
+        {
+            Check(view->Tree().RequestExpandedState(0u, true), "M2: A expands");
+            view->Frame();
+            PlayFor(*view, 50u);
+        }
+        Check(test.Tree().RequestExpandedState(1u, innerExpands), "M2: B toggles inside A's revealed range");
+        test.Frame();
+        reference.Frame();
+        const auto rowRect  = [&](float top) { return D2D1::RectF(bounds.left, top, bounds.right - 20.0f, top + 28.0f); };
+        size_t outerDiffers = 0u, rowsCompared = 0u, rowsDiffer = 0u;
+        float faintest      = 1.0f;
+        const size_t frames = PlayInStep(reference,
+                                         test,
+                                         [&]
+        {
+            const std::vector<uint8_t> want = reference.Pixels(), got = test.Pixels();
+            outerDiffers +=
+                HashRegion(want, reference.Width(), rowRect(contentTop), 1.0f) != HashRegion(got, test.Width(), rowRect(contentTop), 1.0f) ? 1u : 0u;
+            if (! innerExpands)
+                return;
+            const DxUi::TreeGlideGeometry inTest = DxUi::TreeTransitionAccess::Geometry(test.Tree(), test.NowUs());
+            const DxUi::TreeGlideGeometry inRef  = DxUi::TreeTransitionAccess::Geometry(reference.Tree(), reference.NowUs());
+            if (inTest.bandCount < 2u || inRef.bandCount < 1u)
+                return;
+            // A's later rows: 10 to 57 in the test (after B's 8), 2 to 49 in the reference.
+            for (uint64_t row = 10u; row < 58u; ++row)
+            {
+                const float top    = DrawnTop(inTest, row, contentTop + (static_cast<float>(row) * 28.0f));
+                const float refTop = DrawnTop(inRef, row - 8u, contentTop + (static_cast<float>(row - 8u) * 28.0f));
+                const auto shown   = [&](float at) { return at >= contentTop + 28.0f && at + 28.0f <= bounds.bottom - 90.0f; };
+                if (! shown(top) || ! shown(refTop))
+                    continue;
+                ++rowsCompared;
+                faintest = (std::min)(faintest, inRef.bands[0].fraction);
+                rowsDiffer += HashRegion(want, reference.Width(), rowRect(refTop), 1.0f) != HashRegion(got, test.Width(), rowRect(top), 1.0f) ? 1u : 0u;
+            }
+        });
+        std::cout << "W5.5 M2 (B " << (innerExpands ? "expands" : "collapses") << "): A's row differs in " << outerDiffers << " of " << frames
+                  << " frames; A's later rows differ in " << rowsDiffer << " of " << rowsCompared << " compared (A's fade down to " << faintest << ")\n";
+        Check(outerDiffers == 0u, "W5.5 M2: no row of a band inside A's revealed range is drawn over A's row");
+        if (innerExpands)
+        {
+            Check(rowsCompared > 0u && faintest < 0.8f, "M2: A's later rows were compared while A still fades in");
+            Check(rowsDiffer == 0u, "W5.5 M2: A's later rows inside B's segment are drawn at A's fade");
+        }
+    }
+}
+
+// M3: a retarget never jumps by an overshoot that was not drawn. A (8 rows) expands; about 100 ms later C (the row after A's
+// rows) expands. In the window where A has passed its first arrival (its spring is past rest, drawn at rest) and C still
+// moves, found by sampling (the frame of A's largest overshoot), A collapses: the row below A's rows (C) is drawn within half
+// a device pixel of where it was. A failing retarget moves it down by A's undrawn overshoot.
+inline void TestTreeRetargetAfterFirstArrivalKeepsTheDrawnPlace()
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    const std::vector<FolderGlideModel::Folder> folders{{.children = 8u}, {.children = 3u}};
+    constexpr uint64_t kBelow = 9u; // C's row while A is open
+    const auto play           = [&](FolderGlideView& glide, size_t collapseAt, float& overshoot) -> size_t
+    {
+        Check(glide.Tree().RequestExpandedState(0u, true), "M3: A expands");
+        glide.Frame();
+        size_t best = 0u;
+        overshoot   = 0.0f;
+        for (size_t step = 1u; step < 60u; ++step)
+        {
+            static_cast<void>(glide.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u)));
+            if (step == 6u)
+                Check(glide.Tree().RequestExpandedState(kBelow, true), "M3: C expands about 100 ms later");
+            if (step == collapseAt)
+                return step;
+            glide.Frame();
+            if (step <= 6u)
+                continue;
+            const uint64_t nowUs                   = glide.NowUs();
+            const float a                          = DxUi::TreeTransitionAccess::RowMotion(glide.Tree(), kBelow, nowUs).value;
+            const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), nowUs);
+            const bool cMoves                      = geometry.bandCount >= 2u && std::fabs(geometry.offsetDip[2] - geometry.offsetDip[1]) > 0.5f;
+            if (cMoves && a > overshoot)
+            {
+                overshoot = a;
+                best      = step;
+            }
+        }
+        return best;
+    };
+    float overshoot = 0.0f;
+    size_t window   = 0u;
+    {
+        FolderGlideView sampling(96.0f, folders, size_t{20u});
+        window = play(sampling, 0u, overshoot);
+    }
+    Check(window != 0u && overshoot >= 1.0f, "M3: a frame where A is past its first arrival while C moves was found");
+    FolderGlideView glide(96.0f, folders, size_t{20u});
+    float unused = 0.0f;
+    static_cast<void>(play(glide, window, unused));
+    const uint64_t nowUs     = glide.NowUs();
+    const D2D1_RECT_F bounds = glide.Tree().GetBounds();
+    const float contentTop   = glide.Tree().GetVisibleItemHitRect(0u)->top;
+    const float placeBefore  = DrawnTop(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), nowUs), kBelow, contentTop + (static_cast<float>(kBelow) * 28.0f));
+    Check(glide.Tree().RequestExpandedState(0u, false), "M3: A collapses in the window");
+    const float placeAfter = DrawnTop(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), nowUs), 1u, contentTop + 28.0f);
+    std::cout << "W5.5 M3: collapse at " << Fx11::FrameTimeMs(60u, window) << " ms (A's undrawn overshoot " << overshoot << " DIP): the row below drawn at "
+              << placeBefore << " -> " << placeAfter << " DIP (viewport bottom " << bounds.bottom << ")\n";
+    Check(std::fabs(placeAfter - placeBefore) <= 0.5f, "W5.5 M3: a retarget after a band's first arrival moves the row below by no more than half a pixel");
+}
+
+// The W5.5 review corrections, by name (--test-tree-glide <name>, no window); "all" runs each. Returns 1 for an unknown name.
+inline int RunCorrection(std::wstring_view name)
+{
+    const std::pair<std::wstring_view, void (*)()> tests[]{
+        {L"TestTreeLargeFolderCollapseReadsOnlyTheViewport", &TestTreeLargeFolderCollapseReadsOnlyTheViewport},
+        {L"TestTreeCollapsePictureIsTheRowsAsDrawn", &TestTreeCollapsePictureIsTheRowsAsDrawn},
+    };
+    bool found = false;
+    for (const auto& [testName, test] : tests)
+        if (name == L"all" || name == testName)
+        {
+            found = true;
+            test();
+            std::wcout << L"PASS " << testName << L"\n";
+        }
+    return found ? 0 : 1;
+}
+
 inline void Run()
 {
     TestTreeGlideGateOnFx11();
@@ -963,5 +1497,6 @@ inline void Run()
     TestTreeIdIndexBytesPerVisibleRow();
     TestTreePaintRecordStartsAtDefaults();
     TestTreeMotionCasesAreDeterministic();
+    static_cast<void>(RunCorrection(L"all"));
 }
 } // namespace TreeDataPathTests

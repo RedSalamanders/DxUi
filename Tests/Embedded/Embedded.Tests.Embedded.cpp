@@ -2512,6 +2512,9 @@ __declspec(noinline) static int RunFunctionalTests()
         TreeDataPathTests::Run();
         return 0;
     }
+    // W5.5 review corrections, one by name or "all".
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tree-glide")
+        return TreeDataPathTests::RunCorrection(__wargv[2]);
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--tree-motion-frames")
         return TreeDataPathTests::WriteMotionFrames(__wargv[2]);
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-performance-fixtures")

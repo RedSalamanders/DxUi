@@ -49,6 +49,7 @@ struct TreeLayoutTransition final
     float ghostContentTopDip    = 0.0f; // the picture's top in content coordinates (scroll 0) at the change
     float ghostContentBottomDip = 0.0f; // the bottom of what it shows (the viewport's bottom, or the rows below), likewise
     float ghostDeltaDip         = 0.0f; // from the top of the rows below the picture, as drawn, to the picture's top
+    uint64_t ghostRowsEnd       = 0u;   // the row after the last one drawn in the picture, numbered before the change (H1)
 };
 void TreeLayoutTransitionDeleter::operator()(TreeLayoutTransition* transition) const noexcept
 {
@@ -4369,28 +4370,92 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     const Detail::ListExtents rows                   = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
     const uint64_t nowUs                             = Detail::AnimationClockUs(host.GetAnimationTickMs());
     const Detail::TreeLayoutTransition* const moving = _layoutTransition && _layoutTransition->rowCount == itemCount ? _layoutTransition.get() : nullptr;
-    const float pixelsPerDip                         = host.DipsToPixels(1.0f);
-    // Where Paint draws a row now: its offset rounded to device pixels as Paint rounds it (SampleTreeGlide).
-    const auto rowTop = [&](uint64_t index, uint64_t offsetIndex) noexcept
+    // The glide in flight as Paint draws it now (SampleTreeGlide): the rows of a segment move by one offset, on whole device pixels.
+    const TreeGlideGeometry glide =
+        moving ? SampleTreeGlide(*moving, rows, contentRect.top, _verticalScrollDip, host.DipsToPixels(1.0f), nowUs) : TreeGlideGeometry{};
+    const auto segmentOf = [&](uint64_t index) noexcept
     {
-        return TreeRowTopDip(contentRect.top, rows, index, _verticalScrollDip) +
-               (moving ? DrawnRowOffset(moving->recorder, offsetIndex, nowUs, pixelsPerDip) : 0.0f);
+        size_t segment = 0u;
+        while (segment < glide.bandCount && glide.bands[segment].from <= index)
+            ++segment;
+        return segment;
     };
-    // The visible removed rows: the run after `row` nested deeper than it, as far as the viewport shows it, each read into one
-    // scratch record (nothing is copied).
-    thread_local TreeItemData scratch;
-    size_t end = row + 1u;
-    while (end < itemCount && rowTop(end, end) < contentRect.bottom)
+    // Where Paint draws a row now, moved by the offset of row `offsetIndex`'s segment.
+    const auto rowTop = [&](uint64_t index, uint64_t offsetIndex) noexcept
+    { return TreeRowTopDip(contentRect.top, rows, index, _verticalScrollDip) + glide.offsetDip[segmentOf(offsetIndex)]; };
+    const float clipTop = (std::max)(contentRect.top, rowTop(row + 1u, row));
+    // H1: the removed rows the picture shows, and only they, are read and drawn. Rows are uniform and a segment's rows move by
+    // one offset, so the rows of a segment that meet the picture's clip [clipTop, viewport bottom) follow by index arithmetic
+    // (at most the viewport's rows and one per segment; at most kMaxBands + 1 segments), and nothing above or below it is read.
+    // Each of those rows is read once, in index order, until the first that is not nested deeper than `row`: the run's end
+    // within the viewport. That is enough to know the run's end where it matters:
+    // - inside the viewport: the first such row read is its end (every row read before it is deeper);
+    // - below the viewport: no row read ends it, and the picture runs to the viewport's bottom as before;
+    // - above the viewport (or between two segments' shown rows): the shown rows read may belong to a later run of deeper
+    //   rows. That cannot be decided without reading the rows above, so it is decided after the change instead: the delegate's
+    //   publication removes [row + 1, row + 1 + removed), and the picture is used only when every row drawn in it is one of
+    //   them (BeginTreeExpansionAnimation, ghostRowsEnd); otherwise the rows below glide without it, as a collapse whose run
+    //   ended above the viewport did before.
+    struct GhostRange final
     {
-        if (! TryControlCallback([&] { ReadTreeItem(*model, end, scratch); }) || ! guard.IsCurrent())
-            return false;
-        if (scratch.depth <= depth)
-            break;
-        ++end;
+        size_t first = 0u, end = 0u;
+        float offsetDip = 0.0f;
+    };
+    struct GhostPaint final
+    {
+        const Tree* tree        = nullptr;
+        const ITreeModel* model = nullptr;
+        std::array<GhostRange, Detail::LayoutTransitionRecorder::kMaxBands + 1u> ranges{};
+        size_t rangeCount = 0u;
+        D2D1_RECT_F contentRect{};
+        const Detail::ListExtents* rows = nullptr;
+    };
+    GhostPaint paint{this, model, {}, 0u, contentRect, &rows};
+    thread_local TreeItemData scratch; // one scratch record: nothing is copied
+    const double rowDip = rows.DefaultExtent();
+    size_t end          = itemCount; // the run's end, once a row read ends it
+    bool ended          = false;
+    for (size_t segment = segmentOf(row + 1u); ! ended && segment <= glide.bandCount; ++segment)
+    {
+        const uint64_t segmentBegin = (std::max)(static_cast<uint64_t>(row) + 1u, segment == 0u ? 0u : glide.bands[segment - 1u].from);
+        const uint64_t segmentEnd   = segment < glide.bandCount ? (std::min)(glide.bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
+        const float offsetDip       = glide.offsetDip[segment];
+        // The clip in content coordinates, moved back by the segment's offset: its rows [first, last) meet it.
+        const double top    = static_cast<double>(clipTop - contentRect.top) + _verticalScrollDip - offsetDip;
+        const double bottom = static_cast<double>(contentRect.bottom - contentRect.top) + _verticalScrollDip - offsetDip;
+        if (segmentEnd <= segmentBegin || bottom <= 0.0 || rowDip <= 0.0)
+            continue;
+        const uint64_t first = (std::max)(segmentBegin, top > 0.0 ? static_cast<uint64_t>(std::floor(top / rowDip)) : 0u);
+        const uint64_t last  = (std::min)(segmentEnd, static_cast<uint64_t>(std::ceil(bottom / rowDip)));
+        if (last <= first)
+            continue;
+        GhostRange& range = paint.ranges[paint.rangeCount];
+        range             = GhostRange{static_cast<size_t>(first), static_cast<size_t>(first), offsetDip};
+        for (size_t index = range.first; index < last; ++index)
+        {
+            if (! TryControlCallback([&] { ReadTreeItem(*model, index, scratch); }) || ! guard.IsCurrent())
+                return false;
+            if (scratch.depth <= depth)
+            {
+                ended = true;
+                end   = index;
+                break;
+            }
+            range.end = index + 1u;
+        }
+        if (range.end > range.first)
+            ++paint.rangeCount;
     }
-    const float clipTop    = (std::max)(contentRect.top, rowTop(row + 1u, row));
-    const float clipBottom = (std::min)(contentRect.bottom, rowTop(end, end - 1u));
-    if (end == row + 1u || clipBottom <= clipTop)
+    if (paint.rangeCount == 0u)
+        return false;
+    const size_t rowsEnd = paint.ranges[paint.rangeCount - 1u].end;
+    if (! ended && rowsEnd == itemCount)
+    {
+        ended = true; // the run reaches the last row
+        end   = itemCount;
+    }
+    const float clipBottom = ended ? (std::min)(contentRect.bottom, rowTop(end, end - 1u)) : contentRect.bottom;
+    if (clipBottom <= clipTop)
         return false;
     if (! _layoutTransition)
     {
@@ -4403,51 +4468,40 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
             Failure::FailAllocation();
         }
     }
-    struct GhostPaint final
-    {
-        const Tree* tree        = nullptr;
-        const ITreeModel* model = nullptr;
-        size_t first = 0u, end = 0u;
-        D2D1_RECT_F contentRect{};
-        const Detail::ListExtents* rows            = nullptr;
-        const Detail::TreeLayoutTransition* moving = nullptr;
-        uint64_t nowUs                             = 0u;
-        float pixelsPerDip                         = 1.0f;
-    };
-    const GhostPaint paint{this, model, row + 1u, end, contentRect, &rows, moving, nowUs, pixelsPerDip};
-    // The removed rows as Paint draws them now, opaque (the Ghost band's opacity continues from what they showed), at their
-    // places moved by the glide in flight.
+    // The removed rows the picture shows (paint.ranges) as Paint draws them now, opaque (the Ghost band's opacity continues
+    // from what they showed), at their places moved by the glide in flight (each range's segment offset, taken above).
     const auto paintRows = [](ControlHost& paintHost, const void* context)
     {
         const auto& ghost         = *static_cast<const GhostPaint*>(context);
         const Tree& tree          = *ghost.tree;
         const ThemePalette& theme = paintHost.GetTheme();
         thread_local TreeItemData item;
-        for (size_t index = ghost.first; index < ghost.end; ++index)
-        {
-            if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }))
-                return;
-            const float top                    = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) +
-                                                 (ghost.moving ? DrawnRowOffset(ghost.moving->recorder, index, ghost.nowUs, ghost.pixelsPerDip) : 0.0f);
-            const TreeItemLayoutMetrics layout = tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, top, item);
-            const bool current                 = tree._focusedItemId && tree._focusedItemId.value() == item.id;
-            const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
-            DrawTreeRow(paintHost,
-                        theme,
-                        layout,
-                        item,
-                        tree.IsItemSelected(item.id),
-                        current,
-                        false,
-                        tree.HasFocus(),
-                        current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
-                        theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
-                        1.0f,
-                        tree.GetFlowDirection(),
-                        tree._typographyOverride,
-                        tree._appearance.neutralDecorations,
-                        g_treeNominalTextBox ? &nominal : nullptr);
-        }
+        for (size_t at = 0u; at < ghost.rangeCount; ++at)
+            for (size_t index = ghost.ranges[at].first; index < ghost.ranges[at].end; ++index)
+            {
+                if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }))
+                    return;
+                const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) + ghost.ranges[at].offsetDip;
+                const TreeItemLayoutMetrics layout = tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, top, item);
+                const bool current                 = tree._focusedItemId && tree._focusedItemId.value() == item.id;
+                const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
+                DrawTreeRow(paintHost,
+                            theme,
+                            layout,
+                            item,
+                            tree.IsItemSelected(item.id),
+                            current,
+                            false,
+                            tree.HasFocus(),
+                            current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
+                            theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f)
+                                                : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
+                            1.0f,
+                            tree.GetFlowDirection(),
+                            tree._typographyOverride,
+                            tree._appearance.neutralDecorations,
+                            g_treeNominalTextBox ? &nominal : nullptr);
+            }
     };
     const D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Translation(_lastPaintTranslation->x, _lastPaintTranslation->y);
     Detail::PageSnapshot shot;
@@ -4474,6 +4528,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     _layoutTransition->ghost                 = std::move(shot);
     _layoutTransition->ghostContentTopDip    = static_cast<float>(_layoutTransition->ghost.rectDip.top - contentRect.top + _verticalScrollDip);
     _layoutTransition->ghostContentBottomDip = static_cast<float>(clipBottom - contentRect.top + _verticalScrollDip);
+    _layoutTransition->ghostRowsEnd          = static_cast<uint64_t>(rowsEnd);
     return true;
 }
 
@@ -4501,7 +4556,9 @@ void Tree::BeginTreeExpansionAnimation(ControlHost& host, uint64_t itemId, size_
     const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(countAfter));
     // Uniform rows: the extent of the rows inserted or removed is their count times the row height (ListExtents, no walk).
     const float extent = static_cast<float>(TreeRows(_rowHeightDip).TopOf(changed));
-    const bool ghost   = ! inserted && transition.ghost.bitmap;
+    // H1: the picture is used only when every row drawn in it is one the change removed (MakeCollapseGhost read only the rows
+    // the viewport shows, so a run that ended above them is known only now).
+    const bool ghost = ! inserted && transition.ghost.bitmap && transition.ghostRowsEnd <= static_cast<uint64_t>(row) + 1u + changed;
     // A collapse's picture shows the removed rows the viewport showed. Rows of the run below the viewport have no picture:
     // the rows below start from the picture's bottom (the viewport's bottom edge, where they were hidden anyway) rather than
     // from below those rows, so the picture and the rows below them never part.

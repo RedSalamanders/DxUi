@@ -1504,8 +1504,11 @@ reduced motion included, appears at once.
   the model changes (the page transition snapshot, at device scale, on a device context of its own and never on the
   host's, its text through the host's text layout table), which slides up under the toggled row and fades out while the
   rows below follow it, touching its bottom edge; rows of the removed run below the viewport have no picture, so the rows
-  below start from the viewport's bottom edge. Without a picture (no painted frame yet, no device, the snapshot budget)
-  the leaving rows go at once and the rows below still glide.
+  below start from the viewport's bottom edge. The rows the picture shows are found from the row extents and the glide's
+  offsets, not by walking the run, so a collapse reads and draws at most the rows a viewport shows (and one more per
+  band) whatever the run's size, wherever the toggled row is scrolled; a run that ended above those rows, which only the
+  published change tells, has no picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
+  leaving rows go at once and the rows below still glide.
 - **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
   the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never
   slide under it. The glide lands at the first frame that draws every band within half a device pixel of its place:
@@ -1524,8 +1527,8 @@ reduced motion included, appears at once.
   ([page transition snapshots](../Core/Core_PerformanceAndResources.md#page-transition-snapshots)).
 
 A toggle reads the toggled item, finds it again after the change through the [lookup](#tree-item-lookup-and-model-notifications)
-and reads it at its row; a collapse that makes a picture reads the removed rows the viewport shows once more, each into
-one scratch record, to draw them. Nothing else is read for the motion: the rows it moves come from the model as the tree
+and reads it at its row; a collapse that makes a picture reads the removed rows the viewport shows, each into one scratch
+record, once to find where the run ends and once more to draw them. Nothing else is read for the motion: the rows it moves come from the model as the tree
 paints them, and a row that comes into view during the glide is read and laid out as one scrolled into view would be.
 
 ### TextField supplementary character input
