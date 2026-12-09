@@ -14,6 +14,9 @@
 inline thread_local size_t (*g_gridModelAllocationProbe)() noexcept = nullptr;
 inline thread_local size_t g_gridModelAllocations                   = 0u;
 inline thread_local size_t g_treeModelAllocations                   = 0u;
+// W10.1 slice E: how often FX9's models were asked (GetCellData, GetVisibleItem), whatever they allocate; always counted.
+inline thread_local size_t g_gridModelCellCalls = 0u;
+inline thread_local size_t g_treeModelItemCalls = 0u;
 
 class GridModelAllocationScope final
 {

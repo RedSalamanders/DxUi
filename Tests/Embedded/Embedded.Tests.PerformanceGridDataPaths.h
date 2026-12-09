@@ -14,6 +14,8 @@
 //   registered retained caches (the Grid's data caches among them) were dropped before it.
 // - TestFx9GridHoverAllocatesNothingOfItsOwn (W10.1; alone: --test-grid-hover-allocations): a hover change of FX9's Grid over
 //   its lean model allocates nothing of DxUi's own (Release).
+// - TestFx9GridHoverRepaintsOnlyItsRows (W10.1 slice E; alone: --test-grid-hover-rows): the same hover change repaints a
+//   region, leaves the Tree unasked and asks the Grid's model for the two rows concerned and the hovered cell only.
 // - --test-grid-data-paths [variant]: that gate alone, also for the receipt-only grouped-full variant (200,000 rows in 10,000
 //   groups), with its run time.
 // - --fx3-frame-hashes <variant> <output>: one FNV-1a hash of the prepared surface per FX3 step, in phase order: the pixel
@@ -307,6 +309,62 @@ __declspec(noinline) inline void TestFx9GridHoverAllocatesNothingOfItsOwn()
     Check(mostGridModel == 0u, "the Grid lends its lean model the same cell at every paint and pointer move");
 #endif
     std::cout << "PASS W10.1 FX9 Grid hover allocations\n";
+}
+
+// W10.1 slice E (G2 on a hover change; alone: --test-grid-hover-rows): FX9's hover phase over its lean variant. Each step after
+// the first moves the hovered row between two Grid rows and changes nothing else, so its frame repaints a region (never the
+// whole view), the Tree beside the Grid is neither painted nor asked for a row, and the Grid asks its model for the cells of the
+// two rows concerned and for the hovered cell (Grid::OnMouseMove's tooltip query, made twice per move on the embedded host:
+// once from ControlHost::UpdateHover, once from EmbeddedHost::DispatchPointer), nothing more. No hover step lays text out
+// again, and a whole frame after them creates no cell layout or glyph run: the region paints released nothing they did not
+// draw. Every build.
+__declspec(noinline) inline void TestFx9GridHoverRepaintsOnlyItsRows()
+{
+    const Variant& variant = *Fx9::kDefinition.FindVariant("rows-1m-lean");
+    GraphicsFixture device;
+    device.width  = variant.width;
+    device.height = variant.height;
+    Hr(device.Create(), "FX9 hover rows WARP device");
+    EmbeddedInstance instance;
+    instance.Instantiate(Fx9::kDefinition);
+    Hr(instance.Create(device.device.get(), variant), "FX9 hover rows scene build");
+    for (size_t step = 0u; step < Fx9::kDefinition.phases[0].steps; ++step)
+    {
+        instance.Step(0u, step);
+        Hr(instance.Frame(device), "FX9 warm-up frame");
+    }
+    instance.Step(Fx9::kHoverPhase, 0u);
+    Hr(instance.Frame(device), "FX9 first hover frame");
+    constexpr size_t kHoverQueries = 2u; // the hovered cell, once per OnMouseMove call
+    const uint64_t viewPixels      = uint64_t(variant.width) * variant.height;
+    for (size_t step = 1u; step < Fx9::kHoverSteps; ++step)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        g_gridModelCellCalls = 0u;
+        g_treeModelItemCalls = 0u;
+        instance.Step(Fx9::kHoverPhase, step);
+        Hr(instance.Frame(device), "FX9 hover frame");
+        const DxUi::Detail::WorkCounters work = scope.Delta();
+        std::cout << "  FX9 hover step " << step << ": regionFull " << work.frame.paintRegionFull << ", pixels " << work.frame.pixelsPainted << ", paints "
+                  << work.frame.paintExecutions << ", Grid cells asked " << g_gridModelCellCalls << ", Tree rows asked " << g_treeModelItemCalls
+                  << ", cell glyph-run draws " << work.text.gridCellGlyphRunDraws << '\n';
+        Check(work.frame.paintRegionFull == 0u, "a hover change of FX9's Grid repaints a region, not the whole view");
+        Check(work.frame.pixelsPainted != 0u && work.frame.pixelsPainted * 4u < viewPixels, "the region of a hover change is a small part of the view");
+        Check(g_treeModelItemCalls == 0u, "a hover change of the Grid asks the Tree beside it for no row");
+        Check(g_gridModelCellCalls <= 2u * Fx9::kGridColumns + kHoverQueries,
+              "a hover change asks the Grid's model for the cells of the row left and the row entered and the hovered cell only");
+        Check(work.text.gridCellGlyphRunDraws != 0u, "a hover change draws the cells of the rows it repaints");
+        Check(work.text.gridCellGlyphRunCaptures == 0u && work.text.gridCellLayoutDraws == 0u, "a hover change lays no cell text out again");
+    }
+    // The bookkeeping of a region paint: what it did not draw stays retained, so a whole frame now rebuilds nothing.
+    const DxUi::Detail::WorkCounterScope scope;
+    instance.GetContext().controls.Invalidate();
+    Hr(instance.Frame(device), "FX9 whole frame after the hover steps");
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    Check(work.frame.paintRegionFull == 1u, "the host invalidation repaints the whole view");
+    Check(work.text.gridCellGlyphRunCaptures == 0u && work.text.gridCellLayoutDraws == 0u,
+          "a whole frame after the hover region paints finds every visible cell's glyph runs retained");
+    std::cout << "PASS W10.1 FX9 Grid hover repaints only its rows\n";
 }
 
 [[nodiscard]] inline const Variant* FindFx3Variant(const wchar_t* text)

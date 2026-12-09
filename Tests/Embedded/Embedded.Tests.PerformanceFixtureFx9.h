@@ -91,6 +91,7 @@ public:
     void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
     {
         const GridModelAllocationScope tally; // W10.1: the receipt's model.cellDataAllocations
+        ++g_gridModelCellCalls;
         static constexpr std::array<const wchar_t*, 7> kKinds{L"Document", L"Image", L"Archive", L"Spreadsheet", L"Video", L"Folder", L"Text"};
         static constexpr std::array<const wchar_t*, 5> kOwners{L"Ana", L"Bao", L"Chidi", L"Dana", L"Emil"};
         if (_lean)
@@ -158,6 +159,7 @@ public:
     void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
     {
         const GridModelAllocationScope tally(g_treeModelAllocations); // W10.1: the receipt's model.treeItemAllocations
+        ++g_treeModelItemCalls;
         const size_t index    = IdAt(visibleIndex);
         const size_t inFolder = index % kFolderRows;
         const size_t inGroup  = inFolder == 0u ? 0u : (inFolder - 1u) % 7u;

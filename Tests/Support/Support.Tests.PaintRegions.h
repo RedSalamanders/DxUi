@@ -656,4 +656,165 @@ template <typename Scene> [[nodiscard]] ParityScript<Scene> PageHostCullingScrip
 {
     return {"page-host-culling", kProbeSeed, 5u, &BuildPageHostCulling<Scene>, &StepPageHostCulling<Scene>};
 }
+
+// Script "grid-hover" (W10.1 slice E): a change of a Grid's hovered row alone repaints the rows concerned. A Grid of 60 rows in
+// two groups (rows 0-5, 6-59), four columns (text, a checkbox cell, a spinner in row 3 and text otherwise, text), row 4
+// selected, motion on (the spinner loops), in the standard look (alternate row fills, separators) or the folder view (rounded
+// fills, no separators). The pointer moves from a plain row to its neighbour, onto and off the selected row, onto the row with
+// the keyboard focus ring, onto a checkbox cell and to another cell of its row, from a group header to a row, onto the spinner's
+// row and on while it animates, off the Grid and back, and leaves the view. At 120 and 144 DPI the Grid is scrolled 7.3 DIP, so
+// its rows lie between device pixels. Every frame of the incremental scene is compared with a whole fresh one.
+class HoverGridModel final : public DxUi::IGridModel
+{
+public:
+    static constexpr size_t kRows      = 60u;
+    static constexpr size_t kFirstRows = 6u;
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return kRows;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 4u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        static constexpr std::array<const wchar_t*, 4u> kTitles{L"Name", L"Done", L"State", L"Note"};
+        static constexpr std::array<float, 4u> kWidths{150.0f, 70.0f, 120.0f, 110.0f};
+        DxUi::GridColumnDesc desc;
+        desc.id        = std::to_wstring(column);
+        desc.title     = kTitles[column % 4u];
+        desc.widthDip  = kWidths[column % 4u];
+        desc.multiline = false;
+        return desc;
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        switch (column)
+        {
+            case 0u: cell.text = std::format(L"Row {}", row); break;
+            case 1u:
+                cell.kind    = DxUi::GridCellKind::Checkbox;
+                cell.checked = row % 3u == 0u;
+                break;
+            case 2u:
+                cell.kind = row == 3u ? DxUi::GridCellKind::Spinner : DxUi::GridCellKind::Text;
+                cell.text = row == 3u ? L"busy" : L"idle";
+                break;
+            default: cell.text = std::format(L"Note {}", row * 7u % 13u); break;
+        }
+    }
+    [[nodiscard]] size_t GetGroupCount() const noexcept override
+    {
+        return 2u;
+    }
+    [[nodiscard]] DxUi::GridGroupDesc GetGroup(size_t groupIndex) const override
+    {
+        DxUi::GridGroupDesc group;
+        group.stableId      = 100u + groupIndex;
+        group.title         = groupIndex == 0u ? L"First group" : L"Second group";
+        group.startRowIndex = groupIndex == 0u ? 0u : kFirstRows;
+        group.rowCount      = groupIndex == 0u ? kFirstRows : kRows - kFirstRows;
+        return group;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id < kRows ? std::optional<size_t>(static_cast<size_t>(id)) : std::nullopt;
+    }
+};
+inline HoverGridModel g_hoverGridModel; // immutable: both scenes of a script read the same rows
+enum HoverGridSlot : size_t
+{
+    kHoverGridRoot,
+    kHoverGrid,
+};
+template <typename Scene, bool FolderView> void BuildHoverGrid(Scene& scene)
+{
+    DxUi::ThemePalette theme = ParityTheme(false);
+    theme.reducedMotion      = false; // the spinner cell loops
+    scene.Host().SetTheme(theme);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+    grid->SetModel(&g_hoverGridModel);
+    if constexpr (FolderView)
+        grid->SetVisualMode(DxUi::GridVisualMode::FolderView);
+    const std::array<uint64_t, 1u> selected{4u};
+    grid->SetSelectedRowIds(selected);
+    scene.slots[kHoverGridRoot] = root.get();
+    scene.slots[kHoverGrid]     = grid;
+    scene.SetRoot(std::move(root));
+}
+// The centre of a visible cell, or a point `aboveDip` above the cell's top edge (inside the group header over the row).
+template <typename Scene> [[nodiscard]] D2D1_POINT_2F HoverGridPoint(Scene& scene, size_t row, size_t column, float aboveDip = 0.0f)
+{
+    const auto* grid                      = static_cast<const DxUi::Grid*>(scene.slots[kHoverGrid]);
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, column);
+    if (! cell)
+        Fail(std::format("grid-hover: row {} column {} is not visible", row, column));
+    if (aboveDip > 0.0f)
+        return D2D1::Point2F((cell->left + cell->right) * 0.5f, cell->top - aboveDip);
+    return D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f);
+}
+template <UINT Dpi, typename Scene> void StepHoverGrid(Scene& scene, Rng&, size_t step)
+{
+    auto* grid      = static_cast<DxUi::Grid*>(scene.slots[kHoverGrid]);
+    const auto move = [&](std::string_view operation, size_t row, size_t column, float aboveDip = 0.0f)
+    {
+        NoteStep(operation);
+        scene.Pointer(ParityPointer::Move, HoverGridPoint(scene, row, column, aboveDip));
+    };
+    switch (step)
+    {
+        case 1u:
+            NoteStep("dpi, and a scroll that puts the rows between device pixels");
+            if constexpr (Dpi != 96u)
+            {
+                scene.SetDpi(Dpi);
+                grid->DebugSetVerticalScrollOffset(7.3);
+                grid->RefreshAccessibilitySnapshot(); // the debug setter publishes nothing; the rows' bounds moved
+            }
+            break;
+        case 2u: move("pointer onto a plain row", 1u, 0u); break;
+        case 3u: move("pointer to the neighbouring row", 2u, 0u); break;
+        case 4u: move("pointer onto the selected row", 4u, 0u); break;
+        case 5u: move("pointer off the selected row onto its neighbour", 5u, 0u); break;
+        case 6u:
+            NoteStep("keyboard focus on the Grid: Down, then Up back to the selected row (its focus ring shows)");
+            scene.Host().SetFocusControl(grid, false);
+            scene.Key(VK_DOWN);
+            scene.Key(VK_UP);
+            break;
+        case 7u: move("pointer onto the row with the focus ring", 4u, 0u); break;
+        case 8u: move("pointer off the focus ring's row", 5u, 2u); break;
+        case 9u: move("pointer onto a checkbox cell", 7u, 1u); break;
+        case 10u: move("pointer to another cell of the same row", 7u, 0u); break;
+        case 11u: move("pointer onto the checkbox cell of the next row", 8u, 1u); break;
+        case 12u: move("pointer onto the second group's header", 6u, 0u, 4.0f); break;
+        case 13u: move("pointer from the group header onto its first row", 6u, 0u); break;
+        case 14u: move("pointer onto the spinner's row", 3u, 2u); break;
+        case 15u:
+            NoteStep("the spinner animates");
+            scene.Advance(120u);
+            break;
+        case 16u: move("pointer to the next row while the spinner animates", 2u, 2u); break;
+        case 17u:
+            NoteStep("the spinner animates again");
+            scene.Advance(120u);
+            break;
+        case 18u:
+            NoteStep("pointer off the Grid, onto the view's background");
+            scene.Pointer(ParityPointer::Move, D2D1::Point2F(560.0f, 200.0f));
+            break;
+        case 19u: move("pointer back onto a row", 7u, 3u); break;
+        default:
+            NoteStep("pointer leaves the view");
+            scene.Pointer(ParityPointer::Leave, D2D1::Point2F(0.0f, 0.0f));
+            break;
+    }
+}
+template <UINT Dpi, bool FolderView, typename Scene> [[nodiscard]] ParityScript<Scene> GridHoverScript()
+{
+    return {FolderView ? "grid-hover-folder-view" : "grid-hover", kProbeSeed, 20u, &BuildHoverGrid<Scene, FolderView>, &StepHoverGrid<Dpi, Scene>};
+}
 } // namespace PaintRegionScript

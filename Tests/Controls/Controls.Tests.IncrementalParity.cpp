@@ -305,6 +305,14 @@ void TestNativeIncrementalParityPaintRegions()
     Require(work.frame.paintCulled > 0u, "W4.10: the native regions oracle compares frames that culled children");
 }
 
+// W10.1 slice E: the grid-hover scripts on the window host (whole frames, culled children).
+void TestNativeIncrementalParityGridHover()
+{
+    RunParityScript(PaintRegionScript::GridHoverScript<96u, false, NativeParityScene>(), MakeNativeScene, "native 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, false, NativeParityScene>(), MakeNativeScene, "native 144 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, true, NativeParityScene>(), MakeNativeScene, "native 144 DPI", kReplay);
+}
+
 // W6.3: layout invalidation scopes on the window host. The negative control stops every queued measure invalidation at its
 // control unchecked, as a wrong cutoff would: a Label that grew must then differ from the fresh layout.
 void TestNativeIncrementalParityLayoutScopes()
@@ -1121,6 +1129,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityFx12DenseScreen);
     DXUI_RUN_TEST(TestNativeIncrementalParityTextField);
     DXUI_RUN_TEST(TestNativeIncrementalParityPaintRegions);
+    DXUI_RUN_TEST(TestNativeIncrementalParityGridHover);
     DXUI_RUN_TEST(TestNativeIncrementalParityPageHostCulling);
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopes);
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopesDetectsAWrongCutoff);

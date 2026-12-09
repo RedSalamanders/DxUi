@@ -2500,6 +2500,12 @@ __declspec(noinline) static int RunFunctionalTests()
         GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
         return 0;
     }
+    // W10.1 slice E: the FX9 Grid hover region gate alone.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-hover-rows")
+    {
+        GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
+        return 0;
+    }
     // W2.6: the Tree data path gates alone, and the frame hashes its receipt compares before and after the change.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tree-data-paths")
     {
@@ -2982,6 +2988,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestTooltipDeadlineGatesOnFx14();
     GridDataPathTests::TestFx3GridDataPathGate(gpu);
     GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
+    GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();

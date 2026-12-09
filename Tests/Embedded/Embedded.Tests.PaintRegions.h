@@ -1942,9 +1942,27 @@ __declspec(noinline) inline void TestPageHostCulling(GraphicsFixture& gpu)
     std::cout << "PASS W4.10 PageHost pages follow the culling rules (undeclared page, a reach into the view, a transition in flight)\n";
 }
 
+// --- W10.1 slice E: a change of a Grid's hovered row alone repaints the rows concerned (Support.Tests.PaintRegions.h,
+// "grid-hover"), in the standard look and the folder view, at 96, 120 and 144 DPI (scrolled between device pixels at the
+// last two); the native suite runs the same scripts on whole frames (TestNativeIncrementalParityGridHover).
+__declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(PaintRegionScript::GridHoverScript<96u, false, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<120u, false, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, false, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<96u, true, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, true, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    std::cout << "  grid hover: " << work.frame.paintRegionRects << " region rectangles, " << work.frame.paintRegionFull << " whole frames\n";
+    std::cout << "PASS W10.1 Grid hover scripts: rows, selection, focus ring, checkbox cell, group header, spinner, leave; 0 differences\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestRoundTwoScripts(gpu);
+    TestGridHoverScripts(gpu);
     TestPageHostCulling(gpu);
     TestFractionalDpiRegions(gpu);
     TestWholeFramesEqualRegionsOff(gpu);
