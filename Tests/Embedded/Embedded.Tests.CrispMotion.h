@@ -191,4 +191,89 @@ template <typename Scene, typename MakeScene> void RunSlidingCardKeepsTextOnItsB
     std::cout << "PASS W5.13 " << host << " a card sliding by 0.37 DIP a frame keeps a whole border row at every scale, and its text's rows at 100% ("
               << fractionalFrames << " frames asked for a Y between pixels)\n";
 }
+
+// W5.13 round 3, point 1b (a probe of what is true today, older than W5.13): a ScrollPanel draws its content under a translation
+// of its scroll offset (ScrollPanel::Paint). A bordered CardPanel holding a Label inside it, scrolled by k = 1 to 8 whole device
+// pixels (k / pixelsPerDip DIPs) at 100, 125, 150 and 175%: the border's first row is k rows above its row at rest, a whole row
+// of its colour, and the text's first ink row is k rows above its row at rest. The border is enforced; the text, as in the sliding
+// card above, at 100% only and counted and printed as OPEN at the other scales (kEnforceTextRowsAtFractionalScales).
+template <typename Scene, typename MakeScene> void RunScrolledCardKeepsTextOnItsBorder(MakeScene make, std::string_view host)
+{
+    constexpr int kSteps = 8;
+    const D2D1_RECT_F cardDip{40.0f, 60.0f, 240.0f, 140.0f};
+    std::vector<std::string> failures;
+    std::vector<std::string> openTextFrames;
+    for (const UINT dpi : CrispGeometry::kDpis)
+    {
+        std::unique_ptr<Scene> scene = make();
+        if constexpr (requires { scene->ShowWithoutActivation(); })
+            scene->ShowWithoutActivation();
+        scene->SetDpi(dpi);
+        scene->Host().SetTheme(CrispGeometry::CrispTheme(false));
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetInternalScrollbarEnabled(false);
+        scroll->SetBounds(D2D1::RectF(20.0f, 20.0f, 300.0f, 220.0f));
+        auto* card = scroll->AddChild<DxUi::CardPanel>();
+        card->SetBounds(cardDip);
+        card->AddChild<DxUi::Label>(L"Scrolled text")->SetBounds(D2D1::RectF(52.0f, 80.0f, 230.0f, 104.0f));
+        scroll->SetContentHeight(600.0f);
+        scene->slots[0] = root.get();
+        scene->slots[1] = card;
+        scene->SetRoot(std::move(root));
+        const float scale    = static_cast<float>(dpi) / 96.0f;
+        const int hairlinePx = CrispGeometry::ExpectedHairlinePx(static_cast<float>(dpi));
+        const int searchRows = static_cast<int>(std::ceil(48.0f * scale));
+        // A column through the card's middle; the outside row is 12 DIP above the card's top at rest (inside the viewport for
+        // every offset below), and moves with the content.
+        const int columnPx    = static_cast<int>(std::floor(140.0f * scale));
+        const int inkLeftPx   = static_cast<int>(std::ceil((cardDip.left + 8.0f) * scale));
+        const int inkRightPx  = static_cast<int>(std::floor((cardDip.right - 8.0f) * scale));
+        const int restOutside = static_cast<int>(std::floor((cardDip.top - 12.0f) * scale));
+        std::optional<uint32_t> borderColour;
+        std::optional<uint32_t> fillColour;
+        CardRows rest;
+        for (int k = 0; k <= kSteps; ++k)
+        {
+            const float offsetDip = static_cast<float>(k) / scale;
+            scroll->SetScrollOffset(offsetDip);
+            scene->Advance(16u);
+            const ParityFrame frame = scene->Capture(false);
+            const std::string where = std::format("scrolled {} dpi k {} (offset {:.4f} DIP)", dpi, k, offsetDip);
+            const std::optional<CardRows> rows =
+                MeasureCardRows(frame, columnPx, restOutside - k, inkLeftPx, inkRightPx, searchRows, hairlinePx, borderColour, fillColour, where, failures);
+            if (! rows)
+                continue;
+            if (k == 0)
+            {
+                borderColour = CrispGeometry::PixelOf(frame, columnPx, rows->border);
+                fillColour   = CrispGeometry::PixelOf(frame, columnPx, rows->border + hairlinePx);
+                rest         = *rows;
+                continue;
+            }
+            if (rows->border != rest.border - k)
+                failures.push_back(std::format("{}: the border's first row is {}, not {} (its row at rest minus k)", where, rows->border, rest.border - k));
+            if (rest.ink >= 0 && rows->ink != rest.ink - k)
+            {
+                const std::string moved = std::format("{}: the text's first ink row is {}, not {} (its row at rest minus k)", where, rows->ink, rest.ink - k);
+                if (dpi == 96u || kEnforceTextRowsAtFractionalScales)
+                    failures.push_back(moved);
+                else
+                    openTextFrames.push_back(moved);
+            }
+        }
+    }
+    for (const std::string& open : openTextFrames)
+        std::cout << "  OPEN " << host << " W5.13 scroll " << open << '\n';
+    if (! openTextFrames.empty())
+        std::cout << "OPEN W5.13 " << host << " scrolled text moved against its border in " << openTextFrames.size()
+                  << " offset(s) at 125, 150 or 175% (Direct2D's baseline rounding; not enforced, see Embedded.Tests.CrispMotion.h)\n";
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 scroll " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format("W5.13: a scrolled card's border is not a whole row k rows up, or its text moved against it, in {} offset(s) on the {} host",
+                         failures.size(),
+                         host));
+    std::cout << "PASS W5.13 " << host << " a card scrolled by whole device pixels keeps a whole border row at every scale, and its text's rows at 100%\n";
+}
 } // namespace CrispMotion

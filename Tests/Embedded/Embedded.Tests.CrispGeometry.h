@@ -29,6 +29,13 @@ inline void TestEmbeddedSlidingCardKeepsTextOnItsBorder(GraphicsFixture& gpu)
     CrispMotion::RunSlidingCardKeepsTextOnItsBorder<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
 }
 
+// W5.13 round 3: a card in a ScrollPanel scrolled by whole device pixels (the scroll offset's translation), in pixels.
+inline void TestEmbeddedScrolledCardKeepsTextOnItsBorder(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunScrolledCardKeepsTextOnItsBorder<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 // The extent, in device pixels, of what differs from the first pixel of a line of `count` pixels from (x, y) along (dx, dy),
 // and whether each of those pixels is `colour` drawn over that first pixel (no partial pixel at either end).
 struct ShapeExtent final
@@ -114,6 +121,7 @@ inline void RunAll(GraphicsFixture& gpu)
 {
     TestEmbeddedHairlinesAreWholeDevicePixels(gpu);
     TestEmbeddedSlidingCardKeepsTextOnItsBorder(gpu);
+    TestEmbeddedScrolledCardKeepsTextOnItsBorder(gpu);
     TestEmbeddedTranslationSnapsY(gpu);
     CrispGridTests::RunAll(gpu); // L1 to L4 (Embedded.Tests.CrispGrid.h)
     TestEmbeddedSameColourShapesKeepTheirStatedSize(gpu);
