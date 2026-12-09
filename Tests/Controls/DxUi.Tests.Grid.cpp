@@ -90,6 +90,7 @@ public:
     bool checkboxCells             = false;
     bool throwCellData             = false;
     mutable size_t groupCountCalls = 0u;
+    mutable std::vector<uintptr_t> cellAddresses; // W10.1 review H1: where each cell handed to GetCellData lay
 
     [[nodiscard]] size_t GetRowCount() const noexcept override
     {
@@ -118,6 +119,7 @@ public:
     __declspec(noinline) void GetCellData(size_t rowIndex, size_t columnIndex, DxUi::GridCellData& outCell) const override
     {
         ++cellDataCalls;
+        cellAddresses.push_back(reinterpret_cast<uintptr_t>(&outCell));
         InvokeOnce(onGetCellData);
         if (throwCellData)
         {
@@ -183,6 +185,33 @@ void TestGridKeyboardCheckboxQueryStopsAfterGetterRetiresTheGrid()
     Require(grid->OnKeyDown(host, VK_SPACE, 0u), "Space is consumed when the checkbox lookup retires its Grid");
     Require(host.GetRoot() == nullptr, "the checkbox cell getter retired the root");
     Require(cellQueries == 1u, "the keyboard path stops after its first retiring cell getter");
+}
+
+// W10.1 review H1 (the address sanitizer's scenario): the hovered cell's getter retires the root, and with it the Grid, and
+// then writes the cell it was handed (MutableTextGridModel::GetCellData). That cell must not be storage of the freed Grid.
+void TestGridPointerMoveCellGetterRetiresTheGrid()
+{
+    using namespace DxUi;
+
+    MutableTextGridModel model({{10u, {L"first"}}, {20u, {L"second"}}});
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* grid = root->AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 120.0f));
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(0u, 0u);
+    Require(cell.has_value(), "the first cell is visible");
+    size_t cellQueries  = 0u;
+    model.onGetCellData = [&]
+    {
+        ++cellQueries;
+        host.SetRoot(nullptr);
+    };
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f), 0u));
+    Require(host.GetRoot() == nullptr, "the hovered cell's getter retired the root");
+    Require(cellQueries == 1u, "the pointer move stops after its retiring cell getter");
 }
 
 void GridKeyboardGetterFixture(bool fatalChild)
@@ -436,6 +465,38 @@ void TestGridPaintStopsAfterCellGetterReplacesItsRoot()
     Require(replacedRoot, "paint read the armed cell getter");
     Require(window.Host().GetRoot() == nullptr, "the cell getter retired the Grid root during Paint");
     Require(window.Host().DebugCaptureBitmap(capture), "a later capture successfully paints the current empty root");
+}
+
+// W10.1 review H1: the cell the Grid hands GetCellData on the paint path and on the pointer-move path lies outside the Grid
+// object (its caller's stack), so a model that retires the Grid inside the call may still write the cell it was handed.
+void TestGridCellHandedToTheModelLivesOutsideTheGrid()
+{
+    using namespace DxUi;
+
+    MutableTextGridModel model({{10u, {L"first"}}, {20u, {L"second"}}});
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Panel>();
+    auto* grid = root->AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 120.0f));
+    grid->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+
+    const uintptr_t gridBegin = reinterpret_cast<uintptr_t>(grid);
+    const auto insideGrid     = [gridBegin](uintptr_t address) { return address >= gridBegin && address < gridBegin + sizeof(Grid); };
+    model.cellAddresses.clear();
+    WindowHostBitmapCapture capture;
+    Require(window.Host().DebugCaptureBitmap(capture), "the Grid paints");
+    Require(! model.cellAddresses.empty(), "the paint asks the model for its cells");
+    Require(std::ranges::none_of(model.cellAddresses, insideGrid), "the cell a paint hands the model lies outside the Grid");
+
+    model.cellAddresses.clear();
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(1u, 0u);
+    Require(cell.has_value(), "the second row's cell is visible");
+    static_cast<void>(grid->OnMouseMove(window.Host(), D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f), 0u));
+    Require(! model.cellAddresses.empty(), "the pointer move asks the model for the hovered cell");
+    Require(std::ranges::none_of(model.cellAddresses, insideGrid), "the cell a pointer move hands the model lies outside the Grid");
 }
 
 void TestGridSelectionNotificationStopsAfterDelegateReplacesModel()
@@ -6266,6 +6327,8 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridNotifyDataChangedStopsAfterAGroupGetterReplacesItsRoot);
     DXUI_RUN_TEST(TestGridNotifyDataChangedStopsAfterAGroupGetterReplacesItsModel);
     DXUI_RUN_TEST(TestGridPaintStopsAfterCellGetterReplacesItsRoot);
+    DXUI_RUN_TEST(TestGridPointerMoveCellGetterRetiresTheGrid);
+    DXUI_RUN_TEST(TestGridCellHandedToTheModelLivesOutsideTheGrid);
     DXUI_RUN_TEST(TestGridSelectionNotificationStopsAfterDelegateReplacesModel);
     DXUI_RUN_TEST(TestGridInputLeavesAGridTheFocusCallbackDestroyed);
     DXUI_RUN_TEST(TestGridSelectionDelegateReplacementStopsTheInput);

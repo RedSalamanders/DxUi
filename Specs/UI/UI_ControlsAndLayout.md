@@ -1810,10 +1810,13 @@ computed again the uncached way and compared; a mismatch is counted and logged, 
 fails a test instead of painting stale rows.
 
 Asking the model for cell values allocates nothing of the Grid's own (plan item `W10.1`): a paint and a pointer move
-hand `GetCellData` a `GridCellData` the Grid reuses, reset before each call (every field at its default, the strings
-empty but keeping their capacity) and emptied when the paint or the move ends (no text kept, the icon bitmap released),
-and a paint collects the rows and headers in view into a list it reuses. A model that assigns into the cell's strings
-therefore allocates only while they grow. A model callback that re-enters the Grid gets a cell and a list of its own.
+hand `GetCellData` a `GridCellData` that lives on their own stack, never inside the Grid (a callback may destroy the
+Grid and still write the cell it was handed), but whose string buffers the Grid reuses: they are moved into the cell
+when the paint or the move starts and, while the Grid lives, emptied and moved back when it ends (no text kept, the icon
+bitmap released). The cell is reset before each call (every field at its default, the strings empty but keeping their
+capacity), and a paint collects the rows and headers in view into a list it reuses. A model that assigns into the cell's
+strings therefore allocates only while they grow. A model callback that re-enters the Grid gets a cell whose buffers
+are its own, and a list of its own.
 
 A pointer move or leave that changes only the hovered row (or the hovered cell within a row) repaints the row left and
 the row entered, each clipped to the body, and nothing else of the view; a change of the header's hover, a scrollbar's

@@ -6901,14 +6901,14 @@ private:
     // one without allocating, and a released entry keeps none of its own.
     mutable std::vector<std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter>> _cellGlyphRunSpares;
     mutable std::wstring _cellVisibleText; // Scratch for an omitted tail's visible text.
-    // W10.1: storage a paint (its visible items, the cell it asks the model for) and a pointer move (the cell under the
-    // pointer) reuse instead of allocating it each time. Lent to one use at a time and emptied when it is returned: a cell's
-    // strings keep their capacity, never their text, and its icon bitmap is released. A use nested in another (a model
-    // callback that re-enters the Grid) takes storage of its own.
+    // W10.1: storage a paint (its visible items, the buffers of the cell it asks the model for) and a pointer move (the
+    // buffers of the cell under the pointer) reuse instead of allocating it each time. The visible items are lent to one use
+    // at a time; a use nested in another (a model callback that re-enters the Grid) takes storage of its own. The cell handed
+    // to the model is always a local of its caller: only its buffers are swapped in and back, emptied (its strings keep their
+    // capacity, never their text, and its icon bitmap is released).
     mutable std::vector<VisibleBodyItem> _paintBodyItems;
     mutable GridCellData _scratchCellData;
     mutable bool _paintBodyItemsLent          = false;
-    mutable bool _scratchCellDataLent         = false;
     mutable uint64_t _cellTextPaintGeneration = 1u;
     mutable wil::com_ptr<IDWriteTextFormat> _cellEllipsisFormat;
     mutable wil::com_ptr<IDWriteInlineObject> _cellEllipsis;

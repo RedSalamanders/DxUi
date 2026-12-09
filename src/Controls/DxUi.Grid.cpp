@@ -71,10 +71,9 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     cellData.badgeTone      = AdornmentTone::Accent;
 }
 
-// W10.1: lends a Grid's scratch storage (Grid::_paintBodyItems, Grid::_scratchCellData) to one paint or pointer move, so
-// that a frame does not allocate it afresh. A use nested in another (a model callback that re-enters the Grid) finds it
-// lent and takes storage of the loan's own. The storage is returned emptied, and only while the Grid lives: a callback may
-// have destroyed it.
+// W10.1: lends a Grid's scratch storage (Grid::_paintBodyItems) to one paint, so that a frame does not allocate it afresh. A
+// use nested in another (a model callback that re-enters the Grid) finds it lent and takes storage of the loan's own. The
+// storage is returned emptied, and only while the Grid lives: a callback may have destroyed it.
 template <typename Storage> class GridScratchLoan final
 {
 public:
@@ -93,10 +92,7 @@ public:
     {
         if (! _lent || _lifetime.expired())
             return;
-        if constexpr (std::is_same_v<Storage, GridCellData>)
-            ResetGridCellData(*_storage); // keeps no model data: the text is cleared and the icon bitmap released
-        else
-            _storage->clear();
+        _storage->clear();
         *_lent = false;
     }
     GridScratchLoan(const GridScratchLoan&)            = delete;
@@ -113,6 +109,41 @@ private:
     std::optional<Storage> _own;
     Storage* _storage = nullptr;
     bool* _lent       = nullptr;
+};
+
+// W10.1 (review H1): the cell a paint or a pointer move hands the model's GetCellData lives on the caller's stack, never in
+// the Grid: a model callback may destroy the Grid and still write the cell it was handed. Only the buffers of the Grid's
+// scratch cell (Grid::_scratchCellData) are reused: swapped into the local cell at the start and, while the Grid lives,
+// emptied and swapped back at the end (a swap of strings and a COM pointer allocates nothing). A use nested in another (a
+// model callback that re-enters the Grid) finds the scratch cell empty and grows buffers of its own.
+static_assert(std::is_nothrow_swappable_v<GridCellData>);
+class GridCellDataLoan final
+{
+public:
+    GridCellDataLoan(GridCellData& member, const std::weak_ptr<int>& lifetime) noexcept : _member(member), _lifetime(lifetime)
+    {
+        std::swap(_cell, member);
+    }
+    ~GridCellDataLoan()
+    {
+        if (_lifetime.expired())
+            return;
+        ResetGridCellData(_cell); // keeps no model data: the text is cleared and the icon bitmap released
+        std::swap(_cell, _member);
+    }
+    GridCellDataLoan(const GridCellDataLoan&)            = delete;
+    GridCellDataLoan& operator=(const GridCellDataLoan&) = delete;
+    GridCellDataLoan(GridCellDataLoan&&)                 = delete;
+    GridCellDataLoan& operator=(GridCellDataLoan&&)      = delete;
+    [[nodiscard]] GridCellData& operator*() noexcept
+    {
+        return _cell;
+    }
+
+private:
+    GridCellData& _member;
+    const std::weak_ptr<int>& _lifetime;
+    GridCellData _cell;
 };
 
 [[nodiscard]] bool IsAnimatedCell(const GridCellData& cellData) noexcept
@@ -1841,11 +1872,12 @@ void Grid::ReleaseCellTextResources() noexcept
     std::wstring().swap(_cellVisibleText);
     _cellEllipsis.reset();
     _cellEllipsisFormat.reset();
-    // W10.1: the paint's and the pointer's scratch storage too, unless a paint or a pointer move is using it.
+    // W10.1: the paint's and the pointer's scratch storage too, unless a paint is using the visible items. A cell in use
+    // holds its buffers on its caller's stack (GridCellDataLoan): the empty scratch cell is released here, and the cell's
+    // buffers come back to it when that use ends.
     if (! _paintBodyItemsLent)
         std::vector<VisibleBodyItem>().swap(_paintBodyItems);
-    if (! _scratchCellDataLent)
-        _scratchCellData = GridCellData{};
+    _scratchCellData = GridCellData{};
 }
 
 void Grid::PropagateHost(ControlHost* host) noexcept
@@ -4952,7 +4984,7 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popHeaderClip.release();
 
-        const GridScratchLoan<GridCellData> cellDataLoan(_scratchCellData, _scratchCellDataLent, lifetime); // W10.1
+        GridCellDataLoan cellDataLoan(_scratchCellData, lifetime); // W10.1
         GridCellData& cellData = *cellDataLoan;
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
@@ -6002,7 +6034,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     {
         _hoveredRow    = hit.rowIndex;
         _hoveredColumn = hit.columnIndex;
-        const GridScratchLoan<GridCellData> cellDataLoan(_scratchCellData, _scratchCellDataLent, lifetime); // W10.1
+        GridCellDataLoan cellDataLoan(_scratchCellData, lifetime); // W10.1
         GridCellData& cellData             = *cellDataLoan;
         const GridColumnDesc* cachedColumn = nullptr;
         if (! model || ! TryControlCallback([&] { model->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent() ||
