@@ -17,11 +17,14 @@
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
 #include "Support.Tests.ControlMotionRows.h"
 #include "Support/Motion.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -1193,8 +1196,87 @@ inline bool TestButtonVariantsFollowTheirFields(GraphicsFixture& gpu)
     return held;
 }
 
+// W5.13 round 3b-2, point 4: every catalog control at rest under the paint at device scale. Each row's control (one per
+// distinct factory: rows that share a factory share the control), at the catalog's bounds in a Panel under a static
+// translation of 4 DIP (whole device pixels at 125, 150 and 175%), in the Light catalog theme, settled, is drawn with the
+// paint at device scale on and off: 0 differing pixels. A control that differs reads the context's DPI or builds device-size
+// resources from it. Only the state at rest after the control is made (the rows' prepared states and changes are not driven).
+inline bool TestEveryRowAtRestUnderTheDeviceScalePaint(GraphicsFixture& gpu)
+{
+    std::vector<DxUi::Control* (*)(DxUi::Panel&)> makes;
+    std::vector<const char*> names;
+    for (const Row& row : kRows)
+        if (std::find(makes.begin(), makes.end(), row.make) == makes.end())
+        {
+            makes.push_back(row.make);
+            names.push_back(row.name);
+        }
+    size_t differing = 0u;
+    for (size_t index = 0u; index < makes.size(); ++index)
+        for (const UINT dpi : {120u, 144u, 168u})
+        {
+            const auto capture = [&](bool deviceScale)
+            {
+                DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+                const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+                EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+                scene.SetDpi(dpi);
+                scene.Host().SetTheme(MakeCatalogTheme(CatalogTheme::Light, false));
+                auto root   = std::make_unique<DxUi::Panel>();
+                auto* moved = root->AddChild<DxUi::Panel>();
+                moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 200.0f));
+                makes[index](*moved)->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+                moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+                scene.slots[0] = root.get();
+                scene.slots[1] = moved;
+                scene.SetRoot(std::move(root));
+                for (int frame = 0; frame < 70; ++frame)
+                {
+                    scene.Advance(16u);
+                    static_cast<void>(scene.Capture(false));
+                }
+                return scene.Capture(false);
+            };
+            const IncrementalParity::ParityFrame now    = capture(true);
+            const IncrementalParity::ParityFrame before = capture(false);
+            size_t pixels                               = 0u;
+            int largest                                 = 0;
+            RECT box{LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
+            for (size_t at = 0u; at < now.bgra.size() && now.bgra.size() == before.bgra.size(); at += 4u)
+            {
+                int difference = 0;
+                for (size_t channel = 0u; channel < 4u; ++channel)
+                    difference = (std::max)(difference, std::abs(static_cast<int>(now.bgra[at + channel]) - static_cast<int>(before.bgra[at + channel])));
+                if (difference == 0)
+                    continue;
+                ++pixels;
+                largest      = (std::max)(largest, difference);
+                const auto x = static_cast<LONG>((at / 4u) % now.widthPx);
+                const auto y = static_cast<LONG>((at / 4u) / now.widthPx);
+                box.left     = (std::min)(box.left, x);
+                box.top      = (std::min)(box.top, y);
+                box.right    = (std::max)(box.right, x + 1);
+                box.bottom   = (std::max)(box.bottom, y + 1);
+            }
+            if (now.bgra.size() != before.bgra.size())
+                pixels = SIZE_MAX;
+            if (pixels != 0u)
+            {
+                ++differing;
+                std::cout << "  W5.13 catalog at rest \"" << names[index] << "\" at " << dpi << " dpi: " << pixels
+                          << " pixels differ with the paint at device scale on and off, largest channel difference " << largest << ", box (" << box.left << ", "
+                          << box.top << ")-(" << box.right << ", " << box.bottom << ") px\n";
+            }
+        }
+    std::cout << "W5.13 catalog at rest: " << makes.size() << " controls at 125, 150 and 175%, " << differing
+              << " (control, scale) pairs differ with the paint at device scale on and off\n";
+    return differing == 0u;
+}
+
 inline void TestControlMotionCatalog(GraphicsFixture& gpu)
 {
+    Check(TestEveryRowAtRestUnderTheDeviceScalePaint(gpu),
+          "W5.13: every catalog control at rest under a static 4 DIP translation draws the same pixels with the paint at device scale on and off");
     const bool variants = TestButtonVariantsFollowTheirFields(gpu);
     Check(variants,
           "W5.4 L2, L-A6, L-A7: the Selector and Hyperlink variants draw their press, focus and underline from their fields, a caption "
