@@ -49,7 +49,6 @@ struct TreeLayoutTransition final
     float ghostContentTopDip    = 0.0f; // the picture's top in content coordinates (scroll 0) at the change
     float ghostContentBottomDip = 0.0f; // the bottom of what it shows (the viewport's bottom, or the rows below), likewise
     float ghostDeltaDip         = 0.0f; // from the top of the rows below the picture, as drawn, to the picture's top
-    uint64_t ghostRowsEnd       = 0u;   // the row after the last one drawn in the picture, numbered before the change (H1)
 };
 // M1: a collapse's picture as MakeCollapseGhost makes it, before the delegate is asked. The glide adopts it only when the
 // collapse glides (BeginTreeExpansionAnimation); on every other return it goes with the toggle, so a refused or failed
@@ -178,10 +177,13 @@ constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
         sample.offset                    = DrawnBandOffset(sample);
         sum += sample.offset;
         geometry.offsetDip[band + 1u] = SnapToDevicePixels(sum, pixelsPerDip);
+        // M2: the band's clip top, and the largest of those before it: a band inside another's revealed range keeps its clip.
+        const float clipTop            = TreeRowTopDip(contentTopDip, rows, sample.from, scrollDip) + geometry.offsetDip[band];
+        geometry.clipTopDip[band + 1u] = band == 0u ? clipTop : (std::max)(geometry.clipTopDip[band], clipTop);
         if (sample.kind != Detail::LayoutBandKind::Ghost || ! glide.ghost.bitmap)
             continue;
         geometry.ghostSegment      = band + 1u;
-        geometry.ghostClipTop      = TreeRowTopDip(contentTopDip, rows, sample.from, scrollDip) + geometry.offsetDip[band];
+        geometry.ghostClipTop      = geometry.clipTopDip[band + 1u];
         geometry.ghostRowsBelowTop = TreeRowTopDip(contentTopDip, rows, sample.key, scrollDip) + geometry.offsetDip[band + 1u];
         const D2D1_RECT_F& shot    = glide.ghost.rectDip;
         const float top            = geometry.ghostRowsBelowTop + glide.ghostDeltaDip;
@@ -1737,8 +1739,8 @@ void Tree::Paint(ControlHost& host) const
         bool clipped                               = false;
         if (band && dc)
         {
-            const float clipTop =
-                (std::max)(contentRect.top, TreeRowTopDip(contentRect.top, rows, band->from, _verticalScrollDip) + glide.offsetDip[segment - 1u]);
+            // M2: the largest clip top of this band and those before it (SampleTreeGlide).
+            const float clipTop = (std::max)(contentRect.top, glide.clipTopDip[segment]);
             dc->PushAxisAlignedClip(D2D1::RectF(contentRect.left, clipTop, contentRect.right, contentRect.bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             clipped = true;
             if (glide.ghostSegment == segment)
@@ -1747,8 +1749,11 @@ void Tree::Paint(ControlHost& host) const
                 const Detail::LayoutRect& at = glide.ghostDest;
                 const D2D1_RECT_F clip = D2D1::RectF(contentRect.left, clipTop, contentRect.right, (std::min)(contentRect.bottom, glide.ghostRowsBelowTop));
                 if (clip.bottom > clip.top)
-                    PageTransitionAccess::DrawSnapshot(
-                        *dc, *_layoutTransition->ghost.bitmap, D2D1::RectF(at.left, at.top, at.right, at.bottom), band->fraction, clip);
+                    PageTransitionAccess::DrawSnapshot(*dc,
+                                                       *_layoutTransition->ghost.bitmap,
+                                                       D2D1::RectF(at.left, at.top, at.right, at.bottom),
+                                                       band->fraction * TreeRowOpacity(glide, segment - 1u, band->from),
+                                                       clip);
             }
         }
         if (segmentEnd > segmentBegin)
@@ -1758,7 +1763,7 @@ void Tree::Paint(ControlHost& host) const
             const uint64_t end      = (std::min)(shown.endIndex, segmentEnd);
             for (uint64_t visibleIndex = first; painted && visibleIndex < end; ++visibleIndex)
             {
-                const float rowAlpha = band && band->kind == Detail::LayoutBandKind::Reveal && visibleIndex < band->key ? band->fraction : 1.0f;
+                const float rowAlpha = TreeRowOpacity(glide, segment, visibleIndex); // M2: every band that encloses the row
                 if (rowAlpha > 0.0f)
                     painted = paintRow(visibleIndex, offsetDip, rowAlpha);
             }
@@ -4394,7 +4399,12 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     // Where Paint draws a row now, moved by the offset of row `offsetIndex`'s segment.
     const auto rowTop = [&](uint64_t index, uint64_t offsetIndex) noexcept
     { return TreeRowTopDip(contentRect.top, rows, index, _verticalScrollDip) + glide.offsetDip[segmentOf(offsetIndex)]; };
-    const float clipTop = (std::max)(contentRect.top, rowTop(row + 1u, row));
+    // M2: below the toggled row as drawn and below the clip of every band that encloses the run (a collapse inside another
+    // band's revealed range keeps that band's clip). The bands that start after `row` are inside the run: their rows are drawn
+    // into the picture with their own clips and fades; the enclosing bands' fades apply when the picture is drawn (Paint).
+    const size_t runSegment = segmentOf(row + 1u);
+    const size_t innerBand  = segmentOf(row);
+    const float clipTop     = (std::max)((std::max)(contentRect.top, rowTop(row + 1u, row)), innerBand > 0u ? glide.clipTopDip[innerBand] : contentRect.top);
     // H1: the removed rows the picture shows, and only they, are read and drawn. Rows are uniform and a segment's rows move by
     // one offset, so the rows of a segment that meet the picture's clip [clipTop, viewport bottom) follow by index arithmetic
     // (at most the viewport's rows and one per segment; at most kMaxBands + 1 segments), and nothing above or below it is read.
@@ -4405,12 +4415,14 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     // - above the viewport (or between two segments' shown rows): the shown rows read may belong to a later run of deeper
     //   rows. That cannot be decided without reading the rows above, so it is decided after the change instead: the delegate's
     //   publication removes [row + 1, row + 1 + removed), and the picture is used only when every row drawn in it is one of
-    //   them (BeginTreeExpansionAnimation, ghostRowsEnd); otherwise the rows below glide without it, as a collapse whose run
+    //   them (BeginTreeExpansionAnimation, TreeCollapsePicture::rowsEnd); otherwise the rows below glide without it, as a collapse whose run
     //   ended above the viewport did before.
     struct GhostRange final
     {
         size_t first = 0u, end = 0u;
+        size_t segment  = 0u;
         float offsetDip = 0.0f;
+        float clipTop   = 0.0f; // M2: the segment's clip top, or the picture's when lower
     };
     struct GhostPaint final
     {
@@ -4420,19 +4432,22 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         size_t rangeCount = 0u;
         D2D1_RECT_F contentRect{};
         const Detail::ListExtents* rows = nullptr;
+        const TreeGlideGeometry* glide  = nullptr;
+        size_t innerBand                = 0u; // the first band inside the run: its fades are drawn into the picture
     };
-    GhostPaint paint{this, model, {}, 0u, contentRect, &rows};
+    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand};
     thread_local TreeItemData scratch; // one scratch record: nothing is copied
     const double rowDip = rows.DefaultExtent();
     size_t end          = itemCount; // the run's end, once a row read ends it
     bool ended          = false;
-    for (size_t segment = segmentOf(row + 1u); ! ended && segment <= glide.bandCount; ++segment)
+    for (size_t segment = runSegment; ! ended && segment <= glide.bandCount; ++segment)
     {
         const uint64_t segmentBegin = (std::max)(static_cast<uint64_t>(row) + 1u, segment == 0u ? 0u : glide.bands[segment - 1u].from);
         const uint64_t segmentEnd   = segment < glide.bandCount ? (std::min)(glide.bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
         const float offsetDip       = glide.offsetDip[segment];
+        const float segmentClip     = segment > 0u ? (std::max)(clipTop, glide.clipTopDip[segment]) : clipTop;
         // The clip in content coordinates, moved back by the segment's offset: its rows [first, last) meet it.
-        const double top    = static_cast<double>(clipTop - contentRect.top) + _verticalScrollDip - offsetDip;
+        const double top    = static_cast<double>(segmentClip - contentRect.top) + _verticalScrollDip - offsetDip;
         const double bottom = static_cast<double>(contentRect.bottom - contentRect.top) + _verticalScrollDip - offsetDip;
         if (segmentEnd <= segmentBegin || bottom <= 0.0 || rowDip <= 0.0)
             continue;
@@ -4441,7 +4456,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         if (last <= first)
             continue;
         GhostRange& range = paint.ranges[paint.rangeCount];
-        range             = GhostRange{static_cast<size_t>(first), static_cast<size_t>(first), offsetDip};
+        range             = GhostRange{static_cast<size_t>(first), static_cast<size_t>(first), segment, offsetDip, segmentClip};
         for (size_t index = range.first; index < last; ++index)
         {
             if (! TryControlCallback([&] { ReadTreeItem(*model, index, scratch); }) || ! guard.IsCurrent())
@@ -4476,12 +4491,28 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         const Tree& tree          = *ghost.tree;
         const ThemePalette& theme = paintHost.GetTheme();
         thread_local TreeItemData item;
+        ID2D1DeviceContext* const pictureDc = paintHost.GetDeviceContext();
         for (size_t at = 0u; at < ghost.rangeCount; ++at)
-            for (size_t index = ghost.ranges[at].first; index < ghost.ranges[at].end; ++index)
+        {
+            // M2: a range's rows stay below its segment's clip, as Paint keeps them.
+            const GhostRange& range = ghost.ranges[at];
+            if (pictureDc)
+                pictureDc->PushAxisAlignedClip(D2D1::RectF(ghost.contentRect.left, range.clipTop, ghost.contentRect.right, ghost.contentRect.bottom),
+                                               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            const auto popClip = wil::scope_exit([&]() noexcept
+            {
+                if (pictureDc)
+                    pictureDc->PopAxisAlignedClip();
+            });
+            for (size_t index = range.first; index < range.end; ++index)
             {
                 if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }))
                     return;
-                const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) + ghost.ranges[at].offsetDip;
+                const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) + range.offsetDip;
+                // M2: the fades of the bands inside the run, as Paint drew them; the enclosing bands' apply to the picture.
+                const float opacity = TreeRowOpacity(*ghost.glide, range.segment, index, ghost.innerBand);
+                if (opacity <= 0.0f)
+                    continue;
                 const TreeItemLayoutMetrics layout = tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, top, item);
                 const bool current                 = tree._focusedItemId && tree._focusedItemId.value() == item.id;
                 const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
@@ -4496,12 +4527,13 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                             current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
                             theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f)
                                                 : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
-                            1.0f,
+                            opacity,
                             tree.GetFlowDirection(),
                             tree._typographyOverride,
                             tree._appearance.neutralDecorations,
                             g_treeNominalTextBox ? &nominal : nullptr);
             }
+        }
     };
     const D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Translation(_lastPaintTranslation->x, _lastPaintTranslation->y);
     Detail::PageSnapshot shot;
@@ -4553,23 +4585,22 @@ void Tree::BeginTreeExpansionAnimation(
         }
     }
     Detail::TreeLayoutTransition& transition = *_layoutTransition;
-    // One picture at a time: an earlier one goes (the recorder no longer draws it), a collapse's own is adopted (M1).
+    // One picture at a time: an earlier one goes (the recorder no longer draws it), a collapse's own is adopted (M1). H1: only
+    // when every row drawn in it is one the change removed (MakeCollapseGhost read only the rows the viewport shows, so a run
+    // that ended above them is known only now); otherwise the rows below glide without it.
     transition.ghost = Detail::PageSnapshot{};
-    if (! inserted && picture && picture->shot.bitmap)
+    if (! inserted && picture && picture->shot.bitmap && picture->rowsEnd <= static_cast<uint64_t>(row) + 1u + changed)
     {
         transition.ghost                 = std::move(picture->shot);
         transition.ghostContext          = std::move(picture->context);
         transition.ghostContentTopDip    = picture->contentTopDip;
         transition.ghostContentBottomDip = picture->contentBottomDip;
-        transition.ghostRowsEnd          = picture->rowsEnd;
     }
     const uint64_t nowUs           = Detail::AnimationClockUs(host.GetAnimationTickMs());
     const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(countAfter));
     // Uniform rows: the extent of the rows inserted or removed is their count times the row height (ListExtents, no walk).
     const float extent = static_cast<float>(TreeRows(_rowHeightDip).TopOf(changed));
-    // H1: the picture is used only when every row drawn in it is one the change removed (MakeCollapseGhost read only the rows
-    // the viewport shows, so a run that ended above them is known only now).
-    const bool ghost = ! inserted && transition.ghost.bitmap && transition.ghostRowsEnd <= static_cast<uint64_t>(row) + 1u + changed;
+    const bool ghost   = ! inserted && transition.ghost.bitmap;
     // A collapse's picture shows the removed rows the viewport showed. Rows of the run below the viewport have no picture:
     // the rows below start from the picture's bottom (the viewport's bottom edge, where they were hidden anyway) rather than
     // from below those rows, so the picture and the rows below them never part.

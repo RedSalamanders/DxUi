@@ -248,11 +248,25 @@ struct TreeGlideGeometry
     std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
     size_t bandCount = 0u;
     std::array<float, Detail::LayoutTransitionRecorder::kMaxBands + 1u> offsetDip{};
+    // M2: per segment from 1, the largest clip top of the bands before it (each band's: the bottom of the row above its first
+    // row, as drawn), so a band that starts inside another's revealed range keeps that band's clip. Segment 0 has none (0).
+    std::array<float, Detail::LayoutTransitionRecorder::kMaxBands + 1u> clipTopDip{};
     size_t ghostSegment = 0u; // the segment the picture moves with; 0: no picture is drawn
     Detail::LayoutRect ghostDest{};
     float ghostClipTop      = 0.0f;
     float ghostRowsBelowTop = 0.0f;
 };
+
+// M2: the opacity Paint gives row `index` of `segment`: the product of the fractions of the Reveal bands [firstBand, segment)
+// whose revealed range [from, key) holds it (every band that encloses it, its own segment's included).
+[[nodiscard]] inline float TreeRowOpacity(const TreeGlideGeometry& geometry, size_t segment, uint64_t index, size_t firstBand = 0u) noexcept
+{
+    float opacity = 1.0f;
+    for (size_t band = firstBand; band < segment && band < geometry.bandCount; ++band)
+        if (geometry.bands[band].kind == Detail::LayoutBandKind::Reveal && index < geometry.bands[band].key)
+            opacity *= geometry.bands[band].fraction;
+    return opacity;
+}
 
 // The Tree's glide as tests and statistics read it (src/Controls/DxUi.Tree.cpp).
 struct TreeTransitionAccess final

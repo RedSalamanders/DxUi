@@ -1518,7 +1518,10 @@ reduced motion included, appears at once.
   where they are drawn, with their velocity; a toggle at the instant of the previous one, before anything moved, leaves
   the rows where they are.
 - **Drawing.** Each row is drawn at its final layout moved by its band's offset, rounded to whole device pixels, so its
-  text keeps the pixel phase it has at rest; the picture moves with the rows below it. A row in motion draws its label,
+  text keeps the pixel phase it has at rest; the picture moves with the rows below it. A toggle inside rows that are
+  still sliding open keeps their clip and fade: a row is never drawn above the bottom edge of the row above any band
+  that moves it, and its opacity is the product of the shown parts of every expansion whose new rows hold it (a
+  collapse's picture, made there, likewise). A row in motion draws its label,
   icon, badge and expander glyph with the box size it has at rest, so it lays no text out again while it slides
   ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 - **Hit testing and UI Automation** use the final layout during the glide: the glide moves pixels only.

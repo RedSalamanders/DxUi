@@ -1358,7 +1358,7 @@ inline void TestTreeCollapseThatDoesNotGlideKeepsNoPicture()
 // failing frame shows them opaque while A's rows fade in).
 inline void TestTreeNestedBandKeepsTheOuterClipAndFade()
 {
-    for (const bool innerExpands : {true, false})
+    for (const bool innerExpands : {false, true})
     {
         const FolderGlideModel::Folder folder{.children = 49u, .subAt = 0u, .subChild = 8u, .subExpanded = ! innerExpands};
         FolderGlideView reference(96.0f, std::vector<FolderGlideModel::Folder>{folder}, size_t{10u});
@@ -1480,6 +1480,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeCollapsePictureIsTheRowsAsDrawn", &TestTreeCollapsePictureIsTheRowsAsDrawn},
         {L"TestTreeRefusedCollapseLeavesTheGlideInFlight", &TestTreeRefusedCollapseLeavesTheGlideInFlight},
         {L"TestTreeCollapseThatDoesNotGlideKeepsNoPicture", &TestTreeCollapseThatDoesNotGlideKeepsNoPicture},
+        {L"TestTreeNestedBandKeepsTheOuterClipAndFade", &TestTreeNestedBandKeepsTheOuterClipAndFade},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
