@@ -454,4 +454,67 @@ void TestCompositionLayersReleasedOnEveryReleasePath()
         }
     });
 }
+
+void TestCompositionLayerComposedReadEqualsLayersOffOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto layersOn = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+        // The composed read against the frame with layers off, at one DPI; `flips`: the negative control's card.
+        const auto compare = [](UINT dpi, bool flips)
+        {
+            AttachedHostWindow window(DxUi::WindowHost::PresentationMode::CompositionSwapChain, true);
+            DxUi::WindowHost& host = window.Host();
+            auto theme             = host.GetTheme();
+            theme.reducedMotion    = true;
+            host.SetTheme(theme);
+            const Scene scene = BuildScene(host, flips);
+            Place(window, dpi);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            PumpFrames(window);
+            WindowHostBitmapCapture composed;
+            Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
+            const auto layers = Layers(host);
+            Require(layers.layers.size() == 1u && ! layers.layers.front().record.bgraPixels.empty(), "the composed read has the layer's record");
+            DxUi::Detail::DebugSetLayersEnabledForTest(false);
+            const WindowHostBitmapCapture reference = Capture(window, "the frame with layers off renders");
+            DxUi::Detail::DebugSetLayersEnabledForTest(true);
+            const auto& layer         = layers.layers.front();
+            const OracleCounts counts = CompareByLayerAlpha(composed, reference, layer);
+            std::cerr << std::format("    [W5.9] oracle {} DPI{}: layer {}x{} px at ({}, {}), surface offset ({}, {}), {} partly covered pixels; "
+                                     "differing pixels at layer alpha 0: {}, alpha 255: {}, in between: {}; largest difference {} per channel\n",
+                                     dpi,
+                                     flips ? " (negative control)" : "",
+                                     layer.sizePx.cx,
+                                     layer.sizePx.cy,
+                                     layer.originPx.x,
+                                     layer.originPx.y,
+                                     layer.surfaceOffsetPx.x,
+                                     layer.surfaceOffsetPx.y,
+                                     counts.partialPixels,
+                                     counts.alphaZero,
+                                     counts.alphaOpaque,
+                                     counts.alphaPartial,
+                                     counts.largest);
+            return counts;
+        };
+        for (const UINT dpi : {96u, 144u, 192u})
+        {
+            const OracleCounts counts = compare(dpi, false);
+            Require(counts.partialPixels != 0u, "the card has partly covered pixels (text, edges, the soft edge, the fill)");
+            // K1 (design section 7): exact where the layer is transparent or opaque, at most 1 per channel elsewhere.
+            Require(counts.alphaZero == 0u && counts.alphaOpaque == 0u && counts.largest <= 1u,
+                    std::format("the composed read equals the frame with layers off at {} DPI", dpi).c_str());
+        }
+        const OracleCounts wrong = compare(96u, true);
+        Require(wrong.alphaZero + wrong.alphaOpaque + wrong.alphaPartial != 0u && wrong.largest > 1u, "a layer whose picture is wrong is reported");
+    });
+}
 #pragma warning(pop)

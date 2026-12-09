@@ -8294,6 +8294,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerPromotesAPopupChildOnWarp);
     DXUI_RUN_TEST(TestCompositionLayersNeverInHwndOrEmbeddedHosts);
     DXUI_RUN_TEST(TestCompositionLayersReleasedOnEveryReleasePath);
+    DXUI_RUN_TEST(TestCompositionLayerComposedReadEqualsLayersOffOnWarp);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
     DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);

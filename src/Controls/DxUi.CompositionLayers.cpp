@@ -27,19 +27,38 @@ namespace
 thread_local bool t_layersEnabled = true;
 thread_local bool t_layerRecords  = false;
 
-// As PageTransition's ExactOrigin: a pixel at or before `px` whose DIP is whole (within 32 px), so the layer's world is shifted
-// by whole DIPs and every coordinate the paint rounds rounds as in the main surface.
-[[nodiscard]] float ExactOrigin(float worldOffsetDip, float scale, float px) noexcept
+// The fewest device pixels (at most 31) whose length in DIPs is whole at `scale`: 1 at a whole scale, 3 at 150 %, 5 at 125 %.
+[[nodiscard]] float WholeDipPeriod(float scale) noexcept
 {
-    for (float candidate = px; candidate > px - 32.0f; candidate -= 1.0f)
+    for (float pixels = 1.0f; pixels < 32.0f; pixels += 1.0f)
     {
-        const float dip = candidate / scale;
-        if (dip == std::round(dip) && dip * scale == candidate)
+        const float dip = pixels / scale;
+        if (dip == std::round(dip) && dip * scale == pixels)
+            return pixels;
+    }
+    return 1.0f;
+}
+
+// The layer's origin in the view, at or before `px` and at most `period - 1` pixels before it (as PageTransition's ExactOrigin,
+// with the place DirectComposition gave the update in its surface): the paint's world is shifted by (offset - origin) / scale
+// DIPs, a whole number where one exists, so every coordinate the paint rounds lands exactly offset - origin pixels from where
+// the main surface puts it. DirectComposition may hand out any place in a shared texture (BeginDraw's offset); at 150 % an
+// offset of 1 pixel is 2/3 DIP, which moved glyphs by a pixel before this.
+[[nodiscard]] float ExactOrigin(float worldOffsetDip, float scale, float offsetPx, float px, float period) noexcept
+{
+    for (float candidate = px; candidate > px - period; candidate -= 1.0f)
+    {
+        const float shift = offsetPx - candidate;
+        const float dip   = shift / scale;
+        if (dip == std::round(dip) && dip * scale == shift)
             return candidate;
     }
-    for (float candidate = px; candidate > px - 32.0f; candidate -= 1.0f)
-        if ((worldOffsetDip - (candidate / scale)) * scale == (worldOffsetDip * scale) - candidate)
+    for (float candidate = px; candidate > px - period; candidate -= 1.0f)
+    {
+        const float shift = offsetPx - candidate;
+        if ((worldOffsetDip + (shift / scale)) * scale == (worldOffsetDip * scale) + shift)
             return candidate;
+    }
     return px;
 }
 } // namespace
@@ -216,8 +235,10 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     }
     if (! (right > left && bottom > top) || ! std::isfinite(left) || ! std::isfinite(top))
         return true; // nothing of it is in the view: the layer keeps what it shows
-    left = ExactOrigin(world._31, sx, left);
-    top  = ExactOrigin(world._32, sy, top);
+    // Room for the origin to move back up to a whole-DIP period from the extent (ExactOrigin, chosen once DirectComposition has
+    // said where the update is): 0 at a whole scale, 2 pixels at 150 %.
+    const float padX = WholeDipPeriod(sx) - 1.0f;
+    const float padY = WholeDipPeriod(sy) - 1.0f;
     // The paint area of the frame (DIPs of the target) misses the layer: nothing in it changed (slice 1: an invalidation inside
     // the subtree adds its rectangle to the frame's region, which then meets the layer).
     if (host._paintClipBounded)
@@ -226,8 +247,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         if (clip.right <= left / sx || clip.left >= right / sx || clip.bottom <= top / sy || clip.top >= bottom / sy)
             return true;
     }
-    const auto widthPx  = static_cast<UINT>(right - left);
-    const auto heightPx = static_cast<UINT>(bottom - top);
+    const auto widthPx  = static_cast<UINT>(right - left + padX);
+    const auto heightPx = static_cast<UINT>(bottom - top + padY);
     const auto demote   = [&]() noexcept
     {
         RemoveLayer(layers, index, host._dcompVisual.get());
@@ -262,14 +283,6 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         Detail::Work().memory.compositionLayerBytes += layer.bytes;
         layers.commitPending = true;
     }
-    const POINT origin{static_cast<LONG>(left), static_cast<LONG>(top)};
-    if (origin.x != layer.originPx.x || origin.y != layer.originPx.y || layer.paints == 0u)
-    {
-        static_cast<void>(layer.visual->SetOffsetX(left));
-        static_cast<void>(layer.visual->SetOffsetY(top));
-        layer.originPx       = origin;
-        layers.commitPending = true;
-    }
 
     // The device context of the layers, on the host's device.
     wil::com_ptr_nothrow<ID2D1Device> device;
@@ -295,7 +308,18 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     wil::com_ptr_nothrow<IDXGISurface> drawSurface;
     if (FAILED(content->BeginDraw(nullptr, IID_PPV_ARGS(drawSurface.put()), &offset)) || ! drawSurface)
         return demote();
-    auto endSurface                          = wil::scope_exit([&]() noexcept { static_cast<void>(content->EndDraw()); });
+    auto endSurface = wil::scope_exit([&]() noexcept { static_cast<void>(content->EndDraw()); });
+    // The origin now that the update's place is known; the visual moves with it (committed with the surface's update).
+    left = ExactOrigin(world._31, sx, static_cast<float>(offset.x), left, padX + 1.0f);
+    top  = ExactOrigin(world._32, sy, static_cast<float>(offset.y), top, padY + 1.0f);
+    const POINT origin{static_cast<LONG>(left), static_cast<LONG>(top)};
+    if (origin.x != layer.originPx.x || origin.y != layer.originPx.y || layer.paints == 0u)
+    {
+        static_cast<void>(layer.visual->SetOffsetX(left));
+        static_cast<void>(layer.visual->SetOffsetY(top));
+        layer.originPx       = origin;
+        layers.commitPending = true;
+    }
     const D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
     wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
