@@ -22,3 +22,7 @@ void TestCompositionLayerPresentedImageEqualsCompositeOnWarp();
 // layer and a full-window layer at 96 and 192 DPI, median and worst of 50, on WARP and on the default adapter; on a hardware
 // default adapter, the process's local video memory before and after the promotion.
 void TestCompositionLayerCostsAreMeasured();
+// A layer never shows what the tree no longer shows: after the card's PopupLayer is hidden, the card is taken out and kept, the
+// root is replaced while the old tree is kept, or the card moves wholly out of the view, the next frame leaves no layer and
+// the composed read equals the frame painted with layers off.
+void TestCompositionLayerFollowsTheTreeOnWarp();

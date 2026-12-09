@@ -8296,6 +8296,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayersReleasedOnEveryReleasePath);
     DXUI_RUN_TEST(TestCompositionLayerComposedReadEqualsLayersOffOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPresentedImageEqualsCompositeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerFollowsTheTreeOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);

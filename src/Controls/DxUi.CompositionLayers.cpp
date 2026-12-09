@@ -91,6 +91,10 @@ struct CompositionLayer final
     uint64_t paintedFrame = 0u;
     uint64_t drawTicks    = 0u; // QueryPerformanceCounter ticks of the last paint, BeginDraw to EndDraw
     bool visualAdded      = false;
+    // The world and pixel scale the subtree was last met under (Panel::Paint's), so the end of a frame can ask whether its extent
+    // still meets the view.
+    D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Identity();
+    D2D1_SIZE_F scale{1.0f, 1.0f};
     Detail::LiveResourceCount live;
     WindowHostBitmapCapture record;
 };
@@ -189,6 +193,59 @@ catch (...)
 {
     layer.record = {};
 }
+
+// The subtree's extent under `world` at `scale`, in device pixels of the view, clipped to the view; the whole view when the
+// subtree declares no extent. False when nothing of it is in the view.
+[[nodiscard]] bool ViewRectPx(
+    ControlHost& host, const Control& child, const D2D1_MATRIX_3X2_F& world, D2D1_SIZE_F scale, D2D1_SIZE_F viewPx, D2D1_RECT_F& rect) noexcept
+{
+    const float viewW = viewPx.width;
+    const float viewH = viewPx.height;
+    rect              = D2D1::RectF(0.0f, 0.0f, viewW, viewH);
+    D2D1_RECT_F extent{};
+    if (PaintExtentAccess::Extent(host, child, extent))
+    {
+        const D2D1_POINT_2F corners[4] = {{extent.left, extent.top}, {extent.right, extent.top}, {extent.left, extent.bottom}, {extent.right, extent.bottom}};
+        float minX = INFINITY, minY = INFINITY, maxX = -INFINITY, maxY = -INFINITY;
+        for (const D2D1_POINT_2F& corner : corners)
+        {
+            const float x = ((corner.x * world._11) + (corner.y * world._21) + world._31) * scale.width;
+            const float y = ((corner.x * world._12) + (corner.y * world._22) + world._32) * scale.height;
+            minX          = (std::min)(minX, x);
+            minY          = (std::min)(minY, y);
+            maxX          = (std::max)(maxX, x);
+            maxY          = (std::max)(maxY, y);
+        }
+        rect = D2D1::RectF(
+            (std::max)(0.0f, std::floor(minX)), (std::max)(0.0f, std::floor(minY)), (std::min)(viewW, std::ceil(maxX)), (std::min)(viewH, std::ceil(maxY)));
+    }
+    return rect.right > rect.left && rect.bottom > rect.top && std::isfinite(rect.left) && std::isfinite(rect.top);
+}
+
+// The tree still shows the layer's owner (review H1, M5): a PopupLayer's child, visible through every ancestor up to this host's
+// current root, its extent meeting the view. Read from the tree at the end of every frame, never from whether Divert was
+// reached (a region frame that misses the layer, or a hidden ancestor, never reaches it).
+[[nodiscard]] bool ShownByTree(ControlHost& host, const Control* root, D2D1_SIZE_F viewPx, const CompositionLayer& layer) noexcept
+{
+    const Control& owner = *layer.owner;
+    if (dynamic_cast<const PopupLayer*>(ControlModelQueryAccess::LogicalParent(owner)) == nullptr)
+        return false;
+    for (const Control* control = &owner;;)
+    {
+        if (! control->IsVisible())
+            return false;
+        const Control* const parent = ControlModelQueryAccess::LogicalParent(*control);
+        if (parent == nullptr)
+        {
+            if (control != root)
+                return false;
+            break;
+        }
+        control = parent;
+    }
+    D2D1_RECT_F rect{};
+    return ViewRectPx(host, owner, layer.world, layer.scale, viewPx, rect);
+}
 } // namespace
 
 bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& child)
@@ -214,35 +271,19 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     float dpiX = 96.0f;
     float dpiY = 96.0f;
     dc->GetDpi(&dpiX, &dpiY);
-    const float sx    = dpiX / 96.0f;
-    const float sy    = dpiY / 96.0f;
-    const float viewW = static_cast<float>(host._swapChainWidthPx);
-    const float viewH = static_cast<float>(host._swapChainHeightPx);
-    float left        = 0.0f;
-    float top         = 0.0f;
-    float right       = viewW;
-    float bottom      = viewH;
-    D2D1_RECT_F extent{};
-    if (PaintExtentAccess::Extent(host, child, extent))
-    {
-        const D2D1_POINT_2F corners[4] = {{extent.left, extent.top}, {extent.right, extent.top}, {extent.left, extent.bottom}, {extent.right, extent.bottom}};
-        float minX = INFINITY, minY = INFINITY, maxX = -INFINITY, maxY = -INFINITY;
-        for (const D2D1_POINT_2F& corner : corners)
-        {
-            const float x = ((corner.x * world._11) + (corner.y * world._21) + world._31) * sx;
-            const float y = ((corner.x * world._12) + (corner.y * world._22) + world._32) * sy;
-            minX          = (std::min)(minX, x);
-            minY          = (std::min)(minY, y);
-            maxX          = (std::max)(maxX, x);
-            maxY          = (std::max)(maxY, y);
-        }
-        left   = (std::max)(0.0f, std::floor(minX));
-        top    = (std::max)(0.0f, std::floor(minY));
-        right  = (std::min)(viewW, std::ceil(maxX));
-        bottom = (std::min)(viewH, std::ceil(maxY));
-    }
-    if (! (right > left && bottom > top) || ! std::isfinite(left) || ! std::isfinite(top))
-        return true; // nothing of it is in the view: the layer keeps what it shows
+    const float sx = dpiX / 96.0f;
+    const float sy = dpiY / 96.0f;
+    layer.world    = world;
+    layer.scale    = D2D1::SizeF(sx, sy);
+    D2D1_RECT_F view{};
+    // Nothing of it is in the view: nothing to paint here or in the main surface; the end of the frame demotes it (review M5).
+    if (! ViewRectPx(
+            host, child, world, layer.scale, D2D1::SizeF(static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)), view))
+        return true;
+    float left         = view.left;
+    float top          = view.top;
+    const float right  = view.right;
+    const float bottom = view.bottom;
     // Room for the origin to move back up to a whole-DIP period from the extent (ExactOrigin, chosen once DirectComposition has
     // said where the update is): 0 at a whole scale, 2 pixels at 150 %.
     const float padX = WholeDipPeriod(sx) - 1.0f;
@@ -413,7 +454,8 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     for (size_t index = layers.layers.size(); index-- > 0u;)
     {
         const CompositionLayer& layer = *layers.layers[index];
-        if (layer.ownerLifetime.expired() || ! layer.owner->IsVisible())
+        if (layer.ownerLifetime.expired() ||
+            ! ShownByTree(host, host._root.get(), D2D1::SizeF(static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)), layer))
         {
             RemoveLayer(layers, index, host._dcompVisual.get());
             host.Invalidate();

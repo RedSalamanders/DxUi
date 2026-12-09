@@ -111,8 +111,10 @@ private:
 
 struct Scene final
 {
+    DxUi::Panel* root       = nullptr;
     DxUi::PopupLayer* popup = nullptr;
     Card* card              = nullptr;
+    DxUi::Label* label      = nullptr;
 };
 
 Scene BuildScene(DxUi::ControlHost& host, bool flips = false, D2D1_RECT_F cardDip = kCardDip, D2D1_SIZE_F viewDip = {kViewWidthDip, kViewHeightDip})
@@ -128,9 +130,10 @@ Scene BuildScene(DxUi::ControlHost& host, bool flips = false, D2D1_RECT_F cardDi
     scene.card = scene.popup->AddChild<Card>(flips);
     Require(scene.card != nullptr, "the card is added");
     scene.card->SetBounds(cardDip);
-    auto* label = scene.card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
-    Require(label != nullptr, "the card's label is added");
-    label->SetBounds(D2D1::RectF(cardDip.left + 12.0f, cardDip.top + 30.0f, cardDip.right - 12.0f, cardDip.top + 54.0f));
+    scene.label = scene.card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+    Require(scene.label != nullptr, "the card's label is added");
+    scene.label->SetBounds(D2D1::RectF(cardDip.left + 12.0f, cardDip.top + 30.0f, cardDip.right - 12.0f, cardDip.top + 54.0f));
+    scene.root = root.get();
     host.SetRoot(std::move(root));
     return scene;
 }
@@ -588,6 +591,105 @@ void TestCompositionLayerPresentedImageEqualsCompositeOnWarp()
             described += std::format("; captured {}x{} px, expected {}x{} px", shown.widthPx, shown.heightPx, expected.widthPx, expected.heightPx);
         std::cerr << "    [W5.9] presented image against the CPU composite: " << described << '\n';
         Require(status == DxUi::TestSupport::PresentedCaptureStatus::Captured, "the image the system composes with the layer equals the CPU composite");
+    });
+}
+
+namespace
+{
+// A composition window on WARP with reduced motion, layer records on (the composed read reads the records of presented frames).
+[[nodiscard]] std::unique_ptr<AttachedHostWindow> CompositionWindow()
+{
+    auto window         = std::make_unique<AttachedHostWindow>(DxUi::WindowHost::PresentationMode::CompositionSwapChain, true);
+    auto theme          = window->Host().GetTheme();
+    theme.reducedMotion = true;
+    window->Host().SetTheme(theme);
+    DxUi::Detail::DebugSetLayerRecordsForTest(true);
+    return window;
+}
+
+// The composed read against the frame painted with layers off: the number of differing pixels.
+[[nodiscard]] size_t ComposedAgainstLayersOff(AttachedHostWindow& window, const char* context)
+{
+    WindowHostBitmapCapture composed;
+    Require(DxUi::Detail::DebugCaptureComposedForTest(window.Host(), composed), context);
+    DxUi::Detail::DebugSetLayersEnabledForTest(false);
+    const auto layersOn                     = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+    const WindowHostBitmapCapture reference = Capture(window, context);
+    return DifferingPixels(composed, reference);
+}
+} // namespace
+
+void TestCompositionLayerFollowsTheTreeOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        enum class Change : uint8_t
+        {
+            HidePopupLayer,
+            RemoveCard,
+            ReplaceRoot,
+            MoveOutOfView,
+        };
+        std::string failures;
+        for (const Change change : {Change::HidePopupLayer, Change::RemoveCard, Change::ReplaceRoot, Change::MoveOutOfView})
+        {
+            std::unique_ptr<DxUi::Control> kept; // what the application keeps alive, destroyed after the window
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().paints != 0u, "the card's layer is painted");
+            const char* name = "";
+            switch (change)
+            {
+                case Change::HidePopupLayer:
+                    name = "the card's PopupLayer is hidden";
+                    scene.popup->SetVisible(false);
+                    break;
+                case Change::RemoveCard:
+                    name = "the card is removed from its PopupLayer and kept alive";
+                    kept = scene.popup->TakeChild(0u);
+                    Require(kept.get() == scene.card, "the card is taken out");
+                    break;
+                case Change::ReplaceRoot:
+                {
+                    // The application keeps the old tree's PopupLayer (with the card) and replaces the root.
+                    name = "the root is replaced while the old tree is kept alive";
+                    kept = scene.root->TakeChild(1u);
+                    Require(kept.get() == scene.popup, "the PopupLayer is taken out of the old root");
+                    auto root     = std::make_unique<DxUi::Panel>();
+                    auto* stripes = root->AddChild<Stripes>();
+                    Require(stripes != nullptr, "the new root's stripes are added");
+                    stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+                    host.SetRoot(std::move(root));
+                    break;
+                }
+                case Change::MoveOutOfView:
+                    name = "the card is moved wholly out of the view";
+                    scene.label->SetBounds(D2D1::RectF(-488.0f, 60.0f, -352.0f, 84.0f));
+                    scene.card->SetBounds(D2D1::RectF(-500.0f, 30.0f, -340.0f, 130.0f));
+                    break;
+            }
+            PumpFrames(*window);
+            const size_t layerCount = Layers(host).layers.size();
+            const size_t differing  = ComposedAgainstLayersOff(*window, "the composed read renders");
+            std::cerr << std::format("    [W5.9] after {}: {} layer(s), {} pixels differ from the frame with layers off\n", name, layerCount, differing);
+            if (layerCount != 0u || differing != 0u)
+                failures += std::format("{}{} ({} layer(s), {} differing pixels)", failures.empty() ? "" : "; ", name, layerCount, differing);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer outlives what the tree shows: {}", failures).c_str());
     });
 }
 
