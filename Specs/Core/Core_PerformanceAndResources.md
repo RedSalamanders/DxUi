@@ -390,10 +390,12 @@ snapshot, delta and receipt.
   extents a `Grid` builds for groups that are not its cached layout. A paint, a hover change, a Page Down and a scroll
   step of a grouped million-row `Grid` build nothing and read the same rows as at a thousand rows
   (`Controls.Tests.GridVirtualRows.h`). A hover change of that `Grid` allocates nothing of DxUi's own once the brush of
-  the hovered row's fill exists: on `FX9`'s `rows-1m-lean` variant, whose model writes its cells without allocating, the
-  only allocations of a hover frame are the `Tree` model's, formatting its rows for the frame painted whole
-  (`Embedded.Tests.PerformanceGridDataPaths.h`; the fixture's `model.cellDataAllocations` and `model.treeItemAllocations`
-  give the models' share of every step's `cppAllocations`).
+  the hovered row's fill exists, and it repaints only the row left and the row entered: on `FX9`'s `rows-1m-lean`
+  variant, whose model writes its cells without allocating, a hover frame after the first repaints a region of 45,920 of
+  the 921,600 pixels (`frame.paintRegionFull` 0), paints the root and the `Grid` only (2 executions; the `Tree` beside it
+  is neither painted nor asked for a row), draws 10 cells (`text.gridCellGlyphRunDraws`), asks the `Grid` model for those
+  10 cells and twice for the hovered cell (the embedded host calls `OnMouseMove` twice per move), and allocates nothing (`Embedded.Tests.PerformanceGridDataPaths.h`; the fixture's
+  `model.cellDataAllocations` and `model.treeItemAllocations` give the models' share of every step's `cppAllocations`).
 - **Rich documents.** `hoveredTitleCalls` counts each `RichTextEditor::HoveredTitle` resolution (the hover title under a
   point, asked for by the host's supplemental tooltip), and `hoverScanElements` each semantic element a pointer-hover
   lookup tests one by one. Hover lookups go through the prepared hover index, so the latter stays 0.
