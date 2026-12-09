@@ -60,7 +60,9 @@ The `motion` group of the tokens names the shared motion system. Controls move o
 - Corners: `radius-sm` (4) is the default for buttons, fields, menus, popups and tooltips. Tabs and tags use `radius-tab` (5), Selector buttons and Modern combos use `radius-md` (6), overlay cards and toggle rows use `radius-lg` (8), and the toggle track uses `radius-pill`.
 - Every outline is `stroke-hairline` (1 DIP). It is drawn in whole device pixels, at least one (`max(1, round(scale))`:
   one pixel at 100% and 125%, two at 150% and 175%), on pixel centres inside the pixel-snapped outline, so it never
-  spreads over two pixels at partial alpha.
+  spreads over two pixels at partial alpha. The same holds for separators, slider ticks, button chrome and
+  the borders and rims of popups and menus. Focus rings, glyph strokes, carets, text underlines, hatch and
+  chart lines, and rich text and diagram content are exempt and keep their own widths.
 - Elevation is reserved for overlays. Menus use `shadow-menu` and ComboBox popups use `shadow-popup`, with acrylic variants for the Acrylic material. Panels and cards stay flat with a `borderDefault` hairline.
 - Overlay materials are Solid (default), Mica, MicaAlt and Acrylic, with backdrop blur 28, 34 and 40 respectively (tokens `material-*`: blur and backdrop opacity per theme).
 - A blurred overlay shows the content behind it as it is now: an in-window overlay (the ComboBox list) blurs the view's own surface in every frame, and a menu popup window takes DWM's transient backdrop, so DWM draws its border, corners and shadow and no rectangle of backdrop shows around it. Pick Solid when the content behind would compete with the overlay's text; High Contrast always draws Solid.

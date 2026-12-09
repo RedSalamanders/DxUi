@@ -609,9 +609,20 @@ rectangle snapped to device pixels (its outer edge), its stroke centred half its
 the border is exactly that many pixels of its colour with no partial pixel on either side; its corner radius shrinks by the
 same half width. An opaque fill under an opaque border stops at the stroke's centre line; a translucent fill or border
 fills the whole snapped rectangle, so a translucent border reads as one blend over the fill. A separator is the same width,
-on the whole pixels nearest its centre. The shared helpers (`HairlineWidthDip`, `ResolveHairlineBorder`,
-`HairlineEdgeCenterDip`, `HairlineCenterDip`, through `DrawRoundedRect`) draw every control outline and separator; focus
-rings, glyph strokes, carets, graph lines and rich content strokes keep their own widths.
+on the whole pixels nearest its centre. A border of N DIP (`ResolveBorder`; a hairline is N = 1) follows the
+same rule with `max(1, round(N * scale))` pixels; a rectangle narrower or lower than two border widths is filled
+with the border colour, so it never shows fill between two borders that overlap. The scale is the painted
+surface's device pixels per DIP (the embedded host's paint DPI, which may be fractional, or the window's DPI),
+the same scale the translation snap uses.
+
+On whole device pixels: every control outline and separator through the shared helpers (`HairlineWidthDip`,
+`ResolveBorder`, `ResolveHairlineBorder`, `HairlineEdgeCenterDip`, `HairlineCenterDip`, through
+`DrawRoundedRect`), including the `Button` chrome border and split divider, the `Slider` tick marks, the menu
+slider thumb border, the `TabControl` bounds and content fills and header clip, the overlay material's outer
+border, inner border and top rim, the shared transient surface's border, inner rim and fills, and a shape whose
+border has its fill's colour, which is drawn as its snapped rectangle alone (so it is exactly its stated size).
+Exempt, drawn at their own widths and positions: focus rings, glyph strokes (check marks, chevrons, icons),
+carets, text underlines, hatch and chart lines, and rich text and diagram content.
 
 ## Painted extent
 
