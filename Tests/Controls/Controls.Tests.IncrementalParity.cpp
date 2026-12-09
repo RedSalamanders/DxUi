@@ -9,6 +9,9 @@
 #include "Support.Tests.ComboBoxPopupLayout.h"
 #include "Support.Tests.CrispGeometry.h"
 #include "Support.Tests.IncrementalParity.h"
+
+// After the two above (W5.13 M1, shared with the embedded suite).
+#include "Embedded.Tests.CrispMotion.h"
 #include "Support.Tests.LayoutScopes.h"
 #include "Support.Tests.PageTransitions.h"
 #include "Support.Tests.PaintRegions.h"
@@ -509,6 +512,11 @@ void TestNativeHairlinesAreWholeDevicePixels()
 void TestNativeTranslationSnapsY()
 {
     CrispGeometry::RunSnappedTranslation<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13 (M1): a card sliding by fractional steps keeps a whole border row and its text's rows, in the window's pixels.
+void TestNativeSlidingCardKeepsTextOnItsBorder()
+{
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native");
 }
 
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
@@ -1129,6 +1137,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
     DXUI_RUN_TEST(TestNativeHairlinesAreWholeDevicePixels);
     DXUI_RUN_TEST(TestNativeTranslationSnapsY);
+    DXUI_RUN_TEST(TestNativeSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
     DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
     DXUI_RUN_TEST(TestNativeCursorUnderEffects);

@@ -16,7 +16,7 @@
 // - TestReduceCrossFadesAndRemoveLands (rule 9).
 // - TestSnapshotBudgetBothSides (rule 5), TestSizeDpiAndDeviceChangesLand (rule 8), TestPageTransitionParity (rule 10).
 // - TestFx11SlideKeepsTextRowsOnTheBorderRows (W5.13): in every frame of a slow FX11 slide, at 100 and 150 %, the text's first
-//   ink row is as far under its box's border row as at rest.
+//   ink row is as far under its box's border row as at rest (the slide is horizontal: its rows cannot move).
 // Built with DXUI_W56_BEFORE defined, it compiles against the library before W5.6 (only the checks that read W5.6's state are
 // left out): how each test was seen failing on the old code.
 #if ! defined(DXUI_W56_BEFORE)
@@ -722,9 +722,11 @@ inline void TestSlideFramesAllocateNothing(GraphicsFixture& gpu)
 // advances 1 ms a frame, so every frame of the slide is drawn and read. The outgoing page is empty and the incoming one holds a
 // bordered box (a CardPanel) with a line of text, so what differs from the landed empty page is the incoming page. In every
 // frame that shows the whole box, the box's top border row and the first row of the text's ink are found, and the rows between
-// them are as many as at rest: the slide moves the page in X only, and a pure translation draws its Y on whole device pixels
-// (W5.13), so the text never moves against its border. The ink's first row is the first that differs at all from the box's
-// fill: the slide fades the page in while it shifts it, and both change how dark a faint row is, never which rows hold ink.
+// them are as many as at rest. The PageHost slide is horizontal, drawn on the page transition's own path (a translation in X
+// only, never through RenderEffectsAccess::SampleAt), so rows cannot move in it: this test proves the slide keeps its rows and
+// its fade does not change which rows hold ink, not the W5.13 snap of a vertical translation (Embedded.Tests.CrispMotion.h
+// proves that). The ink's first row is the first that differs at all from the box's fill: the slide fades the page in while
+// it shifts it, and both change how dark a faint row is, never which rows hold ink.
 inline void TestFx11SlideKeepsTextRowsOnTheBorderRows(GraphicsFixture& gpu)
 {
     const D2D1_RECT_F bounds = D2D1::RectF(8.0f, 8.0f, 232.0f, 168.0f); // FX11's PageHost

@@ -190,6 +190,7 @@
   "Tests/Embedded/Embedded.Tests.ComplexUiProfiling.h",
   "Tests/Embedded/Embedded.Tests.ControlMotionCatalog.h",
   "Tests/Embedded/Embedded.Tests.CrispGeometry.h",
+  "Tests/Embedded/Embedded.Tests.CrispMotion.h",
   "Tests/Embedded/Embedded.Tests.Embedded.cpp",
   "Tests/Embedded/Embedded.Tests.EmbeddedAccessibility.h",
   "Tests/Embedded/Embedded.Tests.EmbeddedTextInput.h",
