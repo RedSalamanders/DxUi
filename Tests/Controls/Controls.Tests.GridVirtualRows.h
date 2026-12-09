@@ -382,3 +382,134 @@ inline void TestGridRowArithmeticMatchesAReferenceWithOneExtentPerItem()
     for (const GridArithmeticCase& testCase : GridArithmeticCases())
         CheckGridArithmeticCase(testCase);
 }
+
+// What the visible-body walk (paint's and GetVisibleWorkMetrics': a window-less host draws nothing, so the metrics, which read each
+// visible cell once, stand for the paint), a hover change, a key and a scroll step read at 1,000, 100,000 and 1,000,000 rows, and the bytes the row
+// arithmetic holds. The rows read are the rows in view whatever the count, the list's search steps grow at most with the
+// logarithm of the count, and the row arithmetic holds nothing per row (at most one exception per group header).
+struct GridRowWork
+{
+    uint64_t paintReads     = 0u;
+    uint64_t paintSteps     = 0u;
+    uint64_t hoverReads     = 0u;
+    uint64_t hoverSteps     = 0u;
+    uint64_t keyReads       = 0u;
+    uint64_t keySteps       = 0u;
+    uint64_t scrollReads    = 0u;
+    uint64_t scrollSteps    = 0u;
+    uint64_t builds         = 0u; // row-extents builds and group walks over all of the above
+    size_t rowExtentsBytes  = 0u;
+    size_t groupLayoutBytes = 0u;
+};
+
+[[nodiscard]] inline GridRowWork MeasureGridRowWork(size_t rows, bool grouped)
+{
+    using namespace DxUi;
+    std::vector<ArithmeticGridModel::Group> groups;
+    if (grouped)
+        for (size_t start = 0u; start + 100u <= rows; start += 100u)
+            groups.push_back({start, 90u, (start / 100u) % 10u == 3u});
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* grid = root->AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 240.0f));
+    grid->SetRowHeightDip(grouped ? 40.0f : 28.0f); // grouped: every group header is an exception of the list
+    ArithmeticGridModel model(rows, std::move(groups));
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    grid->EnsureRowVisible(rows / 2u + 1u);
+    static_cast<void>(grid->GetVisibleWorkMetrics());
+
+    GridRowWork work;
+    const auto measure = [&](auto&& action, uint64_t& reads, uint64_t& steps)
+    {
+        const Detail::WorkCounterScope scope;
+        model.cellReads = 0u;
+        action();
+        reads = model.cellReads;
+        steps = scope.Delta().lists.listExtentsSteps;
+        work.builds += scope.Delta().lists.gridRowExtentsBuilds + scope.Delta().lists.gridGroupWalks + scope.Delta().lists.gridGroupLayoutRebuilds;
+    };
+    measure([&] { static_cast<void>(grid->GetVisibleWorkMetrics()); }, work.paintReads, work.paintSteps);
+    const std::optional<size_t> shownRow   = grid->GetVisibleRowAt(1u);
+    const std::optional<D2D1_RECT_F> shown = shownRow ? grid->GetVisibleRowRect(*shownRow) : std::nullopt;
+    Require(shown.has_value(), "a row is in view");
+    const float y = (shown->top + shown->bottom) * 0.5f;
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, y), 0u));
+    measure([&] { static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(20.0f, y + 40.0f), 0u)); }, work.hoverReads, work.hoverSteps);
+    Require(grid->RequestSelectRow(*shownRow, 0u), "a row is selected");
+    measure([&] { static_cast<void>(grid->OnKeyDown(host, VK_NEXT, 0u)); }, work.keyReads, work.keySteps);
+    measure(
+        [&]
+    {
+        grid->DebugSetVerticalScrollOffset(grid->DebugGetVerticalScrollOffsetDip() + 333.25);
+        static_cast<void>(grid->GetVisibleWorkMetrics());
+    },
+        work.scrollReads,
+        work.scrollSteps);
+    const auto probe      = ControlModelQueryAccess::ProbeGridVertical(*grid, 0u, 0.0);
+    work.rowExtentsBytes  = probe.rowExtentsBytes;
+    work.groupLayoutBytes = probe.groupLayoutBytes;
+    return work;
+}
+
+inline void TestGridRowWorkDoesNotGrowWithTheRowCount()
+{
+    using namespace DxUi;
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The suite's data-path verification lists every visible row to check the cached answers: the counts are an application's.
+    const Grid::DataPathVerification verification = Grid::DebugGetDataPathVerification();
+    Grid::DebugSetDataPathVerification(Grid::DataPathVerification::Off);
+    const auto restore = wil::scope_exit([verification] { Grid::DebugSetDataPathVerification(verification); });
+#endif
+    constexpr std::array<size_t, 3u> kCounts{1'000u, 100'000u, 1'000'000u};
+    for (const bool grouped : {false, true})
+    {
+        std::array<GridRowWork, 3u> work{};
+        for (size_t index = 0u; index < kCounts.size(); ++index)
+        {
+            work[index]          = MeasureGridRowWork(kCounts[index], grouped);
+            const GridRowWork& w = work[index];
+            std::printf("W10.1 Grid %s, %zu rows: rows read paint %llu, hover %llu, Page Down %llu, scroll step %llu; list steps paint %llu, hover %llu, "
+                        "key %llu, scroll %llu; builds %llu; row extents %zu B, group layout %zu B\n",
+                        grouped ? "grouped (a group per 100 rows)" : "ungrouped",
+                        kCounts[index],
+                        static_cast<unsigned long long>(w.paintReads),
+                        static_cast<unsigned long long>(w.hoverReads),
+                        static_cast<unsigned long long>(w.keyReads),
+                        static_cast<unsigned long long>(w.scrollReads),
+                        static_cast<unsigned long long>(w.paintSteps),
+                        static_cast<unsigned long long>(w.hoverSteps),
+                        static_cast<unsigned long long>(w.keySteps),
+                        static_cast<unsigned long long>(w.scrollSteps),
+                        static_cast<unsigned long long>(w.builds),
+                        w.rowExtentsBytes,
+                        w.groupLayoutBytes);
+            Require(w.paintReads > 0u && w.scrollReads > 0u, "a paint reads the rows in view");
+            Require(w.builds == 0u, "a paint, a hover change, a key and a scroll step build no row extents and walk no group");
+        }
+        const GridRowWork& few = work.front();
+        for (size_t index = 1u; index < kCounts.size(); ++index)
+        {
+            const GridRowWork& many = work[index];
+            // A search over n headers takes about log2(n) steps, and an action makes a fixed number of searches, so the steps of
+            // an action grow with log2 of the row count: from 1k to 1M rows they about quadruple, where a walk would grow 1000
+            // times. The bound allows the step count to grow by the row count's log2 ratio plus one.
+            uint64_t log2Ratio = 0u;
+            for (size_t ratio = kCounts[index] / kCounts.front(); ratio > 1u; ratio /= 2u)
+                ++log2Ratio;
+            const auto withinLog = [&](uint64_t manySteps, uint64_t fewSteps) { return manySteps <= fewSteps * (log2Ratio + 1u) + 8u; };
+            Require(many.paintReads == few.paintReads && many.hoverReads == few.hoverReads && many.keyReads == few.keyReads &&
+                        many.scrollReads == few.scrollReads,
+                    "the rows read are the rows in view, whatever the row count");
+            Require(withinLog(many.paintSteps, few.paintSteps) && withinLog(many.hoverSteps, few.hoverSteps) && withinLog(many.keySteps, few.keySteps) &&
+                        withinLog(many.scrollSteps, few.scrollSteps),
+                    "the list's search steps grow no faster than the logarithm of the row count");
+            if (! grouped)
+                Require(many.rowExtentsBytes == 0u && many.groupLayoutBytes == few.groupLayoutBytes, "an ungrouped grid's row arithmetic holds no bytes");
+            else
+                Require(many.rowExtentsBytes <= 2u * 24u * (kCounts[index] / 100u) + 512u,
+                        "a grouped grid's row extents hold one exception per header at most");
+        }
+    }
+}

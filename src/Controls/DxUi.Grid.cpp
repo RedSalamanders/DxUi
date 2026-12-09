@@ -3800,6 +3800,10 @@ ControlModelQueryAccess::GridVerticalProbe ControlModelQueryAccess::ProbeGridVer
                                                       .topDip     = item.rectDip.top,
                                                       .bottomDip  = item.rectDip.bottom});
     }
+    if (const Detail::GridRowExtents* rows = grid._groupLayoutCache.rows.get())
+        probe.rowExtentsBytes = sizeof(Detail::GridRowExtents) + rows->list.HeapBytes() + (rows->ownPrefix ? (rows->groups.size() + 1u) * sizeof(size_t) : 0u);
+    probe.groupLayoutBytes =
+        (grid._groupLayoutCache.groups.capacity() * sizeof(GridGroupDesc)) + (grid._groupLayoutCache.collapsedRowsBefore.capacity() * sizeof(size_t));
     return probe;
 }
 

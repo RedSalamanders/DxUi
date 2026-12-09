@@ -1703,7 +1703,13 @@ fails a test instead of painting stale rows.
 
 Rows have one height, so a row's top is its index less the rows of collapsed groups before it, times the row height,
 plus the group headers above it: the copy keeps the collapsed rows before each group, and a top, a visible ordinal and
-the row at an ordinal are binary searches over the groups. Arrow keys, Home, End, Page Up and Page Down, the nearest
+the row at an ordinal are binary searches over the groups. The vertical arithmetic (a row's top, the body height, the
+rows and headers in a viewport, the row at a point, Page Up and Page Down, bringing a row into view, the clamped,
+aligned and resting scroll offsets) goes through the private [list extents](../Core/Core_PerformanceAndResources.md)
+the `Tree` uses (plan item `W10.1`): one item per visible row or group header, one default extent, the row height, and
+an exception per header only when the header height differs. The Grid keeps these extents beside its group copy and
+builds them again, at a cost in groups, when the groups, the row count or a row or header height change
+(`lists.gridRowExtentsBuilds`); an ungrouped Grid holds none. Arrow keys, Home, End, Page Up and Page Down, the nearest
 visible row after a collapse and hit testing list no rows and allocate nothing; a Shift range lists only the rows it
 selects, Ctrl+Shift the rows it adds. Stable ids name one row each: a range ends at the model's row for the anchor's id.
 The copies are O(groups) and O(columns), never O(rows). `GridSelectionModel::GetEpoch` moves exactly when the ordered

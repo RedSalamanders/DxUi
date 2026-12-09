@@ -12,8 +12,11 @@
   offset, the rules the `Grid` keeps today. The `ComboBox` popup now places, hit tests, pages, reveals and clamps its
   rows and its scroll bar thumb through the primitive with no change of pixels or behaviour, and finds a row's place in
   its filtered list by a binary search instead of a scan: a paint, a hit test or a key reads only the rows it shows,
-  whatever the item count (new counter `popups.comboBoxPopupRowsRead`). The menu popup and `Grid` move onto the
-  primitive in later slices.
+  whatever the item count (new counter `popups.comboBoxPopupRowsRead`). `Grid` now places, hit tests, pages, reveals,
+  clamps and rests its rows and group headers vertically through the primitive with no change of pixels or behaviour;
+  it keeps the extents beside its cached group layout, rebuilds them only when the groups, the row count or a height
+  change (new counter `lists.gridRowExtentsBuilds`), and a paint, a hover, a key or a scroll step of a million-row
+  grid reads only the rows in view.
   - The menu popup now places, hit tests, clamps, reveals and finds its first painted row through the primitive, over
     rows of different heights and its padding, with no change of pixels or behaviour: its paint, hit test, reveal and
     clamp read a few rows whatever the item count.

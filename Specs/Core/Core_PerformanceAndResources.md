@@ -384,8 +384,12 @@ snapshot, delta and receipt.
   row, the one that takes the focus, and builds no index (its model answers lookups itself); on `FX11` every expand keeps
   no record and every collapse the six rows it removes, and none copies a record (`Embedded.Tests.TreeDataPaths.h`;
   receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6`). `listExtentsSteps` counts the search steps of the private
-  list extents a `Tree` places its rows with (W10.1): binary-search halvings over its exceptions and boundary
-  corrections; a query over a million exceptions takes about 20.
+  list extents a `Tree` and a `Grid` place their rows with (W10.1): binary-search halvings over its exceptions and boundary
+  corrections; a query over a million exceptions takes about 20. `gridRowExtentsBuilds` counts each build of a `Grid`'s
+  cached row extents (its groups, row count or a row or header height changed); `gridGroupWalks` now also counts the
+  extents a `Grid` builds for groups that are not its cached layout. A paint, a hover change, a Page Down and a scroll
+  step of a grouped million-row `Grid` build nothing and read the same rows as at a thousand rows
+  (`Controls.Tests.GridVirtualRows.h`).
 - **Rich documents.** `hoveredTitleCalls` counts each `RichTextEditor::HoveredTitle` resolution (the hover title under a
   point, asked for by the host's supplemental tooltip), and `hoverScanElements` each semantic element a pointer-hover
   lookup tests one by one. Hover lookups go through the prepared hover index, so the latter stays 0.

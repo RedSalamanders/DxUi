@@ -312,6 +312,8 @@ struct ControlModelQueryAccess
         double alignedExtentDip = 0.0; // GetVerticalScrollableExtent
         double restingOffsetDip = 0.0; // NormalizeVerticalScrollOffset of the offset asked for
         std::vector<Item> items;       // BuildVisibleBodyItems at the current offset
+        size_t rowExtentsBytes  = 0u;  // the cached row extents: the object, its exceptions (one per header at most)
+        size_t groupLayoutBytes = 0u;  // the cached groups and their collapsed-row prefix, by capacity
     };
     [[nodiscard]] static GridVerticalProbe ProbeGridVertical(const Grid& grid, size_t rowIndex, double offsetDip);
     [[nodiscard]] static uint64_t Revision(const Tree& owner) noexcept

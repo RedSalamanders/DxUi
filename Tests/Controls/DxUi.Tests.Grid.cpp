@@ -6390,4 +6390,5 @@ void RunGridTests()
     DXUI_RUN_TEST(TestSelectionModelEpochMovesExactlyWhenTheOrderedSelectionChanges);
     DXUI_RUN_TEST(TestSelectionModelAssignInOrderMatchesTheHashSetMembership);
     DXUI_RUN_TEST(TestGridRowArithmeticMatchesAReferenceWithOneExtentPerItem);
+    DXUI_RUN_TEST(TestGridRowWorkDoesNotGrowWithTheRowCount);
 }
