@@ -1242,7 +1242,12 @@ struct MenuPopup
 
     void EnsureItemVisible(size_t index) noexcept
     {
-        if (index >= itemCount || ! HasRows() || ! (rows.ExtentOf(index) > 0.0) || ! NeedsScrollbar())
+        if (index >= itemCount || ! HasRows() || ! NeedsScrollbar())
+        {
+            return;
+        }
+        const double rowExtent = rows.ExtentOf(index);
+        if (! (rowExtent > 0.0))
         {
             return;
         }
@@ -1251,7 +1256,7 @@ struct MenuPopup
         // either row (Home, End or a wrapping arrow) brings that edge of the menu into view with it when both fit. The list
         // has no padding: its offset is the popup's less the top padding, and the edges are margins around the row.
         const double rowTop    = rows.TopOf(index);
-        const double rowBottom = rowTop + rows.ExtentOf(index);
+        const double rowBottom = rowTop + rowExtent;
         const double before    = FindFirstNavigableItem() == index ? kMenuPaddingTopDip + rowTop : 0.0;
         const double after     = FindLastNavigableItem() == index ? (rows.Total() - rowBottom) + kMenuPaddingBottomDip : 0.0;
         const double revealed =

@@ -4,13 +4,14 @@
 // rectangles, the row at a point, the content height and scroll extent, the clamped offset, the first row the paint reads
 // and the offset that reveals a row, on generated menus (uniform rows; separators, headers and sliders; rows measured late;
 // a menu taller than its popup; the padding at both ends; an empty menu; one row; a compact theme; a fractional DPI).
-// Included once from DxUi.Tests.Controls.cpp after the shared helpers.
+// Then the cost at 10,000 and 100,000 rows. Included once from DxUi.Tests.Controls.cpp after the shared helpers.
 #include "Controls/DxUi.Internal.h"
 #include "Support/Utilities.h"
 #include "Support/WorkCounters.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <span>
@@ -358,7 +359,93 @@ inline std::vector<MenuSpec> GeneratedMenus()
     return menus;
 }
 
+struct RowCosts
+{
+    uint64_t clamp      = 0u;
+    uint64_t firstPaint = 0u;
+    uint64_t hitTest    = 0u;
+    uint64_t reveal     = 0u;
+};
+
+// The list extents' search steps (lists.listExtentsSteps) of the clamp, the paint's first row, a hit test in the middle of
+// the viewport and the reveal of a far row, on a menu of `count` standard rows; with `describedEvery` > 0 every such row is
+// described (measured late, 47 DIP). Building the popup (its rows, once per open) is outside the measured scopes.
+inline RowCosts MeasureRowCosts(size_t count, size_t describedEvery)
+{
+    using DxUi::Detail::WorkCounterScope;
+    std::vector<float> late;
+    if (describedEvery > 0u)
+    {
+        late.assign(count, 0.0f);
+        for (size_t i = 0; i < count; i += describedEvery)
+            late[i] = 47.0f;
+    }
+    const DxUi::ThemePalette theme;
+    DxUi::Detail::MenuPopupRowsForTest popup(UniformItems(count), theme, late, 240.0f, 400.0f, USER_DEFAULT_SCREEN_DPI);
+    Require(popup.NeedsScrollbar(), "a large menu overflows its popup");
+    RowCosts costs;
+    {
+        const WorkCounterScope work;
+        static_cast<void>(popup.SetScrollOffsetDip(popup.ScrollExtentDip() * 0.5f));
+        costs.clamp = work.Delta().lists.listExtentsSteps;
+    }
+    {
+        const WorkCounterScope work;
+        const size_t first = popup.FirstPaintedItem();
+        costs.firstPaint   = work.Delta().lists.listExtentsSteps;
+        Require(first > 0u && first < count, "the middle of a large menu paints from a row in the middle");
+    }
+    {
+        const WorkCounterScope work;
+        const auto hit = popup.HitTest(D2D1::Point2F(20.0f, 200.0f));
+        costs.hitTest  = work.Delta().lists.listExtentsSteps;
+        Require(hit.has_value(), "a point in the middle of a large menu hits a row");
+    }
+    {
+        const size_t target = count - count / 7u;
+        const WorkCounterScope work;
+        static_cast<void>(popup.RevealItem(target));
+        costs.reveal               = work.Delta().lists.listExtentsSteps;
+        const D2D1_RECT_F revealed = popup.VisibleItemRectDip(target);
+        Require(revealed.top >= 0.0f && revealed.bottom <= 400.0f, "a far row of a large menu is revealed");
+    }
+    return costs;
+}
 } // namespace MenuPopupRowsTests
+
+inline void TestMenuPopupRowsCostDoesNotGrowWithTheCount()
+{
+    using MenuPopupRowsTests::MeasureRowCosts;
+    using MenuPopupRowsTests::RowCosts;
+    for (const size_t describedEvery : {size_t{0u}, size_t{50u}})
+    {
+        const RowCosts tenThousand     = MeasureRowCosts(10'000u, describedEvery);
+        const RowCosts hundredThousand = MeasureRowCosts(100'000u, describedEvery);
+        std::printf("Menu popup rows, %s: 10,000 rows clamp %llu, first painted %llu, hit test %llu, reveal %llu steps; "
+                    "100,000 rows clamp %llu, first painted %llu, hit test %llu, reveal %llu steps.\n",
+                    describedEvery == 0u ? "uniform" : "every 50th row described",
+                    static_cast<unsigned long long>(tenThousand.clamp),
+                    static_cast<unsigned long long>(tenThousand.firstPaint),
+                    static_cast<unsigned long long>(tenThousand.hitTest),
+                    static_cast<unsigned long long>(tenThousand.reveal),
+                    static_cast<unsigned long long>(hundredThousand.clamp),
+                    static_cast<unsigned long long>(hundredThousand.firstPaint),
+                    static_cast<unsigned long long>(hundredThousand.hitTest),
+                    static_cast<unsigned long long>(hundredThousand.reveal));
+        // Ten times the rows (and ten times the described rows) adds at most log2(10) < 4 halvings to each search: a
+        // query here is at most five searches (the reveal: a row's extent and top, then the helper's own).
+        Require(hundredThousand.clamp <= tenThousand.clamp + 20u && hundredThousand.firstPaint <= tenThousand.firstPaint + 20u &&
+                    hundredThousand.hitTest <= tenThousand.hitTest + 20u && hundredThousand.reveal <= tenThousand.reveal + 20u,
+                "the clamp, the first painted row, the hit test and the reveal grow by a logarithm at most");
+        // 2,000 described rows: one search is at most about 12 halvings and a couple of boundary corrections.
+        Require(hundredThousand.clamp <= 80u && hundredThousand.firstPaint <= 80u && hundredThousand.hitTest <= 80u && hundredThousand.reveal <= 80u,
+                "each query is a few searches over the described rows, never a walk over the rows");
+        if (describedEvery == 0u)
+            Require(hundredThousand.firstPaint == tenThousand.firstPaint && hundredThousand.hitTest == tenThousand.hitTest &&
+                        hundredThousand.reveal == tenThousand.reveal && hundredThousand.clamp == tenThousand.clamp,
+                    "a menu of standard rows costs the same at any count");
+    }
+}
 
 inline void TestMenuPopupRowsMatchAPerRowReference()
 {
@@ -369,4 +456,5 @@ inline void TestMenuPopupRowsMatchAPerRowReference()
 inline void RunMenuPopupRowsTests()
 {
     DXUI_RUN_TEST(TestMenuPopupRowsMatchAPerRowReference);
+    DXUI_RUN_TEST(TestMenuPopupRowsCostDoesNotGrowWithTheCount);
 }
