@@ -2756,6 +2756,12 @@ __declspec(noinline) static int RunFunctionalTests()
         PaintRegionTests::RunAll(gpu);
         return 0;
     }
+    // W10.1 review H2, M1 and M2 alone: the Grid a viewport or the view's edge cuts.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-cut-regions")
+    {
+        GridCutRegions::Run(gpu);
+        return 0;
+    }
     // Plan W4.7 alone: a caret blink flip repaints only the caret's ink.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-caret-flip-regions")
     {

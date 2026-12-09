@@ -1224,9 +1224,16 @@ struct PaintExtentAccess final
     static void MarkFull(const ControlHost& host) noexcept;
     // Culling: whether `extent` (in the current world space of `dc`) misses the paint clip.
     [[nodiscard]] static bool MissesClip(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& extent) noexcept;
-    // W10.1 slice E: whether this paint covers only part of `rect` (world space under `transform`): a paint of one rectangle of a
-    // region frame whose clip leaves some of it out. False for a whole frame, with regions off and in a verifier's reference paint.
-    [[nodiscard]] static bool PaintsPartOf(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
+    // W10.1 slice E: whether this paint leaves out part of what can be seen of `control`, whose bounds are `rect` (world space under
+    // `transform`): a paint of one rectangle of a region frame that does not cover the control's visible part, the part its
+    // ancestors' clips (ScrollPanel viewports, render-effect clips) and the view leave of it, mapped and snapped to device
+    // pixels as the control's own invalidation is. A paint whose clip holds all of `rect`, or whose region rectangle encloses
+    // that visible part, paints all of it that can be seen. False for a whole frame, with regions off and in a verifier's
+    // reference paint; true when the visible part cannot be mapped (an ancestor that did not declare its extent).
+    [[nodiscard]] static bool PaintsPartOf(const ControlHost& host,
+                                           const Control& control,
+                                           const D2D1_MATRIX_3X2_F& transform,
+                                           const D2D1_RECT_F& rect) noexcept;
     // Whether every device pixel of the clip lies wholly inside `rect` (world space): an inner clip to it changes nothing.
     [[nodiscard]] static bool ClipEnclosedBy(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
     // Narrows the paint clip to `rect` (world space); the caller restores the previous clip.

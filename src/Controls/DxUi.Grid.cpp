@@ -4717,17 +4717,21 @@ void Grid::Paint(ControlHost& host) const
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         IGridModel* const paintModel      = _model;
         const GridModelQueryGuard guard(*this, lifetime, paintModel);
-        // W10.1 slice E: a paint of a region rectangle that leaves part of the Grid out (a hover change repaints the two rows
-        // concerned) draws only the header and the body items its clip meets, and asks the model for those rows alone. The
-        // bookkeeping of the last paint that covered the whole Grid stands until the next one: a region paint starts no text
-        // generation and sweeps no retained cell layout or glyph run (the rows it skipped still show them), forgets no animated
-        // cell it did not visit (it only adds the ones it drew) and publishes no paint statistics of its own.
+        // W10.1 slice E: a paint of a region rectangle that leaves out part of what can be seen of the Grid (a hover change
+        // repaints the two rows concerned) draws only the header and the body items its clip meets, and asks the model for those
+        // rows alone. A paint that covers all of the Grid that its ancestors' clips and the view leave visible (its own
+        // invalidation under a ScrollPanel's viewport, review H2) is a whole paint. The bookkeeping of the last whole paint stands
+        // until the next one: a region paint starts no text generation and sweeps no retained cell layout or glyph run (the rows
+        // it skipped still show them) and publishes no paint statistics of its own; one that skipped a body item and drew no
+        // animated cell leaves the animated cells unknown, for the next tick to ask the model.
         D2D1_MATRIX_3X2_F paintTransform = D2D1::Matrix3x2F::Identity();
         if (auto* const transformDc = host.GetDeviceContext())
         {
             transformDc->GetTransform(&paintTransform);
         }
-        const bool regionPaint = PaintExtentAccess::PaintsPartOf(host, paintTransform, GetBounds());
+        const bool regionPaint = PaintExtentAccess::PaintsPartOf(host, *this, paintTransform, GetBounds());
+        bool regionSkippedItem = false;
+        bool drewAnimatedCell  = false;
         if (! regionPaint)
         {
             ++_cellTextPaintGeneration;
@@ -4999,6 +5003,7 @@ void Grid::Paint(ControlHost& host) const
             // paint's clip misses is skipped before any model call for it.
             if (regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
+                regionSkippedItem = true;
                 continue;
             }
 
@@ -5131,6 +5136,7 @@ void Grid::Paint(ControlHost& host) const
                 {
                     const bool cellAnimates = ! reducedMotion;
                     _animatedVisibleCells   = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    drewAnimatedCell        = drewAnimatedCell || cellAnimates;
                     needsAnimation          = needsAnimation || cellAnimates;
                     std::wstring displayText;
                     const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
@@ -5159,6 +5165,7 @@ void Grid::Paint(ControlHost& host) const
                 {
                     const bool cellAnimates     = ! reducedMotion && cellData.progress <= 0.0f;
                     _animatedVisibleCells       = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    drewAnimatedCell            = drewAnimatedCell || cellAnimates;
                     needsAnimation              = needsAnimation || cellAnimates;
                     const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
                     if (trackRect.right > trackRect.left && trackRect.bottom > trackRect.top)
@@ -5349,6 +5356,12 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popBodyClip.release();
 
+        // W10.1 review H2: a region paint that skipped a body item and drew no animated cell cannot know whether one is still
+        // shown: the flag becomes unknown, and the next tick asks the model (HasAnimatedVisibleCells).
+        if (regionPaint && regionSkippedItem && ! drewAnimatedCell)
+        {
+            _animatedVisibleCells.reset();
+        }
         // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
         // found (spinners, busy header, sort glyph) goes on.
         if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))

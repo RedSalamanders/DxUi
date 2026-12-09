@@ -1821,11 +1821,15 @@ are its own, and a list of its own.
 A pointer move or leave that changes only the hovered row (or the hovered cell within a row) repaints the row left and
 the row entered, each clipped to the body, and nothing else of the view; a change of the header's hover, a scrollbar's
 hot part or the tooltip repaints the whole Grid. Everything a row draws (its fill, separator, cells and focus ring) lies
-inside its rectangle clipped to the body. A paint of a region rectangle that leaves part of the Grid out draws only the
-header and the rows and group headers its clip meets, and asks the model only for those rows (plus the hovered cell's
-own query of the move); the bookkeeping of the last paint that covered the whole Grid stands until the next one: such a
-paint keeps every retained cell layout and glyph run, forgets no animated cell it did not visit and keeps the motion
-loop going, and emits no paint statistics of its own. A whole frame paints and sweeps as before.
+inside its rectangle clipped to the body. A partial paint is a paint of a region rectangle that leaves out part of what
+can be seen of the Grid: of the part its ancestors' clips (a `ScrollPanel`'s viewport, a render-effect clip) and the
+view leave visible, mapped and snapped to device pixels as the Grid's own invalidation is. A region rectangle that holds
+all of that part (the Grid's own invalidation under a viewport that cuts it) paints the Grid whole. A partial paint draws
+only the header and the rows and group headers its clip meets, and asks the model only for those rows (plus the hovered
+cell's own query of the move); the bookkeeping of the last whole paint stands until the next one: such a paint keeps
+every retained cell layout and glyph run and emits no paint statistics of its own, and it keeps the motion loop going
+until the next tick, which asks the model whether an animated cell is still shown when the paint skipped rows without
+drawing one. A whole paint starts a text generation, sweeps and counts the animated cells as before.
 
 Rows have one height, so a row's top is its index less the rows of collapsed groups before it, times the row height,
 plus the group headers above it: the copy keeps the collapsed rows before each group, and a top, a visible ordinal and

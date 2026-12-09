@@ -1974,6 +1974,162 @@ inline void Run(GraphicsFixture& gpu)
 }
 } // namespace PaintRegionRoundTwo
 
+// W10.1 review H2: a Grid that a ScrollPanel's viewport or the view's edge cuts. Its own invalidation paints all of it that
+// can be seen, so that paint does the Grid's whole bookkeeping (a text generation, the sweep of retained cell layouts and
+// glyph runs, the animated-cells flag): a spinner scrolled out of the Grid's view ends the motion loop, and what the Grid
+// retains stays bounded by the cells it shows. Region frames on; the scenario runs with the frame verifier off (as the
+// counter test of slice E) and on (review M1: its reference paints must change nothing of the Grid).
+namespace GridCutRegions
+{
+using EmbeddedParity::EmbeddedParityScene;
+using IncrementalParity::ParityPointer;
+using PaintRegionTests::RegionsSwitch;
+
+enum class Cut
+{
+    ScrollPanel, // the Grid's lower half lies outside a ScrollPanel's viewport
+    ViewEdge,    // the Grid's lower part lies past the view's bottom edge
+};
+
+[[nodiscard]] inline const char* CutName(Cut cut) noexcept
+{
+    return cut == Cut::ScrollPanel ? "ScrollPanel viewport" : "view edge";
+}
+
+// A Grid over the grid-hover model (a spinner in row 3), cut as `cut` says, motion on.
+inline DxUi::Grid& BuildCutGrid(EmbeddedParityScene& scene, Cut cut)
+{
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.reducedMotion      = false;
+    // No edge fades: a fade the viewport cuts is a clip-dependent drawing, which turns a scroll's region frame whole and so
+    // would hide what a region paint leaves undone.
+    theme.scrollEdgeFadeDip = 0.0f;
+    scene.Host().SetTheme(theme);
+    auto root        = std::make_unique<DxUi::Panel>();
+    DxUi::Grid* grid = nullptr;
+    if (cut == Cut::ScrollPanel)
+    {
+        auto* viewport = root->AddChild<DxUi::ScrollPanel>();
+        grid           = viewport->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+        viewport->SetContentHeight(470.0f);
+        viewport->SetBounds(D2D1::RectF(20.0f, 12.0f, 520.0f, 240.0f));
+    }
+    else
+    {
+        grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 300.0f, 500.0f, 756.0f));
+    }
+    grid->SetModel(&PaintRegionScript::g_hoverGridModel);
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, EmbeddedParity::kSceneDip.width, EmbeddedParity::kSceneDip.height));
+    scene.SetRoot(std::move(root));
+    return *grid;
+}
+
+// Prepares until the view asks for nothing more.
+inline void Frame(EmbeddedParityScene& scene)
+{
+    for (int turn = 0; turn < 64; ++turn)
+    {
+        const HRESULT prepared = scene.view.Prepare(scene.WidthPx(), scene.HeightPx(), scene.paintDpi);
+        Check(SUCCEEDED(prepared) || prepared == E_ABORT, "the cut Grid's scene prepares");
+        if (! scene.view.NeedsPreparation())
+            return;
+    }
+    Check(false, "the cut Grid's scene settles");
+}
+
+// Every check of every case runs, so that one failure does not hide another; the test fails at the end with all of them.
+inline std::vector<std::string> g_cutGridFailures;
+inline void Expect(bool condition, Cut cut, bool verifying, std::string_view what)
+{
+    if (condition)
+        return;
+    std::string failure = std::format("cut Grid ({}, verifier {}): {}", CutName(cut), verifying ? "on" : "off", what);
+    std::cerr << "  " << failure << '\n';
+    g_cutGridFailures.push_back(std::move(failure));
+}
+
+// The cell layouts and glyph runs the Grid retains, against the cells it shows.
+inline void CheckRetainedWithinVisible(const DxUi::Grid& grid, Cut cut, bool verifying, const char* when)
+{
+    const DxUi::Grid::GridDebugTextLayoutStatistics held = grid.DebugGetTextLayoutStatistics();
+    const DxUi::GridVisibleWorkMetrics shown             = grid.GetVisibleWorkMetrics();
+    const size_t retained                                = held.retainedLayouts + held.glyphRunCells;
+    Expect(retained <= shown.visibleCellCount,
+           cut,
+           verifying,
+           std::format("{}: {} layouts and {} glyph-run cells retained for {} cells shown (the bound)",
+                       when,
+                       held.retainedLayouts,
+                       held.glyphRunCells,
+                       shown.visibleCellCount));
+}
+
+inline void CheckCutGrid(GraphicsFixture& gpu, Cut cut, bool verifying)
+{
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(verifying);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    EmbeddedParityScene scene(gpu.device.get());
+    DxUi::Grid& grid = BuildCutGrid(scene, cut);
+    Frame(scene);
+    Expect(AnimationRequested(scene.view.GetAnimationRequest()), cut, verifying, "the visible spinner loops");
+    scene.Advance(16u);
+    Frame(scene);
+
+    // b: hover and scroll frames over the whole list; each scroll is the Grid's own invalidation, a region frame.
+    uint64_t regionRects = 0u;
+    for (size_t row = 0u; row < PaintRegionScript::HoverGridModel::kRows; row += 7u)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        grid.EnsureRowVisible(row);
+        Frame(scene);
+        if (const std::optional<D2D1_RECT_F> cell = grid.GetVisibleCellRect(row, 0u))
+        {
+            scene.Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+            Frame(scene);
+        }
+        regionRects += scope.Delta().frame.paintRegionRects;
+        CheckRetainedWithinVisible(grid, cut, verifying, std::format("after a scroll to row {} and a hover", row).c_str());
+    }
+    Expect(regionRects > 0u, cut, verifying, "the scroll and hover frames are region frames");
+
+    // a: the spinner's row is out of the Grid's view: ticks end the loop and invalidate nothing.
+    grid.EnsureRowVisible(PaintRegionScript::HoverGridModel::kRows - 1u);
+    Frame(scene);
+    Expect(! grid.GetVisibleCellRect(3u, 2u).has_value(), cut, verifying, "the spinner's row is scrolled out of the Grid's view");
+    for (int tick = 0; tick < 4 && AnimationRequested(scene.view.GetAnimationRequest()); ++tick)
+    {
+        scene.Advance(16u);
+        Frame(scene);
+    }
+    Expect(! AnimationRequested(scene.view.GetAnimationRequest()),
+           cut,
+           verifying,
+           "the spinner left its view, and still the Grid asks for frames after four ticks");
+    scene.Advance(16u);
+    Expect(! scene.view.NeedsPreparation(), cut, verifying, "a tick after the loop should have ended invalidates the view");
+    CheckRetainedWithinVisible(grid, cut, verifying, "after the loop ended");
+}
+
+__declspec(noinline) inline void TestCutGridBookkeeping(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    g_cutGridFailures.clear();
+    for (const Cut cut : {Cut::ScrollPanel, Cut::ViewEdge})
+        for (const bool verifying : {false, true})
+            CheckCutGrid(gpu, cut, verifying);
+    Check(g_cutGridFailures.empty(), "a Grid cut by a ScrollPanel viewport or the view's edge sweeps what it no longer shows and ends its motion loop");
+    std::cout << "PASS W10.1 a Grid cut by a ScrollPanel viewport or the view's edge sweeps and ends its motion loop (verifier off and on)\n";
+}
+
+inline void Run(GraphicsFixture& gpu)
+{
+    TestCutGridBookkeeping(gpu);
+}
+} // namespace GridCutRegions
+
 namespace PaintRegionTests
 {
 // Every paint-regions test: the gates and the first round's (Run), then the second round's.
@@ -1981,5 +2137,6 @@ inline void RunAll(GraphicsFixture& gpu)
 {
     Run(gpu);
     PaintRegionRoundTwo::Run(gpu);
+    GridCutRegions::Run(gpu);
 }
 } // namespace PaintRegionTests

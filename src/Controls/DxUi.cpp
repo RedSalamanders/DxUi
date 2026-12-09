@@ -3632,13 +3632,24 @@ bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X
     return ! (box.left < clip.right && clip.left < box.right && box.top < clip.bottom && clip.top < box.bottom);
 }
 
-bool PaintExtentAccess::PaintsPartOf(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+bool PaintExtentAccess::PaintsPartOf(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
 {
     if (! host._paintAreaBounded || ! host._paintClipBounded)
         return false;
     const D2D1_RECT_F box  = TransformBox(DipWorld(host, transform), rect);
     const D2D1_RECT_F clip = host._paintClipDip;
-    return ! (clip.left <= box.left && clip.top <= box.top && box.right <= clip.right && box.bottom <= clip.bottom);
+    if (clip.left <= box.left && clip.top <= box.top && box.right <= clip.right && box.bottom <= clip.bottom)
+        return false;
+    // The clip is the region rectangle narrowed by the ancestors' viewports and clips (W10.1 review H2): what it cuts off may
+    // lie outside them or the view anyway. The control's visible part, mapped and snapped as its own invalidation is (so that
+    // invalidation's rectangle encloses it), decides: a paint whose rectangle holds all of it paints all that can be seen.
+    D2D1_RECT_F visible{};
+    RECT visiblePx{};
+    if (! ViewExtent(host, control, false, visible) || ! TrySnapDamagePixels(visible, PixelScale(host), host._widthPx, host._heightPx, visiblePx))
+        return true;
+    if (visiblePx.right <= visiblePx.left || visiblePx.bottom <= visiblePx.top)
+        return true;
+    return ! Encloses(host._paintAreaPx, visiblePx);
 }
 
 bool PaintExtentAccess::ClipEnclosedBy(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
