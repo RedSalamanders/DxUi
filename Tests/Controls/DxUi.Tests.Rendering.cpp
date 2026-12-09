@@ -2427,8 +2427,8 @@ void TestAttachedLargeGridPaintReusesCellDataStringStorage()
     const uint64_t cellDataReads = model.CellDataReadCount();
     const uint64_t freshStorage  = model.FreshTextStorageCount();
     Require(cellDataReads > 1u, "attached large grid paint storage probe reads multiple visible cells");
-    Require(freshStorage > 0u, "attached large grid paint storage probe observes initial text storage growth");
-    Require(freshStorage < cellDataReads, "attached large grid paint reuses GridCellData text storage across visible cells");
+    // W10.1: the Grid lends the model the same cell across paints, so a repaint of cells it painted before grows no storage.
+    Require(freshStorage == 0u, "attached large grid repaint reuses GridCellData text storage across visible cells and paints");
 
 #ifdef _DEBUG
     const uint64_t renderCountDelta = window.Host().DebugGetRenderCount() - initialRenderCount;
