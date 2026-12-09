@@ -332,7 +332,7 @@ void TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold()
 
     const auto pairs = DxUi::Detail::GetAnimatedColorPairs();
     std::cout << "  the registry lists " << pairs.size() << " animated color pairs\n";
-    Require(pairs.size() == 48u, "the registry lists the W5.4 table's 48 animated colors");
+    Require(pairs.size() == 50u, "the registry lists the W5.4 table's 50 animated colors");
     const auto listed = [&](std::string_view control, std::string_view change)
     {
         for (const auto& pair : pairs)

@@ -56,6 +56,11 @@ namespace
 {
     return D2D1::ColorF(color.r, color.g, color.b, 0.0f);
 }
+// The border a Button draws: its resolved border where it shows, nothing where it does not (Paint's ShownColor).
+[[nodiscard]] D2D1_COLOR_F ShownBorder(const ButtonVisualStyle& style) noexcept
+{
+    return style.showBorder ? style.border : Transparent(style.border);
+}
 // HAND-COPIED: a row's highlight as the Tree and Grid row resolvers paint it (DxUi.Tree.cpp, DxUi.Grid.cpp, private to their
 // files: hover fill, focused selection fill; nothing painted at rest), outside rainbow mode. W5.4 binds these rows to the
 // controls' paint code (a resolver it can call) when it converts them.
@@ -135,6 +140,18 @@ constexpr std::array kAnimatedColorPairs{
         "Button", "hover, focus tint", "border", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonHover(t, false, after).border; }},
     AnimatedColorPair{
         "Button", "hover, focus tint", "primary fill", kMicro, [](const ThemePalette& t, bool after) noexcept { return ButtonHover(t, true, after).fill; }},
+    // A primary Button's border and a toggled Button's border show with the hover strength: from nothing (outside High Contrast).
+    AnimatedColorPair{"Button",
+                      "hover, focus tint",
+                      "primary border",
+                      kMicro,
+                      [](const ThemePalette& t, bool after) noexcept { return ShownBorder(ButtonHover(t, true, after)); }},
+    AnimatedColorPair{"Button",
+                      "hover, focus tint",
+                      "toggled border",
+                      kMicro,
+                      [](const ThemePalette& t, bool after) noexcept
+{ return ShownBorder(ResolveButtonVisualStyle(t, true, after, false, false, false, false, after ? 1.0f : 0.0f, 0.0f, true)); }},
     AnimatedColorPair{"Button",
                       "hover, focus tint",
                       "border (focus)",
