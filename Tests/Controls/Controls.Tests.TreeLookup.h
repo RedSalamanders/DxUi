@@ -464,11 +464,19 @@ inline void TestTreeToggleWithoutPublicationDropsTheIdIndex()
 
 // W5.5: an animated collapse or expansion keeps no row record and reads only the toggled item (before and after the change),
 // whatever the row count: the rows glide on the shared recorder's band rule, and a collapse's removed rows are one picture.
+// This tree never paints, so it makes no picture: the picture's reads on a painted tree are bounded by the viewport in
+// Embedded.Tests.TreeDataPaths.h (TestTreeLargeFolderCollapseReadsOnlyTheViewport, TestTreeGlideGateOnFx11 and
+// TestFx11TreeTransitionsReadOnlyTheViewport).
 inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
 {
     using namespace DxUi;
     WindowHost host;
     EnableMotionForTest(host);
+    // The test's own clock: every toggle below happens at one instant, however long the calls between them take (under the
+    // address sanitizer the real clock moved a step between the collapse and the expansion).
+    const uint64_t held     = GetTickCount64() + 700'000u;
+    const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    host.DebugSetAnimationClockForTest(held);
     auto root  = std::make_unique<Panel>();
     auto* tree = root->AddChild<Tree>();
     tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 140.0f));
@@ -517,6 +525,18 @@ inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
         Require(work.lists.treeIdIndexBuilds == 0u && work.lists.treeModelLookups == 1u, "no id index is built for the glide: the model is asked once");
         Require(work.lists.treeItemReads == 1u + 1u + 1u, "an animated collapse reads the item, the lookup's one row and the item again, and no other row");
         Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the collapse glides");
+    }
+    // The index mode (the default) on this default-lookup model: the toggle keeps no rows to find the item in, so the item
+    // after the change is found through the id index, built once from the rows the model has then (27 after the expansion),
+    // and no row is read beyond the item before and after.
+    {
+        const ScopedTreeIdLookup lookup(Tree::DebugIdLookup::Index);
+        const Detail::WorkCounterScope scope;
+        Require(tree->RequestExpandedState(0u, true), "the folder expands again");
+        const Detail::WorkCounters work = scope.Delta();
+        Require(model.GetVisibleItemCount() == 27u, "the expansion shows the 27 rows");
+        Require(work.lists.treeIdIndexBuilds == 1u && work.lists.treeModelLookups == 0u, "the index mode builds the id index once and asks the model nothing");
+        Require(work.lists.treeItemReads == 1u + 27u + 1u, "an animated toggle in the index mode reads the item, the index's 27 rows and the item again");
     }
     tree->SetModel(nullptr);
     Require(tree->DebugGetExpansionRecords().empty() && ! tree->DebugGetExpansionAnimationItemId(), "SetModel ends the glide");
