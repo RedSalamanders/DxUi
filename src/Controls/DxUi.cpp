@@ -3639,7 +3639,7 @@ bool PaintExtentAccess::PaintsPartOf(const ControlHost& host, const D2D1_MATRIX_
 {
     if (! host._paintAreaBounded || ! host._paintClipBounded)
         return false;
-    const D2D1_RECT_F box  = TransformBox(transform, rect);
+    const D2D1_RECT_F box  = TransformBox(DipWorld(host, transform), rect);
     const D2D1_RECT_F clip = host._paintClipDip;
     return ! (clip.left <= box.left && clip.top <= box.top && box.right <= clip.right && box.bottom <= clip.bottom);
 }
