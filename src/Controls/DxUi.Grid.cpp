@@ -5317,7 +5317,19 @@ void Grid::Paint(ControlHost& host) const
                         }
                     }
 
-                    DrawCellText(host, cellData, layout.textRect, rowText);
+                    // W10.1 review L7: multiline ink (stacked marks over the first line or under the last) may reach past the
+                    // cell's insets; it is clipped to its own row in every paint, so a region paint of a neighbouring row, which
+                    // does not draw this row, neither cuts nor loses it.
+                    if (UsesMultilineCellText(cellData))
+                    {
+                        dc->PushAxisAlignedClip(visibleItemRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        const auto popInkClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+                        DrawCellText(host, cellData, layout.textRect, rowText);
+                    }
+                    else
+                    {
+                        DrawCellText(host, cellData, layout.textRect, rowText);
+                    }
                 }
             }
 

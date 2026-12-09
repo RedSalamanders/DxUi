@@ -818,6 +818,91 @@ template <UINT Dpi, bool FolderView, typename Scene> [[nodiscard]] ParityScript<
     return {FolderView ? "grid-hover-folder-view" : "grid-hover", kProbeSeed, 20u, &BuildHoverGrid<Scene, FolderView>, &StepHoverGrid<Dpi, Scene>};
 }
 
+// Script "grid-hover-multiline-ink" (W10.1 review L7): multiline cells whose ink overflows their row. Every other row's second
+// column holds more lines than the row fits, each line a letter under a stack of twelve marks above and twelve below, so
+// the first and last lines' ink reaches past the cell's 3 DIP insets into the neighbouring rows. The pointer moves onto each
+// neighbour of such a row and between them: each move repaints the rows concerned only, and every frame is compared with a
+// whole fresh one, so a region paint that cuts or loses a neighbour's overflowing ink differs.
+class MultilineInkGridModel final : public DxUi::IGridModel
+{
+public:
+    static constexpr size_t kRows = 16u;
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return kRows;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 2u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        DxUi::GridColumnDesc desc;
+        desc.id        = std::to_wstring(column);
+        desc.title     = column == 0u ? L"Name" : L"Ink";
+        desc.widthDip  = column == 0u ? 120.0f : 220.0f;
+        desc.multiline = column == 1u;
+        return desc;
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        if (column == 0u)
+        {
+            cell.text = std::format(L"Row {}", row);
+            return;
+        }
+        cell.multiline = true;
+        if (row % 2u != 0u)
+        {
+            cell.text = L"plain";
+            return;
+        }
+        std::wstring line;
+        for (const wchar_t letter : {L'H', L'g', L'W'})
+        {
+            line.push_back(letter);
+            line.append(12u, L'̍'); // combining vertical line above
+            line.append(12u, L'̩'); // combining vertical line below
+        }
+        cell.text = line + L"\n" + line + L"\n" + line + L"\n" + line;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id < kRows ? std::optional<size_t>(static_cast<size_t>(id)) : std::nullopt;
+    }
+};
+inline MultilineInkGridModel g_multilineInkGridModel; // immutable: both scenes of a script read the same rows
+template <typename Scene> void BuildMultilineInkGrid(Scene& scene)
+{
+    scene.Host().SetTheme(ParityTheme(false));
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 420.0f, 460.0f));
+    grid->SetModel(&g_multilineInkGridModel);
+    scene.slots[kHoverGridRoot] = root.get();
+    scene.slots[kHoverGrid]     = grid;
+    scene.SetRoot(std::move(root));
+}
+template <UINT Dpi, typename Scene> void StepMultilineInkGrid(Scene& scene, Rng&, size_t step)
+{
+    if (step == 1u)
+    {
+        NoteStep("dpi");
+        if constexpr (Dpi != 96u)
+            scene.SetDpi(Dpi);
+        return;
+    }
+    // Steps 2 to 13: rows 1, 3, 5, ... and back, each a neighbour of an overflowing row, the cell beside the ink or on it.
+    constexpr std::array<size_t, 12u> kRowsVisited{1u, 3u, 5u, 4u, 3u, 7u, 9u, 8u, 1u, 2u, 11u, 1u};
+    const size_t row = kRowsVisited[(step - 2u) % kRowsVisited.size()];
+    NoteStep("pointer onto a neighbour of a row whose ink overflows (rows 1, 3, 5, 4, 3, 7, 9, 8, 1, 2, 11, 1 by step)");
+    scene.Pointer(ParityPointer::Move, HoverGridPoint(scene, row, step % 2u));
+}
+template <UINT Dpi, typename Scene> [[nodiscard]] ParityScript<Scene> GridMultilineInkScript()
+{
+    return {"grid-hover-multiline-ink", kProbeSeed, 13u, &BuildMultilineInkGrid<Scene>, &StepMultilineInkGrid<Dpi, Scene>};
+}
+
 // Scripts "grid-hover-scroll-panel", "grid-hover-view-edge" and "grid-hover-translated" (W10.1 review M2): the grid-hover
 // steps over a Grid that a ScrollPanel's viewport cuts (its lower half lies outside it), one that reaches past the view's
 // bottom edge, and one under a pure-translation render transform of fractional DIPs. Then the Grid scrolls its spinner's

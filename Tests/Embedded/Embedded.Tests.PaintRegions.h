@@ -1972,6 +1972,10 @@ __declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
     RunParityScript(PaintRegionScript::GridHoverScript<144u, false, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
     RunParityScript(PaintRegionScript::GridHoverScript<96u, true, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
     RunParityScript(PaintRegionScript::GridHoverScript<144u, true, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    // W10.1 review L7: multiline cells whose ink overflows their rows, beside the hovered ones.
+    RunParityScript(PaintRegionScript::GridMultilineInkScript<96u, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridMultilineInkScript<120u, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridMultilineInkScript<144u, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
     // W10.1 review M2: the Grid a ScrollPanel's viewport cuts, the Grid past the view's edge and the translated Grid.
     using PaintRegionScript::HoverGridPlace;
     RunParityScript(PaintRegionScript::PlacedGridHoverScript<96u, HoverGridPlace::ScrollPanel, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
