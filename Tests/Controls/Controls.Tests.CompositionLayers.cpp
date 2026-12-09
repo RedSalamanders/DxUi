@@ -42,6 +42,16 @@ constexpr uint32_t kStripeB = 0xE0C040u;
         static_cast<float>((rgb >> 16u) & 0xFFu) / 255.0f, static_cast<float>((rgb >> 8u) & 0xFFu) / 255.0f, static_cast<float>(rgb & 0xFFu) / 255.0f, alpha);
 }
 
+// The context the main surface paints with in the current frame (the stripes always paint there), and where each paint of a
+// card went in it (true: the main surface; false: another context, a layer's).
+thread_local ID2D1DeviceContext* t_mainContext = nullptr;
+thread_local std::vector<std::pair<const void*, bool>> t_cardPaints;
+
+[[nodiscard]] bool PaintedInMain(const void* card) noexcept
+{
+    return std::any_of(t_cardPaints.begin(), t_cardPaints.end(), [card](const auto& paint) noexcept { return paint.first == card && paint.second; });
+}
+
 // Opaque vertical stripes over the whole view: the main surface under the card.
 class Stripes final : public DxUi::Control
 {
@@ -53,6 +63,7 @@ public:
     void Paint(DxUi::ControlHost& host) const override
     {
         ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        t_mainContext                = dc;
         if (! dc)
             return;
         const D2D1_RECT_F bounds = GetBounds();
@@ -85,6 +96,11 @@ public:
         ID2D1DeviceContext* const dc = host.GetDeviceContext();
         if (! dc)
             return;
+        const bool inMain = dc == t_mainContext;
+        t_cardPaints.emplace_back(this, inMain);
+        // Review L1: the subtree's own paint demotes its layer (slice 3's in-frame demotion looks the same).
+        if (demoteInPaint && ! inMain)
+            static_cast<void>(DxUi::Detail::DebugDemoteForTest(host, *this));
         const D2D1_RECT_F bounds = GetBounds();
         for (int ring = 6; ring >= 1; --ring)
         {
@@ -103,6 +119,7 @@ public:
                 D2D1::RoundedRect(D2D1::RectF(bounds.left + 0.5f, bounds.top + 0.5f, bounds.right - 0.5f, bounds.bottom - 0.5f), 8.0f, 8.0f), brush, 1.0f);
         Panel::Paint(host);
     }
+    bool demoteInPaint = false;
 
 private:
     bool _flips;
@@ -690,6 +707,98 @@ void TestCompositionLayerFollowsTheTreeOnWarp()
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         }
         Require(failures.empty(), std::format("a layer outlives what the tree shows: {}", failures).c_str());
+    });
+}
+
+namespace
+{
+// Exactly one frame (the window has something to paint), its card paints logged afresh.
+void Step(AttachedHostWindow& window)
+{
+    t_cardPaints.clear();
+    Require(AwaitFrameCreditForTest(window.Host()), "a credit for the layer frame");
+    static_cast<void>(UpdateWindow(window.Hwnd()));
+}
+} // namespace
+
+void TestCompositionLayerMatchesItsOwnerByLifetimeOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        Place(*window, 96u);
+        // A promoted card is destroyed and a new card made before the next frame, until the allocator gives the new one the old
+        // address (bounded).
+        Card* card      = scene.card;
+        bool exercised  = false;
+        size_t attempts = 0u;
+        for (; attempts < 64u && ! exercised; ++attempts)
+        {
+            Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card is promoted");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().owner == card, "the card's layer exists");
+            const void* const old = card;
+            scene.popup->ClearChildren();
+            card = scene.popup->AddChild<Card>(false);
+            Require(card != nullptr, "a new card is added");
+            card->SetBounds(kCardDip);
+            exercised = static_cast<const void*>(card) == old;
+        }
+        if (! exercised)
+        {
+            std::cerr << std::format("    [W5.9] identity: not exercised (the allocator never gave a new card the old address in {} tries)\n", attempts);
+            return;
+        }
+        std::cerr << std::format("    [W5.9] identity: a new card at the destroyed card's address after {} tries\n", attempts);
+        Step(*window);
+        Require(PaintedInMain(card), "the new card at the old address is painted in the main surface in the next frame");
+        PumpFrames(*window);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the new card is promoted");
+        PumpFrames(*window);
+        const auto layers = Layers(host);
+        Require(layers.layers.size() == 1u && layers.layers.front().owner == card && layers.layers.front().paints != 0u,
+                "a promotion of the new card at the old address makes its layer");
+    });
+}
+
+void TestCompositionLayerDemotedInItsOwnPaintOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        Place(*window, 96u);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+        PumpFrames(*window);
+        Require(Layers(host).layers.size() == 1u, "the card's layer exists");
+        // The card's next paint into its layer demotes that layer (the address sanitizer sees any write to it afterwards).
+        scene.card->demoteInPaint = true;
+        scene.card->Repaint();
+        PumpFrames(*window);
+        scene.card->demoteInPaint = false;
+        PumpFrames(*window);
+        Require(Layers(host).layers.empty(), "the layer demoted in its own paint is gone");
+        Require(CardInMainSurface(*window), "the card demoted in its own paint is back in the main surface");
+        Require(ComposedAgainstLayersOff(*window, "the composed read renders") == 0u, "the composed read equals the frame with layers off");
     });
 }
 

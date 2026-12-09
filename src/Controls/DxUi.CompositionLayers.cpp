@@ -137,6 +137,44 @@ void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* 
     layers.layers.erase(layers.layers.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
+// The layer is `control`'s (review M1): same address AND the same live lifetime token, so a control made at a destroyed owner's
+// address is never taken for it.
+[[nodiscard]] bool OwnedBy(const CompositionLayer& layer, const Control& control) noexcept
+{
+    if (layer.owner != &control || layer.ownerLifetime.expired())
+        return false;
+    const std::weak_ptr<int> token = GetControlLifetimeToken(control);
+    return ! layer.ownerLifetime.owner_before(token) && ! token.owner_before(layer.ownerLifetime);
+}
+
+// `control`'s layer, or nullptr.
+[[nodiscard]] CompositionLayer* FindLayer(const CompositionLayers& layers, const Control& control) noexcept
+{
+    for (const auto& layer : layers.layers)
+        if (OwnedBy(*layer, control))
+            return layer.get();
+    return nullptr;
+}
+
+// Drops the layers whose owner is gone, before any match (their visuals go at the next commit).
+void DropExpired(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
+{
+    for (size_t index = layers.layers.size(); index-- > 0u;)
+        if (layers.layers[index]->ownerLifetime.expired())
+            RemoveLayer(layers, index, root);
+}
+
+// Removes `layer` from `layers` when it is still there.
+void RemoveLayer(CompositionLayers& layers, const CompositionLayer& layer, IDCompositionVisual2* root) noexcept
+{
+    for (size_t index = 0u; index < layers.layers.size(); ++index)
+        if (layers.layers[index].get() == &layer)
+        {
+            RemoveLayer(layers, index, root);
+            return;
+        }
+}
+
 // Copies the update rectangle of the surface DirectComposition handed out, after Direct2D's EndDraw and before the surface's
 // own EndDraw, into the layer's record (test programs only, DebugSetLayerRecordsForTest).
 void RecordLayer(IDXGISurface& surface, POINT offset, CompositionLayer& layer) noexcept
@@ -253,11 +291,11 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     CompositionLayers& layers = *host._compositionLayers;
     if (! t_layersEnabled)
         return false;
-    const auto found = std::find_if(layers.layers.begin(), layers.layers.end(), [&child](const auto& layer) { return layer->owner == &child; });
-    if (found == layers.layers.end())
+    DropExpired(layers, host._dcompVisual.get());
+    CompositionLayer* const found = FindLayer(layers, child);
+    if (! found)
         return false;
-    CompositionLayer& layer = **found;
-    const auto index        = static_cast<size_t>(found - layers.layers.begin());
+    CompositionLayer& layer = *found;
     // A verifier's reference paint reads: it draws no layer (the subtree is not in the main surface it compares either).
     if (Detail::VerifierPaintDropsRequests() || layer.paintedFrame == layers.frame)
         return true;
@@ -300,7 +338,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     const auto heightPx = static_cast<UINT>(bottom - top + padY);
     const auto demote   = [&]() noexcept
     {
-        RemoveLayer(layers, index, host._dcompVisual.get());
+        RemoveLayer(layers, layer, host._dcompVisual.get());
         return false; // painted in the main surface by the caller
     };
 
@@ -432,18 +470,22 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         }
     }
     endDraw.reset();
-    // The paint may have released the layers (a device loss inside it) or the owner.
+    // The paint may have released the layers (a device loss inside it), the owner, or demoted this layer (review L1): the layer is
+    // found again by its owner's identity, never written through the reference held across the paint.
     if (host._compositionLayers.get() != &layers || ownerLifetime.expired())
         return true;
+    CompositionLayer* const painted = FindLayer(layers, child);
+    if (painted != &layer)
+        return false; // demoted while it painted: the main surface paints the subtree
     if (SUCCEEDED(drawn) && t_layerRecords)
-        RecordLayer(*drawSurface, offset, layer);
+        RecordLayer(*drawSurface, offset, *painted);
     endSurface.reset();
     LARGE_INTEGER drawEnded{};
     QueryPerformanceCounter(&drawEnded);
-    layer.drawTicks       = static_cast<uint64_t>(drawEnded.QuadPart - drawStarted.QuadPart);
-    layer.surfaceOffsetPx = offset;
-    layer.paintedFrame    = layers.frame;
-    ++layer.paints;
+    painted->drawTicks       = static_cast<uint64_t>(drawEnded.QuadPart - drawStarted.QuadPart);
+    painted->surfaceOffsetPx = offset;
+    painted->paintedFrame    = layers.frame;
+    ++painted->paints;
     layers.commitPending = true;
     return true;
 }
@@ -495,7 +537,8 @@ try
             return false;
     }
     CompositionLayers& layers = *host._compositionLayers;
-    if (std::any_of(layers.layers.begin(), layers.layers.end(), [&control](const auto& layer) { return layer->owner == &control; }))
+    DropExpired(layers, host._dcompVisual.get());
+    if (FindLayer(layers, control))
         return true;
     auto layer           = std::make_unique<CompositionLayer>();
     layer->owner         = &control;
@@ -513,15 +556,13 @@ bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) 
 {
     if (! host._compositionLayers)
         return false;
-    CompositionLayers& layers = *host._compositionLayers;
-    for (size_t index = 0u; index < layers.layers.size(); ++index)
-        if (layers.layers[index]->owner == &control)
-        {
-            RemoveLayer(layers, index, host._dcompVisual.get());
-            host.Invalidate();
-            return true;
-        }
-    return false;
+    CompositionLayers& layers           = *host._compositionLayers;
+    const CompositionLayer* const layer = FindLayer(layers, control);
+    if (! layer)
+        return false;
+    RemoveLayer(layers, *layer, host._dcompVisual.get());
+    host.Invalidate();
+    return true;
 }
 
 Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const ControlHost& host)

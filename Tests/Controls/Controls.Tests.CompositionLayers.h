@@ -26,3 +26,10 @@ void TestCompositionLayerCostsAreMeasured();
 // root is replaced while the old tree is kept, or the card moves wholly out of the view, the next frame leaves no layer and
 // the composed read equals the frame painted with layers off.
 void TestCompositionLayerFollowsTheTreeOnWarp();
+// A layer is its owner's by lifetime, not by address: a promoted card destroyed and a new card made at its address before the
+// next frame (bounded tries; "not exercised" when the allocator never reuses it) is painted in the main surface in that frame,
+// and a promotion of it makes its layer.
+void TestCompositionLayerMatchesItsOwnerByLifetimeOnWarp();
+// The subtree's own paint into its layer demotes that layer through the test hook: nothing writes to the layer afterwards (proven
+// under the address sanitizer), the layer goes and the card is back in the main surface.
+void TestCompositionLayerDemotedInItsOwnPaintOnWarp();
