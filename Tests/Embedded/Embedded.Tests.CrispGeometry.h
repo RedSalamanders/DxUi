@@ -5,6 +5,7 @@
 #include "Embedded.Tests.IncrementalParity.h"
 #include "Support.Tests.CrispGeometry.h"
 
+#include "Embedded.Tests.CrispGrid.h"
 #include "Embedded.Tests.CrispMotion.h"
 
 namespace CrispGeometryTests
@@ -33,5 +34,6 @@ inline void RunAll(GraphicsFixture& gpu)
     TestEmbeddedHairlinesAreWholeDevicePixels(gpu);
     TestEmbeddedSlidingCardKeepsTextOnItsBorder(gpu);
     TestEmbeddedTranslationSnapsY(gpu);
+    CrispGridTests::RunAll(gpu); // L1 to L4 (Embedded.Tests.CrispGrid.h)
 }
 } // namespace CrispGeometryTests

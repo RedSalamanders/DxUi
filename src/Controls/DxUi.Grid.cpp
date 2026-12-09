@@ -4707,19 +4707,21 @@ void Grid::Paint(ControlHost& host) const
         dc->PushAxisAlignedClip(SnapRectToPixel(host, bounds), D2D1_ANTIALIAS_MODE_ALIASED);
         auto popBoundsClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
         // W5.13: the border is a hairline inside the snapped edges, drawn last, over the header, the cells and the scrollbars that
-        // reach the bounds.
-        const auto drawBorder = [&]() noexcept
+        // reach the bounds. It is drawn once on every way out of the paint from here on, the returns of a paint whose model or
+        // geometry changed under it included, inside the bounds clip (popped after it) and after the header and body clips
+        // (declared later, so popped before it). It reads only this paint's locals and the host, never the Grid, which a model
+        // callback may have destroyed.
+        const auto drawBorderLast = wil::scope_exit([&]() noexcept
         {
             if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
             {
                 const HairlineBorder border = ResolveHairlineBorder(host, bounds, 0.0f);
                 dc->DrawRectangle(border.stroke.rect, brush, border.widthDip);
             }
-        };
+        });
 
         if (! paintModel)
         {
-            drawBorder();
             const std::wstring_view emptyText = _emptyStateText.empty() ? std::wstring_view(L"No data") : std::wstring_view(_emptyStateText);
             DrawCenteredText(host,
                              emptyText,
@@ -4962,7 +4964,9 @@ void Grid::Paint(ControlHost& host) const
                 {
                     if (auto* brush = host.GetSolidBrush(rowFill))
                     {
-                        dc->FillRectangle(visibleItemRect, brush);
+                        // W5.13: on whole device pixels, as the header cells, so that the fill stops at the pixel edge the
+                        // separator above it ends at instead of covering part of it.
+                        dc->FillRectangle(SnapRectToPixel(host, visibleItemRect), brush);
                     }
                 }
             }
@@ -5197,7 +5201,10 @@ void Grid::Paint(ControlHost& host) const
             auto* const focusBrush = rowVisuals.showFocus ? host.GetSolidBrush(rowVisuals.focus) : nullptr;
             if (focusBrush)
             {
-                const D2D1_RECT_F focusRect = InflateRect(visibleItemRect, -1.5f, -1.5f);
+                // W5.13: the ring's outer edge is the border's inner edge (the hairline, two pixels at 150 and 175%, drawn last),
+                // never less than the 1 DIP it always kept, so it lies where it did at 100 and 125% and the border covers none of it.
+                const float ringInset       = (std::max)(1.0f, HairlineWidthDip(host)) + 0.5f;
+                const D2D1_RECT_F focusRect = InflateRect(visibleItemRect, -ringInset, -ringInset);
                 if (IsNonEmptyRect(focusRect))
                 {
                     const float radius               = rowVisuals.roundedFill ? 2.0f : 0.0f;
@@ -5273,7 +5280,6 @@ void Grid::Paint(ControlHost& host) const
                                         theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress);
             PaintScrollbar(host, horizontalScrollbar, GetHorizontalThumbRect(), visuals);
         }
-        drawBorder();
     }
     catch (const std::bad_alloc&)
     {
