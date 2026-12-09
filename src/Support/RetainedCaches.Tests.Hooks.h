@@ -65,6 +65,10 @@ void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t
 // over fractional positions then lands on neighbouring float sizes, each a new key of the host's layout table. The same-binary
 // baseline of the stable-box measurements and the old computation of its pixel proof. Set it between paints.
 void SetTreeNominalTextBoxForTest(bool enabled) noexcept;
+// W5.13: a subtree under a snapped pure translation is painted at 96 DPI with the pixel scale in its world transform, where the
+// surface's pixels per DIP is not whole (on by default, on the calling thread). Off, it is painted at the surface's DPI with
+// the translation in DIPs, as before: the reference of the pixel-identity test. Set it between paints.
+void SetTranslatedSubtreeAtDeviceScaleForTest(bool enabled) noexcept;
 // The frame verifier of paint regions and culling (W4.10), dormant until a test program turns it on (the Debug test programs
 // do, for every suite). While on, every embedded preparation that painted a region, culled a child or skipped a clip paints
 // the same scene again, at the same time, whole and with regions and culling off, into a scratch surface it creates and

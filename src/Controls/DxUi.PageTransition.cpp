@@ -1169,6 +1169,8 @@ void PageHost::PaintTransition(ControlHost& host) const
     const Control* const current     = _currentPage.get();
     if (! state || ! dc || ! current)
         return;
+    // W5.13: the snapshots, their exact placement and the slide's snapping read the context's DPI: at the surface's.
+    const PaintExtentAccess::HostScaleScope hostScale(host);
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     if (! state->landRequested && Impl::SnapshotsStale(*state, *dc, GetBounds()))
     {
@@ -1207,6 +1209,8 @@ void PageHost::PaintTransitionOverlay(ControlHost& host) const
     const Control* const current           = _currentPage.get();
     if (! state || ! dc || ! current)
         return;
+    const PaintExtentAccess::HostScaleScope hostScale(host); // W5.13: as PaintTransition
+
     if (state->landRequested)
     {
         Impl::PaintAtRest(host, *current, true);

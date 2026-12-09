@@ -294,7 +294,7 @@ void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D
     bounds = D2D1::RectF(bounds.left + offset.x, bounds.top + offset.y, bounds.right + offset.x, bounds.bottom + offset.y);
     D2D1_MATRIX_3X2_F transform{};
     dc.GetTransform(&transform);
-    PaintExtentAccess::NoteClipDependentDraw(host, transform, bounds);
+    PaintExtentAccess::NoteClipDependentDraw(host, PaintExtentAccess::DipWorld(host, transform), bounds);
 }
 
 namespace
@@ -1293,6 +1293,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
     if (! dc)
         return;
+    const PaintExtentAccess::HostScaleScope hostScale(host); // W5.13: the surface's bitmaps and blurs at the surface's DPI
 
     // W5.12: the view's own surface behind the popup, read before the popup draws anything (its shadow included). When the
     // blur cannot be made (refused, failed, too large, the target not readable), the surface is the Solid material for this
@@ -1534,6 +1535,7 @@ void PaintTransientSurface(ControlHost& host, const D2D1_RECT_F& surfaceRect, co
     {
         return;
     }
+    const PaintExtentAccess::HostScaleScope hostScale(host); // W5.13: the surface's bitmaps and blurs at the surface's DPI
 
     const ThemePalette& theme = host.GetTheme();
     const float radius        = theme.highContrast ? 0.0f : std::max(0.0f, options.cornerRadiusDip);
@@ -3332,11 +3334,52 @@ float PaintExtentAccess::PixelScale(const ControlHost& host) noexcept
     return (host._paintDpi > 0.0f ? host._paintDpi : host.GetDpi()) / 96.0f;
 }
 
-D2D1_RECT_F PaintExtentAccess::SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
+D2D1_MATRIX_3X2_F PaintExtentAccess::DipWorld(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform) noexcept
 {
-    const float scale     = PixelScale(host);
-    const D2D1_RECT_F box = TransformBox(transform, rect);
-    const D2D1_RECT_F px  = D2D1::RectF(std::floor(box.left * scale), std::floor(box.top * scale), std::ceil(box.right * scale), std::ceil(box.bottom * scale));
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return transform;
+    float dpiX = 0.0f;
+    float dpiY = 0.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    const float scale = PixelScale(host);
+    if (dpiX != 96.0f || dpiY != 96.0f || scale == 1.0f || ! (scale > 0.0f))
+        return transform;
+    const float k = 1.0f / scale;
+    return D2D1::Matrix3x2F(transform._11 * k, transform._12 * k, transform._21 * k, transform._22 * k, transform._31 * k, transform._32 * k);
+}
+
+PaintExtentAccess::HostScaleScope::HostScaleScope(const ControlHost& host) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return;
+    float dpiX = 0.0f;
+    float dpiY = 0.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    const float scale = PixelScale(host);
+    if (dpiX != 96.0f || dpiY != 96.0f || scale == 1.0f || ! (scale > 0.0f))
+        return; // the context is at the surface's DPI (DipWorld's own test)
+    _dc = dc;
+    dc->GetTransform(&_world);
+    dc->SetTransform(DipWorld(host, _world));
+    dc->SetDpi(scale * 96.0f, scale * 96.0f);
+}
+
+PaintExtentAccess::HostScaleScope::~HostScaleScope()
+{
+    if (! _dc)
+        return;
+    _dc->SetDpi(96.0f, 96.0f);
+    _dc->SetTransform(_world);
+}
+
+D2D1_RECT_F PaintExtentAccess::SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& world, const D2D1_RECT_F& rect) noexcept
+{
+    const D2D1_MATRIX_3X2_F transform = DipWorld(host, world);
+    const float scale                 = PixelScale(host);
+    const D2D1_RECT_F box             = TransformBox(transform, rect);
+    const D2D1_RECT_F px = D2D1::RectF(std::floor(box.left * scale), std::floor(box.top * scale), std::ceil(box.right * scale), std::ceil(box.bottom * scale));
     // Back through the translation and scale of the transform (it neither rotates nor skews).
     const float sx = transform._11 != 0.0f ? transform._11 : 1.0f;
     const float sy = transform._22 != 0.0f ? transform._22 : 1.0f;
@@ -3390,7 +3433,7 @@ void PaintExtentAccess::AddDip(ControlHost& host, const D2D1_RECT_F& rectDip) no
 
 RECT PaintExtentAccess::InkPixels(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& inkDip) noexcept
 {
-    const D2D1_RECT_F box = TransformBox(transform, inkDip);
+    const D2D1_RECT_F box = TransformBox(DipWorld(host, transform), inkDip);
     const float scale     = PixelScale(host);
     const auto clampPx    = [](float value, UINT limit) noexcept
     { return std::isnan(value) ? 0L : static_cast<LONG>(std::clamp(value, 0.0f, static_cast<float>(limit))); };
@@ -3587,7 +3630,7 @@ bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X
 {
     if (! host._paintClipBounded)
         return false;
-    const D2D1_RECT_F box  = TransformBox(transform, extent);
+    const D2D1_RECT_F box  = TransformBox(DipWorld(host, transform), extent);
     const D2D1_RECT_F clip = host._paintClipDip;
     return ! (box.left < clip.right && clip.left < box.right && box.top < clip.bottom && clip.top < box.bottom);
 }
@@ -3601,7 +3644,7 @@ bool PaintExtentAccess::ClipEnclosedBy(const ControlHost& host, const D2D1_MATRI
     // fractional edge, its edge pixels are partly covered, and an inner antialiased clip covers them less again (the finding
     // D1), so the inner clip is pushed.
     const float scale      = PixelScale(host);
-    const D2D1_RECT_F box  = TransformBox(transform, rect);
+    const D2D1_RECT_F box  = TransformBox(DipWorld(host, transform), rect);
     const D2D1_RECT_F clip = host._paintClipDip;
     const auto pixel       = [scale](float dip, float& snapped) noexcept
     {
@@ -3626,7 +3669,7 @@ void PaintExtentAccess::NarrowTextBound(ControlHost& host, const D2D1_MATRIX_3X2
     // device pixels. Every pixel of the bound lies wholly inside the box, so a region that meets the bound shares a whole pixel
     // with it, and the cull's strict comparison in DIPs meets it by at least that pixel, whatever its float rounding. A bound a
     // pixel too small only delays a release; one a pixel too large would release a string its control still shows.
-    const D2D1_RECT_F box = TransformBox(transform, rect);
+    const D2D1_RECT_F box = TransformBox(DipWorld(host, transform), rect);
     const float scale     = PixelScale(host);
     RECT& bound           = host._paintTextBoundPx;
     const float edges[]   = {box.left * scale, box.top * scale, box.right * scale, box.bottom * scale};
@@ -3679,7 +3722,7 @@ void PaintExtentAccess::IntersectClip(ControlHost& host, const D2D1_MATRIX_3X2_F
     NarrowTextBound(host, transform, rect);
     if (! host._paintClipBounded)
         return;
-    const D2D1_RECT_F box  = TransformBox(transform, rect);
+    const D2D1_RECT_F box  = TransformBox(DipWorld(host, transform), rect);
     const D2D1_RECT_F clip = host._paintClipDip;
     host._paintClipDip =
         D2D1::RectF((std::max)(clip.left, box.left), (std::max)(clip.top, box.top), (std::min)(clip.right, box.right), (std::min)(clip.bottom, box.bottom));
@@ -3906,7 +3949,9 @@ RenderEffectsAccess::Sample RenderEffectsAccess::SampleAt(const Control& control
                                                               effects.hasClip ? effects.clip.SampleAt(nowUs) : std::array<float, 6u>{});
     // W5.13: a pure translation (no scale, rotation or skew) moves the subtree, its box and its text together, by whole device
     // pixels vertically, so text never shimmers against its box; X is used as given (exact at rest, where the motion lands on
-    // its target). Paint, the painted extent, hit testing and the mapping helpers all read this sample.
+    // its target). Paint, the painted extent, hit testing and the mapping helpers all read this sample. The snap alone keeps
+    // the box on whole rows; the text keeps its row at a fractional scale because Push paints such a subtree at 96 DPI with
+    // the pixel scale in the world transform (DirectWrite adds the translation unscaled when it rounds a baseline).
     // Limits (decided, L6): the snap applies only when the control's own transform is exactly a pure translation (an exact compare).
     // Inside a scaled or rotated ancestor nothing lands on whole pixels, the snap included (exempt by the plan).
     // A scale that lands on exactly 1 while a translation still moves snaps from that frame on, so Y steps by up to half a pixel once.
@@ -4023,7 +4068,22 @@ template <typename Effects>
     effects.clipGeometryFactory = factory.get();
     return geometry.get();
 }
+
+thread_local bool g_translatedSubtreeAtDeviceScale = true;
+
+[[nodiscard]] bool TranslatedSubtreeAtDeviceScale() noexcept
+{
+    return g_translatedSubtreeAtDeviceScale;
+}
 } // namespace
+
+namespace Detail
+{
+void SetTranslatedSubtreeAtDeviceScaleForTest(bool enabled) noexcept
+{
+    g_translatedSubtreeAtDeviceScale = enabled;
+}
+} // namespace Detail
 
 void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept
 {
@@ -4047,12 +4107,38 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
         const D2D1_MATRIX_3X2_F& e = sample.matrix;
         const D2D1_MATRIX_3X2_F& o = pushed.outerTransform;
         // The control's matrix first, then the world it is drawn in (row vectors: world = E * outer).
-        dc->SetTransform(D2D1::Matrix3x2F(e._11 * o._11 + e._12 * o._21,
-                                          e._11 * o._12 + e._12 * o._22,
-                                          e._21 * o._11 + e._22 * o._21,
-                                          e._21 * o._12 + e._22 * o._22,
-                                          e._31 * o._11 + e._32 * o._21 + o._31,
-                                          e._31 * o._12 + e._32 * o._22 + o._32));
+        D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F(e._11 * o._11 + e._12 * o._21,
+                                                   e._11 * o._12 + e._12 * o._22,
+                                                   e._21 * o._11 + e._22 * o._21,
+                                                   e._21 * o._12 + e._22 * o._22,
+                                                   e._31 * o._11 + e._32 * o._21 + o._31,
+                                                   e._31 * o._12 + e._32 * o._22 + o._32);
+        // W5.13: DirectWrite rounds a text baseline as dip * scale * pixelsPerDip + translation, the world's translation unscaled
+        // (SnapCellGlyphRunAxis), so a translation of whole device pixels that is not whole DIPs puts the text a fraction of a
+        // pixel off the row its box moved to. Where the surface's pixels per DIP is not whole, the subtree of a snapped pure
+        // translation (SampleAt's exact test) is painted at 96 DPI with the pixel scale in the world transform: every DIP lands
+        // on the same device pixel, and the translation DirectWrite adds is in device pixels. A nested translation inside it
+        // finds 96 DPI and composes as usual; the paint extent arithmetic maps such a world back (PaintExtentAccess::DipWorld).
+        // Not at a whole scale (200%): there the same paint rasterizes glyphs differently even where their row is right
+        // (measured, W5.13 round 3), so an odd number of device pixels still puts the text a row off there (open).
+        if (control._host && e._11 == 1.0f && e._12 == 0.0f && e._21 == 0.0f && e._22 == 1.0f && TranslatedSubtreeAtDeviceScale())
+        {
+            float dpiX = 0.0f;
+            float dpiY = 0.0f;
+            dc->GetDpi(&dpiX, &dpiY);
+            const float ppd = dpiY / 96.0f;
+            if (dpiX == dpiY && ppd > 0.0f && std::isfinite(ppd) && ppd != std::floor(ppd))
+            {
+                world = D2D1::Matrix3x2F(world._11 * ppd, world._12 * ppd, world._21 * ppd, world._22 * ppd, world._31 * ppd, world._32 * ppd);
+                // The snapped Y is whole device pixels up to float rounding: whole exactly, so the rounding cannot move the text.
+                if (const float whole = std::round(world._32); std::abs(world._32 - whole) <= 1.0f / 1024.0f)
+                    world._32 = whole;
+                pushed.outerDpi = dpiX;
+                pushed.dpi      = true;
+                dc->SetDpi(96.0f, 96.0f);
+            }
+        }
+        dc->SetTransform(world);
         pushed.transform = true;
     }
     if (overlay)
@@ -4124,6 +4210,8 @@ void RenderEffectsAccess::Pop(ControlHost& host, const Pushed& pushed) noexcept
             dc->PopLayer();
         if (pushed.axisClip)
             dc->PopAxisAlignedClip();
+        if (pushed.dpi)
+            dc->SetDpi(pushed.outerDpi, pushed.outerDpi);
         if (pushed.transform)
             dc->SetTransform(pushed.outerTransform);
     }

@@ -1058,8 +1058,10 @@ struct RenderEffectsAccess final
     {
         D2D1_MATRIX_3X2_F outerTransform{};
         D2D1_RECT_F outerClip{};
+        float outerDpi        = 0.0f;
         bool outerClipBounded = false;
         bool transform        = false; // the world transform was set
+        bool dpi              = false; // the DPI was set to 96, the pixel scale moved into the world transform (W5.13)
         bool axisClip         = false; // PushAxisAlignedClip
         bool layer            = false; // PushLayer (opacity, a rounded or rotated clip)
         bool clipNarrowed     = false; // the cull clip was narrowed to the clip
@@ -1172,6 +1174,27 @@ struct PaintExtentAccess final
     // The scale from DIPs to device pixels of the paint region and the cull: the embedded host's own float DPI (not the integer
     // GetDpi() rounds it to), the window host's DPI otherwise.
     [[nodiscard]] static float PixelScale(const ControlHost& host) noexcept;
+    // A world transform read from the host's device context, as a map to the view's DIPs. Under a translated subtree painted at
+    // 96 DPI with the pixel scale in the world transform (RenderEffectsAccess::Push, W5.13), the world maps to device pixels:
+    // this takes the scale back out. Unchanged everywhere else. Every function here that takes a world transform applies it.
+    [[nodiscard]] static D2D1_MATRIX_3X2_F DipWorld(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform) noexcept;
+    // For its lifetime, a subtree painted at device scale (DipWorld) is painted at the surface's DPI with its world in DIPs again,
+    // exactly as without it: the popup material and transient surfaces and a PageHost's transition, whose bitmaps, blurs, shadow
+    // masks and snapping read the context's DPI and an identity or translation world. Nothing anywhere else.
+    class HostScaleScope final
+    {
+    public:
+        explicit HostScaleScope(const ControlHost& host) noexcept;
+        ~HostScaleScope();
+        HostScaleScope(const HostScaleScope&)            = delete;
+        HostScaleScope& operator=(const HostScaleScope&) = delete;
+        HostScaleScope(HostScaleScope&&)                 = delete;
+        HostScaleScope& operator=(HostScaleScope&&)      = delete;
+
+    private:
+        ID2D1DeviceContext* _dc = nullptr; // set while the scope changed the context
+        D2D1_MATRIX_3X2_F _world{};
+    };
     // `rect` (world space under `transform`, which must not rotate or skew) grown to the device pixels it touches, in world
     // space again: an aliased axis-aligned clip to it keeps exactly those pixels.
     [[nodiscard]] static D2D1_RECT_F SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;

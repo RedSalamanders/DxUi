@@ -385,6 +385,16 @@ form-presentation pointer, which now lives beside it).
   sample. The snap applies only when the control's own transform is exactly a pure translation. Inside a scaled or
   rotated ancestor nothing lands on whole device pixels, the snapped translation included (exempt). A scale that lands
   on exactly 1 while a translation is still moving snaps Y from that frame on, a step of up to half a device pixel.
+- Where the surface's pixels per DIP is not a whole number (125, 150 and 175% among others), the subtree of such a snapped
+  translation is painted with the device context at 96 DPI and the pixel scale in its world transform, the translation in
+  device pixels. Every DIP lands on the same device pixel as before; DirectWrite, which rounds a text baseline with the
+  world's translation unscaled, then rounds it on whole device pixels, so the text keeps its row against its box. At a
+  whole scale above 1 (200%) the subtree is painted as before, since the same paint there rasterizes the glyphs
+  differently: a translation of an odd number of device pixels can still draw the text one device pixel off (open).
+  A translated subtree nested in it composes into the same world. The popup material and transient surfaces and a
+  `PageHost` transition inside such a subtree are painted at the surface's DPI as before. A `ScrollPanel`'s offset is not
+  a render transform: content scrolled by an offset that is not whole DIPs can still draw its text one device pixel off
+  its box at 125 and 150% (open), and a translated control there moves its text onto its row once it has a transform.
 - The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is

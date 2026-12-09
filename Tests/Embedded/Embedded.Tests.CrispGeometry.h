@@ -7,6 +7,7 @@
 
 #include "Embedded.Tests.CrispGrid.h"
 #include "Embedded.Tests.CrispMotion.h"
+#include "Support/WorkCounters.h"
 
 namespace CrispGeometryTests
 {
@@ -34,6 +35,165 @@ inline void TestEmbeddedScrolledCardKeepsTextOnItsBorder(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
     CrispMotion::RunScrolledCardKeepsTextOnItsBorder<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
+// W5.13 round 3, nested cases: the sliding card inside a sliding panel (two snapped translations composed), and inside a
+// ScrollPanel scrolled by three whole device pixels.
+inline void TestEmbeddedNestedSlidingCardKeepsTextOnItsBorder(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<EmbeddedParity::EmbeddedParityScene>(make, "embedded", CrispMotion::SlidingCardPlace::InSlidingPanel);
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<EmbeddedParity::EmbeddedParityScene>(make, "embedded", CrispMotion::SlidingCardPlace::InScrolledPanel);
+}
+
+// W5.13 round 3: a translated subtree is painted at 96 DPI with the pixel scale in its world transform where the pixels per DIP
+// is not whole (RenderEffectsAccess::Push). Where the old path already put text on its row, nothing changes: a scene of text, a
+// bordered card, a Grid (retained glyph runs, DrawCellGlyphRuns), a clipped child, a child with opacity, a button, a text
+// field, a ColorPicker (gradient brushes; the catalog has no image control) and an open ComboBox list (the popup material
+// surface), under a translation of whole DIPs that is also whole device pixels (4 DIP at 125 and 175%, 2 DIP at 150%),
+// vertical and diagonal, and at rest, is byte-identical with the new path and with the old one
+// (Detail::SetTranslatedSubtreeAtDeviceScaleForTest(false)). Not at 200%: the same paint there changed 7,748 pixels of the
+// text under a translation of 1 DIP (W5.13 round 3), which is why the paint is limited to scales that are not whole.
+// W5.13 round 3, cost: the sliding card's frames at 125% (the card and its label translated by 0.37 DIP a frame) do the same
+// work with the paint at device scale as without it: every work counter of the 32 measured preparations (frame, text and
+// resource groups alike, so no device resource is made) is equal on both paths, and neither path allocates in them.
+inline void TestEmbeddedDeviceScaleCostsNothing(GraphicsFixture& gpu)
+{
+    struct Run final
+    {
+        std::vector<std::pair<std::string, uint64_t>> counters;
+        size_t allocated = 0u;
+        uint64_t created = 0u;
+    };
+    const auto run = [&](bool deviceScale)
+    {
+        DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+        const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+        EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(120u);
+        scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* card = root->AddChild<DxUi::CardPanel>();
+        card->SetBounds(D2D1::RectF(40.0f, 40.0f, 240.0f, 120.0f));
+        card->AddChild<DxUi::Label>(L"Sliding text")->SetBounds(D2D1::RectF(52.0f, 60.0f, 230.0f, 84.0f));
+        scene.slots[0] = root.get();
+        scene.slots[1] = card;
+        scene.SetRoot(std::move(root));
+        int frameIndex   = 0;
+        const auto frame = [&]
+        {
+            card->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 0.37f * static_cast<float>(++frameIndex)));
+            scene.Advance(16u);
+            const bool wasCounting = countAllocations;
+            countAllocations       = true;
+            const size_t before    = allocations;
+            const HRESULT prepared = scene.view.Prepare(scene.WidthPx(), scene.HeightPx(), scene.paintDpi);
+            countAllocations       = wasCounting;
+            if (FAILED(prepared))
+                IncrementalParity::Fail("W5.13 cost: a sliding card's frame did not prepare");
+            return allocations - before;
+        };
+        for (int warm = 0; warm < 8; ++warm)
+            static_cast<void>(frame());
+        Run result;
+        const DxUi::Detail::WorkCounterScope scope;
+        for (int measured = 0; measured < 32; ++measured)
+            result.allocated += frame();
+        const DxUi::Detail::WorkCounters delta = scope.Delta();
+        result.created                         = DxUi::Detail::TotalCreated(delta);
+        DxUi::Detail::ForEachWorkCounter(
+            delta, [&](const char* group, const char* name, uint64_t value) { result.counters.emplace_back(std::format("{}.{}", group, name), value); });
+        return result;
+    };
+    const Run before = run(false);
+    const Run now    = run(true);
+    std::vector<std::string> failures;
+    for (size_t index = 0u; index < now.counters.size() && index < before.counters.size(); ++index)
+        if (now.counters[index].second != before.counters[index].second)
+            failures.push_back(std::format(
+                "{} is {} with the paint at device scale, {} without", now.counters[index].first, now.counters[index].second, before.counters[index].second));
+    if (now.allocated != 0u || before.allocated != 0u)
+        failures.push_back(std::format("the 32 frames allocated {} times with the paint at device scale, {} without", now.allocated, before.allocated));
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 cost " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format("W5.13: the paint at device scale changed the sliding card's work in {} way(s)", failures.size()));
+    std::cout << "PASS W5.13 embedded 32 sliding-card frames at 125% do the same work with and without the paint at device scale (" << now.counters.size()
+              << " counters equal, " << now.created << " resources created, 0 allocations)\n";
+}
+
+inline void TestEmbeddedWholeTranslationPixelsUnchanged(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    size_t compared = 0u;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const float wholeDip = dpi == 144u ? 2.0f : 4.0f;
+        for (const int form : {0, 1, 2}) // at rest, vertical, diagonal
+        {
+            const auto capture = [&](bool deviceScale)
+            {
+                DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+                const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+                const auto model   = std::make_shared<CrispGridTests::CrispGridModel>(); // outlives the scene's grid
+                EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+                scene.SetDpi(dpi);
+                scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+                auto root   = std::make_unique<DxUi::Panel>();
+                auto* moved = root->AddChild<DxUi::Panel>();
+                moved->SetBounds(D2D1::RectF(8.0f, 8.0f, 600.0f, 440.0f));
+                moved->AddChild<DxUi::Label>(L"Plain text gyp")->SetBounds(D2D1::RectF(20.0f, 16.0f, 220.0f, 40.0f));
+                auto* card = moved->AddChild<DxUi::CardPanel>();
+                card->SetBounds(D2D1::RectF(20.0f, 48.0f, 260.0f, 128.0f));
+                card->AddChild<DxUi::Label>(L"Card text")->SetBounds(D2D1::RectF(32.0f, 64.0f, 240.0f, 88.0f));
+                auto* grid = moved->AddChild<DxUi::Grid>();
+                grid->SetBounds(D2D1::RectF(280.0f, 16.0f, 580.0f, 200.0f));
+                grid->SetModel(model.get());
+                auto* clipped = moved->AddChild<DxUi::Panel>();
+                clipped->SetBounds(D2D1::RectF(20.0f, 140.0f, 260.0f, 180.0f));
+                clipped->AddChild<DxUi::Label>(L"Clipped text")->SetBounds(D2D1::RectF(24.0f, 144.0f, 260.0f, 168.0f));
+                clipped->SetClip(D2D1::RectF(0.0f, 0.0f, 90.0f, 40.0f));
+                auto* faded = moved->AddChild<DxUi::Label>(L"Faded text");
+                faded->SetBounds(D2D1::RectF(20.0f, 188.0f, 260.0f, 212.0f));
+                faded->SetOpacity(0.5f);
+                moved->AddChild<DxUi::Button>(L"Button")->SetBounds(D2D1::RectF(20.0f, 220.0f, 140.0f, 252.0f));
+                moved->AddChild<DxUi::TextField>(L"Field text")->SetBounds(D2D1::RectF(150.0f, 220.0f, 330.0f, 252.0f));
+                moved->AddChild<DxUi::ColorPicker>()->SetBounds(D2D1::RectF(280.0f, 210.0f, 580.0f, 430.0f));
+                auto* combo = moved->AddChild<DxUi::ComboBox>();
+                combo->SetBounds(D2D1::RectF(20.0f, 264.0f, 200.0f, 296.0f));
+                combo->SetItems({{L"a", L"Alpha"}, {L"b", L"Beta"}, {L"c", L"Gamma"}});
+                const float tx = form == 2 ? wholeDip : 0.0f;
+                const float ty = form != 0 ? wholeDip : 0.0f;
+                if (form != 0)
+                    moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(tx, ty));
+                scene.slots[0] = root.get();
+                scene.slots[1] = moved;
+                scene.SetRoot(std::move(root));
+                scene.Advance(16u);
+                static_cast<void>(scene.Capture(false));
+                // The ComboBox's list open: its popup material surface (shadow, backdrop) paints in the translated subtree.
+                scene.Pointer(IncrementalParity::ParityPointer::Down, D2D1::Point2F(110.0f + tx, 280.0f + ty));
+                scene.Pointer(IncrementalParity::ParityPointer::Up, D2D1::Point2F(110.0f + tx, 280.0f + ty));
+                for (int settle = 0; settle < 40; ++settle)
+                    scene.Advance(16u);
+                if (! combo->IsPopupOpen())
+                    IncrementalParity::Fail("W5.13 whole translation: the ComboBox's list did not open");
+                return scene.Capture(false);
+            };
+            const IncrementalParity::ParityFrame now    = capture(true);
+            const IncrementalParity::ParityFrame before = capture(false);
+            ++compared;
+            if (const std::string difference = IncrementalParity::FirstDifference(now, before); ! difference.empty())
+                failures.push_back(std::format("{} dpi, {}: {}", dpi, form == 0 ? "at rest" : (form == 1 ? "vertical" : "diagonal"), difference));
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 whole translation " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format("W5.13: {} scene(s) under a whole translation changed pixels with the paint at device scale", failures.size()));
+    std::cout << "PASS W5.13 embedded a whole translation at 125, 150 and 175% and the scene at rest are byte-identical with and without the paint "
+                 "at device scale ("
+              << compared << " pairs)\n";
 }
 
 // The extent, in device pixels, of what differs from the first pixel of a line of `count` pixels from (x, y) along (dx, dy),
@@ -121,6 +281,9 @@ inline void RunAll(GraphicsFixture& gpu)
 {
     TestEmbeddedHairlinesAreWholeDevicePixels(gpu);
     TestEmbeddedSlidingCardKeepsTextOnItsBorder(gpu);
+    TestEmbeddedNestedSlidingCardKeepsTextOnItsBorder(gpu);
+    TestEmbeddedWholeTranslationPixelsUnchanged(gpu);
+    TestEmbeddedDeviceScaleCostsNothing(gpu);
     TestEmbeddedScrolledCardKeepsTextOnItsBorder(gpu);
     TestEmbeddedTranslationSnapsY(gpu);
     CrispGridTests::RunAll(gpu); // L1 to L4 (Embedded.Tests.CrispGrid.h)
