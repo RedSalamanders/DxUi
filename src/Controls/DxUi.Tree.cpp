@@ -4436,9 +4436,14 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         const TreeGlideGeometry* glide   = nullptr;
         size_t innerBand                 = 0u; // the first band inside the run: its fades are drawn into the picture
         const TreeModelQueryGuard* guard = nullptr;
+        TreeItemData* item               = nullptr; // the record the paint reads each row into
     };
-    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand, &guard};
-    thread_local TreeItemData scratch; // one scratch record: nothing is copied
+    // One row record for this collapse: the run's rows are read into it, then the picture's rows are drawn from it (the
+    // reads are done before the picture is painted), and nothing is copied. It lives for this call only, so a collapse
+    // allocates the same whatever ran before it on the thread (a record kept per thread grew on the first collapse only,
+    // which made FX11's first collapse in a process allocate more than the next).
+    TreeItemData scratch;
+    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand, &guard, &scratch};
     const double rowDip = rows.DefaultExtent();
     size_t end          = itemCount; // the run's end, once a row read ends it
     bool ended          = false;
@@ -4489,10 +4494,10 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     // from what they showed), at their places moved by the glide in flight (each range's segment offset, taken above).
     const auto paintRows = [](ControlHost& paintHost, const void* context)
     {
-        const auto& ghost         = *static_cast<const GhostPaint*>(context);
-        const Tree& tree          = *ghost.tree;
-        const ThemePalette& theme = paintHost.GetTheme();
-        thread_local TreeItemData item;
+        const auto& ghost                   = *static_cast<const GhostPaint*>(context);
+        const Tree& tree                    = *ghost.tree;
+        const ThemePalette& theme           = paintHost.GetTheme();
+        TreeItemData& item                  = *ghost.item;
         ID2D1DeviceContext* const pictureDc = paintHost.GetDeviceContext();
         for (size_t at = 0u; at < ghost.rangeCount; ++at)
         {
