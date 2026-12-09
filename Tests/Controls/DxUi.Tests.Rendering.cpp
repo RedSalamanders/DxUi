@@ -2442,6 +2442,82 @@ void TestAttachedLargeGridPaintReusesCellDataStringStorage()
 #endif
 }
 
+// W10.1 review L4: between paints and pointer moves the Grid keeps no cell data of the model's: after a paint and after a
+// move over a cell, the reused cell holds no text, and the icon bitmap the model handed it is released (its reference count
+// is back to the test's own reference).
+void TestGridKeepsNoCellDataAfterPaintAndMove()
+{
+    using namespace DxUi;
+
+    class IconCellModel final : public IGridModel
+    {
+    public:
+        wil::com_ptr<ID2D1Bitmap1> icon;
+        mutable uint64_t reads = 0u;
+        [[nodiscard]] size_t GetRowCount() const noexcept override
+        {
+            return 20u;
+        }
+        [[nodiscard]] size_t GetColumnCount() const noexcept override
+        {
+            return 2u;
+        }
+        [[nodiscard]] GridColumnDesc GetColumn(size_t column) const override
+        {
+            return GridColumnDesc{.id = std::to_wstring(column), .title = L"Value", .widthDip = 140.0f};
+        }
+        void GetCellData(size_t row, size_t, GridCellData& outCell) const override
+        {
+            ++reads;
+            outCell.kind        = GridCellKind::IconText;
+            outCell.text        = L"cell " + std::to_wstring(row);
+            outCell.iconText    = L"*";
+            outCell.iconBitmap  = icon;
+            outCell.badgeText   = L"new";
+            outCell.tooltipText = L"a tooltip of the cell";
+        }
+        [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+        {
+            return rowId < 20u ? std::optional<size_t>{static_cast<size_t>(rowId)} : std::nullopt;
+        }
+    } model;
+
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Grid>();
+    auto* grid = root.get();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    window.Host().SetRoot(std::move(root));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    ID2D1DeviceContext* const dc = window.Host().GetDeviceContext();
+    Require(dc != nullptr, "the attached host has a device context");
+    const D2D1_BITMAP_PROPERTIES1 properties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    Require(SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(4u, 4u), nullptr, 0u, &properties, model.icon.put())), "the icon bitmap is created");
+    const auto references = [&]
+    {
+        model.icon->AddRef();
+        return model.icon->Release();
+    };
+    Require(references() == 1u, "the test holds the only reference to the icon");
+
+    grid->SetModel(&model);
+    RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    window.PumpMessages();
+    Require(model.reads > 1u, "the paint asks the model for its cells");
+    Require(! grid->DebugHoldsCellData(), "after a paint the Grid keeps no cell text and no icon");
+    Require(references() == 1u, "after a paint the icon's reference count is back");
+
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(2u, 0u);
+    Require(cell.has_value(), "the hovered cell is visible");
+    const uint64_t readsBefore = model.reads;
+    static_cast<void>(grid->OnMouseMove(window.Host(), D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f), 0u));
+    Require(model.reads > readsBefore, "the pointer move asks the model for the hovered cell");
+    Require(! grid->DebugHoldsCellData(), "after a pointer move the Grid keeps no cell text and no icon");
+    Require(references() == 1u, "after a pointer move the icon's reference count is back");
+    grid->SetModel(nullptr);
+}
+
 void TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll()
 {
     using namespace DxUi;
@@ -3660,6 +3736,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestGridIncludesBottomClippedTrailingRow);
     DXUI_RUN_TEST(TestAttachedLargeGridVisibleWorkStaysBoundedAfterScroll);
     DXUI_RUN_TEST(TestAttachedLargeGridPaintReusesCellDataStringStorage);
+    DXUI_RUN_TEST(TestGridKeepsNoCellDataAfterPaintAndMove);
     DXUI_RUN_TEST(TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll);
     DXUI_RUN_TEST(TestAttachedGridBottomScrollKeepsFirstVisibleRowFlushWithHeader);
     DXUI_RUN_TEST(TestAttachedLargeGridLongRunScrollingStaysBoundedWithoutResizeChurn);

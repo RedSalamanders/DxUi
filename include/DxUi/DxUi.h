@@ -6665,6 +6665,9 @@ public:
         std::optional<bool> animatedVisibleCells;
     };
     [[nodiscard]] GridDebugPaintBookkeeping DebugGetPaintBookkeeping() const noexcept;
+    // W10.1 review L4: whether the cell whose buffers a paint or a pointer move reuses holds model data (any text, or an icon
+    // bitmap reference) between them; false once each has returned it.
+    [[nodiscard]] bool DebugHoldsCellData() const noexcept;
     // Test seam for this thread's grids (W9.4): false draws single-line cells from their retained layouts, as before the
     // glyph-run cells, so a test compares both draws in one binary. Set it before the grids paint; true by default.
     static void DebugSetGlyphRunCellsEnabled(bool enabled) noexcept;

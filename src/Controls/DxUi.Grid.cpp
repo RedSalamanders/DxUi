@@ -53,22 +53,40 @@ constexpr float kCellTextLineFitToleranceDip = 0.01f;
 
 void ResetGridCellData(GridCellData& cellData) noexcept
 {
-    cellData.text.clear();
-    cellData.iconText.clear();
-    cellData.iconBitmap.reset();
-    cellData.badgeText.clear();
-    cellData.tooltipText.clear();
-    cellData.iconIndex      = -1;
-    cellData.kind           = GridCellKind::Text;
-    cellData.iconFontRole   = FontRole::Small;
-    cellData.textAlignment  = DWRITE_TEXT_ALIGNMENT_LEADING;
-    cellData.multiline      = false;
-    cellData.checked        = false;
-    cellData.enabled        = true;
-    cellData.hasSwatchValue = false;
-    cellData.swatchArgb     = 0u;
-    cellData.progress       = 0.0f;
-    cellData.badgeTone      = AdornmentTone::Accent;
+    // W10.1 review L4: the binding names every field of GridCellData in order, so a field added to it does not compile here
+    // until it is named, and reset, below.
+    auto& [text,
+           iconText,
+           iconBitmap,
+           badgeText,
+           tooltipText,
+           iconIndex,
+           kind,
+           iconFontRole,
+           textAlignment,
+           multiline,
+           checked,
+           enabled,
+           hasSwatchValue,
+           swatchArgb,
+           progress,
+           badgeTone] = cellData;
+    text.clear(); // the strings keep their capacity
+    iconText.clear();
+    iconBitmap.reset();
+    badgeText.clear();
+    tooltipText.clear();
+    iconIndex      = -1;
+    kind           = GridCellKind::Text;
+    iconFontRole   = FontRole::Small;
+    textAlignment  = DWRITE_TEXT_ALIGNMENT_LEADING;
+    multiline      = false;
+    checked        = false;
+    enabled        = true;
+    hasSwatchValue = false;
+    swatchArgb     = 0u;
+    progress       = 0.0f;
+    badgeTone      = AdornmentTone::Accent;
 }
 
 // W10.1: lends a Grid's scratch storage (Grid::_paintBodyItems) to one paint, so that a frame does not allocate it afresh. A
@@ -5481,6 +5499,12 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
 Grid::GridDebugPaintBookkeeping Grid::DebugGetPaintBookkeeping() const noexcept
 {
     return GridDebugPaintBookkeeping{.textGeneration = _cellTextPaintGeneration, .animatedVisibleCells = _animatedVisibleCells};
+}
+
+bool Grid::DebugHoldsCellData() const noexcept
+{
+    const GridCellData& cell = _scratchCellData;
+    return ! cell.text.empty() || ! cell.iconText.empty() || cell.iconBitmap || ! cell.badgeText.empty() || ! cell.tooltipText.empty();
 }
 
 void Grid::DebugSetTextLayoutEntryLimit(size_t maxEntries) noexcept
