@@ -1815,22 +1815,32 @@ Grid and still write the cell it was handed), but whose string buffers the Grid 
 when the paint or the move starts and, while the Grid lives, emptied and moved back when it ends (no text kept, the icon
 bitmap released). The cell is reset before each call (every field at its default, the strings empty but keeping their
 capacity), and a paint collects the rows and headers in view into a list it reuses. A model that assigns into the cell's
-strings therefore allocates only while they grow. A model callback that re-enters the Grid gets a cell whose buffers
-are its own, and a list of its own.
+strings therefore allocates only while they grow. The buffers keep the largest capacity a cell's text, icon text, badge
+and tooltip have needed (one cell of a million characters keeps about 2 MB) until the Grid is hidden, leaves its host or
+gets a model (`SetModel`), which release them. A move that shows or changes the tooltip hands the cell's tooltip text,
+or its clipped text, to the host's tooltip with its storage: such a move may allocate (the tooltip's own work, and that
+buffer again at the next query); a move that leaves the tooltip as it was does not. A model callback that re-enters the
+Grid gets a cell whose buffers are its own, and a list of its own.
 
 A pointer move or leave that changes only the hovered row (or the hovered cell within a row) repaints the row left and
 the row entered, each clipped to the body, and nothing else of the view; a change of the header's hover, a scrollbar's
-hot part or the tooltip repaints the whole Grid. Everything a row draws (its fill, separator, cells and focus ring) lies
-inside its rectangle clipped to the body. A partial paint is a paint of a region rectangle that leaves out part of what
-can be seen of the Grid: of the part its ancestors' clips (a `ScrollPanel`'s viewport, a render-effect clip) and the
-view leave visible, mapped and snapped to device pixels as the Grid's own invalidation is. A region rectangle that holds
-all of that part (the Grid's own invalidation under a viewport that cuts it) paints the Grid whole. A partial paint draws
-only the header and the rows and group headers its clip meets, and asks the model only for those rows (plus the hovered
-cell's own query of the move); the bookkeeping of the last whole paint stands until the next one: such a paint keeps
-every retained cell layout and glyph run and emits no paint statistics of its own, and it keeps the motion loop going
-until the next tick, which asks the model whether an animated cell is still shown when the paint skipped rows without
-drawing one. A whole paint starts a text generation, sweeps and counts the animated cells as before. The frame
-verifier's reference paint and its repaint of a differing frame do none of this bookkeeping, whatever they cover.
+hot part or the tooltip repaints the whole Grid, and so does a move onto a cell whose column no longer resolves (the
+model dropped it without `NotifyDataChanged`): the row stays hovered and shows no tooltip. Everything a row draws (its
+fill, separator, cells and focus ring) lies inside its rectangle clipped to the body; multiline cell text, whose stacked
+marks may reach past the cell's insets, is clipped to its row in every paint. A partial paint is a paint of a region
+rectangle that leaves out part of what can be seen of the Grid: of the part its ancestors' clips (a `ScrollPanel`'s
+viewport, a render-effect clip) and the view leave visible, mapped and snapped to device pixels as the Grid's own
+invalidation is. A region rectangle that holds all of that part (the Grid's own invalidation under a viewport that cuts
+it) paints the Grid whole. A partial paint draws only the header and the rows and group headers its clip meets, and
+asks the model only for those rows (plus the hovered cell's own query of the move). The clip is the rows' rectangles
+snapped outward to device pixels: with rows on whole pixels it meets the two rows of a hover change only, and with rows
+between pixels (120 or 150 %, or a fractional scroll offset) also a neighbour on each side that shares a pixel row with
+them, so such a hover asks for at most the columns in view times four rows, plus the move's own queries of the hovered
+cell. The bookkeeping of the last whole paint stands until the next one: such a paint keeps every retained cell layout
+and glyph run and emits no paint statistics of its own, and it keeps the motion loop going until the next tick, which
+asks the model whether an animated cell is still shown when the paint skipped rows without drawing one. A whole paint
+starts a text generation, sweeps and counts the animated cells as before. The frame verifier's reference paint and its
+repaint of a differing frame do none of this bookkeeping, whatever they cover.
 
 Rows have one height, so a row's top is its index less the rows of collapsed groups before it, times the row height,
 plus the group headers above it: the copy keeps the collapsed rows before each group, and a top, a visible ordinal and

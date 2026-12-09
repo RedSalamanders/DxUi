@@ -263,10 +263,14 @@ __declspec(noinline) inline void TestFx3GridDataPathGate(GraphicsFixture& gpu)
 // W10.1 (G3 on a hover change, "library only"): FX9's hover phase over its lean variant (rows-1m-lean: 1,000,000 rows, a Grid
 // model that writes each cell into the cell's own strings and allocates only while they grow). After the warm-up and the
 // first hover (which moves the pointer from the Tree onto the Grid and fills the brush cache with the hovered row's fill),
-// each step moves the pointer between two Grid rows: one hover change and one frame, painted whole, in which the Grid still
-// asks the model for every visible cell. Each such step allocates nothing of DxUi's own, and the lean Grid model allocates
-// nothing either: the Grid lends it the same cell every time. What is left is the Tree model formatting its rows for the
-// whole-frame repaint. Release only: Debug and ASan builds allocate a checked-iterator proxy for every container they make.
+// each step moves the pointer between two Grid rows: one hover change and one frame, a region frame since slice E, in which
+// the Grid paints and asks the model for the two rows concerned and the hovered cell, and the Tree is neither painted nor
+// asked (TestFx9GridHoverRepaintsOnlyItsRows counts that). Each such step allocates nothing of DxUi's own, and the lean
+// Grid model allocates nothing either: the Grid lends it the same cell buffers every time, so a Grid that grew them afresh
+// would fail here through the model's share, whose string growth the model counts. No step changes the tooltip (a hover
+// that does may allocate). Whole paints at a small scale are covered by the ComplexUi dirty frame's bound
+// (kReleaseDirtyFrameAllocations), not here. Release only: Debug and ASan builds allocate a checked-iterator proxy for
+// every container they make.
 __declspec(noinline) inline void TestFx9GridHoverAllocatesNothingOfItsOwn()
 {
     const Variant& variant = *Fx9::kDefinition.FindVariant("rows-1m-lean");
