@@ -10,11 +10,13 @@
 // window host at 100, 125, 150 and 175%, in Light and in High Contrast.
 #include <DxUi/DxUi.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
 #include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,9 +26,9 @@ using namespace IncrementalParity;
 
 inline constexpr std::array<UINT, 4u> kDpis{96u, 120u, 144u, 168u};
 
-[[nodiscard]] inline int ExpectedHairlinePx(UINT dpi) noexcept
+[[nodiscard]] inline int ExpectedHairlinePx(float dpi) noexcept
 {
-    return (std::max)(1, static_cast<int>(std::lround(static_cast<float>(dpi) / 96.0f)));
+    return (std::max)(1, static_cast<int>(std::lround(dpi / 96.0f)));
 }
 
 [[nodiscard]] inline uint32_t PixelOf(const ParityFrame& frame, int x, int y) noexcept
@@ -53,7 +55,22 @@ inline constexpr std::array<UINT, 4u> kDpis{96u, 120u, 144u, 168u};
     return true;
 }
 
-// One line of pixels across an edge: from `startDip` (outside the edge), `lengthDip` long, along +x, -x, +y or -y.
+// `colour` (straight alpha) drawn over the pixel `base` (premultiplied ARGB, as the surfaces hold it; the embedded view's surface
+// is transparent where nothing is drawn), as the device context blends it.
+[[nodiscard]] inline uint32_t BlendOver(const D2D1_COLOR_F& colour, uint32_t base) noexcept
+{
+    const float alpha = std::clamp(colour.a, 0.0f, 1.0f);
+    const auto mix    = [&](float top, uint32_t shift) noexcept
+    {
+        const float under = static_cast<float>((base >> shift) & 0xFFu);
+        return static_cast<uint32_t>(std::lround(std::clamp(top, 0.0f, 1.0f) * 255.0f * alpha + under * (1.0f - alpha))) << shift;
+    };
+    return mix(1.0f, 24u) | mix(colour.r, 16u) | mix(colour.g, 8u) | mix(colour.b, 0u);
+}
+
+// One line of pixels across an edge: from `startDip` (outside the edge), `lengthDip` long, along +x, -x, +y or -y. `border` is
+// the control's resolved border colour; the line's pixels must be it drawn over the inside colour (over the outside colour when
+// `overOutside`: a separator drawn inside the row before it).
 struct Crossing final
 {
     const char* what = "";
@@ -61,6 +78,8 @@ struct Crossing final
     int dx          = 0;
     int dy          = 1;
     float lengthDip = 12.0f;
+    std::optional<D2D1_COLOR_F> border;
+    bool overOutside = false;
 };
 
 struct CrossingResult final
@@ -131,6 +150,14 @@ struct CrossingResult final
         return fail(std::format("a {}-pixel run is followed by a partial pixel {:08X} before the inside {:08X}", run, line[edge + run], line[edge + run + 1u]));
     if (static_cast<int>(run) != expectedPx)
         return fail(std::format("the line is {} px wide", run));
+    // The run is the border itself at full coverage: a stroke centred on a pixel edge at 150% or 175% covers two pixels by 75%
+    // or 87.5%, two equal pixels that only the colour tells apart from a crisp 2-pixel line.
+    if (crossing.border)
+    {
+        const uint32_t expectedColour = BlendOver(*crossing.border, crossing.overOutside ? line[0] : line[edge + run]);
+        if (! SameColour(line[edge], expectedColour))
+            return fail(std::format("the line's colour {:08X} is not the border colour {:08X}", line[edge], expectedColour));
+    }
     result.ok = true;
     return result;
 }
@@ -147,6 +174,8 @@ enum CrispSlot : size_t
     kCrispVerticalSeparator,
     kCrispTabs,
     kCrispGrid,
+    kCrispOutlineButton,
+    kCrispWindowCombo,
     kCrispSlotCount,
 };
 static_assert(kCrispSlotCount <= kParitySlots);
@@ -182,6 +211,14 @@ template <typename Scene> void BuildCrispScene(Scene& scene, std::shared_ptr<Par
     auto* gridControl = root->AddChild<DxUi::Grid>();
     gridControl->SetModel(gridModel.get());
     place(slots[kCrispGrid] = gridControl, 333.0f, 181.0f, 633.0f, 401.0f);
+    // A Button whose border shows in Light too (the default Button shows one only in High Contrast, on hover or with focus), and
+    // the ComboBox variant that draws an outer border (the default Modern field has none).
+    auto* outline = root->AddChild<DxUi::Button>(L"Outline");
+    outline->SetAppearance(DxUi::ButtonAppearance::Outline);
+    place(slots[kCrispOutlineButton] = outline, 481.0f, 17.0f, 601.0f, 49.0f);
+    auto* windowCombo = root->AddChild<DxUi::ComboBox>();
+    windowCombo->SetVariant(DxUi::ComboBoxVariant::Window);
+    place(slots[kCrispWindowCombo] = windowCombo, 481.0f, 61.0f, 641.0f, 93.0f);
     scene.SetRoot(std::move(root));
 }
 
@@ -205,43 +242,104 @@ template <typename Scene> void BuildCrispScene(Scene& scene, std::shared_ptr<Par
     return theme;
 }
 
-// Every crossing of the scene at one scale; returns the failures (empty when every line is crisp).
-[[nodiscard]] inline std::vector<std::string> CheckCrispScene(const ParityFrame& frame, UINT dpi, bool highContrast)
+// Two Grid crossings the product fails today, left to the Grid's own correction (W5.13 review, round 2B; DxUi.Grid.cpp):
+// - the row separator at 150% and 175%: the next row's fill is not on whole pixels and covers part of the separator (review L4);
+// - the bottom edge, at every scale: the horizontal scrollbar's track starts one device pixel inside the border, with an
+//   anti-aliased edge from 125%, so no inside colour follows the border.
+// Set it to true once the Grid is corrected: the walk then checks both everywhere.
+inline constexpr bool kWalkGridOpenFindings = false;
+
+// Every crossing of the scene at one scale, each line checked against its control's resolved border colour; `gridRow` is the
+// Grid's first body row (its bottom separator is walked). Returns the failures (empty when every line is crisp).
+[[nodiscard]] inline std::vector<std::string> CheckCrispScene(const ParityFrame& frame,
+                                                              float dpi,
+                                                              const DxUi::ThemePalette& theme,
+                                                              std::optional<D2D1_RECT_F> gridRow)
 {
-    const int expected = ExpectedHairlinePx(dpi);
+    const bool highContrast = theme.highContrast;
+    const int expected      = ExpectedHairlinePx(dpi);
     std::vector<std::string> failures;
-    // A control drawn without a border (the default Light Button, the ComboBox field) is checked for a crisp fill edge.
-    const auto walk = [&](const Crossing& crossing, bool bordered = true) -> CrossingResult
+    // A control drawn without a border (the default Light Button, the Modern ComboBox field) is checked for a crisp fill edge.
+    const auto walk = [&](Crossing crossing, std::optional<D2D1_COLOR_F> border) -> CrossingResult
     {
-        CrossingResult result = WalkCrossing(frame, crossing, bordered ? expected : 0);
+        crossing.border       = border;
+        CrossingResult result = WalkCrossing(frame, crossing, border ? expected : 0);
         if (! result.ok)
             failures.push_back(std::string(highContrast ? "high contrast: " : "light: ") + result.message);
         return result;
     };
-    // Each walk starts 4 DIP outside the edge and ends inside the control, away from corners and text.
-    walk({"Button top edge", {73.0f, 13.0f}, 0, 1, 12.0f}, highContrast);
-    walk({"Button left edge", {9.0f, 33.0f}, 1, 0, 9.0f}, highContrast);
-    walk({"TextField top edge", {150.0f, 57.0f}, 0, 1, 12.0f});
-    walk({"TextField left edge", {9.0f, 77.0f}, 1, 0, 9.0f});
-    walk({"CardPanel top edge", {333.0f, 13.0f}, 0, 1, 12.0f});
-    walk({"CardPanel left edge", {229.0f, 67.0f}, 1, 0, 12.0f});
+    const auto none              = std::optional<D2D1_COLOR_F>{};
+    const D2D1_COLOR_F button    = DxUi::ResolveButtonVisualStyle(theme, true, false, false, false, false, false).border;
+    const D2D1_COLOR_F outline   = DxUi::ResolveButtonAppearanceVisualStyle(theme,
+                                                                            DxUi::ResolveButtonVisualStyle(theme, true, false, false, false, false, false),
+                                                                            DxUi::ButtonAppearance::Outline,
+                                                                            true,
+                                                                            false,
+                                                                            false,
+                                                                            false,
+                                                                            0.0f)
+                                       .border;
+    const D2D1_COLOR_F field     = DxUi::ResolveTextFieldVisualStyle(theme, true, false, false, false).border;
+    const D2D1_COLOR_F card      = DxUi::ResolveCardPanelVisualStyle(theme).border;
+    const D2D1_COLOR_F indicator = DxUi::ResolveCheckboxVisualStyle(theme, true, false, false, false, false, false).indicatorBorder;
+    const D2D1_COLOR_F combo     = DxUi::ResolveComboBoxVisualStyle(theme, DxUi::ComboBoxVariant::Window, true, false, false, false, false).fieldBorder;
+    const D2D1_COLOR_F separator = highContrast ? theme.border : theme.gridLine; // Separator::Paint
+    const D2D1_COLOR_F tab       = theme.borderDefault;                          // TabControl::Paint
+    const D2D1_COLOR_F grid      = DxUi::ResolveGridSurfaceVisualStyle(theme).border;
+    const D2D1_COLOR_F header    = DxUi::ResolveGridHeaderVisualStyle(theme).separator;
+    const D2D1_COLOR_F rowLine   = DxUi::ResolveGridSurfaceVisualStyle(theme).rowSeparator;
+    const std::optional<D2D1_COLOR_F> buttonBorder = highContrast ? std::optional<D2D1_COLOR_F>(button) : none;
+    // Each walk starts 4 DIP outside the edge and ends inside the control, away from corners and text: top and left walk inward
+    // along +y and +x, bottom and right along -y and -x.
+    walk({"Button top edge", {73.0f, 13.0f}, 0, 1, 12.0f}, buttonBorder);
+    walk({"Button left edge", {9.0f, 33.0f}, 1, 0, 9.0f}, buttonBorder);
+    walk({"Button bottom edge", {73.0f, 53.0f}, 0, -1, 12.0f}, buttonBorder);
+    walk({"Button right edge", {137.0f, 33.0f}, -1, 0, 9.0f}, buttonBorder);
+    walk({"Outline Button top edge", {541.0f, 13.0f}, 0, 1, 12.0f}, outline);
+    walk({"Outline Button left edge", {477.0f, 33.0f}, 1, 0, 9.0f}, outline);
+    walk({"Outline Button bottom edge", {541.0f, 53.0f}, 0, -1, 12.0f}, outline);
+    walk({"Outline Button right edge", {605.0f, 33.0f}, -1, 0, 9.0f}, outline);
+    walk({"TextField top edge", {150.0f, 57.0f}, 0, 1, 12.0f}, field);
+    walk({"TextField left edge", {9.0f, 77.0f}, 1, 0, 9.0f}, field);
+    walk({"TextField bottom edge", {150.0f, 97.0f}, 0, -1, 12.0f}, field);
+    walk({"TextField right edge", {217.0f, 77.0f}, -1, 0, 9.0f}, field);
+    walk({"CardPanel top edge", {333.0f, 13.0f}, 0, 1, 12.0f}, card);
+    walk({"CardPanel left edge", {229.0f, 67.0f}, 1, 0, 12.0f}, card);
+    walk({"CardPanel bottom edge", {333.0f, 121.0f}, 0, -1, 12.0f}, card);
+    walk({"CardPanel right edge", {437.0f, 67.0f}, -1, 0, 12.0f}, card);
     // The indicator: 16 DIP square, 7 DIP in from the Checkbox's left, centred vertically (DxUi.Controls.cpp, Checkbox::Paint).
-    walk({"Checkbox indicator top edge", {27.0f, 108.0f}, 0, 1, 10.0f});
-    walk({"Checkbox indicator left edge", {15.0f, 119.0f}, 1, 0, 10.0f});
-    walk({"ComboBox field top edge", {273.0f, 129.0f}, 0, 1, 12.0f}, false);
-    walk({"ComboBox field left edge", {229.0f, 149.0f}, 1, 0, 9.0f}, false);
-    walk({"Separator (horizontal)", {113.0f, 145.5f}, 0, 1, 7.0f});
-    walk({"Separator (vertical)", {453.5f, 67.0f}, 1, 0, 7.0f});
+    walk({"Checkbox indicator top edge", {27.0f, 108.0f}, 0, 1, 10.0f}, indicator);
+    walk({"Checkbox indicator left edge", {15.0f, 119.0f}, 1, 0, 10.0f}, indicator);
+    walk({"Checkbox indicator bottom edge", {27.0f, 130.0f}, 0, -1, 10.0f}, indicator);
+    walk({"Checkbox indicator right edge", {39.0f, 119.0f}, -1, 0, 10.0f}, indicator);
+    walk({"ComboBox field top edge", {273.0f, 129.0f}, 0, 1, 12.0f}, none);
+    walk({"ComboBox field left edge", {229.0f, 149.0f}, 1, 0, 9.0f}, none);
+    // The Window ComboBox's border (its right edge is the drop button's own border, drawn over the field's: not walked).
+    walk({"Window ComboBox top edge", {521.0f, 57.0f}, 0, 1, 12.0f}, combo);
+    walk({"Window ComboBox left edge", {477.0f, 77.0f}, 1, 0, 9.0f}, combo);
+    walk({"Window ComboBox bottom edge", {521.0f, 97.0f}, 0, -1, 12.0f}, combo);
+    walk({"Separator (horizontal)", {113.0f, 145.5f}, 0, 1, 7.0f}, separator);
+    walk({"Separator (vertical)", {453.5f, 67.0f}, 1, 0, 7.0f}, separator);
     // The selected tab: down from inside the header's background into the tab; then across its left side a little below that.
-    const CrossingResult tabTop = walk({"TabControl selected tab top edge", {40.0f, 183.0f}, 0, 1, 14.0f});
+    const CrossingResult tabTop = walk({"TabControl selected tab top edge", {40.0f, 183.0f}, 0, 1, 14.0f}, tab);
     if (tabTop.edgeAt >= 0)
     {
-        const float tabTopDip = 183.0f + static_cast<float>(tabTop.edgeAt) * 96.0f / static_cast<float>(dpi);
-        walk({"TabControl selected tab left edge", {15.0f, tabTopDip + 12.0f}, 1, 0, 14.0f});
+        const float tabTopDip = 183.0f + static_cast<float>(tabTop.edgeAt) * 96.0f / dpi;
+        walk({"TabControl selected tab left edge", {15.0f, tabTopDip + 12.0f}, 1, 0, 14.0f}, tab);
     }
-    walk({"Grid top edge", {483.0f, 177.0f}, 0, 1, 10.0f});
-    walk({"Grid left edge", {329.0f, 300.0f}, 1, 0, 10.0f});
-    walk({"Grid header separator", {393.0f, 191.0f}, 1, 0, 40.0f});
+    walk({"TabControl content bottom edge", {163.0f, 305.0f}, 0, -1, 10.0f}, tab);
+    walk({"TabControl content right edge", {317.0f, 260.0f}, -1, 0, 10.0f}, tab);
+    walk({"Grid top edge", {483.0f, 177.0f}, 0, 1, 10.0f}, grid);
+    walk({"Grid left edge", {329.0f, 300.0f}, 1, 0, 10.0f}, grid);
+    walk({"Grid right edge", {637.0f, 300.0f}, -1, 0, 10.0f}, grid);
+    walk({"Grid header separator", {393.0f, 191.0f}, 1, 0, 40.0f}, header);
+    // The first row's separator, inside the row's bottom edge, across the Name column clear of its text.
+    if (! gridRow)
+        failures.push_back("the Grid's first row is not visible");
+    else if (expected == 1 || kWalkGridOpenFindings)
+        walk({"Grid row separator", {gridRow->left + 80.0f, gridRow->bottom - 4.0f}, 0, 1, 10.0f, {}, true}, rowLine);
+    if constexpr (kWalkGridOpenFindings)
+        walk({"Grid bottom edge", {483.0f, 405.0f}, 0, -1, 10.0f}, grid);
     return failures;
 }
 
@@ -255,10 +353,12 @@ template <typename Scene, typename MakeScene> void RunCrispHairlines(MakeScene m
             std::unique_ptr<Scene> scene = make();
             std::shared_ptr<ParityGridModel> gridModel;
             scene->SetDpi(dpi);
-            scene->Host().SetTheme(CrispTheme(highContrast));
+            const DxUi::ThemePalette theme = CrispTheme(highContrast);
+            scene->Host().SetTheme(theme);
             BuildCrispScene(*scene, gridModel);
-            const ParityFrame frame = scene->Capture(false);
-            for (std::string& failure : CheckCrispScene(frame, dpi, highContrast))
+            const ParityFrame frame                  = scene->Capture(false);
+            const std::optional<D2D1_RECT_F> gridRow = static_cast<const DxUi::Grid*>(scene->slots[kCrispGrid])->GetVisibleRowRect(0u);
+            for (std::string& failure : CheckCrispScene(frame, static_cast<float>(dpi), scene->Host().GetTheme(), gridRow))
                 failures.push_back(std::move(failure));
         }
     for (const std::string& failure : failures)

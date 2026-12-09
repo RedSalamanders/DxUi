@@ -11478,8 +11478,9 @@ void TabControl::Paint(ControlHost& host) const
     const D2D1_RECT_F headerRect  = GetHeaderRect();
     const D2D1_RECT_F contentRect = GetContentRect();
 
-    FillRectangleWithColor(host, bounds, theme.windowBackground);
-    FillRectangleWithColor(host, contentRect, theme.cardBackground);
+    // W5.13: on whole device pixels, so that no fill spills a partial pixel outside the content's border.
+    FillRectangleWithColor(host, SnapRectToPixel(host, bounds), theme.windowBackground);
+    FillRectangleWithColor(host, SnapRectToPixel(host, contentRect), theme.cardBackground);
     // The selected tab chrome (its card, its border and the gap it opens in the separator) is drawn at the selection position
     // (W5.4): on the selected tab at rest, between two tabs while it moves.
     const std::optional<float> shownPosition = GetShownSelectionPosition();
@@ -11573,7 +11574,8 @@ void TabControl::Paint(ControlHost& host) const
                          FlowDirection::LeftToRight);
     }
 
-    const D2D1_RECT_F clipRect = D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom);
+    // W5.13: the clip's edges on whole device pixels, as the tab's snapped border: a clip between pixels would cut part of it.
+    const D2D1_RECT_F clipRect = SnapRectToPixel(host, D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom));
     dc->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (indicatorMoving && indicator && ! restChrome)
     {
