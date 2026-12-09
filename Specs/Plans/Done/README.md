@@ -4,6 +4,10 @@ Completed plans are history: they record sequencing, rationale, and evidence, ne
 added here, newest first, in the change that moves it to Done, as a bullet that links its title to its file and
 ends with an em dash and its outcome.
 
+## Completed scopes — 9 December 2026
+
+- [F02 and dense-join routing](F02AndDenseJoinRouting_2026-12-09.md) — Clear lanes for long horizontal feedback and skip links, straight outer dense joins, measured label clearance, and the F01–F04 native comparison.
+
 ## Completed scopes — 5 December 2026
 
 - [Explicit state machines and lifetime safety](ExplicitStateMachines_2026-11-10.md) — Slices `S0`–`S3` (`DXUI-SM-01`–`DXUI-SM-08`, 19-subsystem state-machine refactors with zero public API, ABI, or control `sizeof` breaks), reconciled Option A embedded readiness and TSF/control contracts, PR #388 + PR #390, local 6-profile/`x64 ASan Debug`/paired `ComplexUi` checks, and hosted native `x64` and `ARM64` `Qualify main Release` (`47562591859`) at `eb4272130`.

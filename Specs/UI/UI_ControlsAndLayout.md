@@ -2950,6 +2950,13 @@ on each side. Use spare ports on the existing attachment faces, with the path an
 label clear of nodes and other connectors. Prefer a shorter path that improves length with a
 fixed cost per bend. Aligned spare ports can share one straight column. The reserved exterior
 lane supplies the route when none of the local candidates clears the diagram.
+In plain cyclic LR and RL flowcharts, longer returns have first access to lanes derived from
+measured node and label bounds. Forward skip links can reuse a vacated lane. Keep attachment
+positions, reject shared tracks and tangencies, and prefer fewer proper crossings before measuring
+path length and bends. A straight branch can move its caption along its own stroke to clear a
+sibling connector. Dense adjacent joins can align nearly coincident attachment columns within
+the clearance of their neighboring ports. Keep the rounded turns and separate crossing paths for
+the remaining nonaligned links.
 
 On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
 diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
