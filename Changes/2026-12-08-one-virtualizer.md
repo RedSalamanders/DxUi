@@ -14,3 +14,6 @@
   its filtered list by a binary search instead of a scan: a paint, a hit test or a key reads only the rows it shows,
   whatever the item count (new counter `popups.comboBoxPopupRowsRead`). The menu popup and `Grid` move onto the
   primitive in later slices.
+  - The menu popup now places, hit tests, clamps, reveals and finds its first painted row through the primitive, over
+    rows of different heights and its padding, with no change of pixels or behaviour: its paint, hit test, reveal and
+    clamp read a few rows whatever the item count.

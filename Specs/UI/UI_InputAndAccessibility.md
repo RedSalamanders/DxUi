@@ -1485,7 +1485,11 @@ while such a press waits replays no tap at its release (the contact may still pa
   its position is an item boundary, and a paint, a hit test or a key reads only the rows it shows and finds a row's place
   in the filtered list by a binary search, whatever the item count. A `ComboBox` list scrolls the user's wheel lines of items per notch, and a touchpad's fractions move an item as soon as they add up
   to one item's share of a notch (`WHEEL_DELTA / lines`); a turn the other way starts over. A menu popup scrolls one item
-  per notch and a fraction of a notch its share of an item, at once.
+  per notch and a fraction of a notch its share of an item, at once. A menu popup's row rectangles, row at a point, scroll
+  range, clamp, first painted row and revealed row also come from the private list extents, over its rows of different
+  heights (separators, headers, sliders, described rows) with its padding at both ends; its offset is computed in double
+  and kept rounded once to a float. Its paint, hit test, reveal and clamp read a number of rows that does not grow with the
+  item count; building its rows once per open, measuring its rows and its accessibility children stay proportional to it.
   `TextField`'s multiline wheel already accumulates notches with the user's lines.
 
 `PointerDetails::timeUs` is the event's sample time in microseconds on the pointer clock (`QueryPerformanceCounter`): a
