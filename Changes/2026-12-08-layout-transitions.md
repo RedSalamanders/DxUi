@@ -10,7 +10,8 @@
   - The glide no longer copies or keeps any row record, sorts nothing and has no row cap (the 4,096-row limit is gone):
     it holds one 536-byte block whatever the model's size, plus the collapse's picture (354,432 bytes for a folder that
     fills `FX11`'s tree at 100 %), counted with the page transition snapshots in
-    `EmbeddedStatistics::pageSnapshotBytes`. No animated frame allocates except to lay out a row new to the view, and
+    `EmbeddedStatistics::pageSnapshotBytes`. A `Tree` hidden mid-glide (itself or an ancestor) lands it at once and
+    releases the picture, instead of holding it until shown again. No animated frame allocates except to lay out a row new to the view, and
     none measures or arranges.
   - `Tree::DebugGetExpansionRecords` now always returns an empty span, and `Tree::DebugGetExpansionProgress` reports
     how far the rows have travelled. A collapse requested at the very instant of the expand it reverses (before any

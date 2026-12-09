@@ -765,6 +765,15 @@ void Tree::PropagateHost(ControlHost* host) noexcept
     Control::PropagateHost(host);
 }
 
+void Tree::OnHidden() noexcept
+{
+    // W5.5 (round 2b): a hidden control is not ticked, so a glide in flight would hold its picture (a bitmap of the viewport's
+    // rows and its device context) until the tree is shown again. It lands now, as at reduced motion: shown again, the rows are
+    // at rest. The next paint rebuilds nothing for it.
+    ClearTreeExpansionAnimation();
+    Control::OnHidden();
+}
+
 void Tree::SetEmptyStateText(std::wstring text)
 {
     Assign(_emptyStateText, std::move(text), Affects::Paint);

@@ -6221,6 +6221,8 @@ public:
     void OnDensityChanged() noexcept override;
     void OnBoundsChanged() noexcept override;
     void PropagateHost(ControlHost* host) noexcept override;
+    // A hidden tree is not ticked: an expand or collapse in flight lands, and releases its picture, when it is hidden.
+    void OnHidden() noexcept override;
 
 private:
     enum class HitZone : uint8_t

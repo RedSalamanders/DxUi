@@ -1542,9 +1542,10 @@ reduced motion included, appears at once.
   ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 - **Hit testing and UI Automation** use the final layout during the glide: the glide moves pixels only.
 - **Resources.** The glide holds one block (536 bytes in x64), allocated at an animated toggle and freed when it lands,
-  on `SetModel`, on a published change of another row count and when the tree leaves its host; the picture and its
-  device context are released with it, the picture also on the next toggle and, after its device is lost or replaced,
-  at the tree's next paint (nothing tells a control of a device loss at once; a glide in flight paints every frame)
+  on `SetModel`, on a published change of another row count, when the tree or an ancestor is hidden (a hidden control is
+  not ticked: the glide lands, and the tree shown again draws its rows at rest) and when the tree leaves its host; the
+  picture and its device context are released with it, the picture also on the next toggle and, after its device is
+  lost or replaced, at the tree's next paint (nothing tells a control of a device loss at once; a glide in flight paints every frame)
   ([page transition snapshots](../Core/Core_PerformanceAndResources.md#page-transition-snapshots)).
 
 A toggle reads the toggled item, finds it again after the change through the [lookup](#tree-item-lookup-and-model-notifications)

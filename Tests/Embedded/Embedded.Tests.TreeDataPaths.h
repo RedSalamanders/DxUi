@@ -647,7 +647,11 @@ inline void TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded()
 // place (Fx9::SyntheticTreeModel). A folder every 50 rows, each with 49 rows below it. BasicGlideView takes any model that is
 // also its delegate and has Bind(Tree*). Made with InParentPanel, the Tree sits in a Panel over the whole view (Parent()), the
 // one a test moves.
+// Made with InPageHost, the Tree is the page of a PageHost (Pages()) with the Tree's bounds.
 struct InParentPanel
+{
+};
+struct InPageHost
 {
 };
 template <typename Model> class BasicGlideView
@@ -655,13 +659,19 @@ template <typename Model> class BasicGlideView
     struct Build
     {
         bool inParentPanel = false;
+        bool inPageHost    = false;
     };
 
 public:
-    template <typename... Args> explicit BasicGlideView(float dpi, Args&&... args) : BasicGlideView(Build{false}, dpi, std::forward<Args>(args)...)
+    template <typename... Args> explicit BasicGlideView(float dpi, Args&&... args) : BasicGlideView(Build{}, dpi, std::forward<Args>(args)...)
     {
     }
-    template <typename... Args> BasicGlideView(InParentPanel, float dpi, Args&&... args) : BasicGlideView(Build{true}, dpi, std::forward<Args>(args)...)
+    template <typename... Args>
+    BasicGlideView(InParentPanel, float dpi, Args&&... args) : BasicGlideView(Build{.inParentPanel = true}, dpi, std::forward<Args>(args)...)
+    {
+    }
+    template <typename... Args>
+    BasicGlideView(InPageHost, float dpi, Args&&... args) : BasicGlideView(Build{.inPageHost = true}, dpi, std::forward<Args>(args)...)
     {
     }
 
@@ -686,8 +696,18 @@ private:
             _parent->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(variant.width), static_cast<float>(variant.height)));
             holder = _parent;
         }
-        _tree = holder->AddChild<DxUi::Tree>();
-        _tree->SetBounds(D2D1::RectF(8.0f, 8.0f, 308.0f, static_cast<float>(variant.height) - 8.0f));
+        const D2D1_RECT_F treeBounds = D2D1::RectF(8.0f, 8.0f, 308.0f, static_cast<float>(variant.height) - 8.0f);
+        if (build.inPageHost)
+        {
+            _pages = holder->AddChild<DxUi::PageHost>();
+            _pages->SetBounds(treeBounds);
+            auto page = std::make_unique<DxUi::Tree>();
+            _tree     = page.get();
+            _pages->SetPage(std::move(page));
+        }
+        else
+            _tree = holder->AddChild<DxUi::Tree>();
+        _tree->SetBounds(treeBounds);
         _tree->SetModel(&_model);
         _tree->SetDelegate(&_model);
         _model.Bind(_tree);
@@ -746,6 +766,10 @@ public:
     {
         return _parent;
     }
+    [[nodiscard]] DxUi::PageHost* Pages() noexcept
+    {
+        return _pages;
+    }
     [[nodiscard]] float PixelsPerDip() const noexcept
     {
         return _dpi / 96.0f;
@@ -782,9 +806,10 @@ private:
     GraphicsFixture _gpu;
     Model _model;
     DxUi::EmbeddedHost _view; // destroyed before the model it borrows
-    DxUi::Tree* _tree    = nullptr;
-    DxUi::Panel* _parent = nullptr;
-    float _dpi           = 96.0f;
+    DxUi::Tree* _tree      = nullptr;
+    DxUi::Panel* _parent   = nullptr;
+    DxUi::PageHost* _pages = nullptr;
+    float _dpi             = 96.0f;
     UINT _width = 0u, _height = 0u;
     uint64_t _now = PerformanceFixtures::kClockOriginMs;
 };
@@ -1784,6 +1809,74 @@ inline void TestTreeCollapsePictureUnderATranslatedParent()
     Check(failures.empty(), "W5.5 r2b point 1: a collapse under a translated parent makes its picture and draws the reference moved by the translation");
 }
 
+// Round 2b, point 3: a Tree hidden before its collapse lands. (a) SetVisible(false) on the Tree: a hidden control is not
+// ticked, so its glide would hold the picture (hundreds of kilobytes) until it is shown again; it lands on the hide instead,
+// and the next frame holds nothing. (b) The Tree is a PageHost's page and the PageHost changes page (motion on): the old page
+// goes out with the PageHost's transition; once that transition has landed, the next frame holds no picture. The view's
+// statistics (pageSnapshotBytes, the Tree's picture and the PageHost's snapshots) are printed frame by frame until they read 0.
+inline void TestTreeHiddenMidCollapseHoldsNoPicture()
+{
+    using SyntheticModel = PerformanceFixtures::Fx9::SyntheticTreeModel;
+    namespace Fx11       = PerformanceFixtures::Fx11;
+    const auto frameMs   = [](size_t step) { return Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u); };
+    // (a)
+    {
+        BasicGlideView<SyntheticModel> glide(96.0f, size_t{1'000u});
+        Check(glide.Tree().RequestExpandedState(0u, false), "point 3 a: the folder collapses");
+        glide.Frame();
+        Check(glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u, "point 3 a: the collapse glides on its picture");
+        glide.Tree().SetVisible(false);
+        const uint64_t atHide = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        static_cast<void>(glide.Advance(frameMs(1u)));
+        glide.Frame();
+        const uint64_t nextPicture = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        const uint64_t nextStats   = glide.View().GetStatistics().pageSnapshotBytes;
+        const bool nextMoving      = glide.Moving();
+        size_t heldFrames          = 0u;
+        for (size_t step = 2u; step <= 120u && glide.View().GetStatistics().pageSnapshotBytes != 0u; ++step)
+        {
+            static_cast<void>(glide.Advance(frameMs(step)));
+            glide.Frame();
+            ++heldFrames;
+        }
+        const uint64_t hiddenAfter2s = glide.View().GetStatistics().pageSnapshotBytes;
+        glide.Tree().SetVisible(true);
+        static_cast<void>(glide.Advance(16u));
+        glide.Frame();
+        std::cout << "W5.5 r2b point 3 a (hidden): picture " << atHide << " bytes at the hide, " << nextPicture << " (statistics " << nextStats
+                  << ") the next frame, still gliding " << nextMoving << "; " << hiddenAfter2s << " bytes after " << heldFrames
+                  << " more hidden frames; shown again: picture " << DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) << ", gliding " << glide.Moving()
+                  << "\n";
+        Check(nextPicture == 0u && nextStats == 0u && ! nextMoving, "W5.5 r2b point 3 a: a Tree hidden mid-collapse lands its glide and holds no picture");
+    }
+    // (b)
+    {
+        BasicGlideView<SyntheticModel> glide(InPageHost{}, 96.0f, size_t{1'000u});
+        Check(glide.Tree().RequestExpandedState(0u, false), "point 3 b: the folder collapses");
+        glide.Frame();
+        const uint64_t picture = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        Check(glide.Moving() && picture > 0u, "point 3 b: the collapse glides on its picture");
+        DxUi::PageHost& pages = *glide.Pages();
+        pages.SetPage(std::make_unique<DxUi::Panel>()); // the Tree goes out: no use of glide.Tree() from here
+        Check(pages.HasActiveTransition(), "point 3 b: the page change runs a transition");
+        std::string seen;
+        size_t transitionFrames = 0u;
+        for (size_t step = 1u; step <= 120u && pages.HasActiveTransition(); ++step)
+        {
+            static_cast<void>(glide.Advance(frameMs(step)));
+            glide.Frame();
+            ++transitionFrames;
+            seen += std::format(" {}", glide.View().GetStatistics().pageSnapshotBytes);
+        }
+        static_cast<void>(glide.Advance(16u));
+        glide.Frame();
+        const uint64_t afterLanding = glide.View().GetStatistics().pageSnapshotBytes;
+        std::cout << "W5.5 r2b point 3 b (page changed): picture " << picture << " bytes; statistics over the " << transitionFrames
+                  << " transition frames:" << seen << "; the frame after it landed: " << afterLanding << "\n";
+        Check(! pages.HasActiveTransition() && afterLanding == 0u, "W5.5 r2b point 3 b: once the page change has landed, nothing holds the Tree's picture");
+    }
+}
+
 // The W5.5 review corrections, by name (--test-tree-glide <name>, no window); "all" runs each. Returns 1 for an unknown name.
 inline int RunCorrection(std::wstring_view name)
 {
@@ -1797,6 +1890,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide", &TestTreeCollapsePictureSurvivesAModelThatEndsTheGlide},
         {L"TestTreeCollapsePictureGoesWithItsDevice", &TestTreeCollapsePictureGoesWithItsDevice},
         {L"TestTreeCollapsePictureUnderATranslatedParent", &TestTreeCollapsePictureUnderATranslatedParent},
+        {L"TestTreeHiddenMidCollapseHoldsNoPicture", &TestTreeHiddenMidCollapseHoldsNoPicture},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
