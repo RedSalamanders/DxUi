@@ -125,9 +125,10 @@ enum class SlidingCardPlace : uint8_t
     InScrolledPanel,
 };
 
-// The gate on one host (M1): 41 frames, 0.37 DIP a frame, down and then down and right, at every scale.
+// The gate on one host (M1): 41 frames, 0.37 DIP a frame, down and then down and right, at every scale. `labelTopDip` is the
+// label's top (round 3b-1, point 4: 60.4 DIP is 75.5 device pixels at 125%, a baseline on a half pixel).
 template <typename Scene, typename MakeScene>
-void RunSlidingCardKeepsTextOnItsBorder(MakeScene make, std::string_view host, SlidingCardPlace place = SlidingCardPlace::Root)
+void RunSlidingCardKeepsTextOnItsBorder(MakeScene make, std::string_view host, SlidingCardPlace place = SlidingCardPlace::Root, float labelTopDip = 60.0f)
 {
     constexpr float kStepDip      = 0.37f;
     constexpr float kOuterStepDip = 0.29f;
@@ -171,7 +172,7 @@ void RunSlidingCardKeepsTextOnItsBorder(MakeScene make, std::string_view host, S
                 panel->SetContentHeight(800.0f);
                 panel->SetScrollOffset(scrolledDip);
             }
-            card->AddChild<DxUi::Label>(L"Sliding text")->SetBounds(D2D1::RectF(52.0f, 60.0f, 230.0f, 84.0f));
+            card->AddChild<DxUi::Label>(L"Sliding text")->SetBounds(D2D1::RectF(52.0f, labelTopDip, 230.0f, labelTopDip + 24.0f));
             scene->slots[0] = root.get();
             scene->slots[1] = card;
             scene->SetRoot(std::move(root));

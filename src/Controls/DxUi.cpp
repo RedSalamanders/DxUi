@@ -4153,6 +4153,15 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
                 dc->SetDpi(96.0f, 96.0f);
             }
         }
+        // A translated control inside the subtree already at device scale (its world axis-aligned at exactly the kept scale)
+        // composes its snapped Y onto whole device pixels as the outer one is rounded: e._32 * scale + o._32 is whole only up to
+        // float rounding (31 / 1.75 * 1.75 is 30.999998), and DirectWrite's rounding of a baseline on a half pixel could flip.
+        else if (host._deviceScaleContext == dc && e._11 == 1.0f && e._12 == 0.0f && e._21 == 0.0f && e._22 == 1.0f && o._12 == 0.0f && o._21 == 0.0f &&
+                 o._11 == host._deviceScale && o._22 == host._deviceScale)
+        {
+            if (const float whole = std::round(world._32); std::abs(world._32 - whole) <= 1.0f / 1024.0f)
+                world._32 = whole;
+        }
         dc->SetTransform(world);
         pushed.transform = true;
     }

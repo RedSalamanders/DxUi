@@ -27,6 +27,7 @@ public:
     {
         float dpi        = 0.0f;
         float world11    = 0.0f;
+        float world32    = 0.0f;
         float dipWorld11 = 0.0f;
         float scopeDpi   = 0.0f;
     };
@@ -42,6 +43,7 @@ public:
         D2D1_MATRIX_3X2_F world{};
         dc->GetTransform(&world);
         record.world11    = world._11;
+        record.world32    = world._32;
         record.dipWorld11 = DxUi::PaintExtentAccess::DipWorld(host, world)._11;
         {
             const DxUi::PaintExtentAccess::HostScaleScope scope(host);
@@ -532,8 +534,71 @@ inline void TestEmbeddedTranslationInsideScaledAncestorDrawsAsBefore(GraphicsFix
     std::cout << "PASS W5.13 embedded a translated control inside a scaled or a rotated ancestor is drawn as before at 125, 150 and 175%\n";
 }
 
+// Point 4 (review L2): a translated control inside a translated subtree already at device scale composes its Y onto whole device
+// pixels, as the outer one is rounded: in every frame of two nested slides (0.29 and 0.37 DIP a frame) at 125, 150 and 175%,
+// the world a control below both paints in has a whole Y. In pixels, the reviewer's case: a card in a sliding panel whose
+// label's top is 60.4 DIP (a half pixel at 125%) keeps its text's row against its border in every frame.
+inline void TestEmbeddedNestedTranslationLandsOnWholePixels(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    size_t checked = 0u;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(dpi);
+        scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* outer = root->AddChild<DxUi::Panel>();
+        outer->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 300.0f));
+        auto* inner = outer->AddChild<DxUi::Panel>();
+        inner->SetBounds(D2D1::RectF(20.0f, 20.0f, 300.0f, 200.0f));
+        auto* probe = inner->AddChild<DeviceScaleProbe>();
+        probe->SetBounds(D2D1::RectF(40.0f, 40.4f, 120.0f, 60.4f));
+        scene.slots[0] = root.get();
+        scene.slots[1] = inner;
+        scene.SetRoot(std::move(root));
+        for (int frame = 1; frame <= 41; ++frame)
+        {
+            outer->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 0.29f * static_cast<float>(frame)));
+            inner->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 0.37f * static_cast<float>(frame)));
+            scene.Advance(16u);
+            static_cast<void>(scene.Capture(false));
+        }
+        // The outer one moved along X alone (its Y 0) and the inner one by k whole device pixels, k = 1 to 130: k / scale * scale
+        // is not k in float for some k (31, 57 and 62 at 175%), and nothing whole is added to it.
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        outer->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.1f, 0.0f));
+        for (int k = 1; k <= 130; ++k)
+        {
+            inner->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, static_cast<float>(k) / scale));
+            scene.Advance(16u);
+            static_cast<void>(scene.Capture(false));
+        }
+        for (const DeviceScaleProbe::Record& record : probe->records)
+        {
+            if (record.dpi != 96.0f)
+                continue;
+            ++checked;
+            if (record.world32 != std::round(record.world32))
+                failures.push_back(
+                    std::format("{} dpi: a control below two translations paints with its world's Y at {:.9g} device pixels", dpi, record.world32));
+        }
+    }
+    if (checked == 0u)
+        failures.push_back("the probe was never painted at device scale");
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 nested " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format("W5.13: a nested translation composed a Y off whole device pixels in {} paint(s)", failures.size()));
+    std::cout << "PASS W5.13 embedded a nested translation composes a whole Y in " << checked << " paints at device scale\n";
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<EmbeddedParity::EmbeddedParityScene>(
+        make, "embedded", CrispMotion::SlidingCardPlace::InSlidingPanel, 60.4f);
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedNestedTranslationLandsOnWholePixels(gpu);
     TestEmbeddedTranslationInsideScaledAncestorDrawsAsBefore(gpu);
     TestEmbeddedDeviceScaleRestoresTheExactDpi(gpu);
     TestEmbeddedDeviceScaleIsKeptNotInferred(gpu);
