@@ -6397,7 +6397,7 @@ private:
     mutable std::optional<ScrollAnchor> _scrollAnchor;
     float _dragThumbOffsetDip = 0.0f;
     std::wstring _typeaheadBuffer;
-    uint64_t _lastTypeaheadTickMs                               = 0u;
+    uint64_t _lastTypeaheadTickMs                              = 0u;
     static constexpr uint64_t _treeExpanderAnimationDurationMs = 240u;
     struct ExpanderAnimationState final
     {

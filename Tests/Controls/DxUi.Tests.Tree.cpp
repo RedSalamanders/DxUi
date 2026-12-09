@@ -4092,6 +4092,10 @@ void TestTreeExpansionAnimatesWhenTheDelegatePublishes()
     static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONUP, 0, MAKELPARAM(14, 16), handled));
     Require(handled && delegate.toggles == 1u && model.GetVisibleItemCount() == 4u, "the expander click expands the folder through its delegate");
     Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the published expansion slides the folder's rows open");
+    // W5.5: a collapse at the expansion's own instant would leave the rows where they are (nothing has moved yet), so the
+    // expansion lands first; the collapse then starts from rest.
+    static_cast<void>(tree->Tick(host, host.GetAnimationTickMs() + 5'000u));
+    Require(! tree->DebugGetExpansionAnimationItemId().has_value(), "the expansion lands");
 
     Require(tree->RequestExpandedState(0u, false), "a UI Automation Collapse succeeds when the delegate publishes it");
     Require(delegate.toggles == 2u && model.GetVisibleItemCount() == 2u, "the collapse reaches the delegate");

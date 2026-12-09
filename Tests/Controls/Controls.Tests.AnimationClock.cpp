@@ -474,8 +474,9 @@ void TestEmbeddedTreeExpansionAnimatesAndCompletesAtAnyEpoch()
         const float rows    = tree->DebugGetExpansionProgress(host.GetAnimationTickMs());
         const float chevron = tree->DebugGetExpanderProgress(1u, true, host.GetAnimationTickMs());
         Require(rows > 0.0f && rows < 1.0f && chevron > 0.0f && chevron < 1.0f, "half way, the rows and the chevron are in flight");
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'400u));
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'401u));
+        // W5.5: the rows glide on spring.spatial and land within half a device pixel, well inside a second for two rows.
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'000u));
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'001u));
         Require(! tree->DebugGetExpansionAnimationItemId().has_value(), "the expansion completes");
         RequireIdleView(view, 240u, 180u, "a completed expansion leaves the view idle and clean");
     }

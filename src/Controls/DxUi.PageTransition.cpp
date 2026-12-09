@@ -662,29 +662,28 @@ struct PageTransitionAccess::Impl final
         dc.GetTransform(&world);
         struct Forward final
         {
-            const PageHost* owner = nullptr;
+            const PageHost* owner   = nullptr;
             PageSnapshotPaint paint = nullptr;
             const void* context     = nullptr;
         };
         const Forward forward{&owner, paint, context};
-        return PageTransitionAccess::RenderSnapshot(
-            owner,
-            host,
-            dc,
-            world,
-            state.context,
-            rectDip,
-            heldBytes,
-            Detail::SnapshotBudget(),
-            [](ControlHost& paintHost, const void* packed)
-            {
-                const auto& unpacked = *static_cast<const Forward*>(packed);
-                unpacked.paint(*unpacked.owner, paintHost, unpacked.context);
-            },
-            &forward,
-            out,
-            clipToRect,
-            reduceToFit);
+        return PageTransitionAccess::RenderSnapshot(owner,
+                                                    host,
+                                                    dc,
+                                                    world,
+                                                    state.context,
+                                                    rectDip,
+                                                    heldBytes,
+                                                    Detail::SnapshotBudget(),
+                                                    [](ControlHost& paintHost, const void* packed)
+        {
+            const auto& unpacked = *static_cast<const Forward*>(packed);
+            unpacked.paint(*unpacked.owner, paintHost, unpacked.context);
+        },
+                                                    &forward,
+                                                    out,
+                                                    clipToRect,
+                                                    reduceToFit);
     }
     static bool RenderSnapshotBody(const Control& owner,
                                    ControlHost& host,
@@ -1038,7 +1037,8 @@ bool PageTransitionAccess::RenderSnapshot(const Control& owner,
     return Impl::RenderSnapshotBody(owner, host, dc, world, context, rectDip, heldBytes, budget, paint, paintContext, out, clipToRect, reduceToFit);
 }
 
-void PageTransitionAccess::DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept
+void PageTransitionAccess::DrawSnapshot(
+    ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept
 {
     Impl::DrawSnapshotBody(dc, bitmap, destDip, opacity, clip);
 }

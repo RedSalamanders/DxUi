@@ -89,13 +89,13 @@ enum class LayoutBandKind : uint8_t
 // One band's state at an instant: every item at index >= from is offset by `offset` along the main axis.
 struct LayoutBandSample
 {
-    uint64_t from         = 0u;
-    uint64_t key          = 0u;
-    float offset          = 0.0f;
-    float velocity        = 0.0f;
-    float extent          = 0.0f; // the main-axis extent of the inserted or removed items
-    float fraction        = 1.0f; // Reveal: how far the revealed items are shown (their opacity); Ghost: the ghost's opacity
-    LayoutBandKind kind   = LayoutBandKind::Plain;
+    uint64_t from       = 0u;
+    uint64_t key        = 0u;
+    float offset        = 0.0f;
+    float velocity      = 0.0f;
+    float extent        = 0.0f; // the main-axis extent of the inserted or removed items
+    float fraction      = 1.0f; // Reveal: how far the revealed items are shown (their opacity); Ghost: the ghost's opacity
+    LayoutBandKind kind = LayoutBandKind::Plain;
 };
 
 // A structural change of an adopter's indexed items: `inserted` items at `at`, or `removed` items [at, at + removed), whose
@@ -107,6 +107,10 @@ struct LayoutBandChange
     uint64_t removed  = 0u;
     float extent      = 0.0f;
     bool ghost        = false; // a removal whose items the adopter will draw from a picture
+    // The remaining offset below which the band lands, in the adopter's units: an adopter that draws the offset on whole
+    // device pixels passes half a device pixel, so no frame is asked once the offset can no longer show. 0: the token's
+    // settle epsilon.
+    float settleDistance = 0.0f;
 };
 
 class LayoutTransitionRecorder final
@@ -114,7 +118,7 @@ class LayoutTransitionRecorder final
 public:
     static constexpr size_t kMaxBands = 4u;
 
-    LayoutTransitionRecorder() noexcept = default;
+    LayoutTransitionRecorder() noexcept                                  = default;
     LayoutTransitionRecorder(const LayoutTransitionRecorder&)            = delete;
     LayoutTransitionRecorder& operator=(const LayoutTransitionRecorder&) = delete;
 
@@ -203,9 +207,9 @@ private:
     };
     struct Band
     {
-        uint64_t from = 0u;
-        uint64_t key  = 0u;
-        float extent  = 0.0f;
+        uint64_t from       = 0u;
+        uint64_t key        = 0u;
+        float extent        = 0.0f;
         LayoutBandKind kind = LayoutBandKind::Plain;
         MotionValue offset{0.0f, MotionToken::SpringSpatial};
         uint64_t settleUs = 0u; // solved once, when the band starts
@@ -218,12 +222,12 @@ private:
 
     std::vector<Before> _before;
     std::vector<After> _after;
-    std::vector<Moving> _moving;       // sorted by id
-    std::vector<Moving> _nextMoving;   // CommitChange builds here, then swaps
-    std::vector<LayoutGhost> _ghosts;  // sorted by id
+    std::vector<Moving> _moving;      // sorted by id
+    std::vector<Moving> _nextMoving;  // CommitChange builds here, then swaps
+    std::vector<LayoutGhost> _ghosts; // sorted by id
     std::vector<LayoutGhost> _nextGhosts;
     std::array<Band, kMaxBands> _bands{};
-    size_t _bandCount  = 0u;
+    size_t _bandCount      = 0u;
     uint64_t _changeUs     = 0u;
     uint64_t _itemSettleUs = 0u;
     uint64_t _bandSettleUs = 0u;

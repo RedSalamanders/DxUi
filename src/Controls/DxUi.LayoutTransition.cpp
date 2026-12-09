@@ -117,10 +117,11 @@ void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const La
     for (const After& after : _after)
     {
         Moving next{};
-        next.id               = after.id;
-        const uint64_t delay  = static_cast<uint64_t>(options.staggerUs) * order;
-        bool animated         = false;
-        const auto found      = std::lower_bound(_before.begin(), _before.end(), after.id, [](const Before& before, uint64_t id) noexcept { return before.id < id; });
+        next.id              = after.id;
+        const uint64_t delay = static_cast<uint64_t>(options.staggerUs) * order;
+        bool animated        = false;
+        const auto found =
+            std::lower_bound(_before.begin(), _before.end(), after.id, [](const Before& before, uint64_t id) noexcept { return before.id < id; });
         if (found != _before.end() && found->id == after.id)
         {
             found->matched = true;
@@ -163,7 +164,10 @@ void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const La
     // Ghosts: the earlier ones that still fade and did not come back, then every item shown before and not after.
     std::sort(_after.begin(), _after.end(), byId);
     const auto shownAfter = [this](uint64_t id) noexcept
-    { return std::binary_search(_after.begin(), _after.end(), After{id, {}}, [](const After& left, const After& right) noexcept { return left.id < right.id; }); };
+    {
+        return std::binary_search(
+            _after.begin(), _after.end(), After{id, {}}, [](const After& left, const After& right) noexcept { return left.id < right.id; });
+    };
     for (const LayoutGhost& ghost : _ghosts)
     {
         if (ghost.fade.IsAtRest() || shownAfter(ghost.id))
@@ -213,15 +217,15 @@ LayoutItemVisual LayoutTransitionRecorder::ItemVisual(uint64_t id, uint64_t nowU
     const Moving* const moving = FindMoving(id);
     if (! moving)
         return visual;
-    const MotionSample x  = SampleLayoutMotion(moving->x, _settleUs, nowUs);
-    const MotionSample y  = SampleLayoutMotion(moving->y, _settleUs, nowUs);
-    const float appear    = ClampUnit(SampleLayoutMotion(moving->appear, _settleUs, nowUs).value);
-    visual.dx             = x.value;
-    visual.dy             = y.value;
-    visual.velocityX      = x.velocity;
-    visual.velocityY      = y.velocity;
-    visual.opacity        = appear;
-    visual.scale          = _appearScaleFrom + ((1.0f - _appearScaleFrom) * appear);
+    const MotionSample x = SampleLayoutMotion(moving->x, _settleUs, nowUs);
+    const MotionSample y = SampleLayoutMotion(moving->y, _settleUs, nowUs);
+    const float appear   = ClampUnit(SampleLayoutMotion(moving->appear, _settleUs, nowUs).value);
+    visual.dx            = x.value;
+    visual.dy            = y.value;
+    visual.velocityX     = x.velocity;
+    visual.velocityY     = y.velocity;
+    visual.opacity       = appear;
+    visual.scale         = _appearScaleFrom + ((1.0f - _appearScaleFrom) * appear);
     return visual;
 }
 
@@ -307,7 +311,12 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
     band.extent = change.extent;
     band.kind   = change.inserted != 0u ? LayoutBandKind::Reveal : (change.ghost ? LayoutBandKind::Ghost : LayoutBandKind::Plain);
     band.offset.Launch(value, velocity, 0.0f, nowUs, policy, MotionToken::SpringSpatial);
-    band.settleUs = band.offset.IsAtRest() ? 0u : band.offset.SettleUs();
+    MotionSpec settle = GetMotionSpec(MotionToken::SpringSpatial);
+    if (change.settleDistance > 0.0f && std::isfinite(change.settleDistance))
+        settle.settleEpsilon = change.settleDistance;
+    band.settleUs = band.offset.IsAtRest() ? 0u : band.offset.SettleUs(settle);
+    if (band.settleUs <= nowUs)
+        band.offset.Snap(0.0f); // already within the distance: it lands at once and asks for no frame
     if (! band.offset.IsAtRest())
     {
         size_t position = _bandCount;

@@ -29,9 +29,19 @@ namespace Detail
 // buffers stay empty (the Tree uses the band rule only).
 struct TreeLayoutTransition final
 {
+    TreeLayoutTransition() noexcept                              = default;
+    TreeLayoutTransition(const TreeLayoutTransition&)            = delete;
+    TreeLayoutTransition& operator=(const TreeLayoutTransition&) = delete;
+    TreeLayoutTransition(TreeLayoutTransition&&)                 = delete;
+    TreeLayoutTransition& operator=(TreeLayoutTransition&&)      = delete;
+    ~TreeLayoutTransition()                                      = default;
+
     LayoutTransitionRecorder recorder;
     uint64_t itemId   = 0u; // the newest toggled item
     uint64_t rowCount = 0u; // the model's rows after the newest change: any other count means the model moved on, and it lands
+    // Set during the tree's own toggle (its delegate call): the publication it causes leaves the glide to the toggle, which
+    // continues it from where the rows are (BeginTreeExpansionAnimation) instead of landing it.
+    bool toggling = false;
     // The newest collapse's visible removed rows: one picture made before the model changed (W5.6's snapshot), drawn by the
     // Ghost band, released at settle, on the next toggle, detach, a device change and destruction.
     PageSnapshot ghost;
@@ -881,7 +891,7 @@ void Tree::NotifyDataChanged()
 
     if (! modelGuard.IsCurrent())
         return;
-    if (_layoutTransition && (! model || _layoutTransition->rowCount != model->GetVisibleItemCount()))
+    if (_layoutTransition && ! _layoutTransition->toggling && (! model || _layoutTransition->rowCount != model->GetVisibleItemCount()))
     {
         if (! modelGuard.IsCurrent())
             return;
@@ -1273,7 +1283,11 @@ try
     _scrollAnchor.reset();
     ITreeDelegate* const delegate       = _delegate;
     const uint64_t revisionBeforeToggle = _modelRevision;
-    const bool toggled                  = TryControlCallback([&] { delegate->OnTreeToggleExpanded(item.id, expanded); });
+    if (_layoutTransition)
+        _layoutTransition->toggling = true;
+    const bool toggled = TryControlCallback([&] { delegate->OnTreeToggleExpanded(item.id, expanded); });
+    if (! selfLifetime.expired() && _layoutTransition)
+        _layoutTransition->toggling = false;
     // The delegate may have changed the rows without publishing them: an id index built before it no longer answers.
     if (! selfLifetime.expired() && guard.IsBindingCurrent())
         ForgetVisibleIdIndexBuiltAt(revisionBeforeToggle);
@@ -1562,7 +1576,8 @@ void Tree::Paint(ControlHost& host) const
         // W5.5: where a collapse's ghost, rendered at the change outside paint, is placed.
         D2D1_MATRIX_3X2_F world{};
         dc->GetTransform(&world);
-        _lastPaintTranslation = Detail::IsTranslation(world) ? std::optional(D2D1::Point2F(world._31, world._32)) : std::nullopt;
+        const bool translation = world._11 == 1.0f && world._12 == 0.0f && world._21 == 0.0f && world._22 == 1.0f;
+        _lastPaintTranslation  = translation ? std::optional(D2D1::Point2F(world._31, world._32)) : std::nullopt;
         dc->PushAxisAlignedClip(contentRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
     // One row at its layout place moved by `offsetDip`, drawn with `rowAlpha`; false when the model call failed or retired the
@@ -1629,9 +1644,9 @@ void Tree::Paint(ControlHost& host) const
     bool painted            = true;
     for (size_t segment = 0u; painted && segment <= bandCount; ++segment)
     {
-        const uint64_t segmentEnd              = segment < bandCount ? (std::min)(bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
+        const uint64_t segmentEnd                  = segment < bandCount ? (std::min)(bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
         const Detail::LayoutBandSample* const band = segment > 0u ? &bands[segment - 1u] : nullptr;
-        bool clipped                           = false;
+        bool clipped                               = false;
         if (band && dc)
         {
             const float clipTop = (std::max)(contentRect.top, TreeRowTopDip(contentRect.top, rows, band->from, _verticalScrollDip) + offsetDip - band->offset);
@@ -1640,10 +1655,9 @@ void Tree::Paint(ControlHost& host) const
             if (band->kind == Detail::LayoutBandKind::Ghost && _layoutTransition->ghost.bitmap)
             {
                 const Detail::PageSnapshot& ghost = _layoutTransition->ghost;
-                const float blockTop = TreeRowTopDip(contentRect.top, rows, band->key, _verticalScrollDip) + offsetDip - band->extent;
-                const float top      = blockTop + _layoutTransition->ghostDeltaDip;
-                const D2D1_RECT_F dest =
-                    D2D1::RectF(ghost.rectDip.left, top, ghost.rectDip.right, top + (ghost.rectDip.bottom - ghost.rectDip.top));
+                const float blockTop              = TreeRowTopDip(contentRect.top, rows, band->key, _verticalScrollDip) + offsetDip - band->extent;
+                const float top                   = blockTop + _layoutTransition->ghostDeltaDip;
+                const D2D1_RECT_F dest            = D2D1::RectF(ghost.rectDip.left, top, ghost.rectDip.right, top + (ghost.rectDip.bottom - ghost.rectDip.top));
                 const D2D1_RECT_F clip = D2D1::RectF(contentRect.left, clipTop, contentRect.right, (std::min)(contentRect.bottom, blockTop + band->extent));
                 if (clip.bottom > clip.top)
                     PageTransitionAccess::DrawSnapshot(*dc, *ghost.bitmap, dest, band->fraction, clip);
@@ -4280,11 +4294,11 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     const size_t itemCount = model->GetVisibleItemCount();
     if (! guard.IsCurrent() || row + 1u >= itemCount)
         return false;
-    const D2D1_RECT_F contentRect  = GetContentRect();
-    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
-    const uint64_t nowUs           = Detail::AnimationClockUs(host.GetAnimationTickMs());
+    const D2D1_RECT_F contentRect                    = GetContentRect();
+    const Detail::ListExtents rows                   = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    const uint64_t nowUs                             = Detail::AnimationClockUs(host.GetAnimationTickMs());
     const Detail::TreeLayoutTransition* const moving = _layoutTransition && _layoutTransition->rowCount == itemCount ? _layoutTransition.get() : nullptr;
-    const auto rowTop = [&](uint64_t index, uint64_t offsetIndex) noexcept
+    const auto rowTop                                = [&](uint64_t index, uint64_t offsetIndex) noexcept
     { return TreeRowTopDip(contentRect.top, rows, index, _verticalScrollDip) + (moving ? moving->recorder.BandOffsetAt(offsetIndex, nowUs) : 0.0f); };
     // The visible removed rows: the run after `row` nested deeper than it, as far as the viewport shows it, each read into one
     // scratch record (nothing is copied).
@@ -4315,13 +4329,13 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     }
     struct GhostPaint final
     {
-        const Tree* tree = nullptr;
+        const Tree* tree        = nullptr;
         const ITreeModel* model = nullptr;
         size_t first = 0u, end = 0u;
         D2D1_RECT_F contentRect{};
-        const Detail::ListExtents* rows = nullptr;
+        const Detail::ListExtents* rows            = nullptr;
         const Detail::TreeLayoutTransition* moving = nullptr;
-        uint64_t nowUs = 0u;
+        uint64_t nowUs                             = 0u;
     };
     const GhostPaint paint{this, model, row + 1u, end, contentRect, &rows, moving, nowUs};
     // The removed rows as Paint draws them now, opaque (the Ghost band's opacity continues from what they showed), at their
@@ -4336,8 +4350,8 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
         {
             if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }))
                 return;
-            const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) +
-                              (ghost.moving ? ghost.moving->recorder.BandOffsetAt(index, ghost.nowUs) : 0.0f);
+            const float top                    = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) +
+                                                 (ghost.moving ? ghost.moving->recorder.BandOffsetAt(index, ghost.nowUs) : 0.0f);
             const TreeItemLayoutMetrics layout = tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, top, item);
             const bool current                 = tree._focusedItemId && tree._focusedItemId.value() == item.id;
             const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
@@ -4362,17 +4376,17 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     Detail::PageSnapshot shot;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool made                   = PageTransitionAccess::RenderSnapshot(*this,
-                                                           host,
-                                                           *dc,
-                                                           world,
-                                                           _layoutTransition->ghostContext,
-                                                           D2D1::RectF(contentRect.left, clipTop, contentRect.right, clipBottom),
-                                                           0u,
-                                                           Detail::kPageSnapshotBudgetBytes,
-                                                           paintRows,
-                                                           &paint,
-                                                           shot,
-                                                           true);
+                                                                             host,
+                                                                             *dc,
+                                                                             world,
+                                                                             _layoutTransition->ghostContext,
+                                                                             D2D1::RectF(contentRect.left, clipTop, contentRect.right, clipBottom),
+                                                                             0u,
+                                                                             Detail::kPageSnapshotBudgetBytes,
+                                                                             paintRows,
+                                                                             &paint,
+                                                                             shot,
+                                                                             true);
     if (lifetime.expired() || ! made || ! _layoutTransition)
         return false;
     _layoutTransition->ghost              = std::move(shot);
@@ -4405,8 +4419,16 @@ void Tree::BeginTreeExpansionAnimation(ControlHost& host, uint64_t itemId, size_
     // Uniform rows: the extent of the rows inserted or removed is their count times the row height (ListExtents, no walk).
     const float extent = static_cast<float>(TreeRows(_rowHeightDip).TopOf(changed));
     const bool ghost   = ! inserted && transition.ghost.bitmap;
-    static_cast<void>(transition.recorder.ChangeBands(
-        Detail::LayoutBandChange{static_cast<uint64_t>(row) + 1u, inserted ? changed : 0u, inserted ? 0u : changed, extent, ghost}, nowUs, Detail::HostMotionPolicy(host)));
+    // The rows are drawn on whole device pixels (Paint): the glide lands once its offset is within half a device pixel, past
+    // which no frame could show it move.
+    static_cast<void>(transition.recorder.ChangeBands(Detail::LayoutBandChange{.at             = static_cast<uint64_t>(row) + 1u,
+                                                                               .inserted       = inserted ? changed : 0u,
+                                                                               .removed        = inserted ? 0u : changed,
+                                                                               .extent         = extent,
+                                                                               .ghost          = ghost,
+                                                                               .settleDistance = host.PixelsToDip(0.5f)},
+                                                      nowUs,
+                                                      Detail::HostMotionPolicy(host)));
     transition.itemId   = itemId;
     transition.rowCount = countAfter;
 #if DXUI_ENABLE_DIAGNOSTICS
