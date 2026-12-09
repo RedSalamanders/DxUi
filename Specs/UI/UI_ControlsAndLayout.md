@@ -382,7 +382,9 @@ form-presentation pointer, which now lives beside it).
   the exact target once the motion rests (W5.13). Every pure translation is snapped, with or without text below it (marking
   the subtrees that draw text would cost retained state or a walk): a slow vertical slide of a shape steps a whole device
   pixel at a time. Paint, the painted extent, hit testing, UI Automation and the mapping helpers read the same snapped
-  sample.
+  sample. The snap applies only when the control's own transform is exactly a pure translation. Inside a scaled or
+  rotated ancestor nothing lands on whole device pixels, the snapped translation included (exempt). A scale that lands
+  on exactly 1 while a translation is still moving snaps Y from that frame on, a step of up to half a device pixel.
 - The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is

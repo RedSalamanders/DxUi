@@ -3890,6 +3890,9 @@ RenderEffectsAccess::Sample RenderEffectsAccess::SampleAt(const Control& control
     // W5.13: a pure translation (no scale, rotation or skew) moves the subtree, its box and its text together, by whole device
     // pixels vertically, so text never shimmers against its box; X is used as given (exact at rest, where the motion lands on
     // its target). Paint, the painted extent, hit testing and the mapping helpers all read this sample.
+    // Limits (decided, L6): the snap applies only when the control's own transform is exactly a pure translation (an exact compare).
+    // Inside a scaled or rotated ancestor nothing lands on whole pixels, the snap included (exempt by the plan).
+    // A scale that lands on exactly 1 while a translation still moves snaps from that frame on, so Y steps by up to half a pixel once.
     const D2D1_MATRIX_3X2_F& m = sample.matrix;
     if (sample.transformed && control._host && m._11 == 1.0f && m._12 == 0.0f && m._21 == 0.0f && m._22 == 1.0f)
         sample.matrix._32 = SnapDipToPixel(*control._host, m._32);

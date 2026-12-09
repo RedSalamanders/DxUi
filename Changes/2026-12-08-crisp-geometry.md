@@ -12,3 +12,6 @@
     frame, so text no longer shimmers against its box while it slides; horizontal motion is unchanged and lands
     exactly on its target. Scale, rotation and skew are drawn as before. Hit testing and UI Automation follow the
     drawn position.
+  - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
+    inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
+    cover part of the separator above them.
