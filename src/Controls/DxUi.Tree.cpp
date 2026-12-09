@@ -51,6 +51,17 @@ struct TreeLayoutTransition final
     float ghostDeltaDip         = 0.0f; // from the top of the rows below the picture, as drawn, to the picture's top
     uint64_t ghostRowsEnd       = 0u;   // the row after the last one drawn in the picture, numbered before the change (H1)
 };
+// M1: a collapse's picture as MakeCollapseGhost makes it, before the delegate is asked. The glide adopts it only when the
+// collapse glides (BeginTreeExpansionAnimation); on every other return it goes with the toggle, so a refused or failed
+// collapse keeps nothing and leaves the glide in flight, and its picture, as they were.
+struct TreeCollapsePicture final
+{
+    PageSnapshot shot;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context; // the glide's own context when it has one (no new context per toggle)
+    float contentTopDip    = 0.0f;
+    float contentBottomDip = 0.0f;
+    uint64_t rowsEnd       = 0u;
+};
 void TreeLayoutTransitionDeleter::operator()(TreeLayoutTransition* transition) const noexcept
 {
     delete transition;
@@ -1333,9 +1344,10 @@ try
     // removed, on the shared recorder's band rule.
     ControlHost* const animationHost = GetHost();
     const bool animate               = animationHost && ! animationHost->GetTheme().reducedMotion;
+    Detail::TreeCollapsePicture picture; // adopted only when the collapse glides (M1)
     if (animate && ! expanded)
     {
-        static_cast<void>(MakeCollapseGhost(*animationHost, visibleIndex, item.depth));
+        static_cast<void>(MakeCollapseGhost(*animationHost, visibleIndex, item.depth, picture));
         if (! guard.IsCurrent())
             return false;
     }
@@ -1378,10 +1390,11 @@ try
         // refused toggle leaves its chevron where the model put it.
         currentIndex = LookupVisibleIndex(item.id);
         TreeItemData current;
-        if (! guard.IsCurrent() || ! currentIndex || ! TryControlCallback([&] { ReadTreeItem(*model, *currentIndex, current); }) || ! guard.IsCurrent())
-            return false;
-        if (current.id != item.id || ! current.hasChildren || current.expanded != expanded)
+        if (! guard.IsCurrent() || ! currentIndex || ! TryControlCallback([&] { ReadTreeItem(*model, *currentIndex, current); }) || ! guard.IsCurrent() ||
+            current.id != item.id || ! current.hasChildren || current.expanded != expanded)
         {
+            // M1: a refused or failed toggle changes nothing: no chevron turns (nor one for an item that is gone) and its
+            // picture goes with this call.
             std::erase_if(_expanderAnimations, [&](const ExpanderAnimationState& animation) { return animation.itemId == item.id; });
             return false;
         }
@@ -1390,7 +1403,7 @@ try
     const bool glides = animate && currentIndex == std::optional<size_t>(visibleIndex) && (expanded ? afterCount > count : afterCount < count);
     if (glides)
     {
-        BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount);
+        BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount, &picture);
         if (selfLifetime.expired() || ! guard.IsCurrent())
             return false;
     }
@@ -4350,12 +4363,10 @@ float Tree::GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTick
     return ComputeExpanderProgress(itemId, expanded, nowTickMs);
 }
 
-bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
+bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Detail::TreeCollapsePicture& picture)
 {
     const Failure::Scope outerFailureScope;
-    // One picture at a time: a new toggle releases the earlier one.
-    if (_layoutTransition)
-        _layoutTransition->ghost = Detail::PageSnapshot{};
+    // M1: the picture goes into `picture`; the glide in flight and its picture are left as they are until the collapse glides.
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
     if (! dc || ! _lastPaintTranslation)
         return false;
@@ -4457,17 +4468,6 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     const float clipBottom = ended ? (std::min)(contentRect.bottom, rowTop(end, end - 1u)) : contentRect.bottom;
     if (clipBottom <= clipTop)
         return false;
-    if (! _layoutTransition)
-    {
-        try
-        {
-            _layoutTransition.reset(new Detail::TreeLayoutTransition());
-        }
-        catch (const std::bad_alloc&)
-        {
-            Failure::FailAllocation();
-        }
-    }
     // The removed rows the picture shows (paint.ranges) as Paint draws them now, opaque (the Ghost band's opacity continues
     // from what they showed), at their places moved by the glide in flight (each range's segment offset, taken above).
     const auto paintRows = [](ControlHost& paintHost, const void* context)
@@ -4506,6 +4506,8 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
     const D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Translation(_lastPaintTranslation->x, _lastPaintTranslation->y);
     Detail::PageSnapshot shot;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_layoutTransition)
+        picture.context = _layoutTransition->ghostContext;
     // The picture is drawn on its own context, never on the host's (W5.6's guard: RenderSnapshot swaps the host's paint context
     // for its own and back), so a toggle made during a frame leaves that frame's drawing alone. Its rows' text goes through the
     // host's layout table as a paint's does (a region paint of no rectangle: it starts no generation and counts no absence),
@@ -4515,7 +4517,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
                                                            host,
                                                            *dc,
                                                            world,
-                                                           _layoutTransition->ghostContext,
+                                                           picture.context,
                                                            D2D1::RectF(contentRect.left, clipTop, contentRect.right, clipBottom),
                                                            0u,
                                                            Detail::kPageSnapshotBudgetBytes,
@@ -4523,16 +4525,17 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth)
                                                            &paint,
                                                            shot,
                                                            true);
-    if (lifetime.expired() || ! made || ! _layoutTransition)
+    if (lifetime.expired() || ! made)
         return false;
-    _layoutTransition->ghost                 = std::move(shot);
-    _layoutTransition->ghostContentTopDip    = static_cast<float>(_layoutTransition->ghost.rectDip.top - contentRect.top + _verticalScrollDip);
-    _layoutTransition->ghostContentBottomDip = static_cast<float>(clipBottom - contentRect.top + _verticalScrollDip);
-    _layoutTransition->ghostRowsEnd          = static_cast<uint64_t>(rowsEnd);
+    picture.shot             = std::move(shot);
+    picture.contentTopDip    = static_cast<float>(picture.shot.rectDip.top - contentRect.top + _verticalScrollDip);
+    picture.contentBottomDip = static_cast<float>(clipBottom - contentRect.top + _verticalScrollDip);
+    picture.rowsEnd          = static_cast<uint64_t>(rowsEnd);
     return true;
 }
 
-void Tree::BeginTreeExpansionAnimation(ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter) noexcept
+void Tree::BeginTreeExpansionAnimation(
+    ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter, Detail::TreeCollapsePicture* picture) noexcept
 {
     const bool inserted    = countAfter > countBefore;
     const uint64_t changed = inserted ? countAfter - countBefore : countBefore - countAfter;
@@ -4550,8 +4553,16 @@ void Tree::BeginTreeExpansionAnimation(ControlHost& host, uint64_t itemId, size_
         }
     }
     Detail::TreeLayoutTransition& transition = *_layoutTransition;
-    if (inserted)
-        transition.ghost = Detail::PageSnapshot{};
+    // One picture at a time: an earlier one goes (the recorder no longer draws it), a collapse's own is adopted (M1).
+    transition.ghost = Detail::PageSnapshot{};
+    if (! inserted && picture && picture->shot.bitmap)
+    {
+        transition.ghost                 = std::move(picture->shot);
+        transition.ghostContext          = std::move(picture->context);
+        transition.ghostContentTopDip    = picture->contentTopDip;
+        transition.ghostContentBottomDip = picture->contentBottomDip;
+        transition.ghostRowsEnd          = picture->rowsEnd;
+    }
     const uint64_t nowUs           = Detail::AnimationClockUs(host.GetAnimationTickMs());
     const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(countAfter));
     // Uniform rows: the extent of the rows inserted or removed is their count times the row height (ListExtents, no walk).

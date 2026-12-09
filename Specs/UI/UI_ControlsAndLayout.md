@@ -1507,7 +1507,8 @@ reduced motion included, appears at once.
   below start from the viewport's bottom edge. The rows the picture shows are found from the row extents and the glide's
   offsets, not by walking the run, so a collapse reads and draws at most the rows a viewport shows (and one more per
   band) whatever the run's size, wherever the toggled row is scrolled; a run that ended above those rows, which only the
-  published change tells, has no picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
+  published change tells, has no picture. The glide takes the picture only when the collapse glides: a collapse the
+  delegate refuses or that fails keeps nothing, and a glide in flight keeps its own picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
   leaving rows go at once and the rows below still glide.
 - **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
   the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never

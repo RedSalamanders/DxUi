@@ -1336,10 +1336,17 @@ inline void TestTreeCollapseThatDoesNotGlideKeepsNoPicture()
         Check(! glide.Tree().RequestExpandedState(0u, false), "M1 b: the collapse fails");
         const uint64_t ghost = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
         const uint64_t held  = glide.View().GetStatistics().pageSnapshotBytes;
-        const bool ticks     = glide.TickRequested();
+        // The chevron's tick is asked before the delegate answers (its turn starts with the request); the refused or failed
+        // toggle removes the turn, so that one tick finds nothing to do and asks for no other.
+        static_cast<void>(glide.Advance(16u));
+        glide.Frame();
+        const bool ticks = glide.TickRequested() || glide.Moving();
         std::cout << "W5.5 M1 " << (answer == FolderGlideModel::Answer::Refuse ? "b (refused)" : "c (failed)") << ": picture " << ghost << " bytes, statistics "
                   << held << " bytes, tick " << ticks << "\n";
-        keeping += ghost == 0u && held == 0u && ! ticks && DxUi::TreeTransitionAccess::HeldBytes(glide.Tree()) == 0u ? 0u : 1u;
+        keeping += ghost == 0u && held == 0u && ! ticks && DxUi::TreeTransitionAccess::HeldBytes(glide.Tree()) == 0u &&
+                           glide.View().GetStatistics().pageSnapshotBytes == 0u
+                       ? 0u
+                       : 1u;
     }
     Check(keeping == 0u, "W5.5 M1: a collapse that does not glide holds no picture and asks no tick");
 }
@@ -1471,6 +1478,8 @@ inline int RunCorrection(std::wstring_view name)
     const std::pair<std::wstring_view, void (*)()> tests[]{
         {L"TestTreeLargeFolderCollapseReadsOnlyTheViewport", &TestTreeLargeFolderCollapseReadsOnlyTheViewport},
         {L"TestTreeCollapsePictureIsTheRowsAsDrawn", &TestTreeCollapsePictureIsTheRowsAsDrawn},
+        {L"TestTreeRefusedCollapseLeavesTheGlideInFlight", &TestTreeRefusedCollapseLeavesTheGlideInFlight},
+        {L"TestTreeCollapseThatDoesNotGlideKeepsNoPicture", &TestTreeCollapseThatDoesNotGlideKeepsNoPicture},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)

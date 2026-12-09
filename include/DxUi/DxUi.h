@@ -6034,6 +6034,7 @@ namespace Detail
 {
 // W5.5: a Tree's expand and collapse glide, held only while it moves (src/Controls/DxUi.Tree.cpp).
 struct TreeLayoutTransition;
+struct TreeCollapsePicture; // a collapse's picture before the glide adopts it
 struct TreeLayoutTransitionDeleter final
 {
     void operator()(TreeLayoutTransition* transition) const noexcept;
@@ -6329,9 +6330,11 @@ private:
     [[nodiscard]] float GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
     // W5.5: the rows' glide after an expand or collapse of the item at `row` (Specs/UI/UI_ControlsAndLayout.md, "Layout
     // transitions"): the rows below move by the rows the change inserted or removed, on the shared recorder's band rule. A
-    // collapse's ghost is one picture of its visible removed rows, made before the model changes (MakeCollapseGhost).
-    [[nodiscard]] bool MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth);
-    void BeginTreeExpansionAnimation(ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter) noexcept;
+    // collapse's ghost is one picture of its visible removed rows, made before the model changes (MakeCollapseGhost) into
+    // `picture`, which the glide adopts only when the collapse glides.
+    [[nodiscard]] bool MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Detail::TreeCollapsePicture& picture);
+    void BeginTreeExpansionAnimation(
+        ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter, Detail::TreeCollapsePicture* picture) noexcept;
     void ClearTreeExpansionAnimation() noexcept;
     [[nodiscard]] bool HasActiveTreeExpansionAnimation() const noexcept;
     [[nodiscard]] float GetTreeExpansionProgress(uint64_t nowTickMs) const noexcept;
