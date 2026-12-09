@@ -500,16 +500,22 @@ inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
     Require(tree->RequestExpandedState(0u, false), "the first folder collapses");
     const Detail::WorkCounters collapse = collapseScope.Delta();
     Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the collapse animates");
-    // W5.5: a collapse keeps no row record (its removed rows are one picture, made only once the tree has painted).
-    Require(tree->DebugGetExpansionRecords().empty() && collapse.lists.treeExpansionRecords == 0u, "the collapse keeps no row record");
-    Require(collapse.lists.treeExpansionRecordCopies == 0u, "no record is copied");
+    // W5.5: a collapse keeps no row record (its removed rows are one picture, made only once the tree has painted). What it
+    // reads (review M4): the toggled item before and after the change and what its lookup reads; never the removed rows
+    // themselves, which this unpainted tree draws no picture of.
+    Require(tree->DebugGetExpansionRecords().empty(), "the collapse keeps no row record");
+    Require(collapse.lists.treeIdIndexBuilds == 0u && collapse.lists.treeItemReads == 1u + 1u + 1u,
+            "the collapse reads the item, the default lookup's one row and the item again");
     Require(folderRows.size() == 8u, "the folder had eight rows");
     // A second toggle before the first finishes glides on from where the rows are.
     const Detail::WorkCounterScope expandScope;
     Require(tree->RequestExpandedState(0u, true), "the folder expands again before the collapse ends");
     const Detail::WorkCounters expand = expandScope.Delta();
-    Require(tree->DebugGetExpansionRecords().empty() && expand.lists.treeExpansionRecords == 0u && expand.lists.treeExpansionRecordCopies == 0u,
-            "an expansion keeps no record");
+    Require(tree->DebugGetExpansionRecords().empty(), "an expansion keeps no record");
+    // The second lookup of this default-lookup model also builds the id index (TestTreeVerifiedLookupCatchesASilentModelChange):
+    // the item, the default lookup's one row, the index's 27 rows and the item again.
+    Require(expand.lists.treeIdIndexBuilds == 1u && expand.lists.treeItemReads == 1u + 1u + 27u + 1u,
+            "the expansion reads the item twice, the lookup's one row and the index's 27 rows");
     // The host's clock has not moved since the collapse: the rows below are still where they were drawn, so the expansion
     // that reopens the folder at that instant leaves them there and nothing glides (the two bands merge to rest).
     Require(! tree->DebugGetExpansionAnimationItemId(), "an expansion at the collapse's instant leaves the rows where they are");

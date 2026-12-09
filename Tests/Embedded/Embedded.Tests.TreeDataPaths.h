@@ -237,9 +237,10 @@ inline void TestTreePaintRecordStartsAtDefaults()
     view.Controls().SetRoot({});
 }
 
-// FX11: every expand and collapse at every rate copies no row record and, since W5.5, keeps none; a collapse's removed rows
-// are one picture no larger than the viewport.
-inline void TestFx11TreeTransitionsCopyNoRecords()
+// FX11: every expand and collapse at every rate reads no more model rows than its tree shows and allocates the same in its
+// own frame at every rate (W5.5 keeps and copies no row record: review M4); a collapse's removed rows are one picture no
+// larger than the viewport.
+inline void TestFx11TreeTransitionsReadOnlyTheViewport()
 {
     namespace Fx11 = PerformanceFixtures::Fx11;
     LiveFixture live(Fx11::kDefinition, Fx11::kVariants[0]);
@@ -248,21 +249,43 @@ inline void TestFx11TreeTransitionsCopyNoRecords()
     const D2D1_RECT_F bounds   = tree->GetBounds();
     const size_t viewportRows  = static_cast<size_t>((bounds.bottom - bounds.top) / 28.0f);
     size_t transitionsMeasured = 0u;
+    // The allocations of an expand's and a collapse's own frame at 60 Hz; the faster rates make the same.
+    std::optional<size_t> firstAllocations[2];
     for (size_t phase = 0u; phase < Fx11::kDefinition.phases.size(); ++phase)
     {
         const bool expand   = phase > 0u && phase < Fx11::kProgressSlide && (phase - 1u) % Fx11::kTransitions == size_t(Fx11::Transition::TreeExpand);
         const bool collapse = phase > 0u && phase < Fx11::kProgressSlide && (phase - 1u) % Fx11::kTransitions == size_t(Fx11::Transition::TreeCollapse);
         for (size_t step = 0u; step < Fx11::kDefinition.phases[phase].steps; ++step)
         {
-            const auto work = live.Step(phase, step);
-            if ((expand || collapse) && step == 0u)
+            const bool toggle        = (expand || collapse) && step == 0u;
+            const size_t allocBefore = allocations;
+            countAllocations         = toggle;
+            const auto work          = live.Step(phase, step);
+            countAllocations         = false;
+            if (toggle)
             {
                 ++transitionsMeasured;
-                Check(work.lists.treeExpansionRecordCopies == 0u, "an FX11 expand or collapse copies no row record");
-                // W5.5: neither keeps a row record. A collapse draws its removed rows from one picture of those the viewport
-                // shows (no more than the viewport's rows: at most the tree's width by its viewport's height); an expand
-                // makes none.
-                Check(work.lists.treeExpansionRecords == 0u, "an FX11 expand or collapse keeps no row record");
+                const size_t made = allocations - allocBefore;
+                std::cout << "W5.5: FX11 " << Fx11::kDefinition.phases[phase].name << " toggle frame: " << work.lists.treeItemReads << " rows read (viewport "
+                          << viewportRows << " rows), " << made << " allocations\n";
+                // The toggled item before and after the change, the id index of this default-lookup model (one read per row
+                // after the change) and, for a collapse, the removed rows its picture shows: within the rows before the
+                // change and the viewport's twice. A record kept or copied per row would not change this, the allocations
+                // would: the same transition allocates the same in its own frame at every rate.
+                constexpr size_t kModelRows = Fx11::MotionTreeModel::kFolders * (1u + Fx11::MotionTreeModel::kChildren);
+                Check(work.lists.treeItemReads <= 2u + (2u * (viewportRows + 1u)) + kModelRows,
+                      "an FX11 expand or collapse reads its item, the id index and the picture's rows only");
+                // The 30 Hz expand is the tree's first toggle: its lookup first learns that the model keeps the default lookup
+                // (Tree item lookup), and the index is built from the next toggle on, so the rates are compared from 60 Hz.
+                if ((phase - 1u) / Fx11::kTransitions > 0u)
+                {
+                    std::optional<size_t>& first = firstAllocations[expand ? 0u : 1u];
+                    if (! first)
+                        first = made;
+                    Check(made == *first, "an FX11 expand or collapse allocates the same in its own frame at every rate");
+                }
+                // A collapse draws its removed rows from one picture of those the viewport shows (no more than the viewport's
+                // rows: at most the tree's width by its viewport's height); an expand makes none.
                 const uint64_t viewportBytes = static_cast<uint64_t>(bounds.right - bounds.left) * static_cast<uint64_t>(viewportRows + 1u) * 28u * 4u;
                 if (collapse)
                     Check(work.memory.pageSnapshotBytes > 0u && work.memory.pageSnapshotBytes <= viewportBytes,
@@ -757,7 +780,8 @@ struct GlidePlay
     uint64_t allocations        = 0u; // over the animated frames
     uint64_t textLayoutsCreated = 0u; // over the animated frames: rows that came into view
     uint64_t layoutCalls        = 0u; // Measure and Arrange calls over the animated frames
-    uint64_t recordCopies       = 0u; // row records copied or kept, toggle included
+    uint64_t toggleReads        = 0u; // model rows the toggle and its own frame read outside Paint (the picture's included)
+    size_t toggleAllocations    = 0u; // C++ allocations of the toggle and its own frame
     size_t ticksAfterSettle     = 0u;
     size_t heldBytes            = 0u; // the glide's block and buffers, after the toggle
     uint64_t ghostBytes         = 0u;
@@ -795,10 +819,14 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
     GlidePlay play;
     {
         const DxUi::Detail::WorkCounterScope scope;
+        const bool wasCounting   = countAllocations;
+        const size_t allocBefore = allocations;
+        countAllocations         = true;
         Check(glide.Tree().RequestExpandedState(visibleRow, expand), "the glide's toggle is applied");
         glide.Frame();
-        const auto work   = scope.Delta();
-        play.recordCopies = work.lists.treeExpansionRecordCopies + work.lists.treeExpansionRecords;
+        countAllocations       = wasCounting;
+        play.toggleAllocations = allocations - allocBefore;
+        play.toggleReads       = scope.Delta().lists.treeItemReads;
     }
     Check(glide.Moving(), "the toggle glides");
     MeasureGlideGeometry(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs()), glide.PixelsPerDip(), play);
@@ -820,7 +848,6 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
         const auto work   = scope.Delta();
         const uint64_t layout =
             work.layout.measureCacheHits + work.layout.measureCacheMisses + work.layout.arrangedChildren + work.layout.intrinsicArrangements;
-        play.recordCopies += work.lists.treeExpansionRecordCopies + work.lists.treeExpansionRecords;
         if (movingBefore)
         {
             MeasureGlideGeometry(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs()), glide.PixelsPerDip(), play);
@@ -862,7 +889,10 @@ inline void TestTreeGlideGateOnFx11()
         for (const unsigned rate : Fx11::kRates)
         {
             GlideView glide(PerformanceFixtures::Fx9::kTreeRows);
-            const size_t row = folder * PerformanceFixtures::Fx9::SyntheticTreeModel::kFolderRows;
+            const D2D1_RECT_F treeBounds   = glide.Tree().GetBounds();
+            const uint64_t viewportRows    = static_cast<uint64_t>(std::ceil((treeBounds.bottom - treeBounds.top) / 28.0f)) + 1u;
+            const uint64_t toggleReadBound = (2u * (viewportRows + 1u)) + 8u; // as TestTreeLargeFolderCollapseReadsOnlyTheViewport
+            const size_t row               = folder * PerformanceFixtures::Fx9::SyntheticTreeModel::kFolderRows;
             if (row > 0u)
             {
                 glide.Tree().DebugSetVerticalScrollOffset(static_cast<double>(row - 3u) * 28.0);
@@ -876,8 +906,13 @@ inline void TestTreeGlideGateOnFx11()
                           << " ms, " << play.animatedFrames << " animated frames, " << play.allocations << " allocations in " << play.allocatingFrames
                           << " frames (" << play.allocatingLayoutFree << " without a new text layout), " << play.textLayoutsCreated << " text layouts created, "
                           << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle, glide " << play.heldBytes
-                          << " bytes, ghost " << play.ghostBytes << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx << " px\n";
-                Check(play.recordCopies == 0u, "W5.5 gate: a toggle copies and keeps no row record");
+                          << " bytes, ghost " << play.ghostBytes << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx
+                          << " px; the toggle's frame read " << play.toggleReads << " rows (bound " << toggleReadBound << ") and allocated "
+                          << play.toggleAllocations << " times\n";
+                // W5.5 (review M4): what a kept or copied row record would show. A toggle reads the toggled item and the rows its
+                // picture shows (H1: at most a viewport's and one more per band, twice), never the folder's or the model's rows,
+                // and its own frame's allocations do not grow with the model (TestTreeGlideBytesDoNotGrowWithTheModel).
+                Check(play.toggleReads <= toggleReadBound, "W5.5 gate: a toggle reads no more rows than the viewport shows");
                 Check(play.allocatingLayoutFree == 0u, "W5.5 gate: an animated frame that lays out no row new to the view allocates nothing");
                 Check(play.layoutCalls == 0u, "W5.5 gate: no Measure and no Arrange during the glide");
                 Check(play.ticksAfterSettle == 0u, "W5.5 gate: no tick after the glide settles");
@@ -906,17 +941,46 @@ inline void TestTreeGlideBytesDoNotGrowWithTheModel()
 {
     size_t held[2]{};
     uint64_t ghost[2]{};
+    size_t toggleAllocations[2][2]{}; // [model][collapse, expand]: the toggle and its own frame
+    uint64_t toggleReads[2][2]{};
     for (size_t index = 0u; index < 2u; ++index)
     {
         GlideView glide(index == 0u ? 1'000u : PerformanceFixtures::Fx9::kTreeRows);
-        Check(glide.Tree().RequestExpandedState(0u, false), "the folder collapses");
-        held[index]  = DxUi::TreeTransitionAccess::HeldBytes(glide.Tree());
-        ghost[index] = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        for (const bool expand : {false, true})
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            const bool wasCounting   = countAllocations;
+            const size_t allocBefore = allocations;
+            countAllocations         = true;
+            Check(glide.Tree().RequestExpandedState(0u, expand), expand ? "the folder expands" : "the folder collapses");
+            glide.Frame();
+            countAllocations                           = wasCounting;
+            toggleAllocations[index][expand ? 1u : 0u] = allocations - allocBefore;
+            toggleReads[index][expand ? 1u : 0u]       = scope.Delta().lists.treeItemReads;
+            if (! expand)
+            {
+                held[index]  = DxUi::TreeTransitionAccess::HeldBytes(glide.Tree());
+                ghost[index] = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+            }
+            for (size_t step = 0u; step < 60u && glide.Moving(); ++step)
+            {
+                static_cast<void>(glide.Advance(16u));
+                glide.Frame();
+            }
+            Check(! glide.Moving(), "the toggle lands");
+        }
     }
     std::cout << "W5.5 gate: a collapse holds " << held[0] << " bytes of glide and " << ghost[0] << " bytes of picture at 1,000 rows, " << held[1] << " and "
-              << ghost[1] << " at 10,000; sizeof(Tree) " << sizeof(DxUi::Tree) << " bytes\n";
+              << ghost[1] << " at 10,000; sizeof(Tree) " << sizeof(DxUi::Tree) << " bytes; the collapse's frame allocates " << toggleAllocations[0][0]
+              << " and " << toggleAllocations[1][0] << " times and reads " << toggleReads[0][0] << " and " << toggleReads[1][0] << " rows, the expand's "
+              << toggleAllocations[0][1] << " and " << toggleAllocations[1][1] << " times, " << toggleReads[0][1] << " and " << toggleReads[1][1] << " rows\n";
     Check(held[0] > 0u && held[0] == held[1], "W5.5 gate: the glide's bytes do not grow with the model");
     Check(ghost[0] > 0u && ghost[0] == ghost[1], "W5.5 gate: the picture's bytes do not grow with the model");
+    // W5.5 (review M4): a toggle that kept or copied the folder's rows would allocate and read more for a larger model.
+    Check(toggleAllocations[0][0] == toggleAllocations[1][0] && toggleAllocations[0][1] == toggleAllocations[1][1],
+          "W5.5 gate: a toggle's own frame allocates the same at 1,000 and at 10,000 rows");
+    Check(toggleReads[0][0] == toggleReads[1][0] && toggleReads[0][1] == toggleReads[1][1],
+          "W5.5 gate: a toggle reads the same rows at 1,000 and at 10,000 rows");
 }
 
 // A second toggle at about half way continues the rows from where they are: the row below the folder keeps its place within
@@ -1534,7 +1598,7 @@ inline void Run()
     TestTreeGlideReducedMotionLandsAtOnce();
     TestTreeGlideDrawerAtOneHundredFiftyPercent();
     TestFx9TreeKeysReadOnlyTheFocusedRow();
-    TestFx11TreeTransitionsCopyNoRecords();
+    TestFx11TreeTransitionsReadOnlyTheViewport();
     TestFx11TreeSlideCreatesLayoutsOnlyForNewRowsEmbedded();
     TestFx11TreeNominalTextBoxDrawsTheSamePixelsEmbedded();
     TestTreeIdIndexBytesPerVisibleRow();

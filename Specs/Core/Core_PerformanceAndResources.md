@@ -379,12 +379,13 @@ snapshot, delta and receipt.
 - **Lists.** A `Tree` counts each model row it reads outside `Paint` (`treeItemReads`; `ITreeModel`'s default
   `FindVisibleItemById` scan counts its reads too), each `FindVisibleItemById` it asks of its model (`treeModelLookups`),
   each build of its [id index](../UI/UI_ControlsAndLayout.md#tree-item-lookup-and-model-notifications)
-  (`treeIdIndexBuilds`), and per expand or collapse animation the whole row records it keeps (`treeExpansionRecords`) and
-  those it copied (`treeExpansionRecordCopies`). On `FX9` each of the 24 navigation keys of its `tree-keys` phase reads one
-  row, the one that takes the focus, and builds no index (its model answers lookups itself); on `FX11` every expand keeps
-  no record and every collapse the six rows it removes, and none copies a record (`Embedded.Tests.TreeDataPaths.h`;
-  receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6`). `listExtentsSteps` counts the search steps of the private
-  list extents a `Tree` and a `Grid` place their rows with (W10.1): binary-search halvings over its exceptions and boundary
+  (`treeIdIndexBuilds`). On `FX9` each of the 24 navigation keys of its `tree-keys` phase reads one row, the one that
+  takes the focus, and builds no index (its model answers lookups itself). On `FX11` an expand or collapse keeps and copies
+  no row record (W5.5): it reads its toggled item, the id index of that default-lookup model and, for a collapse, the
+  removed rows its picture shows, and its own frame allocates the same at every rate (`Embedded.Tests.TreeDataPaths.h`).
+  The receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6` was taken when the Tree still counted the records an
+  animation kept and copied (`treeExpansionRecords`, `treeExpansionRecordCopies`); both counters are retired.
+  `listExtentsSteps` counts the search steps of the private list extents a `Tree` and a `Grid` place their rows with (W10.1): binary-search halvings over its exceptions and boundary
   corrections; a query over a million exceptions takes about 20. `gridRowExtentsBuilds` counts each build of a `Grid`'s
   cached row extents (its groups, row count or a row or header height changed); `gridGroupWalks` now also counts the
   extents a `Grid` builds for groups that are not its cached layout. A paint, a hover change, a Page Down and a scroll
