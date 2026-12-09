@@ -8395,6 +8395,13 @@ private:
     // The DPI the paint region and the cull snap to device pixels with: an embedded view's own float DPI (its integer _dpi
     // rounds 150.5 down), 0 on a window host, whose DPI is an integer.
     float _paintDpi = 0.0f;
+    // W5.13: the device context a translated subtree is painted on at device scale (RenderEffectsAccess::Push: the context
+    // set to 96 DPI, the pixel scale moved into its world transform), the exact DPI it had and that scale; no context while
+    // none is. Set by the outermost Push, cleared by its Pop, suspended by PaintExtentAccess::HostScaleScope. Kept, never
+    // inferred from the context's DPI: a context at 96 DPI for another reason (a reduced snapshot) is not in this state.
+    const ID2D1DeviceContext* _deviceScaleContext = nullptr;
+    float _deviceScaleDpi                         = 0.0f;
+    float _deviceScale                            = 0.0f;
     friend struct PaintExtentAccess;
     friend struct RenderEffectsAccess;   // W5.3: a clip narrows the paint clip
     friend struct SurfaceBackdropAccess; // W5.12: the shared backdrop pyramid

@@ -3336,42 +3336,39 @@ float PaintExtentAccess::PixelScale(const ControlHost& host) noexcept
 
 D2D1_MATRIX_3X2_F PaintExtentAccess::DipWorld(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform) noexcept
 {
-    ID2D1DeviceContext* const dc = host.GetDeviceContext();
-    if (! dc)
+    // The kept state (W5.13, round 3b-1): only the context the state was entered on, and only while it is the host's.
+    const ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc || host._deviceScaleContext != dc || ! (host._deviceScale > 0.0f))
         return transform;
-    float dpiX = 0.0f;
-    float dpiY = 0.0f;
-    dc->GetDpi(&dpiX, &dpiY);
-    const float scale = PixelScale(host);
-    if (dpiX != 96.0f || dpiY != 96.0f || scale == 1.0f || ! (scale > 0.0f))
-        return transform;
-    const float k = 1.0f / scale;
+    const float k = 1.0f / host._deviceScale;
     return D2D1::Matrix3x2F(transform._11 * k, transform._12 * k, transform._21 * k, transform._22 * k, transform._31 * k, transform._32 * k);
 }
 
-PaintExtentAccess::HostScaleScope::HostScaleScope(const ControlHost& host) noexcept
+PaintExtentAccess::HostScaleScope::HostScaleScope(ControlHost& host) noexcept
 {
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
-    if (! dc)
-        return;
-    float dpiX = 0.0f;
-    float dpiY = 0.0f;
-    dc->GetDpi(&dpiX, &dpiY);
-    const float scale = PixelScale(host);
-    if (dpiX != 96.0f || dpiY != 96.0f || scale == 1.0f || ! (scale > 0.0f))
-        return; // the context is at the surface's DPI (DipWorld's own test)
-    _dc = dc;
+    if (! dc || host._deviceScaleContext != dc)
+        return; // the context is at the surface's DPI
+    _host  = &host;
+    _dc    = dc;
+    _dpi   = host._deviceScaleDpi;
+    _scale = host._deviceScale;
     dc->GetTransform(&_world);
     dc->SetTransform(DipWorld(host, _world));
-    dc->SetDpi(scale * 96.0f, scale * 96.0f);
+    // Exactly the DPI the context had before Push (never recomputed: the exact DPI compares of the kept bitmaps then hold).
+    dc->SetDpi(_dpi, _dpi);
+    host._deviceScaleContext = nullptr;
 }
 
 PaintExtentAccess::HostScaleScope::~HostScaleScope()
 {
-    if (! _dc)
+    if (! _host)
         return;
     _dc->SetDpi(96.0f, 96.0f);
     _dc->SetTransform(_world);
+    _host->_deviceScaleContext = _dc;
+    _host->_deviceScaleDpi     = _dpi;
+    _host->_deviceScale        = _scale;
 }
 
 D2D1_RECT_F PaintExtentAccess::SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& world, const D2D1_RECT_F& rect) noexcept
@@ -4130,7 +4127,9 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
         // finds 96 DPI and composes as usual; the paint extent arithmetic maps such a world back (PaintExtentAccess::DipWorld).
         // Not at a whole scale (200%): there the same paint rasterizes glyphs differently even where their row is right
         // (measured, W5.13 round 3), so an odd number of device pixels still puts the text a row off there (open).
-        if (control._host && e._11 == 1.0f && e._12 == 0.0f && e._21 == 0.0f && e._22 == 1.0f && TranslatedSubtreeAtDeviceScale())
+        // The state is kept on the host (ControlHost::_deviceScaleContext), never inferred from the context's DPI.
+        if (control._host && e._11 == 1.0f && e._12 == 0.0f && e._21 == 0.0f && e._22 == 1.0f && TranslatedSubtreeAtDeviceScale() &&
+            host._deviceScaleContext != dc)
         {
             float dpiX = 0.0f;
             float dpiY = 0.0f;
@@ -4142,8 +4141,13 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
                 // The snapped Y is whole device pixels up to float rounding: whole exactly, so the rounding cannot move the text.
                 if (const float whole = std::round(world._32); std::abs(world._32 - whole) <= 1.0f / 1024.0f)
                     world._32 = whole;
-                pushed.outerDpi = dpiX;
-                pushed.dpi      = true;
+                pushed.outerDeviceScaleContext = host._deviceScaleContext;
+                pushed.outerDeviceScaleDpi     = host._deviceScaleDpi;
+                pushed.outerDeviceScale        = host._deviceScale;
+                pushed.dpi                     = true;
+                host._deviceScaleContext       = dc;
+                host._deviceScaleDpi           = dpiX;
+                host._deviceScale              = ppd;
                 dc->SetDpi(96.0f, 96.0f);
             }
         }
@@ -4220,9 +4224,15 @@ void RenderEffectsAccess::Pop(ControlHost& host, const Pushed& pushed) noexcept
         if (pushed.axisClip)
             dc->PopAxisAlignedClip();
         if (pushed.dpi)
-            dc->SetDpi(pushed.outerDpi, pushed.outerDpi);
+            dc->SetDpi(host._deviceScaleDpi, host._deviceScaleDpi); // exactly the DPI Push found
         if (pushed.transform)
             dc->SetTransform(pushed.outerTransform);
+    }
+    if (pushed.dpi)
+    {
+        host._deviceScaleContext = pushed.outerDeviceScaleContext;
+        host._deviceScaleDpi     = pushed.outerDeviceScaleDpi;
+        host._deviceScale        = pushed.outerDeviceScale;
     }
     if (pushed.clipNarrowed)
     {

@@ -5,12 +5,202 @@
 #include "Embedded.Tests.IncrementalParity.h"
 #include "Support.Tests.CrispGeometry.h"
 
+#include "Controls/DxUi.PageTransition.h"
 #include "Embedded.Tests.CrispGrid.h"
 #include "Embedded.Tests.CrispMotion.h"
+#include "Support.Tests.PageTransitions.h"
 #include "Support/WorkCounters.h"
+
+#include <bit>
 
 namespace CrispGeometryTests
 {
+// W5.13 round 3b-1, point 2: what a control painted inside a translated subtree finds, per paint: the context's DPI and the
+// world's scale, the world DipWorld maps back, and the DPI a HostScaleScope opened there sets.
+// Controls derived from library controls delete their copy and move members, as their bases do.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class DeviceScaleProbe final : public DxUi::Control
+{
+public:
+    struct Record final
+    {
+        float dpi        = 0.0f;
+        float world11    = 0.0f;
+        float dipWorld11 = 0.0f;
+        float scopeDpi   = 0.0f;
+    };
+    mutable std::vector<Record> records;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        Record record;
+        float dpiY = 0.0f;
+        dc->GetDpi(&record.dpi, &dpiY);
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
+        record.world11    = world._11;
+        record.dipWorld11 = DxUi::PaintExtentAccess::DipWorld(host, world)._11;
+        {
+            const DxUi::PaintExtentAccess::HostScaleScope scope(host);
+            dc->GetDpi(&record.scopeDpi, &dpiY);
+        }
+        records.push_back(record);
+    }
+};
+#pragma warning(pop)
+
+// Point 2 (review L3): the DPI a HostScaleScope puts back is bit for bit the DPI the context had, at an embedded view's float
+// DPI (127.5, and 120.4, which 120.4 / 96 * 96 does not give back in float; 141.3 does), and the kept bitmaps' exact DPI
+// compares do not miss: a PageHost transition (frozen) in a translated subtree, its paint at device scale switched on and
+// off frame by frame, makes its snapshots once (pageSnapshotBytes 0 after the first frame).
+inline void TestEmbeddedDeviceScaleRestoresTheExactDpi(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const float paintDpi : {127.5f, 120.4f})
+    {
+        EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+        scene.SetPaintDpi(paintDpi);
+        DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+        theme.reducedMotion      = false;
+        scene.Host().SetTheme(theme);
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* moved = root->AddChild<DxUi::Panel>();
+        moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+        moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+        auto* probe = moved->AddChild<DeviceScaleProbe>();
+        probe->SetBounds(D2D1::RectF(440.0f, 10.0f, 480.0f, 30.0f));
+        auto* pages = moved->AddChild<DxUi::PageHost>();
+        pages->SetBounds(PageTransitionScript::kPageHostBounds);
+        pages->SetPage(PageTransitionScript::MakeParityPage(0u));
+        scene.slots[0] = root.get();
+        scene.slots[1] = moved;
+        scene.SetRoot(std::move(root));
+        static_cast<void>(scene.Capture(false));
+        pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
+        if (! pages->HasActiveTransition())
+            IncrementalParity::Fail("W5.13 exact DPI: the page change starts no transition");
+        pages->DebugFreezeTransitionProgress(0.5f);
+        static_cast<void>(scene.Capture(false));
+        uint64_t snapshotBytes = 0u;
+        for (int frame = 0; frame < 6; ++frame)
+        {
+            DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(frame % 2 == 0);
+            const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, frame % 2 == 0 ? 8.0f : 4.0f)); // a new frame
+            const DxUi::Detail::WorkCounterScope scope;
+            static_cast<void>(scene.Capture(false));
+            snapshotBytes += scope.Delta().memory.pageSnapshotBytes;
+        }
+        size_t atDeviceScale = 0u;
+        for (const DeviceScaleProbe::Record& record : probe->records)
+        {
+            if (record.dpi != 96.0f)
+                continue;
+            ++atDeviceScale;
+            if (std::bit_cast<uint32_t>(record.scopeDpi) != std::bit_cast<uint32_t>(paintDpi))
+                failures.push_back(std::format("{} dpi: a HostScaleScope set {:.9g} dpi, not {:.9g}", paintDpi, record.scopeDpi, paintDpi));
+        }
+        if (atDeviceScale == 0u)
+            failures.push_back(std::format("{} dpi: the probe was never painted at device scale", paintDpi));
+        if (snapshotBytes != 0u)
+            failures.push_back(std::format(
+                "{} dpi: the frozen transition made its snapshots again ({} bytes) as the paint at device scale switched on and off", paintDpi, snapshotBytes));
+        std::cout << "  embedded W5.13 exact DPI " << paintDpi << ": " << atDeviceScale << " probe paints at device scale, " << snapshotBytes
+                  << " snapshot bytes over 6 switched frames\n";
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 exact DPI " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format("W5.13: the paint at device scale did not put back the exact DPI in {} way(s)", failures.size()));
+    std::cout << "PASS W5.13 embedded a HostScaleScope puts back exactly the DPI found at 127.5 and 120.4 DPI, and a frozen transition keeps its "
+                 "snapshots as the paint at device scale switches\n";
+}
+
+// Point 2 (review L4): a context at 96 DPI for another reason is not mapped back. Directly: the view's context set to 96 DPI
+// at 150% maps a world unchanged. In a reduced snapshot (by reading DxUi.PageTransition.cpp, RenderSnapshotBody: the composite
+// of a retarget is painted, reduced to fit the snapshot budget, into a context at dpi * scale, with the page's subtree, a
+// translated control included): a control under a translation there finds its world mapped back to unit scale DIPs.
+inline void TestEmbeddedDeviceScaleIsKeptNotInferred(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    {
+        EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(144u);
+        scene.SetRoot(std::make_unique<DxUi::Panel>());
+        static_cast<void>(scene.Capture(false));
+        ID2D1DeviceContext* const dc = scene.Host().GetDeviceContext();
+        if (! dc)
+            IncrementalParity::Fail("W5.13 kept state: the view has no device context");
+        float dpiX = 0.0f;
+        float dpiY = 0.0f;
+        dc->GetDpi(&dpiX, &dpiY);
+        dc->SetDpi(96.0f, 96.0f);
+        const D2D1_MATRIX_3X2_F mapped = DxUi::PaintExtentAccess::DipWorld(scene.Host(), D2D1::Matrix3x2F::Translation(10.0f, 20.0f));
+        dc->SetDpi(dpiX, dpiY);
+        if (mapped._11 != 1.0f || mapped._31 != 10.0f || mapped._32 != 20.0f)
+            failures.push_back(std::format(
+                "a context at 96 DPI at 150% outside a translated subtree maps the world to scale {} and ({}, {})", mapped._11, mapped._31, mapped._32));
+    }
+    {
+        DxUi::Detail::SetPageSnapshotBudgetForTest(400'000u);
+        const auto restore = wil::scope_exit([] { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+        EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(144u);
+        DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+        theme.reducedMotion      = false;
+        scene.Host().SetTheme(theme);
+        DeviceScaleProbe* probe = nullptr;
+        const auto page         = [&](size_t index)
+        {
+            std::unique_ptr<DxUi::Control> made = PageTransitionScript::MakeParityPage(index);
+            auto* translated                    = static_cast<DxUi::Panel*>(made.get())->AddChild<DxUi::Panel>();
+            translated->SetBounds(D2D1::RectF(300.0f, 60.0f, 400.0f, 100.0f));
+            translated->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+            probe = translated->AddChild<DeviceScaleProbe>();
+            probe->SetBounds(D2D1::RectF(310.0f, 64.0f, 390.0f, 90.0f));
+            return made;
+        };
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* pages = root->AddChild<DxUi::PageHost>();
+        pages->SetBounds(PageTransitionScript::kPageHostBounds);
+        pages->SetPage(page(0u));
+        scene.SetRoot(std::move(root));
+        static_cast<void>(scene.Capture(false));
+        pages->SetPage(page(1u), L"");
+        DeviceScaleProbe* const incoming = probe;
+        for (int frame = 0; frame < 3; ++frame)
+        {
+            scene.Advance(16u);
+            static_cast<void>(scene.Capture(false));
+        }
+        incoming->records.clear();
+        pages->SetPage(page(2u), L""); // a retarget: the composite of the frame on screen, reduced to fit the budget
+        scene.Advance(16u);
+        static_cast<void>(scene.Capture(false));
+        size_t reduced = 0u;
+        for (const DeviceScaleProbe::Record& record : incoming->records)
+        {
+            if (record.dpi != 96.0f || record.world11 >= 1.49f)
+                continue; // not in a reduced snapshot at device scale
+            ++reduced;
+            if (std::fabs(record.dipWorld11 - 1.0f) > 1.0e-5f)
+                failures.push_back(std::format(
+                    "in a snapshot reduced to {:.4f} pixels per DIP, DipWorld maps the world to scale {:.4f}, not 1", record.world11, record.dipWorld11));
+        }
+        if (reduced == 0u)
+            failures.push_back(std::format("the translated control was never painted into a reduced snapshot ({} paints)", incoming->records.size()));
+        std::cout << "  embedded W5.13 kept state: " << reduced << " paints of a translated control in a reduced snapshot\n";
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 kept state " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format("W5.13: the device-scale state was inferred, not kept, in {} way(s)", failures.size()));
+    std::cout << "PASS W5.13 embedded a context at 96 DPI outside a translated subtree is not mapped back, and one in a reduced snapshot is "
+                 "mapped back by its own scale\n";
+}
 inline void TestEmbeddedHairlinesAreWholeDevicePixels(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
@@ -301,6 +491,8 @@ inline void TestEmbeddedTranslatedPixelIdentity(GraphicsFixture& gpu)
 
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedDeviceScaleRestoresTheExactDpi(gpu);
+    TestEmbeddedDeviceScaleIsKeptNotInferred(gpu);
     TestEmbeddedTranslatedPixelIdentity(gpu);
     TestEmbeddedHairlinesAreWholeDevicePixels(gpu);
     TestEmbeddedSlidingCardKeepsTextOnItsBorder(gpu);
