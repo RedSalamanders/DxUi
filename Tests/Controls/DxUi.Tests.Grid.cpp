@@ -327,16 +327,100 @@ void TestGridNoexceptGeometryContainsThrowingGroupGetter()
 {
     GridGroupGetterFixture(false);
 }
-template <bool Group> void GridGetterFailureChild()
+// W10.1 review L6: the pointer leaving a hovered row repaints that row (Grid::InvalidateHoverRows), which resolves the groups and
+// may ask the model for them. A group getter that throws there goes through the failure policy as every other model call of
+// the pointer events does (its owned child ends as a fatal failure at the getter), never out of OnMouseLeave.
+void GridHoverGroupGetterFixture(bool fatalChild)
 {
-    if constexpr (Group)
+    using namespace DxUi;
+
+    class GrowingGroupModel final : public IGridModel
+    {
+    public:
+        bool fail{};
+        size_t groupCount = 1u;
+        [[nodiscard]] size_t GetRowCount() const noexcept override
+        {
+            return 4u;
+        }
+        [[nodiscard]] size_t GetColumnCount() const noexcept override
+        {
+            return 1u;
+        }
+        [[nodiscard]] GridColumnDesc GetColumn(size_t) const override
+        {
+            return GridColumnDesc{.id = L"value", .title = L"Value", .widthDip = 120.0f};
+        }
+        void GetCellData(size_t, size_t, GridCellData& outCell) const override
+        {
+            outCell.kind = GridCellKind::Text;
+            outCell.text = L"value";
+        }
+        [[nodiscard]] size_t GetGroupCount() const noexcept override
+        {
+            return groupCount;
+        }
+        [[nodiscard]] __declspec(noinline) GridGroupDesc GetGroup(size_t groupIndex) const override
+        {
+            if (fail)
+            {
+                const std::runtime_error error("synthetic hover group getter failure");
+                GridGroupThrowOrigin(error);
+            }
+            const size_t rows = 4u / groupCount;
+            return {.stableId = 100u + groupIndex, .title = L"group", .startRowIndex = groupIndex * rows, .rowCount = rows};
+        }
+        [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+        {
+            return rowId < 4u ? std::optional<size_t>{static_cast<size_t>(rowId)} : std::nullopt;
+        }
+        [[nodiscard]] uint64_t GetStableRowId(size_t rowIndex) const noexcept override
+        {
+            return rowIndex;
+        }
+    } model;
+
+    WindowHost host;
+    auto root  = std::make_unique<Panel>();
+    auto* grid = root->AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 200.0f));
+    grid->SetModel(&model);
+    host.SetRoot(std::move(root));
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(1u, 0u);
+    Require(cell.has_value(), "the second row is visible");
+    static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f), 0u));
+    Require(grid->DebugGetHoveredRow() == std::optional<size_t>{1u}, "the pointer hovers the second row");
+    // The model now reports another group count, which its cached groups no longer match: the leave asks it for its groups.
+    model.groupCount = 2u;
+    model.fail       = fatalChild;
+    if (fatalChild)
+    {
+        static_cast<void>(grid->OnMouseLeave(host));
+        return;
+    }
+    Require(DxUiFailureTests::ExpectFatalChild(L"grid-hover-group-getter-throw"),
+            "a throwing group getter on the hover path ends its owned child as a fatal failure");
+    model.groupCount = 1u;
+    Require(grid->OnMouseLeave(host), "the leave is handled with a healthy group getter");
+    Require(! grid->DebugGetHoveredRow().has_value(), "the leave clears the hovered row");
+}
+void TestGridHoverLeaveContainsAThrowingGroupGetter()
+{
+    GridHoverGroupGetterFixture(false);
+}
+template <int Kind> void GridGetterFailureChild()
+{
+    if constexpr (Kind == 1)
         GridGroupGetterFixture(true);
+    else if constexpr (Kind == 2)
+        GridHoverGroupGetterFixture(true);
     else
         GridKeyboardGetterFixture(true);
 }
 [[maybe_unused]] const bool gridGetterFailureChildrenRegistered =
-    DxUiFailureTests::RegisterFatalChildCase({L"grid-keyboard-getter-throw", "GridCellThrowOrigin", GridGetterFailureChild<false>}) &&
-    DxUiFailureTests::RegisterFatalChildCase({L"grid-group-getter-throw", "GridGroupThrowOrigin", GridGetterFailureChild<true>});
+    DxUiFailureTests::RegisterFatalChildCase({L"grid-keyboard-getter-throw", "GridCellThrowOrigin", GridGetterFailureChild<0>}) &&
+    DxUiFailureTests::RegisterFatalChildCase({L"grid-group-getter-throw", "GridGroupThrowOrigin", GridGetterFailureChild<1>}) &&
+    DxUiFailureTests::RegisterFatalChildCase({L"grid-hover-group-getter-throw", "GridGroupThrowOrigin", GridGetterFailureChild<2>});
 
 void TestGridSetModelStopsAfterAGroupGetterReplacesItsRoot()
 {
@@ -6323,6 +6407,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridKeyboardCheckboxQueryStopsAfterGetterRetiresTheGrid);
     DXUI_RUN_TEST(TestGridKeyboardCheckboxQueryContainsModelGetterExceptions);
     DXUI_RUN_TEST(TestGridNoexceptGeometryContainsThrowingGroupGetter);
+    DXUI_RUN_TEST(TestGridHoverLeaveContainsAThrowingGroupGetter);
     DXUI_RUN_TEST(TestGridSetModelDetectsSamePointerReentrantReplacement);
     DXUI_RUN_TEST(TestGridNotifyDataChangedStopsAfterAGroupGetterReplacesItsRoot);
     DXUI_RUN_TEST(TestGridNotifyDataChangedStopsAfterAGroupGetterReplacesItsModel);
