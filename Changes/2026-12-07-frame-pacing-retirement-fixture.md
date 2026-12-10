@@ -1,1 +1,0 @@
-- Make the occluded-present regression supply the retirement signal explicitly and verify that the pacer absorbs exactly one excess unit.

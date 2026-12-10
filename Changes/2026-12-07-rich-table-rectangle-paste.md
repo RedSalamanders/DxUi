@@ -1,1 +1,0 @@
-- Paste a rectangular block of tab-separated text at a table cell in Rich view. The whole block uses one undo step, and an invalid or oversized block leaves the table intact.

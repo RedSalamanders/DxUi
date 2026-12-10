@@ -1,1 +1,0 @@
-- Route unobstructed Mermaid flowchart links straight through their group and avoid unnecessary bends on forward connections when the interior lane has clearance.
