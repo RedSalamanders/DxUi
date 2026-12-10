@@ -1,1 +1,0 @@
-- Improve long cyclic Mermaid routing, keep branch labels clear of other lines, and straighten eligible outer links in dense joins.

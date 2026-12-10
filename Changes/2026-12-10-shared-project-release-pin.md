@@ -1,1 +1,0 @@
-- Adopt the shared CI engine revision used by Project release. DxUi qualification retains its internal SDK artifacts and consumer smoke checks.

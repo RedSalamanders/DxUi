@@ -1,1 +1,0 @@
-- Keep closing hashes and Setext underlines with their headings when Enter starts the next line. Enter or Backspace on an empty graphical heading restores an ordinary paragraph in one undo step.

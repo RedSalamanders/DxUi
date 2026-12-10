@@ -1,1 +1,0 @@
-- Straighten unobstructed flowchart links and separate dense crossings and labels. Draw compact state terminals, date ticks for Gantt charts, and rounded Markdown task checkboxes. Expose unclipped semantic element placement for the RedTilde diagram viewer.

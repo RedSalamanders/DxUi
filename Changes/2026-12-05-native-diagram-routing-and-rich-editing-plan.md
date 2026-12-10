@@ -1,1 +1,0 @@
-- Fit admitted Mermaid diagrams into narrow text columns, shorten clear flowchart routes and round plain connectors, and record a native diagram for transparent SVG and PNG output.
