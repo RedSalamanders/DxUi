@@ -561,6 +561,10 @@ inline void TestParityClockMoves(GraphicsFixture& gpu)
 {
     RunFocusedParity(gpu, [] { return RenderEffectsScript::ClockMovesScript<EmbeddedScene>(); });
 }
+inline void TestParityEdgeOfViewport(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::EdgeOfViewportScript<EmbeddedScene>(); });
+}
 
 // Review H2: a ScrollPanel scaled 1.5 and scrolled by 40 shows its content exactly as the same panel unscrolled with that
 // content 40 higher: the offset applies in the panel's own coordinates, under its scale.
@@ -1380,6 +1384,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestParityNestedParentFirst", &TestParityNestedParentFirst},
         {"TestParityOverlayUnderClip", &TestParityOverlayUnderClip},
         {"TestParityClockMoves", &TestParityClockMoves},
+        {"TestParityEdgeOfViewport", &TestParityEdgeOfViewport},
         {"TestScaledScrollPanelScrollsInItsOwnSpace", &TestScaledScrollPanelScrollsInItsOwnSpace},
         {"TestStatedMotionShowsFromOffView", &TestStatedMotionShowsFromOffView},
         {"TestOnePaintSamplesOneInstant", &TestOnePaintSamplesOneInstant},

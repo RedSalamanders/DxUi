@@ -2548,6 +2548,15 @@ bool g_paintRegionsEnabled       = true;
     return ! (rect.right > rect.left) || ! (rect.bottom > rect.top);
 }
 
+// W5.12: an extent mapped to the view that has no area but is not inverted: a control whose edge lies on a viewport's edge.
+// Where that line falls inside a device pixel, the viewport's antialiased clip and the control's ink each cover part of that
+// pixel, and Direct2D inks it (it multiplies the two coverages): it is damage, which AddDip snaps outward to that pixel. On a
+// pixel boundary it snaps to nothing.
+[[nodiscard]] bool IsInvertedExtent(const D2D1_RECT_F& rect) noexcept
+{
+    return ! (rect.right >= rect.left) || ! (rect.bottom >= rect.top);
+}
+
 [[nodiscard]] bool IsFiniteExtent(const D2D1_RECT_F& rect) noexcept
 {
     return std::isfinite(rect.left) && std::isfinite(rect.top) && std::isfinite(rect.right) && std::isfinite(rect.bottom);
@@ -3159,7 +3168,13 @@ bool MotionScheduleAccess::IsSeen(const ControlHost& host, const Control& contro
         return true;
     if (! PaintExtentAccess::MapToView(host, control._parent, false, rect, true))
         return true;
-    return rect.right > rect.left && rect.bottom > rect.top;
+    // W5.12: seen while it has a part of a device pixel. A control whose edge lies on a viewport's edge inside a pixel has no
+    // area, yet the viewport's antialiased clip and its ink each cover part of that pixel, which Direct2D inks (as AddToRegion
+    // takes that pixel as damage); on a pixel boundary it has no pixel and is not seen.
+    if (IsInvertedExtent(rect))
+        return false;
+    const float scale = PaintExtentAccess::PixelScale(host);
+    return std::floor(rect.left * scale) < std::ceil(rect.right * scale) && std::floor(rect.top * scale) < std::ceil(rect.bottom * scale);
 }
 
 namespace Detail
@@ -3229,7 +3244,7 @@ void PaintExtentAccess::AddToRegion(ControlHost& host, const Control& control, b
         MarkFull(host);
         return;
     }
-    if (! IsEmptyExtent(extent))
+    if (! IsInvertedExtent(extent))
         AddDip(host, extent);
 }
 
@@ -3638,7 +3653,13 @@ bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X
         return false;
     const D2D1_RECT_F box  = TransformBox(DipWorld(host, transform), extent);
     const D2D1_RECT_F clip = host._paintClipDip;
-    return ! (box.left < clip.right && clip.left < box.right && box.top < clip.bottom && clip.top < box.bottom);
+    // W5.12: compared in whole device pixels, each rounded outward. A viewport's antialiased clip with a fractional edge covers
+    // its edge pixel partly, and a control whose box ends on that same line covers the other part: their intersection is
+    // empty, but Direct2D multiplies the two coverages and inks the pixel (a whole frame did, by a level, where the cull
+    // skipped the control). A control misses the clip only when no pixel holds a part of both.
+    const float scale = PixelScale(host);
+    return ! (std::floor(box.left * scale) < std::ceil(clip.right * scale) && std::floor(clip.left * scale) < std::ceil(box.right * scale) &&
+              std::floor(box.top * scale) < std::ceil(clip.bottom * scale) && std::floor(clip.top * scale) < std::ceil(box.bottom * scale));
 }
 
 bool PaintExtentAccess::PaintsPartOf(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
@@ -4316,7 +4337,7 @@ void PaintExtentAccess::AddEffectExtentAt(ControlHost& host, const Control& cont
         MarkFull(host);
         return;
     }
-    if (! IsEmptyExtent(rect))
+    if (! IsInvertedExtent(rect))
         AddDip(host, rect);
 }
 

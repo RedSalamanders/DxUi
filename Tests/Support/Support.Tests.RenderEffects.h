@@ -297,6 +297,63 @@ template <typename Scene> [[nodiscard]] ParityScript<Scene> ScaledScrollScript()
     return {"render-effects-scaled-scroll", kFocusedSeeds, 6u, &BuildScaledScroll<Scene>, &StepScaledScroll<Scene>};
 }
 
+// W5.12 round 2 (window seeds 0x5EED1097 and 0x5EED10AC of render-effects, a "scroll" step): a ScrollPanel scaled 1.25 about
+// its centre puts its viewport's top edge at y 237.5, half way through a pixel row. Scrolled by 100, a clipped Button's bottom
+// edge lands on that same line: the Button covers none of the viewport, yet Direct2D's antialiased clip and the Button's
+// antialiased fill each cover half of row 237, and a whole paint inks the row by one level. The cull must keep the Button
+// there (step 2), a change of its clip there must repaint that row (step 3), and its clip's motion there is seen, not held
+// (steps 4 and 5, as seed 0x5EED10AC's step 26).
+template <typename Scene> void BuildEdgeOfViewport(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* scroll                      = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(40.0f, 260.0f, 300.0f, 440.0f));
+    auto* clipped = scroll->AddChild<DxUi::Button>(L"Clipped button");
+    clipped->SetBounds(D2D1::RectF(60.0f, 300.0f, 260.0f, 360.0f));
+    clipped->SetClip(D2D1::RectF(48.0f, 0.0f, 128.0f, 60.0f));
+    scroll->SetContentHeight(600.0f);
+    scroll->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.25f, 1.25f));
+    scene.slots[kFirst]  = scroll;
+    scene.slots[kSecond] = clipped;
+    scene.SetRoot(std::move(root));
+}
+template <typename Scene> void StepEdgeOfViewport(Scene& scene, Rng&, size_t step)
+{
+    auto* scroll = static_cast<DxUi::ScrollPanel*>(scene.slots[kFirst]);
+    switch (step)
+    {
+        case 1u:
+            NoteStep("scroll by 40 (the Button in view)");
+            scroll->SetScrollOffset(40.0f);
+            return;
+        case 2u:
+            NoteStep("scroll by 100 (the Button's bottom edge on the viewport's top edge, half way through a pixel row)");
+            scroll->SetScrollOffset(100.0f);
+            return;
+        case 3u:
+            NoteStep("the Button on the edge changes its clip (what it inks on the edge row moves)");
+            scene.slots[kSecond]->SetClip(D2D1::RectF(7.0f, 0.0f, 84.0f, 60.0f));
+            return;
+        case 4u:
+            NoteStep("the Button on the edge animates its clip (its motion is seen: it inks the edge row)");
+            scene.slots[kSecond]->SetClip(D2D1::RectF(51.0f, 0.0f, 162.0f, 60.0f), DxUi::PropertyMotion::SpringSpatial);
+            scene.Advance(16u);
+            return;
+        case 5u:
+            NoteStep("the clip motion in flight");
+            scene.Advance(40u);
+            return;
+        default:
+            NoteStep("scroll back to 0");
+            scroll->SetScrollOffset(0.0f);
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> EdgeOfViewportScript()
+{
+    return {"render-effects-edge-of-viewport", kFocusedSeeds, 6u, &BuildEdgeOfViewport<Scene>, &StepEdgeOfViewport<Scene>};
+}
+
 // Review M3: a stated control (a Button) sliding in from off the view, and one whose clip opens from empty. Held while unseen,
 // they would show nothing until they land; the fresh scene, which holds nothing, shows every frame of the motion.
 template <typename Scene> void BuildSlideIn(Scene& scene)

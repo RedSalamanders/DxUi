@@ -510,6 +510,11 @@ void TestNativeIncrementalParityRenderEffectsClockMoves()
 {
     RunParityScript(RenderEffectsScript::ClockMovesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
+// W5.12 round 2 (seeds 0x5EED1097 and 0x5EED10AC): a clipped Button whose edge lies on a scaled viewport's edge.
+void TestNativeIncrementalParityRenderEffectsEdgeOfViewport()
+{
+    RunParityScript(RenderEffectsScript::EdgeOfViewportScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
 
 // W5.13: hairline borders and separators are whole device pixels on the window host (Support.Tests.CrispGeometry.h).
 void TestNativeHairlinesAreWholeDevicePixels()
@@ -1208,6 +1213,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedParentFirst);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsOverlayUnderClip);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsClockMoves);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsEdgeOfViewport);
     DXUI_RUN_TEST(TestNativeIncrementalParityPageTransition);
     DXUI_RUN_TEST(TestNativePageTransitionFirstFrameOnClearTypeHost);
     DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
