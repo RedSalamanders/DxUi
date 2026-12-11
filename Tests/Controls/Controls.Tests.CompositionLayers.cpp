@@ -104,6 +104,22 @@ private:
     D2D1_POINT_2F shift{};
 };
 
+// Review M2: draws only in the overlay pass (as a ComboBox's open list or a ScrollPanel's bars do), an opaque mark in its bounds.
+constexpr uint32_t kOverlayMark = 0xD02020u;
+class OverlayMark final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void PaintOverlay(DxUi::ControlHost& host) const override
+    {
+        if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+            if (auto* brush = host.GetSolidBrush(Rgb(kOverlayMark)))
+                dc->FillRectangle(GetBounds(), brush);
+    }
+};
+
 // The promoted child: a soft edge (rings of low alpha outside its bounds), a half-transparent rounded fill, a rounded border,
 // and a label. `flips`: the fill changes color at every paint (the oracle's negative control).
 class Card final : public DxUi::Panel
@@ -1219,6 +1235,56 @@ void TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp()
         if (! ComposedWithinK1(*window, "the composed read renders after the capture"))
             note("the composed read differs from the frame with layers off after the capture (beyond K1)");
         Require(found.empty(), std::format("a paint that is not the host's own presented frame touched a layer: {}", found).c_str());
+    });
+}
+
+void TestCompositionLayerHoldsItsSubtreesOverlayOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        constexpr D2D1_RECT_F kMarkDip{kCardDip.left + 100.0f, kCardDip.top + 60.0f, kCardDip.left + 140.0f, kCardDip.top + 90.0f};
+        std::string failures;
+        for (const UINT dpi : {96u, 120u, 144u, 168u, 192u})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            auto* mark             = scene.card->AddChild<OverlayMark>();
+            Require(mark != nullptr, "the overlay mark is added");
+            mark->SetBounds(kMarkDip);
+            Place(*window, dpi);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card's layer is promoted");
+            // The main surface alone, at the mark's center: a stripe (the card's overlay is not under its layer).
+            const WindowHostBitmapCapture main = Capture(*window, "the main surface renders");
+            const float scale                  = static_cast<float>(dpi) / 96.0f;
+            const auto x                       = static_cast<size_t>(std::lround(((kMarkDip.left + kMarkDip.right) / 2.0f) * scale));
+            const auto y                       = static_cast<size_t>(std::lround(((kMarkDip.top + kMarkDip.bottom) / 2.0f) * scale));
+            const uint8_t* pixel               = main.bgraPixels.data() + ((y * main.widthPx) + x) * 4u;
+            const uint32_t rgb                 = (uint32_t{pixel[2]} << 16u) | (uint32_t{pixel[1]} << 8u) | uint32_t{pixel[0]};
+            const bool mainHasMark             = rgb != kStripeA && rgb != kStripeB;
+            const bool within                  = ComposedWithinK1(*window, "the composed read renders");
+            std::cerr << std::format("    [W5.9] overlay at {} DPI: the main surface {} the card's overlay; composed read {}\n",
+                                     dpi,
+                                     mainHasMark ? "holds" : "lacks",
+                                     within ? "within K1 of the frame with layers off" : "beyond K1");
+            if (mainHasMark || ! within)
+                failures += std::format("{}{} DPI ({}{})",
+                                        failures.empty() ? "" : "; ",
+                                        dpi,
+                                        mainHasMark ? "the main surface holds the card's overlay" : "",
+                                        within ? "" : (mainHasMark ? ", the composed read is beyond K1" : "the composed read is beyond K1"));
+        }
+        Require(failures.empty(), std::format("the promoted card's overlay pass is not in its layer: {}", failures).c_str());
     });
 }
 #pragma warning(pop)

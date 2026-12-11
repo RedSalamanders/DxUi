@@ -561,14 +561,23 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
             std::swap(host._d2dContext, context);
             std::swap(host._paintClipBounded, clipBounded);
         });
-        const PaintExtentAccess::PaintingScope painting(host, child);
-        if (! painting.SkipsPaint())
         {
-            ++Detail::Work().frame.paintExecutions;
-            void* observerContext = nullptr;
-            if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
-                observer(child, observerContext);
-            child.Paint(host);
+            const PaintExtentAccess::PaintingScope painting(host, child);
+            if (! painting.SkipsPaint())
+            {
+                ++Detail::Work().frame.paintExecutions;
+                void* observerContext = nullptr;
+                if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
+                    observer(child, observerContext);
+                child.Paint(host);
+            }
+        }
+        // Review M2: the subtree's overlay pass is the layer's, right after its paint, as Panel::PaintOverlay runs it (which skips
+        // it in the main surface, DivertOverlay).
+        if (! ownerLifetime.expired())
+        {
+            const PaintExtentAccess::OverlayScope overlay(host, child);
+            child.PaintOverlay(host);
         }
     }
     endDraw.reset();
@@ -598,6 +607,22 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     ++painted->paints;
     layers.commitPending = true;
     return leaveToLayer(*painted);
+}
+
+bool CompositionLayersAccess::DivertOverlayPromoted(const ControlHost& host, const Control& child) noexcept
+{
+    const CompositionLayers& layers = *host._compositionLayers;
+    if (! t_layersEnabled)
+        return false;
+    const CompositionLayer* const layer = FindLayer(layers, child);
+    if (! layer)
+        return false;
+    // As Divert decided for the child's paint in this frame: the main surface skips what it left to the layer.
+    if (Detail::VerifierPaintDropsRequests())
+        return layer->state == LayerState::Promoted;
+    if (! layers.frameBegun || host._d2dContext.get() != layers.frameContext)
+        return false;
+    return layer->state == LayerState::Promoted && (layers.captureOnly || layer->divertFrame == layers.frame);
 }
 
 HRESULT CompositionLayersAccess::LostPromoted(const ControlHost& host) noexcept

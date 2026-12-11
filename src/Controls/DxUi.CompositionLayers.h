@@ -58,6 +58,12 @@ struct CompositionLayersAccess final
     {
         return host._compositionLayers != nullptr && DivertPromoted(host, child);
     }
+    // Panel::PaintOverlay, before a child's overlay pass: true when the child's layer holds that pass (painted in the layer right
+    // after the child's Paint, review M2), the main surface then skipping it. One null test without a layers object.
+    [[nodiscard]] static bool DivertOverlay(ControlHost& host, const Control& child) noexcept
+    {
+        return host._compositionLayers != nullptr && DivertOverlayPromoted(host, child);
+    }
     // Render, just before the main surface's BeginDraw: the host's own frame begins (its present count and paint context are
     // noted); `captureOnly`: a frame that presents nothing (a capture), which paints no layer.
     static void BeginFrame(ControlHost& host, bool captureOnly) noexcept
@@ -97,6 +103,7 @@ struct CompositionLayersAccess final
 
 private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
+    [[nodiscard]] static bool DivertOverlayPromoted(const ControlHost& host, const Control& child) noexcept;
     [[nodiscard]] static HRESULT LostPromoted(const ControlHost& host) noexcept;
     static void BeginFramePromoted(ControlHost& host, bool captureOnly) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;

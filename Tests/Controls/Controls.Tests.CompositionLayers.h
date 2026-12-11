@@ -43,3 +43,6 @@ void TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp();
 // Review M6 and L3: a paint of the PopupLayer on another context inside the host's frame (as a PageHost snapshot, shifted world)
 // paints the card where it is asked and touches no layer; a capture-only frame neither paints nor commits a layer.
 void TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp();
+// Review M2: a promoted card holding a test control that draws only in the overlay pass: at 96, 120, 144, 168 and 192 DPI the
+// main surface lacks that overlay and the composed read equals the frame with layers off within K1.
+void TestCompositionLayerHoldsItsSubtreesOverlayOnWarp();

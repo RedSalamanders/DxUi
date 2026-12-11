@@ -1861,6 +1861,8 @@ void Panel::PaintOverlay(ControlHost& host) const
     {
         if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
+            if (CompositionLayersAccess::DivertOverlay(host, child)) [[unlikely]]
+                return; // W5.9: the child's layer holds its overlay pass
             // W4.10: below an undeclared control the overlay pass culls nothing either (it may draw its overlay anywhere).
             const PaintExtentAccess::OverlayScope overlay(host, child);
             child.PaintOverlay(host);
