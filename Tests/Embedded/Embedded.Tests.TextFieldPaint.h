@@ -599,8 +599,47 @@ __declspec(noinline) inline void TestTextFieldParity(GraphicsFixture& gpu)
     IncrementalParity::RunParityScript(TextFieldScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
 }
 
+// W5.12 (seeds 0x5EED108F and 0x5EED1043 of layout-scopes): a right-to-left TextField's horizontal scroll is the same
+// however often it was painted. Its scroll once grew by the caret padding at every paint (the caret at the end of a
+// right-anchored line never fits inside the padding), and a later left-to-right paint showed the text moved by what was
+// left of it. Only the fresh scene repaints the field while a Label beside it changes.
+inline void BuildRtlField(EmbeddedParity::EmbeddedParityScene& scene)
+{
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* field = root->AddChild<DxUi::TextField>(L"Value 1");
+    field->SetBounds(D2D1::RectF(24, 40, 216, 72));
+    auto* label = root->AddChild<DxUi::Label>(L"Beside");
+    label->SetBounds(D2D1::RectF(300, 40, 500, 70));
+    scene.slots[0] = root.get();
+    scene.slots[1] = field;
+    scene.slots[2] = label;
+    scene.SetRoot(std::move(root));
+}
+inline void StepRtlField(EmbeddedParity::EmbeddedParityScene& scene, IncrementalParity::Rng&, size_t step)
+{
+    if (step == 1u || step == 5u)
+    {
+        IncrementalParity::NoteStep(step == 1u ? "the field turns right-to-left" : "the field turns left-to-right");
+        scene.slots[1]->SetFlowDirection(step == 1u ? DxUi::FlowDirection::RightToLeft : DxUi::FlowDirection::LeftToRight);
+        return;
+    }
+    IncrementalParity::NoteStep("the Label beside the field changes (only the fresh scene repaints the field)");
+    static_cast<DxUi::Label*>(scene.slots[2])->SetText(std::format(L"Beside {}", step));
+}
+
+__declspec(noinline) inline void TestRtlTextFieldScrollIsPaintIndependent(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    using Script    = IncrementalParity::ParityScript<EmbeddedParity::EmbeddedParityScene>;
+    static constexpr std::array<uint64_t, 1u> seeds{0x05120001u};
+    IncrementalParity::RunParityScript(Script{"rtl-field-repaints", seeds, 5u, &BuildRtlField, &StepRtlField}, make, "embedded", EmbeddedParity::kReplay);
+    std::cout << "PASS W5.12 a right-to-left TextField's scroll does not depend on how often it was painted\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestRtlTextFieldScrollIsPaintIndependent(gpu);
     TestFx1TextFieldPaintGate();
     TestTextFieldCompositionStateCopies();
     TestTextFieldStaleLayoutIsNeverUsed(gpu);

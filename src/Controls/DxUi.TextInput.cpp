@@ -4057,15 +4057,22 @@ void TextField::EnsureCaretVisible(const ControlHost* host, float availableWidth
         return;
     }
 
-    const SharedText displayTextBuffer           = GetDisplayText();
-    const std::wstring& displayText              = *displayTextBuffer;
-    const wil::com_ptr<IDWriteTextLayout> layout = GetOrCreateSingleLineLayout(host,
-                                                                               displayText,
-                                                                               std::max(1.0f, availableWidthDip + _horizontalScrollDip),
-                                                                               std::max(1.0f, GetTextRect().bottom - GetTextRect().top),
-                                                                               ResolveReadingDirection(GetFlowDirection()));
-    const float caretOffset                      = MeasureCaretOffsetDip(layout.get(), displayText, ControlTextIndexToDisplayTextIndex(_caretIndex));
-    const float padding                          = 6.0f;
+    const SharedText displayTextBuffer              = GetDisplayText();
+    const std::wstring& displayText                 = *displayTextBuffer;
+    const DWRITE_READING_DIRECTION readingDirection = ResolveReadingDirection(GetFlowDirection());
+    // W5.12: a right-to-left line is anchored at its layout's right edge, and Paint lays it out as wide as the field plus the
+    // scroll: measured in that layout, the caret moves with the scroll and the scroll never settles (it grew by the padding
+    // at every paint). It is measured in the layout the line has without scroll, and scrolls at most what that layout is
+    // wider than the field, so Paint's layout is that same one.
+    const bool rightToLeft = readingDirection == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
+    const wil::com_ptr<IDWriteTextLayout> layout =
+        GetOrCreateSingleLineLayout(host,
+                                    displayText,
+                                    std::max(1.0f, rightToLeft ? availableWidthDip : availableWidthDip + _horizontalScrollDip),
+                                    std::max(1.0f, GetTextRect().bottom - GetTextRect().top),
+                                    readingDirection);
+    const float caretOffset = MeasureCaretOffsetDip(layout.get(), displayText, ControlTextIndexToDisplayTextIndex(_caretIndex));
+    const float padding     = 6.0f;
     if (caretOffset < _horizontalScrollDip + padding)
     {
         _horizontalScrollDip = std::max(0.0f, caretOffset - padding);
@@ -4074,6 +4081,8 @@ void TextField::EnsureCaretVisible(const ControlHost* host, float availableWidth
     {
         _horizontalScrollDip = std::max(0.0f, caretOffset - availableWidthDip + padding);
     }
+    if (rightToLeft && layout)
+        _horizontalScrollDip = std::min(_horizontalScrollDip, std::max(0.0f, layout->GetMaxWidth() - availableWidthDip));
 }
 
 void TextField::EnsureMultilineCaretVisible(const ControlHost* host) noexcept
