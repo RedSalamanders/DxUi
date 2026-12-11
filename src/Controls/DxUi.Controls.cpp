@@ -287,8 +287,17 @@ bool DrawShadowEffectPass(ControlHost& host, const D2D1_RECT_F& targetRect, floa
     }
 
     {
+        // W5.9 round 2d: the mask is recorded in the shape's own space (identity): a command list keeps the world it was recorded
+        // under, and DrawImage below applies the world again (a translated world, as a layer's, put the shadow off by it twice).
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
         dc->SetTarget(mask.get());
-        const auto restoreTarget = wil::scope_exit([&]() noexcept { dc->SetTarget(previousTarget.get()); });
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        const auto restoreTarget = wil::scope_exit([&]() noexcept
+        {
+            dc->SetTarget(previousTarget.get());
+            dc->SetTransform(world);
+        });
 
         dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         if (auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))

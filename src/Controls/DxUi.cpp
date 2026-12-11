@@ -1037,15 +1037,21 @@ constexpr GUID kPopupShadowEffectId = {0xC67EA361, 0x1863, 0x4e69, {0x89, 0xDB, 
         wil::com_ptr<ID2D1CommandList> mask;
         if (FAILED(CountedCreateCommandList(&dc, mask.put())) || ! mask)
             return false;
+        // W5.9 round 2d: the mask is recorded in the shape's own space (identity): a command list keeps the world it was recorded
+        // under, and the pass is drawn under the world again (a translated world, as a layer's, put the shadow off by it twice).
         dc.SetTarget(mask.get());
-        auto restoreTarget = wil::scope_exit([&]() noexcept { dc.SetTarget(previousTarget.get()); });
+        dc.SetTransform(D2D1::Matrix3x2F::Identity());
+        auto restoreTarget = wil::scope_exit([&]() noexcept
+        {
+            dc.SetTarget(previousTarget.get());
+            dc.SetTransform(transform);
+        });
         dc.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
         if (! maskBrush)
             return false;
         dc.FillRoundedRectangle(shape, maskBrush);
-        dc.SetTarget(previousTarget.get());
-        restoreTarget.release();
+        restoreTarget.reset();
         if (FAILED(mask->Close()))
             return false;
         pass.mask      = std::move(mask);
@@ -1296,6 +1302,7 @@ void PaintPopupMaterialSurface(ControlHost& host,
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
     if (! dc)
         return;
+    CompositionLayersAccess::NotePopupMaterial(host);        // W5.9 round 2d: a layer that paints this surface is refused
     const PaintExtentAccess::HostScaleScope hostScale(host); // W5.13: the surface's bitmaps and blurs at the surface's DPI
 
     // W5.12: the view's own surface behind the popup, read before the popup draws anything (its shadow included). When the

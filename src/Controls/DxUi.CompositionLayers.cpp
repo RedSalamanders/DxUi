@@ -245,6 +245,7 @@ struct CompositionLayers final
     HRESULT lost                            = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
     Detail::LayerRefusalForTest lastRefusal = Detail::LayerRefusalForTest::None; // diagnostics (Describe, round 2b)
     uint64_t backdropPanes                  = 0u;                                // round 2c: panes SurfaceBackdropAccess::Prepare met (NoteBackdropPane)
+    uint64_t popupSurfaces                  = 0u;                                // round 2d: popup material surfaces painted (NotePopupMaterial)
 };
 
 namespace Detail
@@ -734,6 +735,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
                         D2D1::Matrix3x2F::Translation((static_cast<float>(offset.x) - left) / sx, (static_cast<float>(offset.y) - top) / sy));
     // Round 2c: a pane met by this paint (it would read the main surface beneath the layer, which a layer cannot).
     const uint64_t panesBefore = layers.backdropPanes;
+    // Round 2d: a popup material surface met by this paint (its translucent stack is not held within K1 on the layer).
+    const uint64_t popupsBefore = layers.popupSurfaces;
     {
         // The subtree paints on the layers' context with an unbounded paint clip (the whole layer), as PageHost's snapshots do.
         std::swap(host._d2dContext, context);
@@ -780,10 +783,11 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     }
     // Round 2c: the subtree holds a blurred or acrylic pane, which the layer showed as its Solid fill: its surface is never
     // published (it stays undrawn, as after a failed paint), and the layer leaves through the protocol (a Promoting one at once).
-    if (layers.backdropPanes != panesBefore)
+    // Round 2d: a popup material surface is refused the same way (the backdrop pane, when both are met, is the one named).
+    if (layers.backdropPanes != panesBefore || layers.popupSurfaces != popupsBefore)
     {
         painted->refusedFrame = layers.frame;
-        layers.lastRefusal    = Detail::LayerRefusalForTest::BackdropPane;
+        layers.lastRefusal    = layers.backdropPanes != panesBefore ? Detail::LayerRefusalForTest::BackdropPane : Detail::LayerRefusalForTest::PopupMaterial;
         return demote();
     }
     if (t_layerRecords)
@@ -826,6 +830,11 @@ HRESULT CompositionLayersAccess::LostPromoted(const ControlHost& host) noexcept
 void CompositionLayersAccess::NoteBackdropPanePromoted(const ControlHost& host) noexcept
 {
     ++host._compositionLayers->backdropPanes;
+}
+
+void CompositionLayersAccess::NotePopupMaterialPromoted(const ControlHost& host) noexcept
+{
+    ++host._compositionLayers->popupSurfaces;
 }
 
 void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept

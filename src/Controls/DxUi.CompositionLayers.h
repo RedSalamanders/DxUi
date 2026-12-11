@@ -27,6 +27,10 @@ enum class LayerRefusalForTest : uint8_t
     BackdropPane,
     AncestorTransform, // the world at the owner is not an axis-aligned translation at unit scale (an ancestor's scale or rotation)
     OpenPaintLayer,    // a Direct2D layer the library pushed is open on the main target when the owner is reached
+    // Round 2d: a popup material surface in the subtree (PaintPopupMaterialSurface): its stack of translucent fills, gradients,
+    // borders and shadow, drawn on the layer's transparent surface and then composed, lands up to 2 levels from the same stack
+    // drawn over the main surface (8-bit premultiplied rounding at each step), beyond K1.
+    PopupMaterial,
 };
 struct CompositionLayerForTest final
 {
@@ -140,6 +144,13 @@ struct CompositionLayersAccess final
         if (host._compositionLayers != nullptr)
             NoteBackdropPanePromoted(host);
     }
+    // Round 2d: PaintPopupMaterialSurface: counted, so that a layer paint that meets a popup material surface is refused (its
+    // translucent stack is not held within K1 on a layer). One null test without a layers object.
+    static void NotePopupMaterial(const ControlHost& host) noexcept
+    {
+        if (host._compositionLayers != nullptr)
+            NotePopupMaterialPromoted(host);
+    }
     // The test hooks' bodies (Detail::DebugPromoteForTest and the others below).
     [[nodiscard]] static bool Promote(ControlHost& host, const Control& control) noexcept;
     static bool Demote(ControlHost& host, const Control& control) noexcept;
@@ -159,6 +170,7 @@ private:
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
     static void DemoteAllPromoted(ControlHost& host) noexcept;
     static void NoteBackdropPanePromoted(const ControlHost& host) noexcept;
+    static void NotePopupMaterialPromoted(const ControlHost& host) noexcept;
 };
 
 namespace Detail

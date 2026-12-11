@@ -2200,29 +2200,21 @@ void TestCompositionLayerRefusesABackdropPaneOnWarp()
                 StepShownOnce(*window, name, found, sawDemoting, framesWithLayer);
             else
             {
-                Require(asked, "the card without a pane is promoted");
-                PumpFrames(*window);
-                Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card without a pane is promoted");
+                // Round 2d: a popup material surface is refused even without its pane (its translucent stack is not held within
+                // K1 on a layer), so the card is never held; the pane then appears in the main surface, the card shown once.
+                StepShownOnce(*window, name, found, sawDemoting, framesWithLayer);
+                if (! Layers(host).layers.empty() || Layers(host).lastRefusal != DxUi::Detail::LayerRefusalForTest::PopupMaterial)
+                    found += std::format("{}the card without a pane is not refused with the popup material named", found.empty() ? "" : "; ");
                 card->SetBackdrop(true);
-                // The frame that meets the pane keeps its decision (the main surface leaves the card to the layer, which shows
-                // what it last committed, the card before its pane: one frame late, as any change of a promoted card whose
-                // layer paint fails); from the next frame the main surface paints the card and the layer leaves.
-                Step(*window);
-                const std::string first = CardShownOnce(*window, std::format("{}, the frame that meets the pane", name));
-                std::cerr << std::format("    [W5.9] {}: the frame that meets the pane: {}\n", name, first.empty() ? "the card shown once" : first);
-                const auto met = Layers(host);
-                sawDemoting    = ! met.layers.empty() && met.layers.front().demoting;
-                if (! sawDemoting)
-                    found += "the frame that meets the pane does not demote the layer";
                 StepShownOnce(*window, name, found, sawDemoting, framesWithLayer);
             }
             const auto layers = Layers(host);
             if (! layers.layers.empty())
                 found += std::format("{}a layer still holds the card with its pane", found.empty() ? "" : "; ");
-            if (later && ! sawDemoting)
-                found += std::format("{}the promoted layer went without a demotion through the protocol", found.empty() ? "" : "; ");
-            if (layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::BackdropPane)
-                found += std::format("{}Describe does not name the backdrop pane", found.empty() ? "" : "; ");
+            const DxUi::Detail::LayerRefusalForTest named =
+                later ? DxUi::Detail::LayerRefusalForTest::PopupMaterial : DxUi::Detail::LayerRefusalForTest::BackdropPane;
+            if (layers.lastRefusal != named)
+                found += std::format("{}Describe does not name the {}", found.empty() ? "" : "; ", later ? "popup material" : "backdrop pane");
             if (layers.undrawnCommits != 0u)
                 found += std::format("{}a surface not wholly drawn was committed", found.empty() ? "" : "; ");
             if (! ComposedWithinK1(*window, "the composed read renders"))
@@ -2301,6 +2293,166 @@ void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp()
                 Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
             }
         Require(failures.empty(), std::format("a layer under an ancestor's scale or rotation: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerRefusesAPopupMaterialCardOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        DxUi::ThemePalette pal = DxUi::MakeDefaultThemePalette(false);
+        pal.reducedMotion      = true;
+        pal.overlayMaterial    = DxUi::OverlayMaterial::Solid;
+        // The Solid popup material (no backdrop pane), its shadow drawn over content, as the menus and in-window popups paint it.
+        const DxUi::PopupMaterialStyle solid = DxUi::ResolveMenuPopupMaterialForTest(pal);
+        Require(solid.backdropOpacity == 0.0f || solid.backdropBlurDip == 0.0f, "the Solid popup material reads no backdrop");
+        struct Case final
+        {
+            const char* name;
+            D2D1_SIZE_F view;
+            D2D1_RECT_F card;
+            UINT dpi;
+        };
+        const Case cases[] = {
+            {"a 480x320 view, the card near its right and bottom edges", {480.0f, 320.0f}, {300.0f, 200.0f, 440.0f, 290.0f}, 96u},
+            {"a 240x160 view", {kViewWidthDip, kViewHeightDip}, kCardDip, 96u},
+            {"a 480x320 view, the card away from its edges", {480.0f, 320.0f}, {100.0f, 80.0f, 240.0f, 170.0f}, 96u},
+            {"a 480x320 view at 144 DPI, the card near its edges", {480.0f, 320.0f}, {300.0f, 200.0f, 440.0f, 290.0f}, 144u},
+        };
+        std::string failures;
+        for (const Case& entry : cases)
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            host.SetTheme(pal);
+            auto root     = std::make_unique<DxUi::Panel>();
+            auto* stripes = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, entry.view.width, entry.view.height));
+            auto* popup = root->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, entry.view.width, entry.view.height));
+            auto* card = popup->AddChild<BackdropCard>(solid, solid);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(entry.card);
+            card->SetBackdrop(false);
+            auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+            Require(label != nullptr, "the card's label is added");
+            label->SetBounds(D2D1::RectF(entry.card.left + 12.0f, entry.card.top + 30.0f, entry.card.right - 12.0f, entry.card.top + 54.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, entry.dpi, entry.view);
+            const bool asked = DxUi::Detail::DebugPromoteForTest(host, *card);
+            std::cerr << std::format("    [W5.9] {}: the promotion asked returned {}\n", entry.name, asked);
+            std::string found;
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            StepShownOnce(*window, entry.name, found, sawDemoting, framesWithLayer);
+            const auto layers = Layers(host);
+            if (! layers.layers.empty())
+                found += std::format("{}a layer still holds the popup material card", found.empty() ? "" : "; ");
+            if (asked && layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::PopupMaterial)
+                found += std::format(
+                    "{}Describe does not name the popup material (last refusal {})", found.empty() ? "" : "; ", static_cast<int>(layers.lastRefusal));
+            if (layers.undrawnCommits != 0u)
+                found += std::format("{}a surface not wholly drawn was committed", found.empty() ? "" : "; ");
+            if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += std::format("{}at rest the composed read differs from the main surface alone", found.empty() ? "" : "; ");
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", entry.name, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a popup material card asked into a layer: {}", failures).c_str());
+    });
+}
+
+void TestPopupMaterialShadowFollowsATranslatedWorldOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the window is per-monitor DPI aware");
+        DxUi::ThemePalette pal         = DxUi::MakeDefaultThemePalette(false);
+        pal.reducedMotion              = true;
+        pal.overlayMaterial            = DxUi::OverlayMaterial::Solid;
+        DxUi::PopupMaterialStyle solid = DxUi::ResolveMenuPopupMaterialForTest(pal);
+        constexpr D2D1_SIZE_F kView{480.0f, 320.0f};
+        constexpr D2D1_RECT_F kAt{100.0f, 80.0f, 240.0f, 170.0f};
+        constexpr D2D1_POINT_2F kShift{120.0f, 90.0f};
+        std::string failures;
+        for (const UINT dpi : {96u, 144u})
+            for (const bool retained : {false, true})
+            {
+                // The same card painted at kAt + kShift, (a) directly, (b) at kAt under an ancestor translated by kShift: the same pixels.
+                WindowHostBitmapCapture shots[2];
+                for (const bool translated : {false, true})
+                {
+                    auto window            = CompositionWindow();
+                    DxUi::WindowHost& host = window->Host();
+                    host.SetTheme(pal);
+                    auto root     = std::make_unique<DxUi::Panel>();
+                    auto* stripes = root->AddChild<Stripes>();
+                    Require(stripes != nullptr, "the stripes are added");
+                    stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kView.width, kView.height));
+                    auto* holder = root->AddChild<DxUi::Panel>();
+                    Require(holder != nullptr, "the ancestor is added");
+                    holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kView.width, kView.height));
+                    if (translated)
+                        holder->SetRenderTransform(D2D1::Matrix3x2F::Translation(kShift.x, kShift.y));
+                    auto* card = holder->AddChild<BackdropCard>(solid, solid);
+                    Require(card != nullptr, "the card is added");
+                    card->SetBounds(translated ? kAt : D2D1::RectF(kAt.left + kShift.x, kAt.top + kShift.y, kAt.right + kShift.x, kAt.bottom + kShift.y));
+                    card->SetBackdrop(false);
+                    host.SetRoot(std::move(root));
+                    Place(*window, dpi, kView);
+                    if (retained)
+                    {
+                        // A second frame draws the shadow from the passes the first one kept.
+                        card->SetBackdrop(false);
+                        PumpFrames(*window);
+                    }
+                    shots[translated ? 1 : 0] = Capture(*window, "the frame renders");
+                    window.reset();
+                }
+                const size_t differing = DifferingPixels(shots[0], shots[1]);
+                int largest            = 0;
+                size_t beyondOne       = 0u;
+                for (size_t index = 0u; index < shots[0].bgraPixels.size() && index < shots[1].bgraPixels.size(); ++index)
+                {
+                    const int delta = std::abs(int{shots[0].bgraPixels[index]} - int{shots[1].bgraPixels[index]});
+                    largest         = (std::max)(largest, delta);
+                    beyondOne += delta > 1 ? 1u : 0u;
+                }
+                std::cerr << std::format("    [W5.9] the popup shadow at {} DPI ({}): {} pixels differ, {} channels beyond 1 level, largest {}\n",
+                                         dpi,
+                                         retained ? "retained" : "first paint",
+                                         differing,
+                                         beyondOne,
+                                         largest);
+                // The blur rendered at another place of the target rounds a few channels differently (measured: at most 2 levels);
+                // a shadow off by the world (before round 2d) differs by tens of levels over thousands of pixels.
+                if (largest > 2)
+                    failures += std::format("{}{} DPI, {}: {} pixels differ, largest {} levels",
+                                            failures.empty() ? "" : "; ",
+                                            dpi,
+                                            retained ? "retained" : "first paint",
+                                            differing,
+                                            largest);
+            }
+        Require(failures.empty(), std::format("a popup material surface under a translated ancestor differs from it painted in place: {}", failures).c_str());
     });
 }
 

@@ -75,13 +75,22 @@ void TestCompositionLayerLeavesAPageInTransitionOnWarp();
 // device-scale state): every frame shows the card once, the composed read is within K1 of the main surface alone at rest and
 // after a region frame inside the card's left part, and no layer holds the card (Describe names the device-scale state).
 void TestCompositionLayerUnderTheDeviceScaleStateOnWarp();
-// Round 2c, point 1: a card whose surface blurs the view behind it (Acrylic popup material, W5.12), (A) promoted, (B) promoted
-// without its pane which then appears: no frame shows the layer's Solid fill over the blur (the composed read stays within K1 of
-// the main surface alone), no layer holds the card at rest, (B) leaves through the protocol, and Describe names the pane.
+// Round 2c, point 1: a card whose surface blurs the view behind it (Acrylic popup material, W5.12), (A) promoted, (B) asked into
+// a layer without its pane which then appears: no frame shows the layer's Solid fill over the blur (the composed read stays within
+// K1 of the main surface alone), no layer holds the card at rest, and Describe names the pane in (A), the popup material in (B)
+// (round 2d: a popup material surface is refused, pane or not).
 void TestCompositionLayerRefusesABackdropPaneOnWarp();
 // Round 2c, point 2: the card's PopupLayer under an ancestor scaled by 1.25, and one rotated by 10 degrees, at 96 and 144 DPI:
 // every frame from the promotion on shows the card once and the composed read at rest is within K1 of the main surface alone.
 void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp();
+// Round 2d, point 1: a card painting itself with the Solid popup material (its shadow over content, no backdrop pane), asked into
+// a layer near the right and bottom edges of a 480x320 view, in a 240x160 view, away from the edges, and at 144 DPI: every frame
+// shows the card once, no layer holds it at rest (Describe names the popup material) and the composed read is the main surface's.
+void TestCompositionLayerRefusesAPopupMaterialCardOnWarp();
+// Round 2d, point 1: a popup material surface painted under an ancestor translated by whole DIPs has the pixels of the same
+// surface painted in place within 2 levels (the blur's rounding), its shadow included, at its first paint and from what it kept,
+// at 96 and 144 DPI.
+void TestPopupMaterialShadowFollowsATranslatedWorldOnWarp();
 // Round 2c, point 4: a promoted card with a label, far from the view's origin, after a whole frame; a region frame elsewhere that
 // meets where the card and its string lie in the layer's surface paints only its own rectangle and releases no retained string.
 void TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp();
