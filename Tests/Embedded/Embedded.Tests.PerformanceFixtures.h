@@ -470,7 +470,7 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         run.phases[phase].index = phase;
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
-    run.memory.reserve(definition.phases.size() + 5u);
+    run.memory.reserve(definition.phases.size() + 6u);
     if (options.heapTraceEverySteps != 0u)
         run.heapTrace.reserve(TotalSteps(definition) / options.heapTraceEverySteps + definition.phases.size());
     // W9.5: the heap walks' storage, on the heap before the scene is tracked (a walk allocates nothing).
@@ -577,6 +577,15 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
             if (definition.phases[phase].steps == 0u)
                 sample("phase", definition.phases[phase].name, true);
         }
+        // W10.1: the shown state again after the application trimmed its device (the driver keeps freed textures pooled until a
+        // Present or a Trim, so the "phase" samples above are noise on a hardware adapter). Additive: it follows the last phase.
+        if (! definition.phases.empty())
+            if (wil::com_ptr_nothrow<IDXGIDevice3> shownDevice3; SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(shownDevice3.put()))))
+            {
+                gpu.context->ClearState();
+                shownDevice3->Trim();
+                sample("shown-trimmed", definition.phases.back().name, true);
+            }
         run.trackedResources = tracker.Held();
         run.trackerOverflow  = tracker.Overflow();
         {

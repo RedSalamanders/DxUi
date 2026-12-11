@@ -1040,7 +1040,8 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
     const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
     if (hiddenSample != run.memory.end() && hiddenSample != run.memory.begin())
     {
-        const MemorySample& shown  = *(hiddenSample - 1);
+        // The shown state is the last phase's sample, not W10.1's "shown-trimmed" one that follows it.
+        const MemorySample& shown  = *(hiddenSample - ((hiddenSample - 1)->at == "shown-trimmed" ? 2 : 1));
         const MemorySample& hidden = *hiddenSample;
         output << ",\"hiddenResidencyDelta\":{\"privateBytes\":" << delta(hidden.privateBytes, shown.privateBytes)
                << ",\"workingSetBytes\":" << delta(hidden.workingSetBytes, shown.workingSetBytes);
