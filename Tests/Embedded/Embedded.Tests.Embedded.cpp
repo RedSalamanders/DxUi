@@ -119,6 +119,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
+#include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
@@ -2630,6 +2631,14 @@ __declspec(noinline) static int RunFunctionalTests()
         RenderEffectsTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.5 slice B1 alone: a panel's children glide after a layout change (StackPanel), one test by name or "all"
+    // (WARP, no window; a trailing --no-activate is accepted and changes nothing).
+    if ((__argc == 3 || (__argc == 4 && std::wstring_view(__wargv[3]) == L"--no-activate")) && std::wstring_view(__wargv[1]) == L"--test-panel-glide")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "panel glide WARP device");
+        return PanelGlideTests::Run(gpu, __wargv[2]);
+    }
     // Plan W5.3 part F (point 1), measurement only: the cost of the effect census per pointer dispatch and of the paint extents
     // of a deep, wide tree (no window; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-render-effects-cost")
@@ -3009,6 +3018,7 @@ __declspec(noinline) static int RunFunctionalTests()
     ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
     SelectionMotionTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
+    PanelGlideTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     CrispGeometryTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();

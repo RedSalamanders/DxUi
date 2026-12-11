@@ -2,6 +2,7 @@
 #include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.PageTransition.h"
+#include "DxUi.PanelLayoutGlide.h"
 #include "DxUi.RetainedCaches.h"
 #include "DxUi.ScrollMotion.h"
 
@@ -1753,6 +1754,8 @@ const Control* Panel::GetLogicalChild(size_t index) const noexcept
 void Panel::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (_sideState && _sideState->layoutGlide && host != GetHost()) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: leaving or changing host lands and releases the glide
     Control::PropagateHost(host);
     if (ownerLifetime.expired())
     {
@@ -1794,6 +1797,8 @@ void Panel::OnDensityChanged() noexcept
 void Panel::OnHidden() noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a hidden panel's glide lands and its block is released
     Control::OnHidden();
     if (ownerLifetime.expired())
     {
@@ -1805,6 +1810,8 @@ void Panel::OnHidden() noexcept
 void Panel::OnHostDpiChanged(ControlHost& host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlide(*this, false); // W5.5: the glide lands at a DPI change
     Control::OnHostDpiChanged(host);
     if (ownerLifetime.expired())
     {
@@ -1824,20 +1831,29 @@ void Panel::Paint(ControlHost& host) const
         if (auto* dc = host.GetDeviceContext())
             dc->GetTransform(&transform);
     }
-    const auto paintChild = [&host, cull, &transform](const Control& child)
+    // W5.5: a panel whose children glide draws each moving child where the glide puts it (one test per paint without it).
+    const Control::SideState::LayoutGlide* const glide = _sideState ? PaintExtentAccess::PaintedLayoutGlide(host, *this) : nullptr;
+    const auto paintChild                              = [&host, cull, &transform, glide](const Control& child)
     {
         ++Detail::Work().frame.treeVisitsPaint;
         if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
             if (CompositionLayersAccess::Divert(host, child)) [[unlikely]]
                 return; // W5.9: the child is painted into its compositor layer, not into this surface
+            RenderEffectsAccess::Sample drawn{};
+            const bool glides = glide && glide->Visual(host, child, glide->shownUs, drawn);
             D2D1_RECT_F extent{};
-            if (cull && PaintExtentAccess::Extent(host, child, extent) && PaintExtentAccess::MissesClip(host, transform, extent))
+            if (cull && PaintExtentAccess::Extent(host, child, extent))
             {
-                ++Detail::Work().frame.paintCulled;
-                return;
+                if (glides) [[unlikely]]
+                    extent = RenderEffectsAccess::BoxOf(extent, drawn.matrix);
+                if (PaintExtentAccess::MissesClip(host, transform, extent))
+                {
+                    ++Detail::Work().frame.paintCulled;
+                    return;
+                }
             }
-            const PaintExtentAccess::PaintingScope painting(host, child);
+            const PaintExtentAccess::PaintingScope painting(host, child, glides ? &drawn : nullptr);
             if (painting.SkipsPaint())
                 return; // W5.3: opacity 0 or a non-invertible transform
             ++Detail::Work().frame.paintExecutions;
@@ -1867,16 +1883,20 @@ void Panel::Paint(ControlHost& host) const
 
 void Panel::PaintOverlay(ControlHost& host) const
 {
+    const Control::SideState::LayoutGlide* const glide = _sideState ? PaintExtentAccess::PaintedLayoutGlide(host, *this) : nullptr;
     ForEachPanelChildCallback(*this,
                               GetLifetimeToken(),
-                              [&host](const Control& child)
+                              [&host, glide](const Control& child)
     {
         if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
             if (CompositionLayersAccess::DivertOverlay(host, child)) [[unlikely]]
                 return; // W5.9: the child's layer holds its overlay pass
+            // W5.5: a gliding child's overlay content moves with it.
+            RenderEffectsAccess::Sample drawn{};
+            const bool glides = glide && glide->Visual(host, child, glide->shownUs, drawn);
             // W4.10: below an undeclared control the overlay pass culls nothing either (it may draw its overlay anywhere).
-            const PaintExtentAccess::OverlayScope overlay(host, child);
+            const PaintExtentAccess::OverlayScope overlay(host, child, glides ? &drawn : nullptr);
             child.PaintOverlay(host);
         }
     },
@@ -1895,6 +1915,9 @@ bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
         if (lifetime.expired())
             return false;
     }
+    // W5.5: the children's layout glide advances here, whichever panel class adopted it.
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        keepTicking = PaintExtentAccess::TickLayoutGlide(*this, host, nowTickMs) || keepTicking;
     // The host's frame schedule ticks each requesting child itself; only a direct call walks the children.
     if (host._tickWakeFrame)
         return keepTicking;
@@ -12773,6 +12796,18 @@ StackOrientation StackPanel::GetOrientation() const noexcept
     return _orientation;
 }
 
+void StackPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    _layoutTransitionEnabled = enabled;
+    if (! enabled)
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a glide in flight lands; the block is released
+}
+
+bool StackPanel::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
+}
+
 void StackPanel::SetGap(float gapDip) noexcept
 {
     if (! std::isfinite(gapDip))
@@ -12875,6 +12910,8 @@ void StackPanel::ApplyLayout()
     const float padRight                   = _padRight;
     const float padBottom                  = _padBottom;
     const size_t initialChildCount         = GetLogicalChildCount();
+    // W5.5: the children's places before the pass (no callback runs in it), when the glide is on.
+    const bool glide = PaintExtentAccess::BeginLayoutGlide(*this, _layoutTransitionEnabled);
 
     const float crossStart = vertical ? bounds.left + padLeft : bounds.top + padTop;
     const float crossEnd   = vertical ? bounds.right - padRight : bounds.bottom - padBottom;
@@ -12952,6 +12989,9 @@ void StackPanel::ApplyLayout()
         mainCursor += rightToLeft ? -childExtent : childExtent;
         first = false;
     });
+    // W5.5: the places after it, and the glide from the ones before (a pass that stopped lands).
+    if (glide && ! ownerLifetime.expired())
+        PaintExtentAccess::CommitLayoutGlide(*this, ! staleLayout && _layoutRevision == layoutRevision);
 }
 
 HRESULT ArrangeMeasuredActions(std::span<const D2D1_SIZE_F> sizes,
@@ -13228,6 +13268,8 @@ void ScrollPanel::SetContentHeight(float heightDip) noexcept
 void StackPanel::OnBoundsChanged() noexcept
 {
     ++_layoutRevision;
+    if (_layoutTransitionEnabled) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlideIfResized(*this); // W5.5: a change of the panel's size is drawn at once
 }
 
 void StackPanel::OnFlowDirectionChanged() noexcept

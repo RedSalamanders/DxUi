@@ -1,0 +1,256 @@
+#pragma once
+// Layout transitions of a panel's children (plan item W5.5, slice B1: the shared block and StackPanel; Specs/UI/
+// UI_ControlsAndLayout.md, "Layout transitions") on the embedded host, WARP, the clock driven by the test. Included once from
+// Embedded.Tests.Embedded.cpp after the render-effects tests; uses Check, Hr, StoppedTestClock, AnimationRequested and the
+// allocation instrument from there. The Embedded suite runs it, and alone with --test-panel-glide <name|all>.
+//
+// The scene: a StackPanel (vertical, gap 8, padding 0) at (20, 20) to (220, 260) DIP in a bare Panel root, holding three
+// ColorSwatch children of 40 DIP: red, green, blue. "The change" grows the red child to 80 DIP and lays out again, so the
+// green and blue children move down by 40 DIP (the library has no reorder call: a child that grows moves the ones after it).
+#include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.LayoutTransition.h"
+#include "Support/WorkCounters.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <format>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace PanelGlideTests
+{
+constexpr uint32_t kRed   = 0xFFE03030u;
+constexpr uint32_t kGreen = 0xFF30C040u;
+constexpr uint32_t kBlue  = 0xFF3050E0u;
+
+// An embedded WARP view: a Panel root holding one StackPanel of three swatches, laid out once and painted.
+struct StackView
+{
+    GraphicsFixture& gpu;
+    DxUi::EmbeddedHost view;
+    DxUi::StackPanel* stack = nullptr;
+    std::vector<DxUi::Control*> children;
+    uint64_t clockMs = 1'000'000u;
+    float dpi        = 96.0f;
+    UINT width       = 0u;
+    UINT height      = 0u;
+
+    explicit StackView(GraphicsFixture& device, bool glide, float viewDpi = 96.0f, bool reducedMotion = false) : gpu(device), dpi(viewDpi)
+    {
+        width  = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
+        height = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.5 B1 graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.5 B1 attach");
+        SetReducedMotion(reducedMotion);
+        auto root = std::make_unique<DxUi::Panel>();
+        stack     = root->AddChild<DxUi::StackPanel>();
+        stack->SetBounds(D2D1::RectF(20.0f, 20.0f, 220.0f, 260.0f));
+        stack->SetGap(8.0f);
+        stack->SetLayoutTransitionEnabled(glide);
+        for (const uint32_t color : {kRed, kGreen, kBlue})
+        {
+            DxUi::Control* child = stack->AddChild<DxUi::ColorSwatch>(color);
+            stack->SetChildExtent(child, 40.0f);
+            children.push_back(child);
+        }
+        view.Controls().SetRoot(std::move(root));
+        stack->ApplyLayout();
+        Frame();
+        static_cast<void>(view.AdvanceAnimation(clockMs)); // the new root's discovery tick
+        Settle();
+    }
+    StackView(const StackView&)            = delete;
+    StackView& operator=(const StackView&) = delete;
+    StackView(StackView&&)                 = delete;
+    StackView& operator=(StackView&&)      = delete;
+    ~StackView()
+    {
+        view.Controls().SetRoot({});
+    }
+
+    void SetReducedMotion(bool reduced)
+    {
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = reduced;
+        view.Controls().SetTheme(theme);
+    }
+    void Frame()
+    {
+        Hr(view.Prepare(width, height, dpi), "W5.5 B1 prepare");
+    }
+    [[nodiscard]] bool TickRequested() const noexcept
+    {
+        return AnimationRequested(view.GetAnimationRequest());
+    }
+    // The clock moves on by stepMs; a tick is delivered when one was asked; then a frame.
+    void Advance(uint64_t stepMs)
+    {
+        clockMs += stepMs;
+        if (TickRequested())
+            static_cast<void>(view.AdvanceAnimation(clockMs));
+        Frame();
+    }
+    // Frames at 60 Hz until nothing asks for a tick (at most 5 s).
+    size_t Settle()
+    {
+        size_t frames = 0u;
+        for (; frames < 300u && TickRequested(); ++frames)
+            Advance(16u);
+        return frames;
+    }
+    [[nodiscard]] uint64_t NowUs()
+    {
+        return clockMs * 1'000u;
+    }
+    // The change: the red child grows to 80 DIP and the panel lays out again.
+    void Grow(float extentDip = 80.0f)
+    {
+        stack->SetChildExtent(children[0], extentDip);
+        stack->ApplyLayout();
+    }
+    [[nodiscard]] std::vector<uint8_t> Pixels()
+    {
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "W5.5 B1 surface read");
+        Check(surface.widthPx == width && surface.heightPx == height, "W5.5 B1: the surface has the view's size");
+        return std::move(surface.bgraPixels);
+    }
+    // The BGRA pixel under (xDip, yDip) of the last frame, as 0xAARRGGBB.
+    [[nodiscard]] uint32_t PixelAt(const std::vector<uint8_t>& pixels, float xDip, float yDip) const
+    {
+        const float scale = dpi / 96.0f;
+        const auto x      = static_cast<size_t>(std::floor(xDip * scale));
+        const auto y      = static_cast<size_t>(std::floor(yDip * scale));
+        const size_t at   = (y * width + x) * 4u;
+        return (static_cast<uint32_t>(pixels[at + 3u]) << 24u) | (static_cast<uint32_t>(pixels[at + 2u]) << 16u) |
+               (static_cast<uint32_t>(pixels[at + 1u]) << 8u) | pixels[at];
+    }
+    // The child's drawn offset now (0 when it does not glide).
+    [[nodiscard]] float DrawnDy(size_t child) const
+    {
+        DxUi::RenderEffectsAccess::Sample sample{};
+        return DxUi::PaintExtentAccess::LayoutGlideSample(*children[child], sample) ? sample.matrix._32 : 0.0f;
+    }
+    [[nodiscard]] float CenterY(size_t child) const
+    {
+        const D2D1_RECT_F b = children[child]->GetBounds();
+        return (b.top + b.bottom) * 0.5f;
+    }
+};
+
+// Whether `pixel` is `color` give or take the swatch's edge antialiasing (each channel within 24).
+[[nodiscard]] inline bool Near(uint32_t pixel, uint32_t color) noexcept
+{
+    for (const uint32_t shift : {0u, 8u, 16u})
+    {
+        const int a = static_cast<int>((pixel >> shift) & 0xFFu);
+        const int b = static_cast<int>((color >> shift) & 0xFFu);
+        if (std::abs(a - b) > 24)
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline std::string Hex(uint32_t value)
+{
+    return std::format("{:#010x}", value);
+}
+
+// ---- 1. Off by default --------------------------------------------------------------------------------------------------
+// With the setter off (its default), the change draws the children at their new places in the next frame, asks for no frame
+// and allocates no block.
+inline void TestStackGlideOffByDefault(GraphicsFixture& gpu)
+{
+    StackView view(gpu, false);
+    Check(! view.stack->IsLayoutTransitionEnabled(), "W5.5 B1 test 1: the layout transition is off by default");
+    view.Grow();
+    const bool asked   = view.TickRequested();
+    const size_t bytes = DxUi::PaintExtentAccess::LayoutGlideBytes(*view.stack);
+    view.Frame();
+    const std::vector<uint8_t> pixels = view.Pixels();
+    const uint32_t atGreen            = view.PixelAt(pixels, 120.0f, view.CenterY(1));
+    const uint32_t atBlue             = view.PixelAt(pixels, 120.0f, view.CenterY(2));
+    std::cout << "W5.5 B1 test 1 (off): tick asked " << asked << ", block " << bytes << " bytes, green's new centre " << Hex(atGreen) << ", blue's "
+              << Hex(atBlue) << "\n";
+    Check(! asked && bytes == 0u && Near(atGreen, kGreen) && Near(atBlue, kBlue),
+          "W5.5 B1 test 1: with the setter off the change is drawn at once, asks for no frame and allocates no block");
+}
+
+// ---- 2. On ----------------------------------------------------------------------------------------------------------------
+// With the setter on, after the same change the bounds are final at once; the first frame draws the moved children where they
+// were drawn before, a mid-glide frame between, and at the settle instant at their layout, with no further frame asked.
+inline void TestStackGlideMovesFromTheDrawnPlace(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    const float greenBefore = view.CenterY(1);
+    const float blueBefore  = view.CenterY(2);
+    view.Grow();
+    const float greenAfter = view.CenterY(1);
+    const float blueAfter  = view.CenterY(2);
+    Check(greenAfter == greenBefore + 40.0f && blueAfter == blueBefore + 40.0f, "W5.5 B1 test 2: the children's bounds are final at the change");
+    view.Frame();
+    std::vector<uint8_t> pixels = view.Pixels();
+    const uint32_t firstGreen   = view.PixelAt(pixels, 120.0f, greenBefore);
+    const uint32_t firstBlue    = view.PixelAt(pixels, 120.0f, blueBefore);
+    const bool firstAsked       = view.TickRequested();
+    std::cout << "W5.5 B1 test 2 (on): first frame: green's old centre " << Hex(firstGreen) << ", blue's old centre " << Hex(firstBlue) << ", tick asked "
+              << firstAsked << "\n";
+    Check(firstAsked && Near(firstGreen, kGreen) && Near(firstBlue, kBlue), "W5.5 B1 test 2: the first frame draws the moved children where they were drawn");
+    // Mid-glide: the first frame whose drawn offset is between a quarter and three quarters of the way.
+    bool between = false;
+    for (size_t frame = 0u; frame < 120u && ! between; ++frame)
+    {
+        view.Advance(16u);
+        const float dy = view.DrawnDy(1);
+        if (dy < -10.0f && dy > -30.0f)
+        {
+            pixels                 = view.Pixels();
+            const uint32_t drawn   = view.PixelAt(pixels, 120.0f, greenAfter + dy);
+            const uint32_t blueMid = view.PixelAt(pixels, 120.0f, blueAfter + view.DrawnDy(2));
+            std::cout << "W5.5 B1 test 2: mid-glide frame " << frame << ": green drawn " << dy << " DIP from its layout: " << Hex(drawn) << ", blue "
+                      << Hex(blueMid) << "\n";
+            Check(Near(drawn, kGreen) && Near(blueMid, kBlue), "W5.5 B1 test 2: a mid-glide frame draws the moved children between their places");
+            between = true;
+        }
+    }
+    Check(between, "W5.5 B1 test 2: a frame draws the green child between its two places");
+    const size_t frames = view.Settle();
+    pixels              = view.Pixels();
+    std::cout << "W5.5 B1 test 2: settled after " << frames << " more frames; drawn offset " << view.DrawnDy(1) << "\n";
+    Check(! view.TickRequested() && view.DrawnDy(1) == 0.0f && Near(view.PixelAt(pixels, 120.0f, greenAfter), kGreen) &&
+              Near(view.PixelAt(pixels, 120.0f, blueAfter), kBlue),
+          "W5.5 B1 test 2: at the settle instant the children are at their layout and no further frame is asked");
+}
+
+inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
+    {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
+    {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
+};
+
+inline void RunAll(GraphicsFixture& gpu)
+{
+    for (const auto& [name, test] : kTests)
+        test(gpu);
+}
+
+// --test-panel-glide <name|all>: returns 1 for an unknown name.
+inline int Run(GraphicsFixture& gpu, std::wstring_view name)
+{
+    bool ran = false;
+    for (const auto& [testName, test] : kTests)
+    {
+        if (name == L"all" || name == testName)
+        {
+            test(gpu);
+            ran = true;
+        }
+    }
+    if (! ran)
+        std::wcerr << L"unknown panel glide test: " << name << L"\n";
+    return ran ? 0 : 1;
+}
+} // namespace PanelGlideTests

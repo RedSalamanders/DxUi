@@ -2,6 +2,7 @@
 
 #include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
+#include "DxUi.PanelLayoutGlide.h"
 #include "DxUi.RenderEffects.h"
 #include "DxUi.ScrollMotion.h"
 
@@ -2945,12 +2946,24 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
     // W5.3: whether the subtree holds render effects (Panel::HitTest tests its children outside its bounds only then). An
     // unbounded subtree still finds it out, from its children's own cached extents.
     bool effects = false;
+    // W5.5: a child of a layout glide extends the panel where it is drawn too (an overshoot outside the panel included).
+    const Control::SideState::LayoutGlide* const glide = panel._sideState ? PaintedLayoutGlide(host, panel) : nullptr;
     for (const std::unique_ptr<Control>& child : panel._children)
     {
         if (! child || ! child->_visible)
             continue;
         D2D1_RECT_F childExtent{};
-        const bool childBounded   = Extent(host, *child, childExtent);
+        bool childBounded = Extent(host, *child, childExtent);
+        if (glide && childBounded) [[unlikely]]
+        {
+            RenderEffectsAccess::Sample drawn{};
+            if (glide->Visual(host, *child, glide->shownUs, drawn) && ! IsEmptyExtent(childExtent))
+            {
+                const D2D1_RECT_F moved = RenderEffectsAccess::BoxOf(childExtent, drawn.matrix);
+                childBounded            = IsFiniteExtent(moved);
+                childExtent             = UnionRect(childExtent, moved);
+            }
+        }
         const PaintKind childKind = Kind(*child);
         const bool childPanel     = childKind == PaintKind::Panel || childKind == PaintKind::ScrollPanel || childKind == PaintKind::PopupLayer;
         effects                   = effects || RenderEffectsAccess::Has(*child) || (childPanel && static_cast<const Panel&>(*child)._paintExtent.effects);
@@ -3860,7 +3873,11 @@ void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) n
     SurfaceBackdropAccess::BeginPass(host);
 }
 
-PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept
+PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept : PaintingScope(paintingHost, control, nullptr)
+{
+}
+
+PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control, const RenderEffectsAccess::Sample* glide) noexcept
     : host(paintingHost),
       lifetime(control._lifetimeToken),
       outerControl(paintingHost._paintingControl),
@@ -3869,8 +3886,11 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
       outerBounded(paintingHost._paintingLimitBounded),
       outerEscaped(paintingHost._paintingInkEscaped)
 {
-    // W5.3: the control's render effects first, so everything below reads the world transform it paints under.
-    if (RenderEffectsAccess::Has(control))
+    // W5.3: the control's render effects first, so everything below reads the world transform it paints under. W5.5: under a
+    // panel's layout glide, composed with the glide (the same push: a child that only translates is painted at device scale).
+    if (glide) [[unlikely]]
+        RenderEffectsAccess::PushSample(host, control, RenderEffectsAccess::Compose(RenderEffectsAccess::Current(control), *glide), false, effects);
+    else if (RenderEffectsAccess::Has(control))
         RenderEffectsAccess::Push(host, control, false, effects);
     host._paintingControl    = &control;
     host._paintingInkEscaped = false;
@@ -3946,9 +3966,16 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
     RenderEffectsAccess::Pop(host, effects);
 }
 
-PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control) noexcept : host(overlayHost)
+PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control) noexcept : OverlayScope(overlayHost, control, nullptr)
 {
-    if (RenderEffectsAccess::Has(control))
+}
+
+PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control, const RenderEffectsAccess::Sample* glide) noexcept
+    : host(overlayHost)
+{
+    if (glide) [[unlikely]]
+        RenderEffectsAccess::PushSample(host, control, RenderEffectsAccess::Compose(RenderEffectsAccess::Current(control), *glide), true, effects);
+    else if (RenderEffectsAccess::Has(control))
         RenderEffectsAccess::Push(host, control, true, effects);
     if (! IsDeclared(control) && host._paintClipBounded)
     {
@@ -4160,10 +4187,37 @@ float PaintExtentAccess::TargetPixelScale(const ID2D1RenderTarget& target) noexc
 
 void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept
 {
-    ID2D1DeviceContext* const dc = host.GetDeviceContext();
-    if (! dc || ! Has(control))
+    if (! host.GetDeviceContext() || ! Has(control))
         return;
-    const Sample sample = Current(control);
+    PushSample(host, control, Current(control), overlay, pushed);
+}
+
+RenderEffectsAccess::Sample RenderEffectsAccess::Compose(const Sample& effects, const Sample& glide) noexcept
+{
+    Sample sample = effects;
+    if (glide.transformed)
+    {
+        // Row vectors: the control's matrix first, then the glide's (E * G).
+        const D2D1_MATRIX_3X2_F& e = effects.matrix;
+        const D2D1_MATRIX_3X2_F& g = glide.matrix;
+        sample.matrix              = D2D1::Matrix3x2F(e._11 * g._11 + e._12 * g._21,
+                                                      e._11 * g._12 + e._12 * g._22,
+                                                      e._21 * g._11 + e._22 * g._21,
+                                                      e._21 * g._12 + e._22 * g._22,
+                                                      e._31 * g._11 + e._32 * g._21 + g._31,
+                                                      e._31 * g._12 + e._32 * g._22 + g._32);
+        sample.transformed         = true;
+        sample.invertible          = effects.invertible && glide.invertible;
+    }
+    sample.opacity = effects.opacity * glide.opacity;
+    return sample;
+}
+
+void RenderEffectsAccess::PushSample(ControlHost& host, const Control& control, const Sample& sample, bool overlay, Pushed& pushed) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return;
     if (! sample.invertible || (! overlay && (sample.opacity <= 0.0f || (sample.clip && IsEmptyExtent(sample.clipRect.rect)))))
     {
         // Nothing of the subtree shows (an empty or inverted clip included: no mask is made of it). A caller that paints anyway

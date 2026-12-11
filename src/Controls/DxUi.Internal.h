@@ -1077,6 +1077,12 @@ struct RenderEffectsAccess final
     // geometry as the mask of the layer, and the opacity as that layer's (PushLayer with no layer object: no CreateLayer). A
     // skipped paint pushes an empty clip, so a caller that paints anyway draws nothing.
     static void Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept;
+    // Push of a given sample (W5.5: the control's effects composed with its panel's layout glide); a control without effects
+    // may be pushed so. Push is PushSample of Current(control).
+    static void PushSample(ControlHost& host, const Control& control, const Sample& sample, bool overlay, Pushed& pushed) noexcept;
+    // `effects` (the control's own sample, or none) followed by `glide`: the matrices composed, the opacities multiplied, the clip
+    // of `effects` kept.
+    [[nodiscard]] static Sample Compose(const Sample& effects, const Sample& glide) noexcept;
     static void Pop(ControlHost& host, const Pushed& pushed) noexcept;
     // The host's frame schedule ticks a control through this: its Tick, then its effects' frame (AdvanceAnimatedRouting).
     // Without effects, exactly control.Tick.
@@ -1311,6 +1317,9 @@ struct PaintExtentAccess final
         {
             return effects.skip;
         }
+        // W5.5: a child of a panel's layout glide: `glide` (the glide's sample, null: none) is composed after the control's own
+        // effects (its matrix, then the glide's; their opacities multiplied; its clip moving with it) and pushed as they are.
+        PaintingScope(ControlHost& host, const Control& control, const RenderEffectsAccess::Sample* glide) noexcept;
     };
 #if DXUI_ENABLE_DIAGNOSTICS
     // W4.9, the window verifier's outside check: the control painting now (`host._paintingControl`) read the animation clock in
@@ -1364,7 +1373,35 @@ struct PaintExtentAccess final
         ControlHost& host;
         bool clipSuspended = false;
         RenderEffectsAccess::Pushed effects{}; // W5.3: the control's transform, for its overlay content too
+        // W5.5: the same under a panel's layout glide (`glide`: the glide's sample, composed after the control's effects).
+        OverlayScope(ControlHost& host, const Control& control, const RenderEffectsAccess::Sample* glide) noexcept;
     };
+
+    // ---- Layout transitions of a panel's children (W5.5; DxUi.PanelLayoutGlide.h and .cpp) ---------------------------------
+    using LayoutGlide = Control::SideState::LayoutGlide;
+    // An adopter (StackPanel::ApplyLayout) brackets its layout pass: BeginLayoutGlide before it sets any child's bounds, then
+    // CommitLayoutGlide after (`completed`: the pass laid out every child; a pass that stopped lands). Begin returns false and
+    // releases the block when the glide is off (`enabled`), or the panel is hidden or in no host; else it allocates the block on
+    // first use, lands what moves unless this pass glides (not the first pass; the panel's size, the pixel scale, the flow
+    // direction and the density those of the last pass; motion not reduced), and records the visible children's places
+    // before. Commit records them after and starts the motions, adds where they are drawn to the paint region and asks the
+    // panel's frames.
+    static bool BeginLayoutGlide(Panel& panel, bool enabled) noexcept;
+    static void CommitLayoutGlide(Panel& panel, bool completed) noexcept;
+    // The glide in flight lands at once (the region gets the drawn places, the extents above are stale); `release` frees the
+    // block (hidden, another host, the glide turned off).
+    static void LandLayoutGlide(Panel& panel, bool release) noexcept;
+    // Lands the glide when the panel's size is not the last pass's (its own bounds changed).
+    static void LandLayoutGlideIfResized(Panel& panel) noexcept;
+    // Panel::Tick: the frame on screen's drawn places and the new ones join the region; returns whether it still moves.
+    static bool TickLayoutGlide(Panel& panel, ControlHost& host, uint64_t nowTickMs) noexcept;
+    // The glide Panel paints from now: null at rest, under reduced motion, or without a block.
+    [[nodiscard]] static const LayoutGlide* PaintedLayoutGlide(const ControlHost& host, const Panel& panel) noexcept;
+    // Tests: the bytes the block holds (its size and its buffers' capacity), 0 without one; and the drawn sample of a child.
+    [[nodiscard]] static size_t LayoutGlideBytes(const Panel& panel) noexcept;
+    // Whether the glide draws `child` now: still the panel's, visible, on the panel's host.
+    [[nodiscard]] static bool LayoutGlideShows(const Panel& panel, const Control& child) noexcept;
+    [[nodiscard]] static bool LayoutGlideSample(const Control& child, RenderEffectsAccess::Sample& sample) noexcept;
 };
 namespace Detail
 {

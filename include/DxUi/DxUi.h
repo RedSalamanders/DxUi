@@ -2352,6 +2352,15 @@ private:
     {
         std::optional<AccessibleFormProperties> form;
         std::unique_ptr<RenderEffects, RenderEffectsDeleter> effects;
+        // Layout transitions of a panel's children (W5.5), library-internal: defined in src/Controls/DxUi.PanelLayoutGlide.h.
+        // Held by a panel that glides its children, from its first layout pass with the glide on until it is hidden or leaves
+        // its host.
+        struct LayoutGlide;
+        struct LayoutGlideDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+        {
+            void operator()(LayoutGlide* glide) const noexcept;
+        };
+        std::unique_ptr<LayoutGlide, LayoutGlideDeleter> layoutGlide;
     };
     std::unique_ptr<SideState> _sideState;
     std::wstring _accessibleAutomationId = std::wstring(0u, L' ');
@@ -5517,12 +5526,23 @@ public:
     // Returns the total content extent (main axis) needed to fit all children + gaps + padding.
     [[nodiscard]] float GetContentExtent() const noexcept;
 
+    // Layout transition (off by default). When on, a layout change made by ApplyLayout glides the children it moves from
+    // where they were drawn to their new places on the design system's spatial spring, and a child shown for the first time
+    // fades in and grows from 92 % at its place. Only the drawing moves: every child's bounds are final at the change, so hit
+    // testing, focus, keyboard navigation and UI Automation use the final layout during the glide. Nothing glides at the
+    // panel's first layout, when its size, the DPI, the flow direction or the density changed since the previous layout (the
+    // new layout is drawn at once), nor while the panel is hidden or in no host; a removed child disappears at once. Under
+    // reduced motion every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
+    void SetLayoutTransitionEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
+
 private:
     void OnBoundsChanged() noexcept override;
     void OnFlowDirectionChanged() noexcept override;
     void OnDensityChanged() noexcept override;
 
     StackOrientation _orientation = StackOrientation::Vertical;
+    bool _layoutTransitionEnabled = false; // fills padding after the orientation: sizeof(StackPanel) does not grow
     float _gapDip                 = 0.0f;
     float _padLeft                = 0.0f;
     float _padTop                 = 0.0f;
