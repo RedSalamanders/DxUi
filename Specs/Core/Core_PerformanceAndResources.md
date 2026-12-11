@@ -2136,10 +2136,11 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   bytes at 100 %. It is released when the glide
   lands, on the next toggle that glides, `SetModel`, detach, when the tree is hidden (the glide lands), the tree's first paint after a device loss or replacement
   (no hook tells a control of it at once) and destruction; a toggle that does not glide keeps no picture of its own and,
-  unless it changes the row count, leaves the picture of a glide in flight as it is. A toggle while the tree is not shown
+  unless it changes the row count or publishes a change that may have changed the rows, leaves the picture of a glide in
+  flight as it is. A toggle while the tree is not shown
   (it or an ancestor hidden, or on the page a `PageHost` is changing away from) makes no picture, and a collapse that
   clamps the scroll offset by more than the viewport keeps none (it lands at once). The glide's
-  own block is 536 bytes in x64 at any model size.
+  own block is 632 bytes in x64 at any model size.
 - **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
   outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work
   counter `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike, the `Tree`'s

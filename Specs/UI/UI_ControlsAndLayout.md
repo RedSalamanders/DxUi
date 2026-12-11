@@ -663,13 +663,17 @@ offsets, so nothing asks for layout during the glide. Two forms share it:
 - **Bands.** An adopter whose items from an index on all moved by one known amount says so as one rule instead of one
   entry per item: an insertion or removal of items with a known extent. Every item from the band's first index on is
   offset by one `spring.spatial` motion, so an item outside the viewport before glides in with it and none pops; an
-  insertion's items are revealed, a removal's can be drawn from one picture. A change of no items is a shift: the items
-  from its index on moved by a signed amount (a scroll the change made, as the `Tree`'s clamp at a collapse); it keeps the
-  removal's picture. At most four bands are held, inline.
+  insertion's items are revealed, a removal's can be drawn from one picture, whose fade starts at 1 (the picture holds
+  the items as they were drawn, fades included) and follows the band's offset from where it started. A shift moves every
+  item by a signed amount (a scroll a change made, as the `Tree`'s clamp at a collapse): it is the one shift band, given
+  with the insertion or removal that made it in the same change (or alone), merged with an earlier shift and drawn from
+  the side of its merged start; it keeps the removal's picture. At most four bands of items and the shift band are held,
+  inline.
 
 A change mid-glide starts every motion from the item's current place and velocity: nothing jumps and the speed is
-continuous, with one exception: a fifth band, when four are held, puts the band nearest its rest at its layout at once
-(a jump of the distance it still had to go, the smallest of the four); two bands that move the same items are merged into one whose motion is their sum. A band past its first
+continuous, with one exception: a fifth band of items, when four are held, puts the earlier band nearest its rest at its
+layout at once (a jump of the distance it still had to go, the smallest of the four; never a band the change makes); two
+bands that move the same items are merged into one whose motion is their sum. A band past its first
 arrival lands at a change, and while other bands still move, so a later change never adds an overshoot that an adopter
 drawing no overshoot (the `Tree`) did not show; a band alone keeps its spring to its settle instant. An adopter may give the
 distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):
@@ -1517,9 +1521,11 @@ copied or sorted, and there is no row limit. An expand or collapse glides only w
 before it returned, the toggled item kept its row and the row count moved the way the toggle moves it; any other change,
 reduced motion included, appears at once. So does a toggle while the tree is not shown (it or an ancestor hidden, or on
 the page a `PageHost` is changing away from): it starts no glide and makes no picture, and the tree shown again draws its
-rows at rest. A toggle that does not glide and changes no row count (an empty folder, a
-delegate that applies the edit later, a refused toggle) leaves a glide in flight and its picture as they are; one that
-changes the count another way lands it.
+rows at rest. A toggle that does not glide and changes no row (a delegate that applies the edit later and publishes
+nothing, a refused toggle, or a published toggle of an empty folder: it kept its row and the count, and the row after it
+is not nested in it) leaves a glide in flight and its picture as they are. Any other toggle that does not glide lands
+it: one that changes the count another way, and a published one that keeps the count but may have changed the rows (an
+accordion delegate that collapses another folder of as many rows).
 
 - **Expand.** The new rows slide down as one block from under the toggled row, clipped at its bottom edge and fading in
   (their opacity is the part of the block already shown), with the rows below them.
@@ -1533,8 +1539,10 @@ changes the count another way lands it.
   published change tells, has no picture. The glide takes the picture only when the collapse glides: a collapse the
   delegate refuses, does not publish or that fails keeps nothing, and a glide in flight keeps its own picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
   leaving rows go at once and the rows below still glide. A collapse near the content's end that makes the scroll offset
-  clamp moves every row on screen by the clamp: that scroll is part of the change, so in its first frame every row and the
-  picture are drawn where they were, and all glide to their places. Exception: a clamp larger than the viewport (nothing of
+  clamp moves every row on screen by the clamp: that scroll is part of the change (the recorder's shift band, made in the
+  same call as the collapse's band, so it never lands it, beside up to four bands in flight), so in its first frame every
+  row and the picture are drawn where they were, and all glide to their places. A later toggle whose delegate scrolls the
+  other way merges into the same shift, drawn from where it is. Exception: a clamp larger than the viewport (nothing of
   the old picture would stay in view) lands the change at once, with no picture.
 - **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
   the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never
@@ -1548,14 +1556,17 @@ changes the count another way lands it.
   text keeps the pixel phase it has at rest; the picture moves with the rows below it. A toggle inside rows that are
   still sliding open keeps their clip and fade: a row is never drawn above the bottom edge of the row above any band
   that moves it, and its opacity is the product of the shown parts of every expansion whose new rows hold it (a
-  collapse's picture, made there, likewise). A toggle that reverses its folder's own toggle in flight continues the fade
-  its rows show: a collapse's picture leaves out the fade of the folder's own expansion, which the merged band carries on,
-  so its first frame draws them at the alpha they had. A row in motion draws its label,
+  collapse's picture, made there, likewise). A collapse of rows still fading in continues the fade they show, whatever
+  the nesting (the folder's own expansion reversed, an inner folder's expansion too): the picture holds the rows at the
+  alpha every band inside the run gave them, and fades from there, so its first frame draws them as they were; it then
+  fades as its offset closes (for a reversed expansion, the shown part of the rows, never above the alpha they had). A row
+  in motion draws its label,
   icon, badge and expander glyph with the box size it has at rest, so it lays no text out again while it slides
   ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 - **Hit testing and UI Automation** use the final layout during the glide: the glide moves pixels only.
-- **Resources.** The glide holds one block (536 bytes in x64), allocated at an animated toggle and freed when it lands,
-  on `SetModel`, on a published change of another row count (a toggle's included), when the tree or an ancestor is hidden (a hidden control is
+- **Resources.** The glide holds one block (632 bytes in x64), allocated at an animated toggle and freed when it lands,
+  on `SetModel`, on a published change of another row count, at a toggle that lands it (above; one that changes the count
+  whether published or not), when the tree or an ancestor is hidden (a hidden control is
   not ticked: the glide lands, and the tree shown again draws its rows at rest) and when the tree leaves its host; the
   picture and its device context are released with it, the picture also on the next toggle that glides and, after its device is
   lost or replaced, at the tree's next paint (nothing tells a control of a device loss at once; a glide in flight paints every frame)
