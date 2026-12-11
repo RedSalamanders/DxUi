@@ -1350,8 +1350,9 @@ inline void PlayFor(FolderGlideView& glide, uint64_t milliseconds)
 // (a) expanded, 50 ms later collapsed: its rows are still drawn far above the viewport; (b) at rest, scrolled half way, so the
 // folder's own row is above the viewport, collapsed through RequestExpandedState (the keyboard's and UI Automation's call).
 // The bound: the rows a viewport shows, read once to find the run and once to draw it, and a few reads of the toggled row.
-// The old test of this name (TestTreeLargeExpansionSkipsAnimation, the Tree suite) toggled 5,000 rows that never changed count;
-// its checks are kept here: the toggles commit once, selection stays, and no tick is asked after landing.
+// TestTreeLargeExpansionSkipsAnimation (the Tree suite) toggles 5,000 rows that never change count: it keeps the check that no
+// animation rows are captured; the checks that the toggles commit once, selection stays, and no tick is asked after landing
+// are kept here as well.
 inline void TestTreeLargeFolderCollapseReadsOnlyTheViewport()
 {
     constexpr size_t kChildren = 100'000u;
