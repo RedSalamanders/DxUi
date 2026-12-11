@@ -1670,12 +1670,24 @@ void Grid::SetModel(IGridModel* model) noexcept
     _model = model;
     // W10.3: the model's row availability, found once here; nothing asks for it per paint. The old model's want is dropped
     // unsent: the caller may retire that model as soon as this returns.
-    _rowAvailability  = dynamic_cast<IGridRowAvailability*>(model);
-    _rowOwnerThreadId = _rowAvailability ? GetCurrentThreadId() : 0u;
-    _rowWant          = {};
-    _deferredRowWant  = {};
-    _pendingEpisode   = PendingEpisode::None;
-    _placeholderRowRects.clear();
+    // The block of asynchronous-row state exists for a model that is an availability; a text set before any model keeps it.
+    IGridRowAvailability* const availability = dynamic_cast<IGridRowAvailability*>(model);
+    if (availability)
+    {
+        if (! _rowState)
+            _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    else if (_rowState && _rowState->pendingStateText.empty())
+        _rowState.reset();
+    if (_rowState)
+    {
+        _rowState->availability  = availability;
+        _rowState->ownerThreadId = availability ? GetCurrentThreadId() : 0u;
+        _rowState->want          = {};
+        _rowState->deferredWant  = {};
+        _rowState->episode       = PendingEpisode::None;
+        _rowState->placeholderRowRects.clear();
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ReleaseDataCaches(); // The old model's groups and columns.
     std::optional<SelectionSnapshot> previousSelection;
@@ -1969,19 +1981,21 @@ void Grid::OnHidden() noexcept
 
 void Grid::CancelRowWant() const noexcept
 {
-    _deferredRowWant = {};
-    _pendingEpisode  = PendingEpisode::None;
-    _placeholderRowRects.clear();
-    if (_rowAvailability && _rowWant.count != 0u)
+    if (! _rowState)
+        return;
+    _rowState->deferredWant = {};
+    _rowState->episode      = PendingEpisode::None;
+    _rowState->placeholderRowRects.clear();
+    if (_rowState->availability && _rowState->want.count != 0u)
         SendRowWant(RowWant{0u, 0u, _modelRevision}); // once: the empty want leaves none to cancel
 }
 
 void Grid::SendRowWant(const RowWant& want) const noexcept
 {
     // The want replaces every earlier one (count 0: none). The model answers later, never from inside the call.
-    _rowWant = want;
+    _rowState->want = want;
     ++Detail::Work().lists.gridRowRequests;
-    _rowAvailability->RequestRows(want.first, want.count, want.generation);
+    _rowState->availability->RequestRows(want.first, want.count, want.generation);
 }
 
 void Grid::SetDelegate(IGridDelegate* delegate) noexcept
@@ -1997,14 +2011,15 @@ bool Grid::NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t genera
 {
     const Failure::Scope outerFailureScope;
     // Owner thread only: the thread that assigned the model. Another thread changes nothing.
-    if (_rowOwnerThreadId != 0u && _rowOwnerThreadId != GetCurrentThreadId())
+    if (! RowAvailability())
+        return false;
+    if (_rowState->ownerThreadId != 0u && _rowState->ownerThreadId != GetCurrentThreadId())
     {
         SetLastError(ERROR_INVALID_THREAD_ID);
-        Debug::Warning(L"DxUi::Grid: refusing NotifyRowStatesChanged from thread {} (the model's thread is {}).", GetCurrentThreadId(), _rowOwnerThreadId);
+        Debug::Warning(
+            L"DxUi::Grid: refusing NotifyRowStatesChanged from thread {} (the model's thread is {}).", GetCurrentThreadId(), _rowState->ownerThreadId);
         return false;
     }
-    if (! _rowAvailability)
-        return false;
     if (generation != _modelRevision)
     {
         ++Detail::Work().lists.gridStaleArrivals;
@@ -2033,7 +2048,16 @@ bool Grid::NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t genera
 void Grid::SetPendingStateText(std::wstring text)
 {
     // Read by the accessibility of pending rows (a later slice of W10.3); empty means the English default "Loading".
-    _pendingStateText = std::move(text);
+    // Kept in the asynchronous-row block; an empty text on a Grid without the block allocates nothing.
+    if (! _rowState)
+    {
+        if (text.empty())
+            return;
+        _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    _rowState->pendingStateText = std::move(text);
+    if (! _rowState->availability && _rowState->pendingStateText.empty())
+        _rowState.reset();
 }
 
 void Grid::SetSelectionMode(GridSelectionMode mode) noexcept
@@ -4920,8 +4944,8 @@ void Grid::PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) c
         ++Detail::Work().lists.gridPlaceholderCells;
         drew = true;
     }
-    if (drew && row.record)
-        _placeholderRowRects.push_back(row.visibleItemRect);
+    if (drew && row.record && _rowState)
+        _rowState->placeholderRowRects.push_back(row.visibleItemRect);
 }
 
 void Grid::Paint(ControlHost& host) const
@@ -5233,13 +5257,13 @@ void Grid::Paint(ControlHost& host) const
         // W10.3: a model that reports rows as pending is asked one GetRowRun per run of rows sharing a state; without one, the
         // one test here, every row is Ready and nothing below asks. A pending or failed row draws its fill, separators,
         // selection, hover and focus as any row, and in place of its cells a placeholder each once the grace has passed.
-        IGridRowAvailability* const availability = _rowAvailability;
+        IGridRowAvailability* const availability = RowAvailability();
         RowAvailabilityPaint rows;
         if (availability)
         {
             rows.nowMs    = host.GetAnimationTickMs();
-            rows.showBars = _pendingEpisode == PendingEpisode::Shown ||
-                            (_pendingEpisode == PendingEpisode::Grace && rows.nowMs - _pendingEpisodeStartMs >= kPlaceholderGraceMs);
+            rows.showBars = _rowState->episode == PendingEpisode::Shown ||
+                            (_rowState->episode == PendingEpisode::Grace && rows.nowMs - _rowState->episodeStartMs >= kPlaceholderGraceMs);
             for (const VisibleBodyItem& item : visibleBodyItems)
             {
                 if (item.kind != VisibleBodyItem::Kind::Row)
@@ -5248,7 +5272,7 @@ void Grid::Paint(ControlHost& host) const
                 rows.lastViewRow  = (std::max)(rows.lastViewRow, item.rowIndex);
             }
             if (wholePaint)
-                _placeholderRowRects.clear();
+                _rowState->placeholderRowRects.clear();
         }
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
@@ -5385,7 +5409,7 @@ void Grid::Paint(ControlHost& host) const
             if (availability && ! verifierPaint)
             {
                 // This row's placeholders, if it had any, are drawn again below or gone.
-                std::erase_if(_placeholderRowRects,
+                std::erase_if(_rowState->placeholderRowRects,
                               [&](const D2D1_RECT_F& rect) noexcept
                 {
                     return rect.left == visibleItemRect.left && rect.top == visibleItemRect.top && rect.right == visibleItemRect.right &&
@@ -5695,26 +5719,26 @@ void Grid::Paint(ControlHost& host) const
             // W10.3: the pending episode starts at the first paint that meets a pending row and ends at the first whole paint
             // that meets none; the placeholders wait for its grace (one tick asked at its end), and show from the whole paint
             // after it. A region paint draws them once the grace is over, and leaves the episode to the whole paints.
-            if (rows.paintedPending && _pendingEpisode == PendingEpisode::None)
+            if (rows.paintedPending && _rowState->episode == PendingEpisode::None)
             {
-                _pendingEpisode        = PendingEpisode::Grace;
-                _pendingEpisodeStartMs = rows.nowMs;
+                _rowState->episode        = PendingEpisode::Grace;
+                _rowState->episodeStartMs = rows.nowMs;
             }
             else if (rows.paintedPending && wholePaint && rows.showBars)
-                _pendingEpisode = PendingEpisode::Shown;
+                _rowState->episode = PendingEpisode::Shown;
             else if (! rows.paintedPending && wholePaint)
-                _pendingEpisode = PendingEpisode::None;
-            if (_pendingEpisode == PendingEpisode::Grace)
+                _rowState->episode = PendingEpisode::None;
+            if (_rowState->episode == PendingEpisode::Grace)
             {
-                const uint64_t graceEndMs = _pendingEpisodeStartMs + kPlaceholderGraceMs;
+                const uint64_t graceEndMs = _rowState->episodeStartMs + kPlaceholderGraceMs;
                 MotionScheduleAccess::RequestAt(host, *this, graceEndMs, false, graceEndMs);
             }
             // The want: the rows in view with one viewport of rows before and after, asked when a pending row painted lies
             // outside the last want (or that want's generation is gone). While the list moves fast (a fling, a thumb drag, or a
             // view outside the last want), it is held and sent once the list has rested 50 ms.
-            const bool wantCurrent = _rowWant.count != 0u && _rowWant.generation == _modelRevision;
-            const size_t wantEnd   = _rowWant.first + _rowWant.count;
-            if (rows.paintedPending && ! (wantCurrent && rows.pendingLow >= _rowWant.first && rows.pendingHigh < wantEnd))
+            const bool wantCurrent = _rowState->want.count != 0u && _rowState->want.generation == _modelRevision;
+            const size_t wantEnd   = _rowState->want.first + _rowState->want.count;
+            if (rows.paintedPending && ! (wantCurrent && rows.pendingLow >= _rowState->want.first && rows.pendingHigh < wantEnd))
             {
                 const size_t overscan = visibleBodyItems.size();
                 RowWant want;
@@ -5722,17 +5746,17 @@ void Grid::Paint(ControlHost& host) const
                 want.count      = (std::min)(paintRowCount, rows.lastViewRow + 1u + overscan) - want.first;
                 want.generation = _modelRevision;
                 const bool fast = (_scrollFeel && _scrollFeel->vertical.IsMoving()) || _pointerGesture.IsVerticalThumbDrag() ||
-                                  (wantCurrent && (rows.lastViewRow < _rowWant.first || rows.firstViewRow >= wantEnd));
+                                  (wantCurrent && (rows.lastViewRow < _rowState->want.first || rows.firstViewRow >= wantEnd));
                 if (fast)
                 {
-                    _deferredRowWant          = want;
-                    _deferredRowWantAtMs      = rows.nowMs;
-                    _deferredRowWantOffsetDip = _verticalScrollDip;
+                    _rowState->deferredWant          = want;
+                    _rowState->deferredWantAtMs      = rows.nowMs;
+                    _rowState->deferredWantOffsetDip = _verticalScrollDip;
                     MotionScheduleAccess::RequestAt(host, *this, rows.nowMs + kRowWantRestMs, false, rows.nowMs + kRowWantRestMs);
                 }
                 else
                 {
-                    _deferredRowWant = {};
+                    _rowState->deferredWant = {};
                     SendRowWant(want);
                     if (! guard.IsCurrent())
                     {
@@ -5741,7 +5765,7 @@ void Grid::Paint(ControlHost& host) const
                 }
             }
             else if (wholePaint)
-                _deferredRowWant = {}; // the view needs nothing a held want would bring
+                _rowState->deferredWant = {}; // the view needs nothing a held want would bring
         }
 
         // W10.1 review H2, re-review finding 2: a region paint that skipped a body item only adds to the flag (a drawn animated
@@ -5932,15 +5956,15 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
 {
     // A want held while the list moved fast is sent once it has rested 50 ms at the offset it was made for; a paint at
     // another offset holds a new one. A stale generation's want is dropped: the next paint asks afresh.
-    if (_deferredRowWant.count != 0u)
+    if (_rowState->deferredWant.count != 0u)
     {
         const bool moving  = (_scrollFeel && _scrollFeel->vertical.IsMoving()) || _pointerGesture.IsVerticalThumbDrag();
-        const uint64_t due = _deferredRowWantAtMs + kRowWantRestMs;
-        if (_deferredRowWant.generation != _modelRevision)
-            _deferredRowWant = {};
-        else if (! moving && _verticalScrollDip == _deferredRowWantOffsetDip && nowTickMs >= due)
+        const uint64_t due = _rowState->deferredWantAtMs + kRowWantRestMs;
+        if (_rowState->deferredWant.generation != _modelRevision)
+            _rowState->deferredWant = {};
+        else if (! moving && _verticalScrollDip == _rowState->deferredWantOffsetDip && nowTickMs >= due)
         {
-            const RowWant want = std::exchange(_deferredRowWant, RowWant{});
+            const RowWant want = std::exchange(_rowState->deferredWant, RowWant{});
             SendRowWant(want);
         }
         else
@@ -5950,9 +5974,9 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
         }
     }
     // The grace ends: the next paint, a whole one, draws every pending cell's placeholder and shows the episode.
-    if (_pendingEpisode == PendingEpisode::Grace)
+    if (_rowState->episode == PendingEpisode::Grace)
     {
-        const uint64_t due = _pendingEpisodeStartMs + kPlaceholderGraceMs;
+        const uint64_t due = _rowState->episodeStartMs + kPlaceholderGraceMs;
         if (nowTickMs >= due)
             Invalidate(host);
         else
@@ -5995,7 +6019,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
     }
     // W10.3: the end of the placeholders' grace and a want held while the list moved; neither is motion.
-    if (_rowAvailability)
+    if (RowAvailability())
     {
         AdvanceRowAvailability(host, nowTickMs);
         if (! guard.IsCurrent())

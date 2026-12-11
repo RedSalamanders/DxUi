@@ -6725,7 +6725,7 @@ public:
     // W10.3: the rows whose placeholders the paints drew (clipped to the body), kept without reading the model.
     [[nodiscard]] std::span<const D2D1_RECT_F> DebugGetPlaceholderRowRects() const noexcept
     {
-        return _placeholderRowRects;
+        return _rowState ? std::span<const D2D1_RECT_F>(_rowState->placeholderRowRects) : std::span<const D2D1_RECT_F>();
     }
     // W10.1 review L4: whether the cell whose buffers a paint or a pointer move reuses holds model data (any text, or an icon
     // bitmap reference) between them; false once each has returned it.
@@ -7033,17 +7033,29 @@ private:
         Grace,
         Shown,
     };
-    IGridRowAvailability* _rowAvailability  = nullptr; // _model as an availability, found once by SetModel
-    DWORD _rowOwnerThreadId                 = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
-    mutable PendingEpisode _pendingEpisode  = PendingEpisode::None;
-    mutable uint64_t _pendingEpisodeStartMs = 0u; // on the host's animation clock
-    mutable RowWant _rowWant;                     // the last want sent
-    mutable RowWant _deferredRowWant;             // a want held while the list moves fast, sent once it has rested 50 ms
-    mutable uint64_t _deferredRowWantAtMs    = 0u;
-    mutable double _deferredRowWantOffsetDip = 0.0; // the vertical offset the held want was made at
-    std::wstring _pendingStateText;
-    // The rows whose placeholders the paints drew, clipped to the body, each once: what a pulse repaints alone (W10.3).
-    mutable std::vector<D2D1_RECT_F> _placeholderRowRects;
+    // Everything the asynchronous rows need, in one block behind one pointer: allocated by SetModel when the model is an
+    // IGridRowAvailability (or by SetPendingStateText with a text), so a Grid without such a model pays one pointer. The
+    // block outlives a model that is not an availability only to keep a pending-state text set before any model.
+    struct RowAvailabilityState final
+    {
+        IGridRowAvailability* availability = nullptr; // _model as an availability, found once by SetModel
+        DWORD ownerThreadId                = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
+        PendingEpisode episode             = PendingEpisode::None;
+        uint64_t episodeStartMs            = 0u; // on the host's animation clock
+        RowWant want;                            // the last want sent
+        RowWant deferredWant;                    // a want held while the list moves fast, sent once it has rested 50 ms
+        uint64_t deferredWantAtMs    = 0u;
+        double deferredWantOffsetDip = 0.0; // the vertical offset the held want was made at
+        std::wstring pendingStateText;
+        // The rows whose placeholders the paints drew, clipped to the body, each once: what a pulse repaints alone (W10.3).
+        std::vector<D2D1_RECT_F> placeholderRowRects;
+    };
+    std::unique_ptr<RowAvailabilityState> _rowState;
+    // The model's availability, or null: the one test of every reader that walks rows.
+    [[nodiscard]] IGridRowAvailability* RowAvailability() const noexcept
+    {
+        return _rowState ? _rowState->availability : nullptr;
+    }
     // The placeholders' opacity, taken from this one place (a pulse is a later slice).
     [[nodiscard]] static float PlaceholderOpacity() noexcept
     {
