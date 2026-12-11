@@ -226,9 +226,43 @@ inline void TestStackGlideMovesFromTheDrawnPlace(GraphicsFixture& gpu)
           "W5.5 B1 test 2: at the settle instant the children are at their layout and no further frame is asked");
 }
 
+// ---- 3. Final layout for input and accessibility --------------------------------------------------------------------------
+// In the first frame of the glide the blue child is drawn over the green child's final place and the green child over the red
+// child's: the host's hit test at the green child's final place finds the green child, at its drawn place the red one, and the
+// UI Automation element at the green child's final place is the green child with its final rectangle.
+inline void TestStackGlideHitsAndUiaUseTheFinalLayout(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    AccessibilityBuildCost::Client client(view.view, 0x5C2B03u, view.width, view.height);
+    static_cast<void>(client.Publish());
+    const float greenDrawn = view.CenterY(1);
+    view.Grow();
+    view.Frame();
+    const float greenFinal = view.CenterY(1);
+    Check(view.DrawnDy(1) == -40.0f, "W5.5 B1 test 3: the green child is drawn at its old place");
+    const DxUi::Control* atFinal = view.view.Controls().DebugHitTestControl(D2D1::Point2F(120.0f, greenFinal));
+    const DxUi::Control* atDrawn = view.view.Controls().DebugHitTestControl(D2D1::Point2F(120.0f, greenDrawn));
+    static_cast<void>(client.Publish());
+    wil::com_ptr_nothrow<IRawElementProviderFragment> hit;
+    Hr(client.Provider()->ElementProviderFromPoint(120.0, greenFinal, hit.put()), "W5.5 B1 test 3: UIA element from point");
+    UiaRect bounds{};
+    if (hit)
+        Hr(hit->get_BoundingRectangle(&bounds), "W5.5 B1 test 3: UIA bounding rectangle");
+    const D2D1_RECT_F final = view.children[1]->GetBounds();
+    std::cout << "W5.5 B1 test 3: hit at the green child's final place: " << (atFinal == view.children[1] ? "green" : "other")
+              << ", at its drawn place: " << (atDrawn == view.children[0] ? "red" : "other") << "; UIA element there: top " << bounds.top << " height "
+              << bounds.height << " (final top " << final.top << " height " << final.bottom - final.top << "); still gliding " << view.TickRequested() << "\n";
+    Check(atFinal == view.children[1] && atDrawn == view.children[0], "W5.5 B1 test 3: hit testing uses the final layout during the glide");
+    Check(hit && std::fabs(bounds.top - static_cast<double>(final.top)) <= 0.5 &&
+              std::fabs(bounds.height - static_cast<double>(final.bottom - final.top)) <= 0.5,
+          "W5.5 B1 test 3: the UI Automation rectangle of a gliding child is its final rectangle");
+    Check(view.TickRequested(), "W5.5 B1 test 3: the checks leave the glide running");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
+    {L"TestStackGlideHitsAndUiaUseTheFinalLayout", &TestStackGlideHitsAndUiaUseTheFinalLayout},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
