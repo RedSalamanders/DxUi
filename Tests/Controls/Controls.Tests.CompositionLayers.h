@@ -67,3 +67,7 @@ void TestCompositionLayerPromotionDuringDemotionReturnsOnWarp();
 // Round 2a, review finding 8: a promotion with nothing changing inside paints its layer once; a layer demoted before any commit
 // showed it (in its subtree's first paint into it) goes at once, no commit showing its visual, the card whole in the main surface.
 void TestCompositionLayerWastesNoWorkOnWarp();
+// Round 2b, review finding 1: a promoted card whose page goes out in a PageHost transition, (A) drawn from its snapshot and (B)
+// painted live, held at its start and then halfway: in every frame the card is shown once (never a hole, never a copy at
+// another place or with other pixels), and the layer leaves through the protocol.
+void TestCompositionLayerLeavesAPageInTransitionOnWarp();

@@ -199,6 +199,9 @@ struct CompositionLayer final
     uint64_t promotionWaitTicks = 0u;
     bool removalPending         = false; // promoted; the frame that takes the subtree out of the main surface is still to come
     bool promotionMeasured      = false;
+    // Round 2b: a main pass of this frame met the subtree where a layer cannot show what the main surface shows (Divert); the
+    // frame's end sends the layer back to the main surface through the protocol.
+    uint64_t refusedFrame = 0u;
     // The world and pixel scale the subtree was last met under (Panel::Paint's), so the end of a frame can ask whether its extent
     // still meets the view.
     D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Identity();
@@ -227,19 +230,20 @@ struct CompositionLayers final
     bool quietFrame                  = false; // the frame repaints only what the last end of frame asked for (round 2a)
     bool asked                       = false; // askedRegion is what the next frame repaints if nothing else changes
     std::array<RECT, 8u> askedRects{};        // ControlHost::PaintRegion's rectangles (a private type: copied, sizes checked)
-    uint8_t askedCount       = 0u;
-    bool askedFull           = false;
-    uint64_t heldBytes       = 0u; // pixel bytes of the layers' surfaces held now (width * height * 4 each)
-    uint64_t peakBytes       = 0u; // the most held at once since the layers object was made
-    uint64_t askedEpoch      = 0u; // the host's invalidation epoch then (W2.4): no invalidation since, the region is the asked one
-    uint64_t presentedFrames = 0u;
-    bool frameBegun          = false;
-    uint64_t presentsAtBegin = 0u;
-    int64_t frameStartTicks  = 0;
-    uint64_t commits         = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
-    size_t shownVisuals      = 0u;
-    uint64_t undrawnCommits  = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
-    HRESULT lost             = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
+    uint8_t askedCount                      = 0u;
+    bool askedFull                          = false;
+    uint64_t heldBytes                      = 0u; // pixel bytes of the layers' surfaces held now (width * height * 4 each)
+    uint64_t peakBytes                      = 0u; // the most held at once since the layers object was made
+    uint64_t askedEpoch                     = 0u; // the host's invalidation epoch then (W2.4): no invalidation since, the region is the asked one
+    uint64_t presentedFrames                = 0u;
+    bool frameBegun                         = false;
+    uint64_t presentsAtBegin                = 0u;
+    int64_t frameStartTicks                 = 0;
+    uint64_t commits                        = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
+    size_t shownVisuals                     = 0u;
+    uint64_t undrawnCommits                 = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
+    HRESULT lost                            = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
+    Detail::LayerRefusalForTest lastRefusal = Detail::LayerRefusalForTest::None; // diagnostics (Describe, round 2b)
 };
 
 namespace Detail
@@ -399,6 +403,17 @@ catch (...)
     return dynamic_cast<const PopupLayer*>(ControlModelQueryAccess::LogicalParent(owner)) != nullptr;
 }
 
+// Round 2b (review finding 1): an ancestor PageHost has a transition in flight. Its outgoing page is drawn from a snapshot (which
+// holds the subtree) or live under the PageHost's fade layer or clip and a moving offset, its incoming page live the same way:
+// none of which a layer above the main surface shows. The subtree is then not held by a layer.
+[[nodiscard]] bool InPageTransition(const Control& owner) noexcept
+{
+    for (const Control* control = ControlModelQueryAccess::LogicalParent(owner); control != nullptr; control = ControlModelQueryAccess::LogicalParent(*control))
+        if (const auto* const pages = dynamic_cast<const PageHost*>(control); pages != nullptr && pages->HasActiveTransition())
+            return true;
+    return false;
+}
+
 // What the tree does with the layer's owner (review H1, M5), read from the tree at the end of every frame, never from whether
 // Divert was reached (a region frame that misses the layer, or a hidden ancestor, never reaches it). Gone: not visible through
 // every ancestor up to this host's current root, or its extent misses the view (nothing shows it, the layer goes at once).
@@ -428,7 +443,9 @@ enum class TreeShows : uint8_t
     D2D1_RECT_F rect{};
     if (! ViewRectPx(host, owner, layer.world, layer.scale, viewPx, rect))
         return TreeShows::Gone;
-    return InLayerPlace(owner) ? TreeShows::Layer : TreeShows::Elsewhere;
+    // Round 2b (review finding 1): a page in a PageHost transition is shown by the PageHost (from its snapshot, which holds the
+    // subtree, or live under its fade, clip and offset), never by a layer at rest: the main surface paints it.
+    return InLayerPlace(owner) && ! InPageTransition(owner) ? TreeShows::Layer : TreeShows::Elsewhere;
 }
 } // namespace
 
@@ -455,6 +472,16 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Review L3: a capture-only frame paints the main surface as the screen has it and leaves the layers as they are.
     if (layers.captureOnly)
         return inPlace && layer.state == LayerState::Promoted;
+    // Round 2b (review finding 1): reached on the frame's context inside a PageHost transition (a page painted live under the
+    // PageHost's fade or clip and offset): the main surface paints the subtree from this pass on, and the frame's end sends the
+    // layer back through the protocol (or drops it at once when no commit has shown it).
+    const bool refused = InPageTransition(child);
+    if (refused)
+    {
+        layer.refusedFrame = layers.frame;
+        layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+    }
+    const bool holdable = inPlace && ! refused;
     // Whether the main pass paints the subtree's whole extent: its paint area is unbounded or holds the extent (round 2a).
     const auto mainPaintsWhole = [&host, &child]() noexcept
     {
@@ -480,9 +507,9 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     };
     // Whether the main surface leaves the subtree to the layer (Promoted) or paints it too (design 3.4: Promoting, Demoting); a
     // main pass that paints it whole is noted (round 2a: what a removal waits for).
-    const auto leaveToLayer = [&layers, inPlace, &mainPaintsWhole](CompositionLayer& entry) noexcept
+    const auto leaveToLayer = [&layers, holdable, &mainPaintsWhole](CompositionLayer& entry) noexcept
     {
-        if (entry.state == LayerState::Promoted && inPlace)
+        if (entry.state == LayerState::Promoted && holdable)
         {
             entry.divertFrame = layers.frame;
             entry.mainWhole   = false;
@@ -494,7 +521,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
             entry.mainWhole = true;
         return false;
     };
-    if (layer.state == LayerState::Demoting || ! inPlace || layer.paintedFrame == layers.frame)
+    if (layer.state == LayerState::Demoting || ! holdable || layer.paintedFrame == layers.frame)
         return leaveToLayer(layer);
     // Round 2a: in a frame that repaints only what the layers asked for, a committed promotion awaiting its confirmation, or the
     // frame that takes the subtree out of the main surface (review finding 8), finds the layer current: it is not painted (or
@@ -816,7 +843,11 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         }
         // Round 2a (review finding 4): a layer whose paint failed, or whose owner left the PopupLayer, is demoted through the
         // protocol; the whole view is painted again, so the main surface holds the whole subtree before its visual goes.
-        if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere) && layer.state != LayerState::Demoting)
+        // Round 2b: a main pass of this frame refused it (Divert), or the tree shows it in a page transition.
+        const bool refused = layer.refusedFrame == layers.frame || (shows == TreeShows::Elsewhere && InPageTransition(*layer.owner));
+        if (refused)
+            layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+        if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere || refused) && layer.state != LayerState::Demoting)
         {
             if (! layer.committed)
             {
@@ -996,6 +1027,12 @@ try
     }
     CompositionLayers& layers = *host._compositionLayers;
     DropExpired(layers, host._dcompVisual.get());
+    // Round 2b (review finding 1): refused while the control's page is in a PageHost transition; it stays in the main surface.
+    if (InPageTransition(control))
+    {
+        layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+        return false;
+    }
     if (CompositionLayer* const existing = FindLayer(layers, control))
     {
         // Round 2a (review finding 7): a promotion during a demotion returns the layer to Promoting: its visual stays, it is painted
@@ -1064,6 +1101,7 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
     described.commits        = host._compositionLayers->commits;
     described.shownVisuals   = host._compositionLayers->shownVisuals;
     described.undrawnCommits = host._compositionLayers->undrawnCommits;
+    described.lastRefusal    = host._compositionLayers->lastRefusal;
     for (const auto& layer : host._compositionLayers->layers)
     {
         described.layers.push_back(

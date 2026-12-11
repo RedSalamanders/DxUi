@@ -15,6 +15,13 @@ namespace DxUi
 {
 namespace Detail
 {
+// Round 2b: why a subtree is not held by a layer although its promotion was asked (Describe). A layer cannot show what the main
+// surface would show there, so the subtree stays in, or goes back to, the main surface.
+enum class LayerRefusalForTest : uint8_t
+{
+    None,
+    PageTransition, // an ancestor PageHost has a transition in flight (snapshot, fade, clip and offset; review finding 1)
+};
 struct CompositionLayerForTest final
 {
     const Control* owner = nullptr;
@@ -48,6 +55,8 @@ struct CompositionLayersForTest final
     size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
     // Commits made while a visual in the tree held a surface whose last update was not wholly drawn (review M4: never).
     uint64_t undrawnCommits = 0u;
+    // Round 2b: the last refusal (a promotion refused, or a layer sent back to the main surface), None if there was none.
+    LayerRefusalForTest lastRefusal = LayerRefusalForTest::None;
 };
 // How a promotion's commit is confirmed before the next frame takes the subtree out of the main surface (DebugSetPromotionConfirmForTest).
 enum class PromotionConfirmForTest : uint8_t

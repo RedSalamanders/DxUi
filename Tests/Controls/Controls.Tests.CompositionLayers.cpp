@@ -3,6 +3,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls/DxUi.CompositionLayers.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "GraphicsFixture.h"
 #include "Support.Tests.EmbeddedClock.h"
 #include "Support.Tests.PresentedWindowCapture.h"
@@ -1859,6 +1860,155 @@ void TestCompositionLayerWastesNoWorkOnWarp()
         }
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the windows close");
         Require(failures.empty(), std::format("a layer wastes work: {}", failures).c_str());
+    });
+}
+
+namespace
+{
+// Round 2b: what the screen shows now (the composed read) against what the main surface alone would show (the frame painted
+// with layers off), the card shown once: outside every layer pixel nothing differs (no hole, no copy elsewhere), and where a
+// layer is opaque its pixel is the reference's (the same place and the same pixels). Where a layer is partly transparent
+// over a main surface that still holds the card (the protocol's overlap frames, Promoting and Demoting) nothing is judged.
+// Empty when it holds; what differs otherwise.
+[[nodiscard]] std::string CardShownOnce(AttachedHostWindow& window, const std::string& what)
+{
+    WindowHostBitmapCapture composed;
+    Require(DxUi::Detail::DebugCaptureComposedForTest(window.Host(), composed), "the composed read renders");
+    const auto layers = Layers(window.Host());
+    DxUi::Detail::DebugSetLayersEnabledForTest(false);
+    const auto layersOn                     = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+    const WindowHostBitmapCapture reference = Capture(window, "the frame with layers off renders");
+    if (layers.layers.empty() || layers.layers.front().record.widthPx == 0u)
+    {
+        const size_t differing = DifferingPixels(composed, reference);
+        return differing == 0u ? std::string{} : std::format("{}: {} pixels differ from the main surface alone (no layer)", what, differing);
+    }
+    const OracleCounts counts = CompareByLayerAlpha(composed, reference, layers.layers.front());
+    if (counts.alphaZero == 0u && counts.alphaOpaque == 0u)
+        return {};
+    return std::format("{}: {} pixels outside the layer and {} opaque layer pixels differ from the main surface alone (layer {})",
+                       what,
+                       counts.alphaZero,
+                       counts.alphaOpaque,
+                       layers.layers.front().promoted ? "promoted" : (layers.layers.front().demoting ? "demoting" : "promoting"));
+}
+
+// Round 2b, finding 1: the card's PopupLayer on page A of a PageHost over the whole view.
+struct PageScene final
+{
+    DxUi::PageHost* pages   = nullptr;
+    DxUi::PopupLayer* popup = nullptr;
+    Card* card              = nullptr;
+};
+
+PageScene BuildPageScene(DxUi::ControlHost& host)
+{
+    auto root     = std::make_unique<DxUi::Panel>();
+    auto* stripes = root->AddChild<Stripes>();
+    Require(stripes != nullptr, "the stripes are added");
+    stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    PageScene scene;
+    scene.pages = root->AddChild<DxUi::PageHost>();
+    Require(scene.pages != nullptr, "the page host is added");
+    scene.pages->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    auto page   = std::make_unique<DxUi::Panel>();
+    scene.popup = page->AddChild<DxUi::PopupLayer>();
+    Require(scene.popup != nullptr, "the popup layer is added to page A");
+    scene.popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+    scene.card = scene.popup->AddChild<Card>(false);
+    Require(scene.card != nullptr, "the card is added");
+    scene.card->SetBounds(kCardDip);
+    auto* label = scene.card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+    Require(label != nullptr, "the card's label is added");
+    label->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 30.0f, kCardDip.right - 12.0f, kCardDip.top + 54.0f));
+    scene.pages->SetPage(std::move(page));
+    host.SetRoot(std::move(root));
+    return scene;
+}
+
+// Steps frames while the window has something to paint, judging each with CardShownOnce; notes whether the layer was seen
+// demoting (it left through the protocol) and counts the frames it was still there.
+void StepShownOnce(AttachedHostWindow& window, const char* phase, std::string& failures, bool& sawDemoting, int& framesWithLayer)
+{
+    for (int frame = 0; frame < 16 && (GetUpdateRect(window.Hwnd(), nullptr, FALSE) != FALSE || window.Host().DebugGetFramePacerStateForTest().deferred);
+         ++frame)
+    {
+        Step(window);
+        const auto layers = Layers(window.Host());
+        if (! layers.layers.empty())
+        {
+            ++framesWithLayer;
+            sawDemoting = sawDemoting || layers.layers.front().demoting;
+        }
+        const std::string found = CardShownOnce(window, std::format("{} frame {}", phase, frame));
+        std::cerr << std::format("    [W5.9] {} frame {}: {} layer(s){}{}\n",
+                                 phase,
+                                 frame,
+                                 layers.layers.size(),
+                                 layers.layers.empty() ? "" : (layers.layers.front().demoting ? " (demoting)" : ""),
+                                 found.empty() ? ", the card shown once" : "");
+        if (! found.empty())
+            failures += (failures.empty() ? "" : "; ") + found;
+    }
+}
+} // namespace
+
+void TestCompositionLayerLeavesAPageInTransitionOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        DxUi::Detail::SetPageTransitionModeForTest(DxUi::Detail::PageTransitionMode::Full);
+        const auto restore = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::SetPageTransitionModeForTest(std::nullopt);
+            DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+        });
+        std::string failures;
+        // (A) the outgoing page drawn from its snapshot (which holds the card); (B) painted live (no snapshot fits), under the
+        // PageHost's fade and clip.
+        for (const bool live : {false, true})
+        {
+            DxUi::Detail::SetPageSnapshotBudgetForTest(live ? std::optional<uint64_t>{1u} : std::nullopt);
+            const char* name       = live ? "(B) the outgoing page painted live" : "(A) the outgoing page drawn from its snapshot";
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const PageScene scene  = BuildPageScene(host);
+            Place(*window, 96u);
+            ScreenModel model = PromoteObserved(*window, *scene.card);
+            static_cast<void>(model);
+            scene.pages->SetPage(std::make_unique<DxUi::Panel>());
+            Require(scene.pages->HasActiveTransition(), "page B's transition is in flight");
+            // The transition held at its start (the outgoing page at rest), then moved halfway (slid and faded).
+            std::string found;
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            scene.pages->DebugFreezeTransitionProgress(0.0f);
+            host.Invalidate();
+            StepShownOnce(*window, std::format("{}, at its start", name).c_str(), found, sawDemoting, framesWithLayer);
+            scene.pages->DebugFreezeTransitionProgress(0.5f);
+            host.Invalidate();
+            StepShownOnce(*window, std::format("{}, halfway", name).c_str(), found, sawDemoting, framesWithLayer);
+            if (! Layers(host).layers.empty())
+                found += std::format("{}the layer still holds the card during the transition", found.empty() ? "" : "; ");
+            else if (! sawDemoting)
+                found += std::format("{}the layer went without a demotion through the protocol", found.empty() ? "" : "; ");
+            if (Layers(host).lastRefusal != DxUi::Detail::LayerRefusalForTest::PageTransition)
+                found += std::format("{}Describe does not name the page transition", found.empty() ? "" : "; ");
+            std::cerr << std::format("    [W5.9] {}: the layer was there in {} frame(s) of the transition\n", name, framesWithLayer);
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", name, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer holds a card whose page is in a transition: {}", failures).c_str());
     });
 }
 #pragma warning(pop)
