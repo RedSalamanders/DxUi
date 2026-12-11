@@ -2346,8 +2346,13 @@ float ComboBox::EnsureEditableCaretVisible(const ControlHost* host, float availa
     const D2D1_RECT_F textRect                      = GetEditableTextRect();
     const DWRITE_READING_DIRECTION readingDirection = ResolveReadingDirection(GetFlowDirection());
     const float heightDip                           = std::max(1.0f, textRect.bottom - textRect.top);
-    const wil::com_ptr<IDWriteTextLayout> layout =
-        GetOrCreateSingleLineLayout(host, Text(), std::max(1.0f, availableWidthDip + _editableHorizontalScrollDip), heightDip, readingDirection);
+    // W5.12, as TextField::EnsureCaretVisible: a right-to-left line is anchored at its layout's right edge, so measured in a
+    // layout as wide as the box plus the scroll the caret moved with the scroll (the scroll grew by the padding at every
+    // paint). It is measured in the layout the line has without scroll (as wide as the text and its margin), and scrolls at
+    // most what that layout is wider than the box, so Paint's layout is that same one.
+    const bool rightToLeft                       = readingDirection == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
+    const wil::com_ptr<IDWriteTextLayout> layout = GetOrCreateSingleLineLayout(
+        host, Text(), std::max(1.0f, rightToLeft ? availableWidthDip : availableWidthDip + _editableHorizontalScrollDip), heightDip, readingDirection);
     const float caretOffset = MeasureCaretOffsetDip(layout.get(), Text(), _caretIndex);
     const float padding     = 6.0f;
     if (caretOffset < _editableHorizontalScrollDip + padding)
@@ -2358,6 +2363,8 @@ float ComboBox::EnsureEditableCaretVisible(const ControlHost* host, float availa
     {
         _editableHorizontalScrollDip = std::max(0.0f, caretOffset - availableWidthDip + padding);
     }
+    if (rightToLeft && layout)
+        _editableHorizontalScrollDip = std::min(_editableHorizontalScrollDip, std::max(0.0f, layout->GetMaxWidth() - availableWidthDip));
     return caretOffset;
 }
 
