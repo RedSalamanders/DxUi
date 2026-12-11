@@ -1436,6 +1436,97 @@ inline void TestTreeCollapsePictureIsTheRowsAsDrawn()
     Check(shown == rest, "W5.5 H1 c: the collapse's first frame draws exactly the rows that were drawn");
 }
 
+// The largest difference of one colour channel between two frames over `rect` (DIPs at 96 DPI), and how many pixels differ.
+struct RegionDifference
+{
+    int largest      = 0;
+    size_t differing = 0u;
+    // The pixels that differ by more than 3 levels lie in [leftPx, rightPx) x [topPx, bottomPx) (empty: none).
+    size_t leftPx = SIZE_MAX, topPx = SIZE_MAX, rightPx = 0u, bottomPx = 0u;
+};
+[[nodiscard]] inline RegionDifference CompareRegion(const std::vector<uint8_t>& want,
+                                                    const std::vector<uint8_t>& got,
+                                                    UINT width,
+                                                    const D2D1_RECT_F& rect) noexcept
+{
+    RegionDifference difference;
+    for (auto y = static_cast<size_t>(rect.top); y < static_cast<size_t>(rect.bottom); ++y)
+        for (auto x = static_cast<size_t>(rect.left); x < static_cast<size_t>(rect.right); ++x)
+        {
+            int pixel = 0;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+            {
+                const size_t at = (((y * width) + x) * 4u) + channel;
+                pixel           = (std::max)(pixel, std::abs(static_cast<int>(want[at]) - static_cast<int>(got[at])));
+            }
+            difference.largest = (std::max)(difference.largest, pixel);
+            difference.differing += pixel != 0 ? 1u : 0u;
+            if (pixel > 3)
+            {
+                difference.topPx    = (std::min)(difference.topPx, y);
+                difference.bottomPx = (std::max)(difference.bottomPx, y + 1u);
+                difference.leftPx   = (std::min)(difference.leftPx, x);
+                difference.rightPx  = (std::max)(difference.rightPx, x + 1u);
+            }
+        }
+    return difference;
+}
+
+// Round 3, point 1 (re-review finding 1): a toggle that reverses its folder's own toggle in flight keeps the fade its rows
+// show. A folder of 5 entries above 10 tail rows (a) expands, and 100 ms later (its entries still fading in) collapses: the
+// collapse's picture holds the entries without the expansion's fade, which the merged band then applies once (a failing frame
+// draws them at about p squared instead of p, a dimming step); (b) collapses, and 100 ms later expands again (a guard). The
+// region below the folder's row in the reversing toggle's first frame equals the frame before it: the same instant, so the
+// same places and the same alpha. A channel may differ by the rounding of drawing a row through a picture rather than
+// directly (kRounding); the fade drawn twice differs by tens of levels.
+inline void TestTreeReversedToggleKeepsTheFade()
+{
+    constexpr int kRounding = 3;
+    size_t failing          = 0u;
+    for (const bool expandFirst : {true, false})
+    {
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 5u, .expanded = ! expandFirst}}, size_t{10u});
+        Check(glide.Tree().RequestExpandedState(0u, expandFirst), "point 1: the folder toggles");
+        glide.Frame();
+        PlayFor(glide, 100u);
+        Check(glide.Moving(), "point 1: 100 ms later the first toggle still glides");
+        const std::optional<D2D1_RECT_F> folderRow = glide.Tree().GetVisibleItemHitRect(0u);
+        Check(folderRow.has_value(), "point 1: the folder's row is shown");
+        const D2D1_RECT_F bounds = glide.Tree().GetBounds();
+        // The folder's entries and the row below them. Not the viewport's bottom edge: (b)'s expansion makes the content
+        // scrollable, so the edge fade over the rows there (W5.7) appears at its first frame, whatever the glide draws.
+        const D2D1_RECT_F below =
+            D2D1::RectF(bounds.left, folderRow->bottom, bounds.right - 16.0f, (std::min)(bounds.bottom - 4.0f, folderRow->bottom + (6.0f * 28.0f)));
+        const std::vector<uint8_t> want = glide.Pixels();
+        const auto describe             = [&](const char* when)
+        {
+            const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+            std::cout << "  " << when << ":";
+            for (size_t band = 0u; band < geometry.bandCount; ++band)
+                std::cout << " band [" << geometry.bands[band].from << ", " << geometry.bands[band].key << ") kind "
+                          << static_cast<int>(geometry.bands[band].kind) << " offset " << geometry.bands[band].offset << " fraction "
+                          << geometry.bands[band].fraction << ";";
+            std::cout << " picture at " << geometry.ghostDest.top << " (segment " << geometry.ghostSegment << ")\n";
+        };
+        describe("before");
+        Check(glide.Tree().RequestExpandedState(0u, ! expandFirst), "point 1: the folder toggles back");
+        glide.Frame();
+        describe("after");
+        Check(glide.Moving(), "point 1: the reversing toggle glides");
+        const bool picture                = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u;
+        const RegionDifference difference = CompareRegion(want, glide.Pixels(), glide.Width(), below);
+        std::cout << "W5.5 r3 point 1 " << (expandFirst ? "a (collapse reverses an expansion)" : "b (expansion reverses a collapse)") << ": picture " << picture
+                  << ", largest channel difference " << difference.largest << ", " << difference.differing
+                  << " pixels differ below the folder at the reversing toggle's first frame";
+        if (difference.bottomPx != 0u)
+            std::cout << " (by more than 3 levels in x [" << difference.leftPx << ", " << difference.rightPx << "), y [" << difference.topPx << ", "
+                      << difference.bottomPx << "); region y [" << below.top << ", " << below.bottom << "))";
+        std::cout << "\n";
+        failing += difference.largest <= kRounding && (! expandFirst || picture) ? 0u : 1u;
+    }
+    Check(failing == 0u, "W5.5 r3 point 1: a toggle that reverses its folder's toggle in flight draws its rows at the alpha they had");
+}
+
 // L4: the picture's paint reads the model; a read that publishes a change of another count ends the glide in flight during
 // that paint. The collapse then ends cleanly: nothing reads the released glide (run under the address sanitizer too), the
 // rows land and nothing is held or ticked afterwards.
@@ -2121,6 +2212,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeHiddenMidCollapseHoldsNoPicture", &TestTreeHiddenMidCollapseHoldsNoPicture},
         {L"TestTreeGlideRegionFramesMatchWholeFrames", &TestTreeGlideRegionFramesMatchWholeFrames},
         {L"TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide", &TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide},
+        {L"TestTreeReversedToggleKeepsTheFade", &TestTreeReversedToggleKeepsTheFade},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
