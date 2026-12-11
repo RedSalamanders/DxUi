@@ -1238,6 +1238,113 @@ public:
     mutable size_t paints = 0u;
 };
 
+// The frame `now` against `reference` moved by kx columns and ky rows, inside the moved Panel's box (660 x 480 DIP): per element
+// of the scene the pixels that differ and the largest channel difference (the last entry: outside every element).
+struct RigidComparison final
+{
+    size_t pixels = 0u;
+    int largest   = 0;
+    std::vector<size_t> counts;
+    std::vector<int> largestOf;
+};
+[[nodiscard]] inline RigidComparison CompareRigid(const ParityFrame& reference,
+                                                  const ParityFrame& now,
+                                                  const std::vector<IdentityElement>& elements,
+                                                  float scale,
+                                                  int kx,
+                                                  int ky,
+                                                  std::string_view host,
+                                                  UINT dpi,
+                                                  size_t printPerElement)
+{
+    RigidComparison result;
+    result.counts.assign(elements.size() + 1u, 0u);
+    result.largestOf.assign(elements.size() + 1u, 0);
+    if (kx < 0 || ky < 0)
+        return result;
+    const auto right  = static_cast<UINT>((std::min)(static_cast<float>(now.widthPx), std::floor(660.0f * scale)));
+    const auto bottom = static_cast<UINT>((std::min)(static_cast<float>(now.heightPx), std::floor(480.0f * scale)));
+    for (UINT y = static_cast<UINT>(ky); y < bottom; ++y)
+        for (UINT x = static_cast<UINT>(kx); x < right; ++x)
+        {
+            const size_t at   = (static_cast<size_t>(y) * now.widthPx + x) * 4u;
+            const size_t from = (static_cast<size_t>(y - static_cast<UINT>(ky)) * now.widthPx + (x - static_cast<UINT>(kx))) * 4u;
+            int difference    = 0;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                difference = (std::max)(difference, std::abs(static_cast<int>(now.bgra[at + channel]) - static_cast<int>(reference.bgra[from + channel])));
+            if (difference == 0)
+                continue;
+            ++result.pixels;
+            result.largest = (std::max)(result.largest, difference);
+            size_t owner   = elements.size();
+            for (size_t index = 0u; index < elements.size(); ++index)
+            {
+                const D2D1_RECT_F& r = elements[index].dip; // in the untransformed frame, grown by 2 DIP
+                const float sx = static_cast<float>(x - static_cast<UINT>(kx)) + 0.5f, sy = static_cast<float>(y - static_cast<UINT>(ky)) + 0.5f;
+                if (sx >= (r.left - 2.0f) * scale && sx < (r.right + 2.0f) * scale && sy >= (r.top - 2.0f) * scale && sy < (r.bottom + 2.0f) * scale)
+                {
+                    owner = index;
+                    break;
+                }
+            }
+            ++result.counts[owner];
+            result.largestOf[owner] = (std::max)(result.largestOf[owner], difference);
+            if (result.counts[owner] <= printPerElement && (owner == elements.size() || elements[owner].name != "Colour emoji"))
+                std::cout << "    " << host << " differs at " << dpi << " dpi, move " << kx << "," << ky << ": "
+                          << (owner < elements.size() ? elements[owner].name : std::string("outside")) << " untransformed pixel ("
+                          << (x - static_cast<UINT>(kx)) << ", " << (y - static_cast<UINT>(ky)) << ") BGRA "
+                          << std::format("{},{},{},{} moved {},{},{},{}",
+                                         reference.bgra[from],
+                                         reference.bgra[from + 1u],
+                                         reference.bgra[from + 2u],
+                                         reference.bgra[from + 3u],
+                                         now.bgra[at],
+                                         now.bgra[at + 1u],
+                                         now.bgra[at + 2u],
+                                         now.bgra[at + 3u])
+                          << '\n';
+        }
+    return result;
+}
+
+// The verdict on a comparison: every element identical, except colour emoji within kRigidEmojiLevels and the cases
+// kRigidNamedExceptions names within their bounds.
+struct RigidVerdict final
+{
+    std::string text;
+    bool holds     = true;
+    bool namedOnly = false; // a case of kRigidNamedExceptions differs (within its bound)
+    std::vector<std::string> open;
+};
+[[nodiscard]] inline RigidVerdict JudgeRigid(
+    const RigidComparison& comparison, const std::vector<IdentityElement>& elements, std::string_view host, UINT dpi, int kx, int ky, std::string_view where)
+{
+    RigidVerdict verdict;
+    verdict.text = std::format("{} pixels differ, largest channel difference {}", comparison.pixels, comparison.largest);
+    for (size_t index = 0u; index < comparison.counts.size(); ++index)
+    {
+        if (comparison.counts[index] == 0u)
+            continue;
+        const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
+        verdict.text += std::format("; {} {} (largest {})", name, comparison.counts[index], comparison.largestOf[index]);
+        const auto named = std::find_if(kRigidNamedExceptions.begin(), kRigidNamedExceptions.end(), [&](const RigidException& e) {
+            return (e.host.empty() || e.host == host) && e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
+        });
+        if (named != kRigidNamedExceptions.end())
+        {
+            verdict.namedOnly = true;
+            if (named->open)
+                verdict.open.push_back(std::format(
+                    "{}: {} {} pixels (largest {}), left out by name, cause not isolated", where, name, comparison.counts[index], comparison.largestOf[index]));
+            else if (comparison.largestOf[index] > named->levels)
+                verdict.holds = false;
+        }
+        else if (name != "Colour emoji" || comparison.largestOf[index] > kRigidEmojiLevels)
+            verdict.holds = false;
+    }
+    return verdict;
+}
+
 template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, std::string_view host)
 {
     std::vector<std::string> failures;
@@ -1348,86 +1455,18 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                                                ky));
                 continue;
             }
-            std::vector<size_t> counts(elements.size() + 1u, 0u);
-            std::vector<int> largestOf(elements.size() + 1u, 0);
-            size_t pixels     = 0u;
-            int largest       = 0;
-            const auto right  = static_cast<UINT>((std::min)(static_cast<float>(now.widthPx), std::floor(660.0f * scale)));
-            const auto bottom = static_cast<UINT>((std::min)(static_cast<float>(now.heightPx), std::floor(480.0f * scale)));
-            for (UINT y = static_cast<UINT>(ky); y < bottom; ++y)
-                for (UINT x = static_cast<UINT>(kx); x < right; ++x)
-                {
-                    const size_t at   = (static_cast<size_t>(y) * now.widthPx + x) * 4u;
-                    const size_t from = (static_cast<size_t>(y - static_cast<UINT>(ky)) * now.widthPx + (x - static_cast<UINT>(kx))) * 4u;
-                    int difference    = 0;
-                    for (size_t channel = 0u; channel < 4u; ++channel)
-                        difference =
-                            (std::max)(difference, std::abs(static_cast<int>(now.bgra[at + channel]) - static_cast<int>(reference.bgra[from + channel])));
-                    if (difference == 0)
-                        continue;
-                    ++pixels;
-                    largest      = (std::max)(largest, difference);
-                    size_t owner = elements.size();
-                    for (size_t index = 0u; index < elements.size(); ++index)
-                    {
-                        const D2D1_RECT_F& r = elements[index].dip; // in the untransformed frame, grown by 2 DIP
-                        const float sx = static_cast<float>(x - static_cast<UINT>(kx)) + 0.5f, sy = static_cast<float>(y - static_cast<UINT>(ky)) + 0.5f;
-                        if (sx >= (r.left - 2.0f) * scale && sx < (r.right + 2.0f) * scale && sy >= (r.top - 2.0f) * scale && sy < (r.bottom + 2.0f) * scale)
-                        {
-                            owner = index;
-                            break;
-                        }
-                    }
-                    ++counts[owner];
-                    largestOf[owner] = (std::max)(largestOf[owner], difference);
-                    if (counts[owner] <= 8u && (owner == elements.size() || elements[owner].name != "Colour emoji"))
-                        std::cout << "    " << host << " differs at " << dpi << " dpi, move " << kx << "," << ky << ": "
-                                  << (owner < elements.size() ? elements[owner].name : std::string("outside")) << " untransformed pixel ("
-                                  << (x - static_cast<UINT>(kx)) << ", " << (y - static_cast<UINT>(ky)) << ") BGRA "
-                                  << std::format("{},{},{},{} moved {},{},{},{}",
-                                                 reference.bgra[from],
-                                                 reference.bgra[from + 1u],
-                                                 reference.bgra[from + 2u],
-                                                 reference.bgra[from + 3u],
-                                                 now.bgra[at],
-                                                 now.bgra[at + 1u],
-                                                 now.bgra[at + 2u],
-                                                 now.bgra[at + 3u])
-                                  << '\n';
-                }
-            std::string text = std::format("{} pixels differ, largest channel difference {}", pixels, largest);
-            bool holds       = true;
-            bool namedOnly   = false; // a case of kRigidNamedExceptions differs (within its bound)
-            for (size_t index = 0u; index < counts.size(); ++index)
-            {
-                if (counts[index] == 0u)
-                    continue;
-                const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
-                text += std::format("; {} {} (largest {})", name, counts[index], largestOf[index]);
-                const auto named = std::find_if(kRigidNamedExceptions.begin(), kRigidNamedExceptions.end(), [&](const RigidException& e) {
-                    return (e.host.empty() || e.host == host) && e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
-                });
-                if (named != kRigidNamedExceptions.end())
-                {
-                    namedOnly = true;
-                    if (named->open)
-                        open.push_back(
-                            std::format("{}: {} {} pixels (largest {}), left out by name, cause not isolated", where, name, counts[index], largestOf[index]));
-                    else if (largestOf[index] > named->levels)
-                        holds = false;
-                }
-                else if (name != "Colour emoji" || largestOf[index] > kRigidEmojiLevels)
-                    holds = false;
-            }
-            std::cout << "  " << host << " W5.13 rigid move " << where << ": " << text << '\n';
-            if (pixels == 0u)
+            const RigidComparison comparison = CompareRigid(reference, now, elements, scale, kx, ky, host, dpi, 8u);
+            RigidVerdict verdict             = JudgeRigid(comparison, elements, host, dpi, kx, ky, where);
+            open.insert(open.end(), verdict.open.begin(), verdict.open.end());
+            std::cout << "  " << host << " W5.13 rigid move " << where << ": " << verdict.text << '\n';
+            if (comparison.pixels == 0u)
                 ++identical;
-            else if (holds && namedOnly)
+            else if (verdict.holds && verdict.namedOnly)
                 ++namedCases;
-            else if (holds)
+            else if (verdict.holds)
                 ++emojiOnly;
             else
-                (kEnforceRigidMove ? failures : open).push_back(std::format("{}: {}", where, text));
+                (kEnforceRigidMove ? failures : open).push_back(std::format("{}: {}", where, verdict.text));
         }
     }
     for (const std::string& line : open)
@@ -1442,5 +1481,177 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
     std::cout << "PASS W5.13 " << host << " rigid move: of " << cases << " translations by whole device pixels, " << identical
               << " draw the untransformed frame moved by those pixels, " << emojiOnly << " differ only in colour emoji (at most " << kRigidEmojiLevels
               << " levels), " << namedCases << " differ in a case left out by name (kRigidNamedExceptions; " << open.size() << " element(s) OPEN)\n";
+}
+// W5.13 round 4b, point 1: the rigid-move scene under a SLIDING parent. A Panel holding BuildIdentityScene gets the translation
+// (0, 40 DIP) on PropertyMotion::SpringSpatial and is played frame by frame (Advance 16 ms, then an incremental frame) until it
+// rests. In every frame while it is translated, a probe inside the subtree finds the context at 96 DPI with the pixel scale in
+// the world, X exactly 0 and Y whole device pixels, and the frame equals the unmoved scene (the same scene, played as long,
+// never transformed) moved down by exactly the probe's device pixels, outside what kRigidNamedExceptions names. The translation
+// RenderEffectsAccess::Current returns after the frame is printed per frame against the probe's (a check that samples after the
+// frame must find the same rows).
+template <typename Scene, typename MakeScene> void RunSlidingParentMovesRigidly(MakeScene make, std::string_view host)
+{
+    constexpr int kWarmFrames  = 40; // the scene's own motion (focus, hover, the caret's start) rests before the slide
+    constexpr int kSlideFrames = 90;
+    std::vector<std::string> failures;
+    std::vector<std::string> open;
+    size_t slidingFrames = 0u, identical = 0u, emojiOnly = 0u, namedCases = 0u, hairlineFrames = 0u, sampledApart = 0u;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        std::vector<IdentityElement> elements;
+        const auto build = [&](IdentityTreeModel& model, DxUi::Panel*& moved, RigidWorldProbe*& probe)
+        {
+            std::unique_ptr<Scene> scene = make();
+            if constexpr (requires { scene->ShowWithoutActivation(); })
+                scene->ShowWithoutActivation();
+            scene->SetDpi(dpi);
+            DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+            theme.reducedMotion      = false;
+            scene->Host().SetTheme(theme);
+            scene->Host().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{INFINITE, 0u});
+            auto root = std::make_unique<DxUi::Panel>();
+            moved     = root->AddChild<DxUi::Panel>();
+            moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+            DxUi::TextField* field = nullptr;
+            elements               = BuildIdentityScene(*moved, model, field);
+            probe                  = moved->AddChild<RigidWorldProbe>();
+            probe->SetBounds(D2D1::RectF(650.0f, 470.0f, 652.0f, 472.0f));
+            scene->slots[0] = root.get();
+            scene->slots[1] = moved;
+            scene->SetRoot(std::move(root));
+            scene->Host().SetFocusControl(field, false);
+            field->SetSelectionRange(0u, 5u);
+            for (int frame = 0; frame < kWarmFrames; ++frame)
+            {
+                scene->Advance(16u);
+                static_cast<void>(scene->Capture(false));
+            }
+            return scene;
+        };
+        ParityFrame reference;
+        {
+            IdentityTreeModel model;
+            DxUi::Panel* moved           = nullptr;
+            RigidWorldProbe* probe       = nullptr;
+            std::unique_ptr<Scene> scene = build(model, moved, probe);
+            reference                    = scene->Capture(false);
+        }
+        IdentityTreeModel model;
+        DxUi::Panel* moved           = nullptr;
+        RigidWorldProbe* probe       = nullptr;
+        std::unique_ptr<Scene> scene = build(model, moved, probe);
+        moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 40.0f), DxUi::PropertyMotion::SpringSpatial);
+        size_t moving     = 0u;
+        float previousDip = 0.0f;
+        for (int frameIndex = 0; frameIndex < kSlideFrames; ++frameIndex)
+        {
+            const size_t paintsBefore = probe->paints;
+            scene->Advance(16u);
+            const ParityFrame now                          = scene->Capture(false);
+            const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*moved);
+            const bool painted                             = probe->paints != paintsBefore;
+            const D2D1_MATRIX_3X2_F w                      = probe->world;
+            const float sampleDip                          = sample.transformed ? sample.matrix._32 : 0.0f;
+            const long sampledPx                           = std::lround(sampleDip * scale);
+            const std::string where = std::format("{} dpi frame {} (after the frame {:.7f} DIP, {:.7f} px)", dpi, frameIndex, sampleDip, sampleDip * scale);
+            if (! sample.transformed)
+            {
+                std::cout << "  " << host << " W5.13 sliding parent " << where << ": not transformed yet\n";
+                continue;
+            }
+            const bool moves = sampleDip != previousDip;
+            moving += moves ? 1u : 0u;
+            previousDip = sampleDip;
+
+            ++slidingFrames;
+            // A frame at rest may paint nothing of the subtree (the probe keeps the world of its last paint); a frame that moves
+            // paints it.
+            if (! painted && moves)
+            {
+                failures.push_back(std::format("{}: the probe inside the sliding subtree was not painted", where));
+                continue;
+            }
+            // The world the subtree painted under: the context at 96 DPI, the pixel scale in the world, X 0 and Y whole.
+            const bool deviceScale = probe->dpi == 96.0f && w._11 == scale && w._22 == scale && w._12 == 0.0f && w._21 == 0.0f;
+            const bool whole       = w._31 == 0.0f && w._32 == std::round(w._32) && w._32 >= 0.0f;
+            const int ky           = static_cast<int>(std::round(w._32));
+            std::cout << "  " << host << " W5.13 sliding parent " << where << ": probe context " << probe->dpi << " dpi, world "
+                      << std::format("[{:.7f} {:.7f} {:.7f} {:.7f} {:.7f} {:.7f}]", w._11, w._12, w._21, w._22, w._31, w._32) << ", sampled after the frame "
+                      << sampledPx << " px" << (sampledPx != ky ? " (APART from the probe)" : "") << '\n';
+            sampledApart += sampledPx != ky ? 1u : 0u;
+            if (! deviceScale || ! whole)
+            {
+                failures.push_back(std::format("{}: the sliding subtree paints at {} DPI under [{:.7f} {:.7f} {:.7f} {:.7f} {:.7f} {:.7f}], not at 96 DPI "
+                                               "with the pixel scale and a whole device translation",
+                                               where,
+                                               probe->dpi,
+                                               w._11,
+                                               w._12,
+                                               w._21,
+                                               w._22,
+                                               w._31,
+                                               w._32));
+                continue;
+            }
+            const RigidComparison comparison = CompareRigid(reference, now, elements, scale, 0, ky, host, dpi, 2u);
+            RigidVerdict verdict             = JudgeRigid(comparison, elements, host, dpi, 0, ky, where);
+            open.insert(open.end(), verdict.open.begin(), verdict.open.end());
+            std::cout << "  " << host << " W5.13 sliding parent " << where << ": " << verdict.text << '\n';
+            // What differs under these vertical moves of whole device pixels (measured, round 4b, both hosts): the Checkbox's
+            // indicator corner, the pixels the stroke kRigidNamedExceptions names for it at 125% (2 pixels by 1 or 2 levels at
+            // 125%, 1 by 1 at 150%, 10 by 1 at 175%, under every move); at 150% the TabControl, 4 pixels by up to 2 levels near
+            // the top of its header (untransformed pixels 646 and 647, 198; cause not isolated). Not named in
+            // kRigidNamedExceptions (the owner's decision): printed OPEN with their numbers, within 2 levels; every other element
+            // is asserted, and anything larger fails.
+            bool hairlinesOnly = ! verdict.holds;
+            for (size_t index = 0u; index < elements.size() && hairlinesOnly; ++index)
+            {
+                if (comparison.counts[index] == 0u || (elements[index].name == "Colour emoji" && comparison.largestOf[index] <= kRigidEmojiLevels))
+                    continue;
+                hairlinesOnly = (elements[index].name == "Checkbox" || elements[index].name == "TabControl") && comparison.largestOf[index] <= 2;
+            }
+            hairlinesOnly = hairlinesOnly && comparison.counts[elements.size()] == 0u;
+            if (comparison.pixels == 0u)
+                ++identical;
+            else if (verdict.holds && verdict.namedOnly)
+                ++namedCases;
+            else if (verdict.holds)
+                ++emojiOnly;
+            else if (hairlinesOnly)
+            {
+                ++hairlineFrames;
+                open.push_back(std::format("{}: {}", where, verdict.text));
+            }
+            else
+            {
+                // Which whole move the frame is closest to, for the report.
+                int best          = ky;
+                size_t bestPixels = comparison.pixels;
+                for (int k = (std::max)(0, ky - 12); k <= ky + 12; ++k)
+                    if (const size_t p = CompareRigid(reference, now, elements, scale, 0, k, host, dpi, 0u).pixels; p < bestPixels)
+                    {
+                        best       = k;
+                        bestPixels = p;
+                    }
+                failures.push_back(std::format("{}: {} (the closest whole move is {} px, {} pixels)", where, verdict.text, best, bestPixels));
+            }
+        }
+        if (moving < 10u)
+            failures.push_back(std::format("{} dpi: the parent slid in only {} frames", dpi, moving));
+    }
+    for (const std::string& line : open)
+        std::cout << "  OPEN " << host << " W5.13 sliding parent " << line << '\n';
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 sliding parent " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format("W5.13: {} frame(s) of a subtree under a sliding parent on the {} host are not the unmoved scene moved by the whole device "
+                         "pixels it was painted at",
+                         failures.size(),
+                         host));
+    std::cout << "PASS W5.13 " << host << " sliding parent: of " << slidingFrames << " translated frames, " << identical
+              << " are the unmoved scene moved by the probe's whole device pixels, " << emojiOnly << " differ only in colour emoji, " << namedCases
+              << " in a case left out by name, " << hairlineFrames << " only in the Checkbox or the TabControl within 2 levels (OPEN); " << sampledApart
+              << " sampled after the frame at another row than the probe's\n";
 }
 } // namespace CrispMotion

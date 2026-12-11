@@ -1075,12 +1075,20 @@ inline void TestEmbeddedRigidMove(GraphicsFixture& gpu)
     CrispMotion::RunRigidMove<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
 }
 
+// Round 4b, point 1: the rigid-move scene under a parent sliding on spring.spatial, frame by frame (Embedded.Tests.CrispMotion.h).
+inline void TestEmbeddedSlidingParentMovesRigidly(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunSlidingParentMovesRigidly<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestEmbeddedApplicationButtonChromeIsUnchanged(gpu);
     TestEmbeddedTransitionPageTakesTheKeptScale(gpu);
     TestEmbeddedTransitionStartedInTranslatedSubtree(gpu);
     TestEmbeddedRigidMove(gpu);
+    TestEmbeddedSlidingParentMovesRigidly(gpu);
     TestEmbeddedGridIconDelegateSeesTheSurfaceDpi(gpu);
     TestEmbeddedRuleFollowingPaintIsUnchanged(gpu);
     TestEmbeddedOverlaySurfacesInSlidingSubtree(gpu);

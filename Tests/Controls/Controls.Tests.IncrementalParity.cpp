@@ -572,6 +572,14 @@ void TestNativeRigidMove()
     const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
     CrispMotion::RunRigidMove<NativeParityScene>(MakeNativeScene, "native");
 }
+// W5.13 round 4b, point 1: the rigid-move scene under a parent sliding on spring.spatial, on the window host with ClearType
+// (forced as above).
+void TestNativeSlidingParentMovesRigidly()
+{
+    DebugSetFontSmoothingForTest(FontSmoothingForTest::ClearType);
+    const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
+    CrispMotion::RunSlidingParentMovesRigidly<NativeParityScene>(MakeNativeScene, "native");
+}
 
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
 void TestNativeRootAtOpacityZeroPaintsNothing()
@@ -1195,6 +1203,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeTranslatedPixelIdentity);
     DXUI_RUN_TEST(TestNativeRigidMove);
+    DXUI_RUN_TEST(TestNativeSlidingParentMovesRigidly);
     DXUI_RUN_TEST(TestNativeNestedSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeScrolledCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeOverlaySurfacesInSlidingSubtree);
