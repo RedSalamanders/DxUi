@@ -1384,6 +1384,18 @@ try
         if (! guard.IsCurrent())
             return false;
     }
+    // Round 5 (fourth review, finding 2): the row after the toggled one before the toggle. A glide follows the publication only
+    // when that row is where the toggle alone puts it: a delegate may move other rows in the same publication.
+    std::optional<uint64_t> nextIdBefore;
+    bool runEmptyBefore = true; // the toggled item showed no row of its own before the toggle
+    if ((animate || _layoutTransition) && visibleIndex + 1u < count)
+    {
+        TreeItemData nextBefore;
+        if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex + 1u, nextBefore); }) || ! guard.IsCurrent())
+            return false;
+        nextIdBefore   = nextBefore.id;
+        runEmptyBefore = nextBefore.depth <= item.depth;
+    }
 
     const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
     if (animate)
@@ -1437,8 +1449,18 @@ try
     }
     // The rows glide only when the item kept its row and the count moved the way the toggle moves it; any other edit lands.
     // A delegate that hid the Tree (or an ancestor) leaves nothing to glide either.
-    const bool glides =
+    bool glides =
         animate && currentIndex == std::optional<size_t>(visibleIndex) && (expanded ? afterCount > count : afterCount < count) && IsShownInHost(*this);
+    if (glides && expanded && nextIdBefore)
+    {
+        // Round 5 (fourth review, finding 2): an expansion inserted its rows only when the row after the item moved down by
+        // exactly their count (an accordion that also collapsed a folder below moved it by less): any other publication lands.
+        const size_t moved = visibleIndex + 1u + (afterCount - count);
+        TreeItemData nextAfter;
+        if (! TryControlCallback([&] { ReadTreeItem(*model, moved, nextAfter); }) || ! guard.IsCurrent())
+            return false;
+        glides = nextAfter.id == *nextIdBefore;
+    }
     if (glides)
     {
         BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount, scrollBeforeToggle, &picture);
@@ -1462,7 +1484,13 @@ try
                 if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex + 1u, next); }) || ! guard.IsCurrent())
                     return false;
                 keeps = next.depth <= item.depth;
+                // Round 5 (fourth review, finding 2): and only a toggle that changed no row: the item showed none of its own
+                // before (a collapse of a folder whose rows were shown always moves the count, unless the delegate opened
+                // another as tall) and the row after it is the one that was there.
+                keeps = keeps && runEmptyBefore && nextIdBefore == std::optional<uint64_t>(next.id);
             }
+            else if (keeps)
+                keeps = ! nextIdBefore; // no row after it then either
         }
         if (! keeps)
             ClearTreeExpansionAnimation();

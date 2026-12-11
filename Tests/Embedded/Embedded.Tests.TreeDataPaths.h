@@ -1328,6 +1328,8 @@ public:
                 at.gone = true;
             else if (answer == Answer::Apply && itemId == FolderId(folder))
                 at.expanded = expanded;
+            else if (answer == Answer::Apply && oneOpen && ! expanded && folder > 0u && itemId == FolderId(folder - 1u))
+                at.expanded = true; // one always open: collapsing a top-level folder opens the next one
             else if (answer == Answer::Apply && accordion && expanded && itemId >= FolderId(0u) && (itemId & 0xffff'ffffu) == 0u)
                 at.expanded = false; // an accordion: expanding a top-level folder collapses the others
             else if (answer == Answer::Apply && at.subAt < at.children && itemId == FolderId(folder) + 1u + at.subAt)
@@ -1361,6 +1363,7 @@ public:
     size_t renamedEntry  = kNone; // this entry of the first folder reads " renamed" after its text
     Answer answer        = Answer::Apply;
     bool accordion       = false; // expanding a top-level folder collapses the other top-level folders
+    bool oneOpen         = false; // round 5: collapsing a top-level folder opens the next top-level folder
     std::function<void(size_t)> onRead;
     std::function<void()> onToggled;
 
@@ -1914,6 +1917,64 @@ inline void TestTreeLazyReloadRevealsFromBelowItsPlace()
     Check(glide.Moving() && after.bandCount == 1u && after.offsetDip[1] > 0.0f && difference.largest <= kRounding,
           "W5.5 r5 finding 3: a reveal that starts below its place is drawn from there: the rows below do not jump");
     Check(std::fabs(entries - before.bands[0].fraction) <= 1.0e-3f, "W5.5 r5 finding 3: the reloaded entries start at the fade the picture had");
+}
+
+// Round 5, finding 2: a delegate whose publication moves other rows too. (a) An accordion: B (5 entries) above A (open, 2
+// entries) expands, and the delegate collapses A: the count moves by +3 the way an expansion moves it and B
+// keeps its row, but the rows are not B's 5 entries inserted at row 1 (the row after B before, A, is not 5 rows lower). (b)
+// One always open: B (3 entries) above A (3 entries) expands; 150 ms later B collapses and the delegate opens A: the count is
+// the same and B keeps its row, but B's entries were not empty before. Each glide cannot follow its change: the rows land.
+inline void TestTreeToggleThatMovesOtherRowsLands()
+{
+    size_t failing = 0u;
+    for (const bool expandB : {true, false})
+    {
+        const std::vector<FolderGlideModel::Folder> folders{{.children = expandB ? 5u : 3u}, {.children = expandB ? 2u : 3u, .expanded = expandB}};
+        FolderGlideView glide(96.0f, folders, size_t{3u});
+        FolderGlideModel& model = glide.GetModel();
+        if (! expandB)
+        {
+            Check(glide.Tree().RequestExpandedState(0u, true), "finding 2: B expands");
+            glide.Frame();
+            PlayFor(glide, 150u);
+            Check(glide.Moving(), "finding 2: 150 ms later B still glides");
+        }
+        const size_t countBefore = model.GetVisibleItemCount();
+        model.accordion          = expandB;
+        model.oneOpen            = ! expandB;
+        Check(glide.Tree().RequestExpandedState(0u, expandB), "finding 2: B toggles");
+        model.accordion = false;
+        model.oneOpen   = false;
+        glide.Frame();
+        const DxUi::TreeGlideGeometry after = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+        std::cout << "W5.5 r5 finding 2 " << (expandB ? "a (accordion)" : "b (one always open)") << ": rows " << countBefore << " -> "
+                  << model.GetVisibleItemCount() << ", A at row " << model.FindVisibleItemById(FolderGlideModel::FolderId(1u)).value() << "; still gliding "
+                  << glide.Moving() << ", " << after.bandCount << " band(s), picture " << DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) << " bytes\n";
+        PrintTreeGlide("after", after);
+        failing += ! glide.Moving() && after.bandCount == 0u && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) == 0u ? 0u : 1u;
+    }
+    Check(failing == 0u, "W5.5 r5 finding 2: a published toggle that also moved other rows lands the glide");
+}
+
+// Round 6, the limit: a COLLAPSE whose publication also changes rows below by another count still glides as a plain removal,
+// because the Tree cannot know before the change how many rows the collapse removes. B (5 entries, open) above A (2 entries,
+// closed) collapses and the delegate opens A: the count falls by 3, not by B's 5. This test prints what the Tree does there
+// (no assertion on the glide); the spec states the limit.
+inline void TestTreeCollapseThatAlsoOpensAnotherFolderPrintsItsGlide()
+{
+    const std::vector<FolderGlideModel::Folder> folders{{.children = 5u, .expanded = true}, {.children = 2u}};
+    FolderGlideView glide(96.0f, folders, size_t{3u});
+    FolderGlideModel& model  = glide.GetModel();
+    const size_t countBefore = model.GetVisibleItemCount();
+    model.oneOpen            = true;
+    Check(glide.Tree().RequestExpandedState(0u, false), "limit: B collapses");
+    model.oneOpen = false;
+    glide.Frame();
+    const DxUi::TreeGlideGeometry after = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+    std::cout << "W5.5 r6 limit (collapse that also opens another folder): rows " << countBefore << " -> " << model.GetVisibleItemCount() << ", A at row "
+              << model.FindVisibleItemById(FolderGlideModel::FolderId(1u)).value() << "; gliding " << glide.Moving() << ", " << after.bandCount
+              << " band(s), picture " << DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) << " bytes\n";
+    PrintTreeGlide("after", after);
 }
 
 // Round 3, point 3 (re-review finding 3): a collapse that makes the scroll offset clamp. 30 folders, then folder F of 5
@@ -2807,6 +2868,8 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight", &TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight},
         {L"TestTreeToggleOfTheLastRevealedChildKeepsTheRows", &TestTreeToggleOfTheLastRevealedChildKeepsTheRows},
         {L"TestTreeLazyReloadRevealsFromBelowItsPlace", &TestTreeLazyReloadRevealsFromBelowItsPlace},
+        {L"TestTreeToggleThatMovesOtherRowsLands", &TestTreeToggleThatMovesOtherRowsLands},
+        {L"TestTreeCollapseThatAlsoOpensAnotherFolderPrintsItsGlide", &TestTreeCollapseThatAlsoOpensAnotherFolderPrintsItsGlide},
         {L"TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces", &TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces},
         {L"TestTreeToggleWhileNotShownStartsNoGlide", &TestTreeToggleWhileNotShownStartsNoGlide},
     };
