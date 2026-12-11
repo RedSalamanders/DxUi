@@ -1777,8 +1777,14 @@ inline void TestTreeCollapsePictureUnderATranslatedParent()
                 continue;
             }
             // Inside the Tree's frame (its bounds inset by 4 DIP: the rows, the picture and the scrollbar), and on the frame
-            // itself, whose rounded corners W5.13's split scale rasterizes differently at 150 % (13 pixels a frame, at rest too:
-            // not the glide's, printed only).
+            // itself, whose rounded corners differ at 150 % (13 pixels a frame, up to 4 levels, at rest too: not the glide's,
+            // printed only). W5.13 round 3c found the primitive: the frame's hairline border, DrawRoundedRectangle on the
+            // rectangle ResolveHairlineBorder snapped (centre line 8.333 DIP, 0.667 DIP wide). Direct2D alone draws that stroke
+            // moved by 2 to 12 whole pixels with 14 to 20 pixels differing by up to 24 levels from the unmoved stroke moved by
+            // those pixels, identically at 96 DPI with the pixel scale in the world and at 144 DPI with the move in DIPs, and
+            // the fill of the same rectangle identically under every move: inherent to Direct2D's stroke at positions that are
+            // whole pixels only up to float rounding, not to the paint at device scale (the cause of the Checkbox case
+            // kRigidNamedExceptions leaves out in Embedded.Tests.CrispMotion.h), so the corners stay out of the check.
             size_t differingFrames = 0u, differingPixels = 0u, framePixels = 0u;
             for (size_t frame = 0u; frame < frames.size(); ++frame)
             {
