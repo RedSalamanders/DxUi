@@ -971,8 +971,22 @@ try
     }
     CompositionLayers& layers = *host._compositionLayers;
     DropExpired(layers, host._dcompVisual.get());
-    if (FindLayer(layers, control))
+    if (CompositionLayer* const existing = FindLayer(layers, control))
+    {
+        // Round 2a (review finding 7): a promotion during a demotion returns the layer to Promoting: its visual stays, it is painted
+        // again (its content may be stale) while the main surface still paints the subtree, committed and confirmed.
+        if (existing->state == LayerState::Demoting)
+        {
+            existing->state          = LayerState::Promoting;
+            existing->mainShown      = 0u;
+            existing->confirmPending = false;
+            existing->removalPending = false;
+            existing->retiring       = false;
+            existing->paintedFrame   = 0u; // frames count from 1: the next frame that meets it paints it
+            PaintExtentAccess::Invalidate(host, control);
+        }
         return true;
+    }
     auto layer           = std::make_unique<CompositionLayer>();
     layer->owner         = &control;
     layer->ownerLifetime = GetControlLifetimeToken(control);

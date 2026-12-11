@@ -1712,4 +1712,53 @@ void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp()
         Require(failures.empty(), std::format("a promotion advanced without a confirmed commit: {}", failures).c_str());
     });
 }
+
+void TestCompositionLayerPromotionDuringDemotionReturnsOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        std::string failures;
+        // The promotion comes before any frame of the demotion, or after its first frame (the main surface holds the card again).
+        for (const int demotionFrames : {0, 1})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            ScreenModel model      = PromoteObserved(*window, *scene.card);
+            const uint64_t paints  = Layers(host).layers.front().paints;
+            const uint64_t commits = Layers(host).commits;
+            Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card is demoted");
+            for (int frame = 0; frame < demotionFrames; ++frame)
+            {
+                Require(AwaitFrameCreditForTest(host), "a credit for the layer frame");
+                static_cast<void>(UpdateWindow(window->Hwnd()));
+                Observe(host, *scene.card, model, std::format("demotion frame {}", frame));
+            }
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted during its demotion");
+            const std::string phase = std::format("promotion after {} demotion frame(s)", demotionFrames);
+            StepObserved(*window, *scene.card, model, phase.c_str());
+            const auto layers = Layers(host);
+            std::string found;
+            if (layers.layers.size() != 1u || ! layers.layers.front().promoted || model.mainWhole || model.shown != 1u)
+                found += "the layer did not return to promoted with the card out of the main surface";
+            else if (layers.layers.front().paints == paints || layers.commits == commits)
+                found += "the returning layer was not painted again and committed";
+            if (! found.empty())
+                failures += std::format("{}{} ({})", failures.empty() ? "" : "; ", phase, found);
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a promotion during a demotion is lost: {}", failures).c_str());
+    });
+}
 #pragma warning(pop)

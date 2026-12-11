@@ -61,3 +61,6 @@ void TestCompositionLayerReleasePathsKeepTheCardShownOnWarp();
 // compositor is not composing (forced) enters no wait and stays Promoting through the next frames; the main surface keeps the
 // card whole meanwhile, and the promotion completes once the compositor composes.
 void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp();
+// Round 2a, review finding 7: a promotion asked while the layer is demoting (before any frame of the demotion, and after its first)
+// returns the layer to Promoting: it is painted again, committed and confirmed, ends promoted and is not removed.
+void TestCompositionLayerPromotionDuringDemotionReturnsOnWarp();
