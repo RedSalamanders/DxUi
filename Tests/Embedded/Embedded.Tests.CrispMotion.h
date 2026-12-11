@@ -1055,16 +1055,31 @@ struct RigidException final
 // The same two pixels at 125% under the larger move (13 right, 9 down). Round 3c, point 5: the same cause at 150% for the
 // TextField's border (bounds 170, 380 - 340, 412 DIP, centre line 0.333 DIP inside, 0.667 DIP wide): from 4 px right on, its
 // right corners differ in 5 pixels by up to 16 levels, and Direct2D alone draws that stroke moved right by 4 to 12 px with the
-// same 5 pixels and levels on both paths. OPEN, cause not isolated (round 3c): on the window host with ClearType at 175%, a
-// move of 6, 13 or 20 px right (3.43 DIP modulo 4) changes the ClearType text drawn on an opaque fill (the TextField's
-// selected text, the Checkbox's mark, the Toggle's label) by up to 58 levels; every other horizontal move of 2 to 26 px, every
-// vertical move and the grayscale embedded host are identical, and the world is exactly the pixel scale and whole pixels.
-inline constexpr std::array<RigidException, 6u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2},
-                                                                      RigidException{"", "Checkbox", 120u, 13, 9, 2},
-                                                                      RigidException{"", "TextField", 144u, 13, 9, 16},
-                                                                      RigidException{"native", "TextField", 168u, 13, 9, 0, true},
-                                                                      RigidException{"native", "Checkbox", 168u, 13, 9, 0, true},
-                                                                      RigidException{"native", "Toggle", 168u, 13, 9, 0, true}};
+// same 5 pixels and levels on both paths; round 3d's sweep finds them on every move right of 4 to 6 px.
+// Round 3d: on the window host (ClearType) at 175%, a move of 6, 13 or 20 px right changes ClearType text by up to 58 levels:
+// the TextField's selected text, the Checkbox's mark and the Toggle's label. The library hands Direct2D exactly rigid values
+// (the Toggle's label: one DrawGlyphRun, baseline 367, 55.4285698 DIP, device 642.25, 97 at rest and 648.25, 97 moved by 6),
+// and Direct2D and DirectWrite alone (WARP, ClearType, that glyph run) draw the same 68 pixels with the same 52 levels for the
+// same moves, also with the world [1.75 0 0 1.75 k 0] against itself at k = 0 and on the old path (168 DPI, k / 1.75 DIP).
+// Only a glyph whose device baseline lies exactly on a .25 or .75 pixel fraction under a scaled world flips: off it by 1/1024
+// DIP, at 100% with a whole-pixel translation, and in grayscale, every move is identical; the moves that flip it repeat every
+// 4 DIPs (7 px), so Direct2D decides that boundary through the move in DIPs. Inherent to Direct2D's ClearType glyph placement,
+// not to the paint at device scale; moving the baseline off the boundary would change the text at rest.
+inline constexpr std::array<RigidException, 15u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2},
+                                                                       RigidException{"", "Checkbox", 120u, 13, 9, 2},
+                                                                       RigidException{"", "TextField", 144u, 13, 9, 16},
+                                                                       RigidException{"", "TextField", 144u, 4, 0, 16},
+                                                                       RigidException{"", "TextField", 144u, 5, 0, 16},
+                                                                       RigidException{"", "TextField", 144u, 6, 0, 16},
+                                                                       RigidException{"native", "TextField", 168u, 6, 0, 51},
+                                                                       RigidException{"native", "Checkbox", 168u, 6, 0, 58},
+                                                                       RigidException{"native", "Toggle", 168u, 6, 0, 52},
+                                                                       RigidException{"native", "TextField", 168u, 13, 0, 51},
+                                                                       RigidException{"native", "Checkbox", 168u, 13, 0, 58},
+                                                                       RigidException{"native", "Toggle", 168u, 13, 0, 52},
+                                                                       RigidException{"native", "TextField", 168u, 13, 9, 51},
+                                                                       RigidException{"native", "Checkbox", 168u, 13, 9, 58},
+                                                                       RigidException{"native", "Toggle", 168u, 13, 9, 52}};
 
 // W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
 class RigidWorldProbe final : public DxUi::Control
@@ -1163,8 +1178,12 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
             moves.emplace_back(0, whole);
         }
         moves.emplace_back(1, 1);
-        moves.emplace_back(1, 0);  // W5.13 round 3c, point 5: horizontal only
-        moves.emplace_back(13, 9); // and a larger move
+        moves.emplace_back(13, 9); // W5.13 round 3c, point 5: a larger move
+        // W5.13 round 3d, point 3: every move right over two periods of the scale (the smallest move that is whole DIPs: 5 px
+        // at 125%, 3 at 150%, 7 at 175%), each asserted on its own.
+        const int period = dpi == 120u ? 5 : dpi == 144u ? 3 : 7;
+        for (int k = 1; k <= 2 * period; ++k)
+            moves.emplace_back(k, 0);
         for (const auto& [kx, ky] : moves)
         {
             ++cases;
