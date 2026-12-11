@@ -1032,6 +1032,31 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
 inline constexpr bool kEnforceRigidMove = false;
 inline constexpr int kRigidEmojiLevels  = 4;
 
+// W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
+class RigidWorldProbe final : public DxUi::Control
+{
+public:
+    RigidWorldProbe()                                  = default;
+    RigidWorldProbe(const RigidWorldProbe&)            = delete;
+    RigidWorldProbe& operator=(const RigidWorldProbe&) = delete;
+    RigidWorldProbe(RigidWorldProbe&&)                 = delete;
+    RigidWorldProbe& operator=(RigidWorldProbe&&)      = delete;
+    ~RigidWorldProbe() override                        = default;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+        {
+            dc->GetTransform(&world);
+            float dpiY = 0.0f;
+            dc->GetDpi(&dpi, &dpiY);
+            ++paints;
+        }
+    }
+    mutable D2D1_MATRIX_3X2_F world{};
+    mutable float dpi     = 0.0f;
+    mutable size_t paints = 0u;
+};
+
 template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, std::string_view host)
 {
     std::vector<std::string> failures;
@@ -1041,6 +1066,8 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
     {
         const float scale = static_cast<float>(dpi) / 96.0f;
         std::vector<IdentityElement> elements;
+        D2D1_MATRIX_3X2_F probeWorld{};
+        float probeDpi     = 0.0f;
         const auto capture = [&](int kx, int ky, D2D1_POINT_2F& drawn)
         {
             IdentityTreeModel model; // outlives the scene's Tree
@@ -1057,6 +1084,8 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
             moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
             DxUi::TextField* field = nullptr;
             elements               = BuildIdentityScene(*moved, model, field);
+            auto* probe            = moved->AddChild<RigidWorldProbe>();
+            probe->SetBounds(D2D1::RectF(650.0f, 470.0f, 652.0f, 472.0f));
             if (kx != 0 || ky != 0)
                 moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(kx) / scale, static_cast<float>(ky) / scale));
             scene->slots[0] = root.get();
@@ -1069,13 +1098,29 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                 scene->Advance(16u);
                 static_cast<void>(scene->Capture(false));
             }
-            ParityFrame frame                              = scene->Capture(false);
+            ParityFrame frame                              = scene->Capture(true); // a whole paint, the whole surface its clip
             const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*moved);
-            drawn = sample.transformed ? D2D1::Point2F(sample.matrix._31, sample.matrix._32) : D2D1::Point2F(0.0f, 0.0f);
+            drawn      = sample.transformed ? D2D1::Point2F(sample.matrix._31, sample.matrix._32) : D2D1::Point2F(0.0f, 0.0f);
+            probeWorld = probe->world;
+            probeDpi   = probe->paints != 0u ? probe->dpi : 0.0f;
             return frame;
         };
         D2D1_POINT_2F none{};
         const ParityFrame reference = capture(0, 0, none);
+        const auto printWorld       = [&](int kx, int ky)
+        {
+            std::cout << "  " << host << " W5.13 rigid move world at " << dpi << " dpi, " << kx << " px right and " << ky << " px down: context " << probeDpi
+                      << " dpi, world "
+                      << std::format("[{:.7f} {:.7f} {:.7f} {:.7f} {:.7f} {:.7f}]",
+                                     probeWorld._11,
+                                     probeWorld._12,
+                                     probeWorld._21,
+                                     probeWorld._22,
+                                     probeWorld._31,
+                                     probeWorld._32)
+                      << std::format(" (in device pixels: {:.7f}, {:.7f})", probeWorld._31 * probeDpi / 96.0f, probeWorld._32 * probeDpi / 96.0f) << '\n';
+        };
+        printWorld(0, 0);
         // k device pixels, each drawn between DIPs at this scale (3 is 2 DIP at 150% and 7 is 4 DIP at 175%: the next k instead).
         std::vector<std::pair<int, int>> moves;
         for (const int k : {1, 2, 3, 7})
@@ -1088,12 +1133,32 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
         {
             ++cases;
             D2D1_POINT_2F drawn{};
-            const ParityFrame now   = capture(kx, ky, drawn);
+            const ParityFrame now = capture(kx, ky, drawn);
+            printWorld(kx, ky);
             const std::string where = std::format("{} dpi, {} px right and {} px down (drawn at {:.4f}, {:.4f} DIP)", dpi, kx, ky, drawn.x, drawn.y);
             if (now.widthPx != reference.widthPx || now.heightPx != reference.heightPx || std::lround(drawn.y * scale) != ky ||
                 std::fabs(drawn.y * scale - static_cast<float>(ky)) > 1.0e-3f)
             {
                 failures.push_back(std::format("{}: the frame or the drawn translation is not as asked", where));
+                continue;
+            }
+            // Round 3c, point 1: the move arrives in the world the subtree paints under as exactly kx and ky device pixels (the
+            // context at 96 DPI, the pixel scale in the world), in X too.
+            if (probeDpi != 96.0f || probeWorld._11 != scale || probeWorld._22 != scale || probeWorld._12 != 0.0f || probeWorld._21 != 0.0f ||
+                probeWorld._31 != static_cast<float>(kx) || probeWorld._32 != static_cast<float>(ky))
+            {
+                failures.push_back(std::format("{}: the world the moved subtree paints under is [{:.7f} {:.7f} {:.7f} {:.7f} {:.7f} {:.7f}] at {} DPI, "
+                                               "not the pixel scale and exactly {} and {} device pixels at 96 DPI",
+                                               where,
+                                               probeWorld._11,
+                                               probeWorld._12,
+                                               probeWorld._21,
+                                               probeWorld._22,
+                                               probeWorld._31,
+                                               probeWorld._32,
+                                               probeDpi,
+                                               kx,
+                                               ky));
                 continue;
             }
             std::vector<size_t> counts(elements.size() + 1u, 0u);
@@ -1128,6 +1193,20 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                     }
                     ++counts[owner];
                     largestOf[owner] = (std::max)(largestOf[owner], difference);
+                    if (counts[owner] <= 8u && (owner == elements.size() || elements[owner].name != "Colour emoji"))
+                        std::cout << "    " << host << " differs at " << dpi << " dpi, move " << kx << "," << ky << ": "
+                                  << (owner < elements.size() ? elements[owner].name : std::string("outside")) << " untransformed pixel ("
+                                  << (x - static_cast<UINT>(kx)) << ", " << (y - static_cast<UINT>(ky)) << ") BGRA "
+                                  << std::format("{},{},{},{} moved {},{},{},{}",
+                                                 reference.bgra[from],
+                                                 reference.bgra[from + 1u],
+                                                 reference.bgra[from + 2u],
+                                                 reference.bgra[from + 3u],
+                                                 now.bgra[at],
+                                                 now.bgra[at + 1u],
+                                                 now.bgra[at + 2u],
+                                                 now.bgra[at + 3u])
+                                  << '\n';
                 }
             std::string text = std::format("{} pixels differ, largest channel difference {}", pixels, largest);
             bool holds       = true;

@@ -3936,10 +3936,12 @@ namespace
     sample.transformed = ! (m[0] == 1.0f && m[1] == 0.0f && m[2] == 0.0f && m[3] == 1.0f && m[4] == 0.0f && m[5] == 0.0f);
     if (sample.transformed)
     {
-        // About the centre c of the bounds: p' = (p - c) M + c.
+        // About the centre c of the bounds: p' = (p - c) M + c. The centre's own shift (c - c M) is added to the translation, not
+        // the translation to the centre: a pure translation keeps its value exactly (W5.13 round 3c: 0.8 + 330 - 330 is 0.7999878
+        // in float, so a move of one device pixel at 125% landed 0.0000153 px short and shifted anti-aliased edges).
         const float cx    = (bounds.left + bounds.right) * 0.5f;
         const float cy    = (bounds.top + bounds.bottom) * 0.5f;
-        sample.matrix     = D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4] + cx - (cx * m[0] + cy * m[2]), m[5] + cy - (cx * m[1] + cy * m[3]));
+        sample.matrix     = D2D1::Matrix3x2F(m[0], m[1], m[2], m[3], m[4] + (cx - (cx * m[0] + cy * m[2])), m[5] + (cy - (cx * m[1] + cy * m[3])));
         const float det   = m[0] * m[3] - m[1] * m[2];
         sample.invertible = std::isfinite(det) && std::abs(det) > 1.0e-9f;
     }
