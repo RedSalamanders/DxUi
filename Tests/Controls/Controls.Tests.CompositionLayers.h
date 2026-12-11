@@ -52,3 +52,7 @@ void TestCompositionLayerHoldsItsSubtreesOverlayOnWarp();
 // of its PopupLayer into a PageHost. By the screen model, every frame shows the card, and the layer ends with the card whole in
 // the main surface.
 void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp();
+// Round 2a, review finding 6: a promoted card through a resize, a DPI change and a change of the shared generation: by the screen
+// model every presented frame shows the card (no release commits the removal before the main surface holds it), and the layer
+// ends with the card whole in the main surface.
+void TestCompositionLayerReleasePathsKeepTheCardShownOnWarp();

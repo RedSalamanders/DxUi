@@ -98,6 +98,15 @@ struct CompositionLayersAccess final
         if (host._compositionLayers != nullptr)
             ReleasePromoted(host, commit);
     }
+    // A resize, a DPI change or a discard of the chain that is not a device loss (round 2a, review finding 6): the main surface's
+    // buffers lose what they held, so every layer leaves through the protocol: its visual stays (nothing is committed here) until a
+    // presented frame has painted its subtree whole in the main surface again (the whole frame these paths ask for, or the first
+    // of a new chain), and goes one presented frame later.
+    static void DemoteAll(ControlHost& host) noexcept
+    {
+        if (host._compositionLayers != nullptr)
+            DemoteAllPromoted(host);
+    }
     // The test hooks' bodies (Detail::DebugPromoteForTest and the others below).
     [[nodiscard]] static bool Promote(ControlHost& host, const Control& control) noexcept;
     static bool Demote(ControlHost& host, const Control& control) noexcept;
@@ -115,6 +124,7 @@ private:
     static void BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
+    static void DemoteAllPromoted(ControlHost& host) noexcept;
 };
 
 namespace Detail

@@ -564,7 +564,12 @@ void TestCompositionLayersReleasedOnEveryReleasePath()
                     host.Detach();
                     break;
             }
-            Require(! Layers(host).layersObject, std::format("no layers object after {}", name).c_str());
+            // Round 2a: a resize and a DPI change demote the layers through the protocol (the frames pumped above end it); the others
+            // release the layers object.
+            if (path == Path::Resize || path == Path::DpiChange)
+                Require(Layers(host).layers.empty(), std::format("no layer after {} and its frames", name).c_str());
+            else
+                Require(! Layers(host).layersObject, std::format("no layers object after {}", name).c_str());
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, std::format("no layer lives after {}", name).c_str());
             if (path == Path::Detach)
                 continue;
@@ -1420,13 +1425,20 @@ void Observe(const DxUi::ControlHost& host, const Card& card, ScreenModel& model
     for (const auto& layer : layers.layers)
         if (layer.owner == &card)
             diverts = layer.diverts;
-    const bool diverted           = diverts != model.diverts && diverts != 0u;
-    model.diverts                 = diverts;
-    model.mainWhole               = wholeInMain || (model.mainWhole && ! diverted);
+    const bool diverted = diverts != model.diverts && diverts != 0u;
+    model.diverts       = diverts;
+    // A release commits at once, before any present of the frame it happens in (a resize, a DPI change, a frame's device
+    // check): it is judged against the main surface as it was before.
     const uint64_t releaseCommits = DxUi::Detail::DebugLayerReleaseCommitsForTest();
     if (releaseCommits != model.releaseCommits)
+    {
+        if (! model.mainWhole)
+            model.failures +=
+                std::format("{}{}: a release committed the layer's removal before the main surface held the card", model.failures.empty() ? "" : "; ", what);
         model.shown = 0u;
+    }
     model.releaseCommits = releaseCommits;
+    model.mainWhole      = wholeInMain || (model.mainWhole && ! diverted);
     if (layers.layersObject && (! model.layersObject || layers.commits != model.commits))
         model.shown = layers.layersObject && layers.commits != 0u ? layers.shownVisuals : model.shown;
     model.commits      = layers.commits;
@@ -1537,6 +1549,79 @@ void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp()
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         }
         Require(failures.empty(), std::format("a layer's removal leaves the card nowhere: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerReleasePathsKeepTheCardShownOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        enum class Path : uint8_t
+        {
+            Resize,
+            DpiChange,
+            SharedGeneration,
+        };
+        std::string failures;
+        for (const Path path : {Path::Resize, Path::DpiChange, Path::SharedGeneration})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            // The shared generation changes when another window of the thread loses the shared device.
+            std::unique_ptr<AttachedHostWindow> other;
+            if (path == Path::SharedGeneration)
+            {
+                other = CompositionWindow();
+                BuildScene(other->Host());
+                Place(*other, 96u);
+            }
+            ScreenModel model = PromoteObserved(*window, *scene.card);
+            const char* name  = "";
+            switch (path)
+            {
+                case Path::Resize:
+                    name = "a resize";
+                    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window->Hwnd(), SIZE{ClientPx(96u).cx + 24, ClientPx(96u).cy + 16}),
+                            "the window resizes");
+                    break;
+                case Path::DpiChange:
+                {
+                    name = "a DPI change";
+                    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window->Hwnd(), ClientPx(144u)), "the window takes the new DPI's size");
+                    RECT outer{};
+                    GetWindowRect(window->Hwnd(), &outer);
+                    bool handled = false;
+                    static_cast<void>(host.HandleMessage(window->Hwnd(), WM_DPICHANGED, MAKEWPARAM(144u, 144u), reinterpret_cast<LPARAM>(&outer), handled));
+                    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window->Hwnd(), ClientPx(144u)), "the window keeps its size");
+                    break;
+                }
+                case Path::SharedGeneration:
+                    name = "a change of the shared generation";
+                    other->Host().DebugSimulateDeviceLoss();
+                    scene.card->Repaint();
+                    break;
+            }
+            Observe(host, *scene.card, model, name);
+            StepObserved(*window, *scene.card, model, std::format("after {}", name).c_str());
+            if (! Layers(host).layers.empty() || ! model.mainWhole)
+                model.failures +=
+                    std::format("{}after {}: the layer did not end with the card whole in the main surface", model.failures.empty() ? "" : "; ", name);
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            window.reset();
+            other.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the windows close");
+        }
+        Require(failures.empty(), std::format("a release path leaves the card nowhere: {}", failures).c_str());
     });
 }
 #pragma warning(pop)

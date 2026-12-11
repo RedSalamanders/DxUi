@@ -789,6 +789,22 @@ void CompositionLayersAccess::ReleasePromoted(ControlHost& host, bool commit) no
     }
 }
 
+void CompositionLayersAccess::DemoteAllPromoted(ControlHost& host) noexcept
+{
+    CompositionLayers& layers = *host._compositionLayers;
+    if (layers.layers.empty())
+        return;
+    for (const auto& entry : layers.layers)
+    {
+        CompositionLayer& layer = *entry;
+        layer.state             = LayerState::Demoting;
+        layer.mainShown         = 0u;
+        layer.mainWhole         = false; // the buffers that held it are gone
+        layer.removalPending    = false;
+    }
+    host.Invalidate();
+}
+
 bool CompositionLayersAccess::Promote(ControlHost& host, const Control& control) noexcept
 try
 {

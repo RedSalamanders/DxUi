@@ -6957,6 +6957,9 @@ bool ControlHost::EnsureDeviceResources() noexcept
         ReleaseTopLevelDxgiFactory();
         CancelPreparedContent();
         CancelPreparedVisualContent();
+        // W5.9: the layers were made on the old device and go with its target, uncommitted: the new chain's first present and its
+        // content commit replace everything the old target showed (round 2a, review finding 6).
+        CompositionLayersAccess::ReleaseAll(*this, false);
         DiscardSizeDependentResources(L"shared-generation-change");
         // A new device: the brushes of the old device context go with it.
         ReleaseBrushes();
@@ -7440,9 +7443,9 @@ void ControlHost::PrepareForSwapChainResize() noexcept
         _frameEndWork |= FrameEndWork::kResetTarget;
         return;
     }
-    // W5.9: the compositor layers go before the target, at a resize, a DPI change and every discard (their subtrees paint in the
-    // main surface again; the frame after these is whole).
-    CompositionLayersAccess::ReleaseAll(*this, true);
+    // W5.9: the compositor layers are demoted at a resize, a DPI change and every discard (their subtrees paint in the main surface
+    // again; the frame after these is whole); a visual goes once a presented frame holds its subtree (round 2a, review finding 6).
+    CompositionLayersAccess::DemoteAll(*this);
     if (_d2dContext && _targetBitmap)
     {
         // EndDraw has already submitted D2D work.  Flushing the D2D context

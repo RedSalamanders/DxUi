@@ -8304,6 +8304,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerHoldsItsSubtreesOverlayOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerReleasePathsKeepTheCardShownOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);
