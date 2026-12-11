@@ -12,12 +12,18 @@
     it holds one 536-byte block whatever the model's size, plus the collapse's picture (354,432 bytes for a folder that
     fills `FX11`'s tree at 100 %), counted with the page transition snapshots in
     `EmbeddedStatistics::pageSnapshotBytes`. A `Tree` hidden mid-glide (itself or an ancestor) lands it at once and
-    releases the picture, instead of holding it until shown again. No animated frame allocates except to lay out a
-    row new to the view (the host's table of transition brushes is sized at the end of its first painted frame, not at
-    the first fading one), and none measures or arranges.
+    releases the picture, instead of holding it until shown again; a toggle while the `Tree` is not shown (hidden,
+    under a hidden ancestor, or on the page a `PageHost` is leaving) starts no glide and makes no picture. No animated
+    frame allocates except to lay out a row new to the view (the host's table of transition brushes is sized at the
+    end of its first painted frame, not at the first fading one), and none measures or arranges.
   - A fifth band while four are in flight puts the band nearest its rest at its layout at once.
-  - A model that keeps the default lookup has its id index built from all visible rows on an animated toggle, from the
-    `Tree`'s second lookup on; the collapse's picture has a budget of its own, not shared with the page snapshots.
+  - A model that keeps the default lookup has its id index built from all visible rows on a toggle whose delegate
+    publishes the change (animated or not), from the `Tree`'s second lookup on; the collapse's picture has a budget of
+    its own, not shared with the page snapshots.
+  - A toggle that does not glide and changes no row count (an empty folder, a delegate that loads the children later,
+    a refused toggle) leaves a glide in flight and its picture as they are. A collapse that reverses its folder's own
+    expansion in flight keeps the fade its rows show. A collapse near the end of the content, whose scroll offset
+    clamps, glides every row from where it was drawn; a clamp larger than the viewport lands at once.
   - `Tree::DebugGetExpansionRecords` now always returns an empty span, and `Tree::DebugGetExpansionProgress` reports
     how far the rows have travelled. A collapse requested at the very instant of the expand it reverses (before any
     frame moved the rows) no longer animates, since the rows are already where the collapse leaves them.

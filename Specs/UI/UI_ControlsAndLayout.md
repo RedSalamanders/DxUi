@@ -663,7 +663,9 @@ offsets, so nothing asks for layout during the glide. Two forms share it:
 - **Bands.** An adopter whose items from an index on all moved by one known amount says so as one rule instead of one
   entry per item: an insertion or removal of items with a known extent. Every item from the band's first index on is
   offset by one `spring.spatial` motion, so an item outside the viewport before glides in with it and none pops; an
-  insertion's items are revealed, a removal's can be drawn from one picture. At most four bands are held, inline.
+  insertion's items are revealed, a removal's can be drawn from one picture. A change of no items is a shift: the items
+  from its index on moved by a signed amount (a scroll the change made, as the `Tree`'s clamp at a collapse); it keeps the
+  removal's picture. At most four bands are held, inline.
 
 A change mid-glide starts every motion from the item's current place and velocity: nothing jumps and the speed is
 continuous, with one exception: a fifth band, when four are held, puts the band nearest its rest at its layout at once
@@ -1546,12 +1548,14 @@ changes the count another way lands it.
   text keeps the pixel phase it has at rest; the picture moves with the rows below it. A toggle inside rows that are
   still sliding open keeps their clip and fade: a row is never drawn above the bottom edge of the row above any band
   that moves it, and its opacity is the product of the shown parts of every expansion whose new rows hold it (a
-  collapse's picture, made there, likewise). A row in motion draws its label,
+  collapse's picture, made there, likewise). A toggle that reverses its folder's own toggle in flight continues the fade
+  its rows show: a collapse's picture leaves out the fade of the folder's own expansion, which the merged band carries on,
+  so its first frame draws them at the alpha they had. A row in motion draws its label,
   icon, badge and expander glyph with the box size it has at rest, so it lays no text out again while it slides
   ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 - **Hit testing and UI Automation** use the final layout during the glide: the glide moves pixels only.
 - **Resources.** The glide holds one block (536 bytes in x64), allocated at an animated toggle and freed when it lands,
-  on `SetModel`, on a published change of another row count, when the tree or an ancestor is hidden (a hidden control is
+  on `SetModel`, on a published change of another row count (a toggle's included), when the tree or an ancestor is hidden (a hidden control is
   not ticked: the glide lands, and the tree shown again draws its rows at rest) and when the tree leaves its host; the
   picture and its device context are released with it, the picture also on the next toggle that glides and, after its device is
   lost or replaced, at the tree's next paint (nothing tells a control of a device loss at once; a glide in flight paints every frame)
@@ -1619,15 +1623,15 @@ refresh, a toggled item, the dragged row, a parent for Left) in one of two ways,
 The tree tells the two apart on its first lookup after `SetModel`: a lookup that reaches the default implementation marks
 the model as using it, also when an override delegates to it for that id. That first lookup scans the model as the default
 does, up to the match; from the second lookup on a model with the default lookup is answered from the index, so an
-animated expand or collapse, which finds the toggled item again after the change, reads every visible row of the model
-once to build it. The index is rebuilt on the next lookup after
+expand or collapse whose delegate publishes the change, which finds the toggled item again after it (animated or not,
+reduced motion included), reads every visible row of the model once to build it. The index is rebuilt on the next lookup after
 any of these:
 
 | Change of the visible rows | What the tree sees |
 | --- | --- |
 | `NotifyDataChanged`: new data, order, filter or sort, an expand or collapse the model or the application made, rows added or removed | the model revision moves |
 | `SetModel`, `SetDelegate` | the model revision moves; `SetModel` also forgets which lookup the model uses |
-| An expand or collapse the tree asked for (pointer, keys, double-click, UI Automation, `RequestExpandedState`) | when `OnTreeToggleExpanded` returns, the tree drops an index built before the callback, whether or not the delegate published the change; an animated toggle adopts the rows it read after the change as the new index |
+| An expand or collapse the tree asked for (pointer, keys, double-click, UI Automation, `RequestExpandedState`) | when `OnTreeToggleExpanded` returns, the tree drops an index built before the callback, whether or not the delegate published the change; a toggle whose delegate published it builds the new index from the rows after the change when it finds the toggled item again |
 | A drop (`OnTreeReorder`) | when the callback returns, the tree drops an index built before it |
 | The model's visible row count differs from the index | the index is rebuilt |
 | `NotifyItemPresentationChanged` | nothing: by its contract ids, order and membership are unchanged |
