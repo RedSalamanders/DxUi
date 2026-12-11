@@ -71,3 +71,7 @@ void TestCompositionLayerWastesNoWorkOnWarp();
 // painted live, held at its start and then halfway: in every frame the card is shown once (never a hole, never a copy at
 // another place or with other pixels), and the layer leaves through the protocol.
 void TestCompositionLayerLeavesAPageInTransitionOnWarp();
+// Round 2b, review finding 3: at 120, 144 and 168 DPI the card's PopupLayer under an ancestor translated by 4 DIPs (W5.13's
+// device-scale state): every frame shows the card once, the composed read is within K1 of the main surface alone at rest and
+// after a region frame inside the card's left part, and no layer holds the card (Describe names the device-scale state).
+void TestCompositionLayerUnderTheDeviceScaleStateOnWarp();

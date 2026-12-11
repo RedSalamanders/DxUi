@@ -2011,4 +2011,96 @@ void TestCompositionLayerLeavesAPageInTransitionOnWarp()
         Require(failures.empty(), std::format("a layer holds a card whose page is in a transition: {}", failures).c_str());
     });
 }
+
+namespace
+{
+// Round 2b, finding 3: an opaque swatch whose color changes (its own bounds repainted: a region frame).
+class Swatch final : public DxUi::Control
+{
+public:
+    Swatch() noexcept
+    {
+        DeclarePaintOverhang();
+    }
+    void SetColor(uint32_t rgb) noexcept
+    {
+        _rgb = rgb;
+        RequestInvalidate();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+            if (auto* brush = host.GetSolidBrush(Rgb(_rgb)))
+                dc->FillRectangle(GetBounds(), brush);
+    }
+
+private:
+    uint32_t _rgb = 0x20A040u;
+};
+} // namespace
+
+void TestCompositionLayerUnderTheDeviceScaleStateOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        std::string failures;
+        for (const UINT dpi : {120u, 144u, 168u})
+        {
+            // The card's PopupLayer under an ancestor with a pure translation of 4 DIPs (W5.13's device-scale state at these
+            // scales); a swatch in the card's left part, inside [left DIP, left pixel) of the card's extent.
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            auto root              = std::make_unique<DxUi::Panel>();
+            auto* stripes          = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* holder = root->AddChild<DxUi::Panel>();
+            Require(holder != nullptr, "the translated ancestor is added");
+            holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            holder->SetRenderTransform(D2D1::Matrix3x2F::Translation(4.0f, 4.0f));
+            auto* popup = holder->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            Card* card = popup->AddChild<Card>(false);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(kCardDip);
+            auto* swatch = card->AddChild<Swatch>();
+            Require(swatch != nullptr, "the swatch is added");
+            swatch->SetBounds(D2D1::RectF(kCardDip.left + 2.0f, kCardDip.top + 60.0f, kCardDip.left + 12.0f, kCardDip.top + 70.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, dpi);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+            std::string found;
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            StepShownOnce(*window, std::format("the promotion at {} DPI", dpi).c_str(), found, sawDemoting, framesWithLayer);
+            // (b) the layer's pixels are the main surface's.
+            if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += std::format("{}at rest the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ");
+            // (a) a region frame inside the card's left part repaints whatever holds the card.
+            swatch->SetColor(0xC02080u);
+            StepShownOnce(*window, std::format("the swatch's change at {} DPI", dpi).c_str(), found, sawDemoting, framesWithLayer);
+            if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += std::format("{}after the swatch's change the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ");
+            const auto layers = Layers(host);
+            if (! layers.layers.empty() && layers.layers.front().promoted)
+                found += std::format("{}a layer holds the card painted under the device-scale state", found.empty() ? "" : "; ");
+            else if (layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::DeviceScale)
+                found += std::format("{}Describe does not name the device-scale state", found.empty() ? "" : "; ");
+            if (! found.empty())
+                failures += std::format("{}{} DPI: {}", failures.empty() ? "" : "; ", dpi, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer under the device-scale state: {}", failures).c_str());
+    });
+}
 #pragma warning(pop)

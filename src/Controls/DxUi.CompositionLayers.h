@@ -21,6 +21,7 @@ enum class LayerRefusalForTest : uint8_t
 {
     None,
     PageTransition, // an ancestor PageHost has a transition in flight (snapshot, fade, clip and offset; review finding 1)
+    DeviceScale,    // the owner is painted under W5.13's device-scale state (96 DPI, the pixel scale in the world; finding 3)
 };
 struct CompositionLayerForTest final
 {

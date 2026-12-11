@@ -475,11 +475,17 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2b (review finding 1): reached on the frame's context inside a PageHost transition (a page painted live under the
     // PageHost's fade or clip and offset): the main surface paints the subtree from this pass on, and the frame's end sends the
     // layer back through the protocol (or drops it at once when no commit has shown it).
-    const bool refused = InPageTransition(child);
+    // Round 2b (review finding 3): reached under W5.13's device-scale state (the frame's context at 96 DPI with the pixel scale in
+    // the world): the state does not follow the paint onto the layers' context, so the subtree stays in the main surface.
+    const Detail::LayerRefusalForTest refusal = InPageTransition(child) ? Detail::LayerRefusalForTest::PageTransition
+                                                : host._deviceScaleContext != nullptr && host._deviceScaleContext == host._d2dContext.get()
+                                                    ? Detail::LayerRefusalForTest::DeviceScale
+                                                    : Detail::LayerRefusalForTest::None;
+    const bool refused                        = refusal != Detail::LayerRefusalForTest::None;
     if (refused)
     {
         layer.refusedFrame = layers.frame;
-        layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+        layers.lastRefusal = refusal;
     }
     const bool holdable = inPlace && ! refused;
     // Whether the main pass paints the subtree's whole extent: its paint area is unbounded or holds the extent (round 2a).
@@ -500,10 +506,13 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         if (! ViewRectPx(
                 host, child, transform, pixel, D2D1::SizeF(static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)), extent))
             return true; // nothing of it in the view
+        // Round 2b (review finding 3): the clip is in DIPs of the view, whatever DPI the context has (96 under W5.13's device-scale
+        // state, the pixel scale then in the world): it is put in pixels with the host's own pixel scale.
         const D2D1_RECT_F clip = host._paintClipDip;
+        const float real       = PaintExtentAccess::PixelScale(host);
         constexpr float kSlack = 0.01f; // the clip is whole pixels divided by the scale
-        return clip.left * pixel.width <= extent.left + kSlack && clip.top * pixel.height <= extent.top + kSlack &&
-               clip.right * pixel.width >= extent.right - kSlack && clip.bottom * pixel.height >= extent.bottom - kSlack;
+        return clip.left * real <= extent.left + kSlack && clip.top * real <= extent.top + kSlack && clip.right * real >= extent.right - kSlack &&
+               clip.bottom * real >= extent.bottom - kSlack;
     };
     // Whether the main surface leaves the subtree to the layer (Promoted) or paints it too (design 3.4: Promoting, Demoting); a
     // main pass that paints it whole is noted (round 2a: what a removal waits for).
@@ -558,10 +567,12 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     const float padY = WholeDipPeriod(sy) - 1.0f;
     // The paint area of the frame (DIPs of the target) misses the layer: nothing in it changed (slice 1: an invalidation inside
     // the subtree adds its rectangle to the frame's region, which then meets the layer).
+    // Round 2b (review finding 3): the layer's pixel edges are put in DIPs with the host's own pixel scale, not the context's DPI.
     if (host._paintClipBounded)
     {
         const D2D1_RECT_F clip = host._paintClipDip;
-        if (clip.right <= left / sx || clip.left >= right / sx || clip.bottom <= top / sy || clip.top >= bottom / sy)
+        const float real       = PaintExtentAccess::PixelScale(host);
+        if (clip.right <= left / real || clip.left >= right / real || clip.bottom <= top / real || clip.top >= bottom / real)
             return leaveToLayer(layer);
     }
     const auto widthPx  = static_cast<UINT>(right - left + padX);
@@ -844,8 +855,9 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         // Round 2a (review finding 4): a layer whose paint failed, or whose owner left the PopupLayer, is demoted through the
         // protocol; the whole view is painted again, so the main surface holds the whole subtree before its visual goes.
         // Round 2b: a main pass of this frame refused it (Divert), or the tree shows it in a page transition.
-        const bool refused = layer.refusedFrame == layers.frame || (shows == TreeShows::Elsewhere && InPageTransition(*layer.owner));
-        if (refused)
+        const bool inTransition = shows == TreeShows::Elsewhere && InPageTransition(*layer.owner);
+        const bool refused      = layer.refusedFrame == layers.frame || inTransition;
+        if (inTransition)
             layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
         if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere || refused) && layer.state != LayerState::Demoting)
         {
