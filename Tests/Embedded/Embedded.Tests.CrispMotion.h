@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -59,12 +60,53 @@ public:
             dc->GetTransform(&world);
             float dpiY = 0.0f;
             dc->GetDpi(&dpi, &dpiY);
+            // Round 4b, point 3: the text rendering the subtree is drawn with, as the context has it at paint time.
+            antialias = dc->GetTextAntialiasMode();
+            wil::com_ptr_nothrow<IDWriteRenderingParams> params;
+            dc->GetTextRenderingParams(params.put());
+            hasParams = params != nullptr;
+            if (params)
+            {
+                renderingMode  = static_cast<int>(params->GetRenderingMode());
+                gamma          = params->GetGamma();
+                contrast       = params->GetEnhancedContrast();
+                clearTypeLevel = params->GetClearTypeLevel();
+                geometry       = static_cast<int>(params->GetPixelGeometry());
+            }
             ++paints;
         }
     }
+    // The parameters round 3d measured the window host's ClearType cases of kRigidNamedExceptions with: antialias DEFAULT (the
+    // context's default, ClearType where the host forces it), rendering mode DEFAULT, gamma 1.8, enhanced contrast 0.5,
+    // ClearType level 1, RGB pixel geometry.
+    [[nodiscard]] bool HasMeasuredTextRendering() const noexcept
+    {
+        return antialias == D2D1_TEXT_ANTIALIAS_MODE_DEFAULT && hasParams && renderingMode == static_cast<int>(DWRITE_RENDERING_MODE_DEFAULT) &&
+               std::fabs(gamma - 1.8f) < 0.005f && std::fabs(contrast - 0.5f) < 0.005f && std::fabs(clearTypeLevel - 1.0f) < 0.005f &&
+               geometry == static_cast<int>(DWRITE_PIXEL_GEOMETRY_RGB);
+    }
+    [[nodiscard]] std::string DescribeTextRendering() const
+    {
+        if (! hasParams)
+            return std::format("antialias {}, no rendering parameters", static_cast<int>(antialias));
+        return std::format("antialias {}, mode {}, gamma {:.2f}, enhanced contrast {:.2f}, ClearType level {:.2f}, pixel geometry {}",
+                           static_cast<int>(antialias),
+                           renderingMode,
+                           gamma,
+                           contrast,
+                           clearTypeLevel,
+                           geometry);
+    }
     mutable D2D1_MATRIX_3X2_F world{};
-    mutable float dpi     = 0.0f;
-    mutable size_t paints = 0u;
+    mutable float dpi                          = 0.0f;
+    mutable size_t paints                      = 0u;
+    mutable D2D1_TEXT_ANTIALIAS_MODE antialias = D2D1_TEXT_ANTIALIAS_MODE_DEFAULT;
+    mutable bool hasParams                     = false;
+    mutable int renderingMode                  = -1;
+    mutable float gamma                        = 0.0f;
+    mutable float contrast                     = 0.0f;
+    mutable float clearTypeLevel               = 0.0f;
+    mutable int geometry                       = -1;
 };
 
 struct CardRows final
@@ -1229,7 +1271,8 @@ struct RigidException final
     UINT dpi;
     int kx;
     int ky;
-    int levels; // the bound asserted; with `open`, not asserted (printed OPEN)
+    int levels;    // the bound asserted on the largest channel difference; with `open`, not asserted (printed OPEN)
+    size_t pixels; // the bound asserted on the number of pixels that differ (round 4b: the levels alone let more glyphs change)
     bool open = false;
 };
 // The Checkbox at 125%, 7 px down: two pixels of its indicator's bottom-right corner, 1 level (embedded) and 2 (native). The
@@ -1254,21 +1297,25 @@ struct RigidException final
 // DIP, at 100% with a whole-pixel translation, and in grayscale, every move is identical; the moves that flip it repeat every
 // 4 DIPs (7 px), so Direct2D decides that boundary through the move in DIPs. Inherent to Direct2D's ClearType glyph placement,
 // not to the paint at device scale; moving the baseline off the boundary would change the text at rest.
-inline constexpr std::array<RigidException, 15u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2},
-                                                                       RigidException{"", "Checkbox", 120u, 13, 9, 2},
-                                                                       RigidException{"", "TextField", 144u, 13, 9, 16},
-                                                                       RigidException{"", "TextField", 144u, 4, 0, 16},
-                                                                       RigidException{"", "TextField", 144u, 5, 0, 16},
-                                                                       RigidException{"", "TextField", 144u, 6, 0, 16},
-                                                                       RigidException{"native", "TextField", 168u, 6, 0, 51},
-                                                                       RigidException{"native", "Checkbox", 168u, 6, 0, 58},
-                                                                       RigidException{"native", "Toggle", 168u, 6, 0, 52},
-                                                                       RigidException{"native", "TextField", 168u, 13, 0, 51},
-                                                                       RigidException{"native", "Checkbox", 168u, 13, 0, 58},
-                                                                       RigidException{"native", "Toggle", 168u, 13, 0, 52},
-                                                                       RigidException{"native", "TextField", 168u, 13, 9, 51},
-                                                                       RigidException{"native", "Checkbox", 168u, 13, 9, 58},
-                                                                       RigidException{"native", "Toggle", 168u, 13, 9, 52}};
+// Round 4b, point 3: each case bounds the number of pixels too (the measured counts, both hosts: Checkbox 2 at 125%, TextField
+// 5 at 150%, and on the window host at 175% TextField 119, Checkbox 67, Toggle 68), a differing pixel belongs to the element
+// whose box is nearest, and the window host's cases apply only with the text rendering parameters they were measured with
+// (RigidWorldProbe::HasMeasuredTextRendering, read at paint time); with others its comparison is printed, not asserted.
+inline constexpr std::array<RigidException, 15u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2, 2u},
+                                                                       RigidException{"", "Checkbox", 120u, 13, 9, 2, 2u},
+                                                                       RigidException{"", "TextField", 144u, 13, 9, 16, 5u},
+                                                                       RigidException{"", "TextField", 144u, 4, 0, 16, 5u},
+                                                                       RigidException{"", "TextField", 144u, 5, 0, 16, 5u},
+                                                                       RigidException{"", "TextField", 144u, 6, 0, 16, 5u},
+                                                                       RigidException{"native", "TextField", 168u, 6, 0, 51, 119u},
+                                                                       RigidException{"native", "Checkbox", 168u, 6, 0, 58, 67u},
+                                                                       RigidException{"native", "Toggle", 168u, 6, 0, 52, 68u},
+                                                                       RigidException{"native", "TextField", 168u, 13, 0, 51, 119u},
+                                                                       RigidException{"native", "Checkbox", 168u, 13, 0, 58, 67u},
+                                                                       RigidException{"native", "Toggle", 168u, 13, 0, 52, 68u},
+                                                                       RigidException{"native", "TextField", 168u, 13, 9, 51, 119u},
+                                                                       RigidException{"native", "Checkbox", 168u, 13, 9, 58, 67u},
+                                                                       RigidException{"native", "Toggle", 168u, 13, 9, 52, 68u}};
 
 // W5.13 round 3b-1, point 2: what a control painted inside a translated subtree finds, per paint: the context's DPI and the
 // world's scale, the world DipWorld maps back, and the DPI a HostScaleScope opened there sets.
@@ -1347,15 +1394,23 @@ struct RigidComparison final
                 continue;
             ++result.pixels;
             result.largest = (std::max)(result.largest, difference);
+            // The owner: of the elements whose box grown by 2 DIP holds the pixel (in the untransformed frame), the one whose own
+            // box is nearest (0 inside it; round 4b: the first grown box let the Checkbox's exception cover the Toggle's top margin).
             size_t owner   = elements.size();
+            float nearest  = FLT_MAX;
+            const float sx = static_cast<float>(x - static_cast<UINT>(kx)) + 0.5f, sy = static_cast<float>(y - static_cast<UINT>(ky)) + 0.5f;
             for (size_t index = 0u; index < elements.size(); ++index)
             {
-                const D2D1_RECT_F& r = elements[index].dip; // in the untransformed frame, grown by 2 DIP
-                const float sx = static_cast<float>(x - static_cast<UINT>(kx)) + 0.5f, sy = static_cast<float>(y - static_cast<UINT>(ky)) + 0.5f;
-                if (sx >= (r.left - 2.0f) * scale && sx < (r.right + 2.0f) * scale && sy >= (r.top - 2.0f) * scale && sy < (r.bottom + 2.0f) * scale)
+                const D2D1_RECT_F& r = elements[index].dip;
+                if (! (sx >= (r.left - 2.0f) * scale && sx < (r.right + 2.0f) * scale && sy >= (r.top - 2.0f) * scale && sy < (r.bottom + 2.0f) * scale))
+                    continue;
+                const float outX     = (std::max)({0.0f, r.left * scale - sx, sx - r.right * scale});
+                const float outY     = (std::max)({0.0f, r.top * scale - sy, sy - r.bottom * scale});
+                const float distance = outX * outX + outY * outY;
+                if (distance < nearest)
                 {
-                    owner = index;
-                    break;
+                    nearest = distance;
+                    owner   = index;
                 }
             }
             ++result.counts[owner];
@@ -1387,8 +1442,14 @@ struct RigidVerdict final
     bool namedOnly = false; // a case of kRigidNamedExceptions differs (within its bound)
     std::vector<std::string> open;
 };
-[[nodiscard]] inline RigidVerdict JudgeRigid(
-    const RigidComparison& comparison, const std::vector<IdentityElement>& elements, std::string_view host, UINT dpi, int kx, int ky, std::string_view where)
+[[nodiscard]] inline RigidVerdict JudgeRigid(const RigidComparison& comparison,
+                                             const std::vector<IdentityElement>& elements,
+                                             std::string_view host,
+                                             UINT dpi,
+                                             int kx,
+                                             int ky,
+                                             std::string_view where,
+                                             bool textMeasured = true)
 {
     RigidVerdict verdict;
     verdict.text = std::format("{} pixels differ, largest channel difference {}", comparison.pixels, comparison.largest);
@@ -1399,7 +1460,7 @@ struct RigidVerdict final
         const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
         verdict.text += std::format("; {} {} (largest {})", name, comparison.counts[index], comparison.largestOf[index]);
         const auto named = std::find_if(kRigidNamedExceptions.begin(), kRigidNamedExceptions.end(), [&](const RigidException& e) {
-            return (e.host.empty() || e.host == host) && e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
+            return (e.host.empty() || (e.host == host && textMeasured)) && e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
         });
         if (named != kRigidNamedExceptions.end())
         {
@@ -1407,7 +1468,7 @@ struct RigidVerdict final
             if (named->open)
                 verdict.open.push_back(std::format(
                     "{}: {} {} pixels (largest {}), left out by name, cause not isolated", where, name, comparison.counts[index], comparison.largestOf[index]));
-            else if (comparison.largestOf[index] > named->levels)
+            else if (comparison.largestOf[index] > named->levels || comparison.counts[index] > named->pixels)
                 verdict.holds = false;
         }
         else if (name != "Colour emoji" || comparison.largestOf[index] > kRigidEmojiLevels)
@@ -1426,7 +1487,9 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
         const float scale = static_cast<float>(dpi) / 96.0f;
         std::vector<IdentityElement> elements;
         D2D1_MATRIX_3X2_F probeWorld{};
-        float probeDpi     = 0.0f;
+        float probeDpi    = 0.0f;
+        bool textMeasured = false;
+        std::string textRendering;
         const auto capture = [&](int kx, int ky, D2D1_POINT_2F& drawn)
         {
             IdentityTreeModel model; // outlives the scene's Tree
@@ -1459,9 +1522,11 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
             }
             ParityFrame frame                              = scene->Capture(true); // a whole paint, the whole surface its clip
             const DxUi::RenderEffectsAccess::Sample sample = DxUi::RenderEffectsAccess::Current(*moved);
-            drawn      = sample.transformed ? D2D1::Point2F(sample.matrix._31, sample.matrix._32) : D2D1::Point2F(0.0f, 0.0f);
-            probeWorld = probe->world;
-            probeDpi   = probe->paints != 0u ? probe->dpi : 0.0f;
+            drawn         = sample.transformed ? D2D1::Point2F(sample.matrix._31, sample.matrix._32) : D2D1::Point2F(0.0f, 0.0f);
+            probeWorld    = probe->world;
+            probeDpi      = probe->paints != 0u ? probe->dpi : 0.0f;
+            textMeasured  = probe->paints != 0u && probe->HasMeasuredTextRendering();
+            textRendering = probe->DescribeTextRendering();
             return frame;
         };
         D2D1_POINT_2F none{};
@@ -1480,6 +1545,12 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                       << std::format(" (in device pixels: {:.7f}, {:.7f})", probeWorld._31 * probeDpi / 96.0f, probeWorld._32 * probeDpi / 96.0f) << '\n';
         };
         printWorld(0, 0);
+        // Round 4b, point 3: the window host's ClearType cases of kRigidNamedExceptions were measured with one set of text rendering
+        // parameters (the monitor's); with others they are not applied, and the window host's comparison is printed OPEN.
+        const std::string_view textNote = host != "native" ? ""
+                                          : textMeasured   ? " (the measured parameters)"
+                                                           : " (NOT the measured parameters: printed, not asserted)";
+        std::cout << std::format("  {} W5.13 rigid move text rendering at {} dpi: {}{}\n", host, dpi, textRendering, textNote);
         // k device pixels, each drawn between DIPs at this scale (3 is 2 DIP at 150% and 7 is 4 DIP at 175%: the next k instead).
         std::vector<std::pair<int, int>> moves;
         for (const int k : {1, 2, 3, 7})
@@ -1527,7 +1598,7 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                 continue;
             }
             const RigidComparison comparison = CompareRigid(reference, now, elements, scale, kx, ky, host, dpi, 8u);
-            RigidVerdict verdict             = JudgeRigid(comparison, elements, host, dpi, kx, ky, where);
+            RigidVerdict verdict             = JudgeRigid(comparison, elements, host, dpi, kx, ky, where, textMeasured);
             open.insert(open.end(), verdict.open.begin(), verdict.open.end());
             std::cout << "  " << host << " W5.13 rigid move " << where << ": " << verdict.text << '\n';
             if (comparison.pixels == 0u)
@@ -1537,7 +1608,7 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
             else if (verdict.holds)
                 ++emojiOnly;
             else
-                (kEnforceRigidMove ? failures : open).push_back(std::format("{}: {}", where, verdict.text));
+                (kEnforceRigidMove && (host != "native" || textMeasured) ? failures : open).push_back(std::format("{}: {}", where, verdict.text));
         }
     }
     for (const std::string& line : open)
