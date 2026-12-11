@@ -1829,9 +1829,10 @@ bitmap released). The cell is reset before each call (every field at its default
 capacity), and a paint collects the rows and headers in view into a list it reuses. A model that assigns into the cell's
 strings therefore allocates only while they grow. The buffers keep the largest capacity a cell's text, icon text, badge
 and tooltip have needed (one cell of a million characters keeps about 2 MB) until the Grid is hidden, leaves its host or
-gets a model (`SetModel`), which release them. A move that shows or changes the tooltip hands the cell's tooltip text,
-or its clipped text, to the host's tooltip with its storage: such a move may allocate (the tooltip's own work, and that
-buffer again at the next query); a move that leaves the tooltip as it was does not. A model callback that re-enters the
+gets a model (`SetModel`), which release them. A move over a cell that has a tooltip (its tooltip text, or its text when
+the row clips it) hands that text to the host's tooltip with its storage, on every move, whether or not the tooltip
+changes (the host takes the string by value, and the tooltip follows the pointer): such a move may allocate (the
+tooltip's own work, and that buffer again at the next query); a move over a cell with no tooltip does not. A model callback that re-enters the
 Grid gets a cell whose buffers are its own, and a list of its own.
 
 A pointer move or leave that changes only the hovered row (or the hovered cell within a row) repaints the row left and

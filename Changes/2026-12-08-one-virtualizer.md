@@ -22,10 +22,11 @@
     clamp read a few rows whatever the item count.
   - A `Grid` hover change or paint no longer allocates the list of rows in view or the buffers of the cell it hands
     `GetCellData`: both are reused (the cell itself stays on the caller's stack, so a model that destroys the grid
-    may still write it), so a hover frame that leaves the tooltip as it was allocates nothing of DxUi's own, and a
-    model that assigns into the cell's strings allocates only while they grow. The reused buffers keep the largest
-    capacity a cell needed until the grid is hidden, leaves its host or gets a model; a hover that shows or changes
-    the tooltip hands it the cell's text with its storage, and may allocate.
+    may still write it), so a hover frame over cells with no tooltip allocates nothing of DxUi's own, and a model
+    that assigns into the cell's strings allocates only while they grow. The reused buffers keep the largest
+    capacity a cell needed until the grid is hidden, leaves its host or gets a model; a hover over a cell that has
+    a tooltip (an explicit one, or a caption its row clips) hands the host the cell's text with its storage on every
+    move, changed or not, and may allocate.
   - A change of the hovered `Grid` row repaints only the row left and the row entered: the controls beside the grid
     are not repainted, with the same pixels as a whole repaint. The grid asks its model only for the cells of the rows
     the repainted region meets: those two rows when rows lie on whole pixels, and at most one neighbour on each side
