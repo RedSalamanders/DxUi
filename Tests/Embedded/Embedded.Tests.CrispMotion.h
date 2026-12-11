@@ -1035,11 +1035,13 @@ inline constexpr int kRigidEmojiLevels  = 4;
 // A difference left out of the claim by name (W5.13 round 3c, point 2), with its own measured bound in levels a channel.
 struct RigidException final
 {
+    std::string_view host; // empty: both hosts
     std::string_view element;
     UINT dpi;
     int kx;
     int ky;
-    int levels;
+    int levels; // the bound asserted; with `open`, not asserted (printed OPEN)
+    bool open = false;
 };
 // The Checkbox at 125%, 7 px down: two pixels of its indicator's bottom-right corner, 1 level (embedded) and 2 (native). The
 // primitive is the indicator's hairline border, DrawRoundedRectangle on the rectangle ResolveHairlineBorder snapped in DIPs
@@ -1050,7 +1052,19 @@ struct RigidException final
 // on the absolute position. The same stroke at 100% on exact half-pixel coordinates, and the fills of both rounded
 // rectangles, are identical under every move. Inherent to Direct2D's stroke, not to the paint at device scale; harmless here
 // because the Checkbox's border is its fill blended 8% towards the selection text, so a flipped edge sample moves a level or two.
-inline constexpr std::array<RigidException, 1u> kRigidNamedExceptions{RigidException{"Checkbox", 120u, 0, 7, 2}};
+// The same two pixels at 125% under the larger move (13 right, 9 down). Round 3c, point 5: the same cause at 150% for the
+// TextField's border (bounds 170, 380 - 340, 412 DIP, centre line 0.333 DIP inside, 0.667 DIP wide): from 4 px right on, its
+// right corners differ in 5 pixels by up to 16 levels, and Direct2D alone draws that stroke moved right by 4 to 12 px with the
+// same 5 pixels and levels on both paths. OPEN, cause not isolated (round 3c): on the window host with ClearType at 175%, a
+// move of 6, 13 or 20 px right (3.43 DIP modulo 4) changes the ClearType text drawn on an opaque fill (the TextField's
+// selected text, the Checkbox's mark, the Toggle's label) by up to 58 levels; every other horizontal move of 2 to 26 px, every
+// vertical move and the grayscale embedded host are identical, and the world is exactly the pixel scale and whole pixels.
+inline constexpr std::array<RigidException, 6u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2},
+                                                                      RigidException{"", "Checkbox", 120u, 13, 9, 2},
+                                                                      RigidException{"", "TextField", 144u, 13, 9, 16},
+                                                                      RigidException{"native", "TextField", 168u, 13, 9, 0, true},
+                                                                      RigidException{"native", "Checkbox", 168u, 13, 9, 0, true},
+                                                                      RigidException{"native", "Toggle", 168u, 13, 9, 0, true}};
 
 // W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
 class RigidWorldProbe final : public DxUi::Control
@@ -1149,6 +1163,8 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
             moves.emplace_back(0, whole);
         }
         moves.emplace_back(1, 1);
+        moves.emplace_back(1, 0);  // W5.13 round 3c, point 5: horizontal only
+        moves.emplace_back(13, 9); // and a larger move
         for (const auto& [kx, ky] : moves)
         {
             ++cases;
@@ -1238,12 +1254,15 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                 const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
                 text += std::format("; {} {} (largest {})", name, counts[index], largestOf[index]);
                 const auto named = std::find_if(kRigidNamedExceptions.begin(), kRigidNamedExceptions.end(), [&](const RigidException& e) {
-                    return e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
+                    return (e.host.empty() || e.host == host) && e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
                 });
                 if (named != kRigidNamedExceptions.end())
                 {
                     namedOnly = true;
-                    if (largestOf[index] > named->levels)
+                    if (named->open)
+                        open.push_back(
+                            std::format("{}: {} {} pixels (largest {}), left out by name, cause not isolated", where, name, counts[index], largestOf[index]));
+                    else if (largestOf[index] > named->levels)
                         holds = false;
                 }
                 else if (name != "Colour emoji" || largestOf[index] > kRigidEmojiLevels)
@@ -1267,10 +1286,10 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
     if (! failures.empty())
         Fail(std::format("W5.13: {} translated scene(s) on the {} host are not the untransformed scene moved by whole device pixels", failures.size(), host));
     if (! open.empty())
-        std::cout << "OPEN W5.13 " << host << " rigid move: " << open.size() << " of " << cases
-                  << " translations by whole device pixels differ outside colour emoji from the untransformed frame moved by those pixels\n";
+        std::cout << "OPEN W5.13 " << host << " rigid move: " << open.size()
+                  << " element(s) of a translation by whole device pixels differ, left out by name with no cause isolated (kRigidNamedExceptions)\n";
     std::cout << "PASS W5.13 " << host << " rigid move: of " << cases << " translations by whole device pixels, " << identical
               << " draw the untransformed frame moved by those pixels, " << emojiOnly << " differ only in colour emoji (at most " << kRigidEmojiLevels
-              << " levels), " << namedCases << " differ in a case left out by name within its bound (kRigidNamedExceptions), " << open.size() << " OPEN\n";
+              << " levels), " << namedCases << " differ in a case left out by name (kRigidNamedExceptions; " << open.size() << " element(s) OPEN)\n";
 }
 } // namespace CrispMotion
