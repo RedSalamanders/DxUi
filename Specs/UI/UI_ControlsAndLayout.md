@@ -673,10 +673,19 @@ offsets, so nothing asks for layout during the glide. Two forms share it:
   the side of its merged start; it keeps the removal's picture. At most four bands of items and the shift band are held,
   inline.
 
-A change mid-glide starts every motion from the item's current place and velocity: nothing jumps and the speed is
-continuous, with one exception: a fifth band of items, when four are held, puts the earlier band nearest its rest at its
-layout at once (a jump of the distance it still had to go, the smallest of the four; never a band the change makes); two
-bands that move the same items are merged into one whose motion is their sum. A band past its first
+A change mid-glide starts every motion from the item's current place and velocity: nothing jumps, no fade steps and the
+speed is continuous, with one exception: a fifth band of items, when four are held, puts the earlier band nearest its rest at its
+layout at once (a jump of the distance it still had to go, the smallest of the four; never a band the change makes). So
+after every change each item is drawn at the place and with the velocity it had just before, and every fade (a revealed
+item's, the picture's) goes on from the value it had or starts at the value its pixels had. Two bands merge into one
+whose motion is their sum only when they move the same shown items: the earlier band's key and first index, both moved
+through the change, are the change's key and at or past its index (a removal: that index; an insertion: the items in
+between are the inserted ones, never drawn), as when a toggle reverses its own folder's toggle or a collapse removes the
+rows of inner bands. Any other earlier band, such as one whose revealed range ends where the change inserts or removes
+items (a folder's last child toggled while the folder is still revealed, two appends in a row), stays a band of its own,
+so offsets and fades compose. Each band reports the offset it started from, and an adopter that draws no overshoot draws
+every band on the side of that start: a reveal merged with a collapse of more items starts below its place and goes
+there from below, its items fading from the picture's fade. A band past its first
 arrival lands at a change, and while other bands still move, so a later change never adds an overshoot that an adopter
 drawing no overshoot (the `Tree`) did not show; a band alone keeps its spring to its settle instant. An adopter may give the
 distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):

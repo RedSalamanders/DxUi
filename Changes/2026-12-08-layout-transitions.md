@@ -27,6 +27,12 @@
     expansion reversed, an inner folder's too) keeps the fade they show. A collapse near the end of the content, whose
     scroll offset clamps, glides every row from where it was drawn, also beside four bands in flight and when a later
     toggle scrolls the other way; a clamp larger than the viewport lands at once.
+  - Toggling the last child of a folder whose rows are still sliding in no longer makes the folder's rows jump by the
+    child's rows and lose their fade (and a collapse there no longer shows its picture at 0): two bands merge only when
+    they move the same rows, so two appends in a row keep the first one's place and fade too.
+  - A folder expanded again while its collapse still slides, whose delegate reloads fewer rows, no longer makes the rows
+    below jump up and shows the reloaded rows at the collapse picture's fade instead of at once: each band is drawn on
+    the side it started from.
   - `Tree::DebugGetExpansionRecords` now always returns an empty span, and `Tree::DebugGetExpansionProgress` reports
     how far the rows have travelled. A collapse requested at the very instant of the expand it reverses (before any
     frame moved the rows) no longer animates, since the rows are already where the collapse leaves them.
