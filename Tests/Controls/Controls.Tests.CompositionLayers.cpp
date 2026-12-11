@@ -22,6 +22,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 // Test controls are owned by their host and never copied. Owner: DxUi maintainers; review: 2027-01-31.
@@ -321,6 +322,26 @@ struct OracleCounts final
     return counts;
 }
 
+// `layer`'s record over `main` at the layer's origin, premultiplied source-over rounded to nearest (as the composed reader).
+[[nodiscard]] WindowHostBitmapCapture ComposeOver(WindowHostBitmapCapture main, const DxUi::Detail::CompositionLayerForTest& layer)
+{
+    const WindowHostBitmapCapture& record = layer.record;
+    for (UINT y = 0u; y < record.heightPx; ++y)
+        for (UINT x = 0u; x < record.widthPx; ++x)
+        {
+            const LONG viewX = layer.originPx.x + static_cast<LONG>(x);
+            const LONG viewY = layer.originPx.y + static_cast<LONG>(y);
+            if (viewX < 0 || viewY < 0 || viewX >= static_cast<LONG>(main.widthPx) || viewY >= static_cast<LONG>(main.heightPx))
+                continue;
+            const uint8_t* source  = record.bgraPixels.data() + ((static_cast<size_t>(y) * record.widthPx) + x) * 4u;
+            uint8_t* destination   = main.bgraPixels.data() + ((static_cast<size_t>(viewY) * main.widthPx) + static_cast<size_t>(viewX)) * 4u;
+            const uint32_t inverse = 255u - source[3];
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                destination[channel] = static_cast<uint8_t>((std::min)(255u, source[channel] + ((destination[channel] * inverse) + 127u) / 255u));
+        }
+    return main;
+}
+
 [[nodiscard]] DxUi::Detail::CompositionLayersForTest Layers(const DxUi::ControlHost& host)
 {
     return DxUi::Detail::DebugGetCompositionLayersForTest(host);
@@ -379,8 +400,21 @@ void TestCompositionLayerPromotesAPopupChildOnWarp()
         Require(layers.layersObject && layers.layers.size() == 1u, "exactly one layer after the promotion");
         const auto& layer = layers.layers.front();
         Require(layer.owner == scene.card && layer.sizePx.cx > 0 && layer.sizePx.cy > 0, "the layer is the card's");
+        // Review L4: against the surface DirectComposition handed out (its own description), not the size the layer asked for: a
+        // four-byte format, and the layer's update rectangle inside the described surface.
+        Require(layer.describedFormat == static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM), "the described surface is B8G8R8A8, 4 bytes a pixel");
+        Require(layer.surfaceOffsetPx.x >= 0 && layer.surfaceOffsetPx.y >= 0 && layer.surfaceOffsetPx.x + layer.sizePx.cx <= layer.describedPx.cx &&
+                    layer.surfaceOffsetPx.y + layer.sizePx.cy <= layer.describedPx.cy,
+                std::format("the layer's {}x{} px at ({}, {}) lie in the described {}x{} px surface",
+                            layer.sizePx.cx,
+                            layer.sizePx.cy,
+                            layer.surfaceOffsetPx.x,
+                            layer.surfaceOffsetPx.y,
+                            layer.describedPx.cx,
+                            layer.describedPx.cy)
+                    .c_str());
         Require(layer.bytes == static_cast<uint64_t>(layer.sizePx.cx) * static_cast<uint64_t>(layer.sizePx.cy) * 4u,
-                "the layer's bytes are width * height * 4");
+                "the layer's bytes are its update rectangle at the described format's 4 bytes a pixel");
         Require(layers.bytes == layer.bytes, "the host's layer bytes are the layer's");
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 1u, "one layer lives");
         std::cerr << std::format("    [W5.9] layer {}x{} px at ({}, {}), {} B, surface offset ({}, {}), {} paints\n",
@@ -561,11 +595,27 @@ void TestCompositionLayerComposedReadEqualsLayersOffOnWarp()
             Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
             const auto layers = Layers(host);
             Require(layers.layers.size() == 1u && ! layers.layers.front().record.bgraPixels.empty(), "the composed read has the layer's record");
+            // Review L4: the main surface alone lacks the card (at every DPI).
+            const WindowHostBitmapCapture main = Capture(window, "the main surface renders");
+            const bool mainLacks               = ! CardInMainSurface(window);
             DxUi::Detail::DebugSetLayersEnabledForTest(false);
             const WindowHostBitmapCapture reference = Capture(window, "the frame with layers off renders");
             DxUi::Detail::DebugSetLayersEnabledForTest(true);
             const auto& layer         = layers.layers.front();
             const OracleCounts counts = CompareByLayerAlpha(composed, reference, layer);
+            // Review L4, a second negative control: the same record composed one pixel to the right must fail the oracle.
+            DxUi::Detail::CompositionLayerForTest shiftedLayer = layer;
+            ++shiftedLayer.originPx.x;
+            const OracleCounts shifted = CompareByLayerAlpha(ComposeOver(main, shiftedLayer), reference, shiftedLayer);
+            std::cerr << std::format("    [W5.9] oracle {} DPI{}: the main surface {} the card; the record shifted by one pixel: differing pixels at "
+                                     "layer alpha 0: {}, alpha 255: {}, in between: {}; largest difference {} per channel\n",
+                                     dpi,
+                                     flips ? " (negative control)" : "",
+                                     mainLacks ? "lacks" : "holds",
+                                     shifted.alphaZero,
+                                     shifted.alphaOpaque,
+                                     shifted.alphaPartial,
+                                     shifted.largest);
             std::cerr << std::format("    [W5.9] oracle {} DPI{}: layer {}x{} px at ({}, {}), surface offset ({}, {}), {} partly covered pixels; "
                                      "differing pixels at layer alpha 0: {}, alpha 255: {}, in between: {}; largest difference {} per channel\n",
                                      dpi,
@@ -581,17 +631,21 @@ void TestCompositionLayerComposedReadEqualsLayersOffOnWarp()
                                      counts.alphaOpaque,
                                      counts.alphaPartial,
                                      counts.largest);
-            return counts;
+            return std::tuple{counts, mainLacks, shifted};
         };
-        for (const UINT dpi : {96u, 144u, 192u})
+        // Review L4: 120 and 168 DPI too (surface paddings of 4 and 6 pixels).
+        for (const UINT dpi : {96u, 120u, 144u, 168u, 192u})
         {
-            const OracleCounts counts = compare(dpi, false);
+            const auto [counts, mainLacks, shifted] = compare(dpi, false);
             Require(counts.partialPixels != 0u, "the card has partly covered pixels (text, edges, the soft edge, the fill)");
             // K1 (design section 7): exact where the layer is transparent or opaque, at most 1 per channel elsewhere.
             Require(counts.alphaZero == 0u && counts.alphaOpaque == 0u && counts.largest <= 1u,
                     std::format("the composed read equals the frame with layers off at {} DPI", dpi).c_str());
+            Require(mainLacks, std::format("the main surface lacks the card at {} DPI", dpi).c_str());
+            Require(shifted.alphaZero + shifted.alphaOpaque + shifted.alphaPartial != 0u && shifted.largest > 1u,
+                    std::format("a record composed one pixel off is reported at {} DPI", dpi).c_str());
         }
-        const OracleCounts wrong = compare(96u, true);
+        const OracleCounts wrong = std::get<0>(compare(96u, true));
         Require(wrong.alphaZero + wrong.alphaOpaque + wrong.alphaPartial != 0u && wrong.largest > 1u, "a layer whose picture is wrong is reported");
     });
 }
@@ -973,6 +1027,13 @@ namespace
 
 void TestCompositionLayerCostsAreMeasured()
 {
+    // Review L5: measurement only, outside the regular suite run (as DXUI_W36_HARDWARE_GATE): set DXUI_W59_LAYER_MEASUREMENTS=1.
+    std::array<wchar_t, 8> measure{};
+    if (GetEnvironmentVariableW(L"DXUI_W59_LAYER_MEASUREMENTS", measure.data(), static_cast<DWORD>(measure.size())) == 0u || measure[0] != L'1')
+    {
+        std::cout << "    [EVIDENCE ONLY] W5.9 layer costs not measured: set DXUI_W59_LAYER_MEASUREMENTS=1 to measure\n";
+        return;
+    }
     if (! DxUi::TestSupport::HasInteractiveWindowStation())
     {
         SkipDxUiTest("a composition window needs an interactive desktop compositor");

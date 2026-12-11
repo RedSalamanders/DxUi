@@ -21,9 +21,12 @@ struct CompositionLayerForTest final
     SIZE sizePx{};
     POINT originPx{};        // the layer's place in the view, device pixels
     POINT surfaceOffsetPx{}; // where DirectComposition's last BeginDraw put the update in its surface
-    uint64_t bytes          = 0u;
-    uint64_t paints         = 0u;
-    double drawMicroseconds = 0.0;  // the last paint, from the surface's BeginDraw to its EndDraw
+    // The DXGI description of the surface that BeginDraw handed out (it may be a texture DirectComposition shares, review L4).
+    SIZE describedPx{};
+    uint32_t describedFormat = 0u; // DXGI_FORMAT
+    uint64_t bytes           = 0u;
+    uint64_t paints          = 0u;
+    double drawMicroseconds  = 0.0; // the last paint, from the surface's BeginDraw to its EndDraw
     WindowHostBitmapCapture record; // premultiplied BGRA of sizePx; empty unless records were on at its last paint
     bool promoted = false;          // committed, and the main surface no longer paints the subtree (design 3.4)
     // The promotion, once complete: the UI thread time of the frame that painted the layer while the main surface still held the

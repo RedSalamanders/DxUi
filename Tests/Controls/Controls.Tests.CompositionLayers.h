@@ -11,16 +11,17 @@ void TestCompositionLayersNeverInHwndOrEmbeddedHosts();
 // A resize, a DPI change, a simulated device loss, the unseen release and the detach leave no layers object and 0 live layers;
 // after each (but the detach) the next frame paints the child in the main surface and a new promotion works.
 void TestCompositionLayersReleasedOnEveryReleasePath();
-// The oracle at 96, 144 and 192 DPI: the composed read with the layer equals the frame painted with layers off, exactly where
-// the layer's alpha is 0 or 255 and within 1 per channel elsewhere (design kill criterion K1); a layer whose picture is wrong
-// is reported.
+// The oracle at 96, 120, 144, 168 and 192 DPI, the main surface lacking the card at each: the composed read with the layer
+// equals the frame painted with layers off, exactly where the layer's alpha is 0 or 255 and within 1 per channel elsewhere
+// (design kill criterion K1); a layer whose picture is wrong, and a right record composed one pixel off, are reported.
 void TestCompositionLayerComposedReadEqualsLayersOffOnWarp();
 // The image the system composes with the layer (the off-screen, non-activating presented-frame capture) equals the CPU composite
 // within the same bound.
 void TestCompositionLayerPresentedImageEqualsCompositeOnWarp();
 // Measurements only (printed, not judged): the layer's BeginDraw to EndDraw and WaitForCommitCompletion for a 400 by 300 DIP
 // layer and a full-window layer at 96 and 192 DPI, median and worst of 50, on WARP and on the default adapter; on a hardware
-// default adapter, the process's local video memory before and after the promotion.
+// default adapter, the process's local video memory before and after the promotion; and design 3.4's promotion whole, with and
+// without its WaitForCommitCompletion. Runs only with DXUI_W59_LAYER_MEASUREMENTS=1 (review L5); otherwise prints and returns.
 void TestCompositionLayerCostsAreMeasured();
 // A layer never shows what the tree no longer shows: after the card's PopupLayer is hidden, the card is taken out and kept, the
 // root is replaced while the old tree is kept, or the card moves wholly out of the view, the next frame leaves no layer and

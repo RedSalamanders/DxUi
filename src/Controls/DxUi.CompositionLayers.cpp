@@ -46,7 +46,8 @@ std::atomic<uint64_t> g_releaseCommits{0u};
     return frequency.QuadPart > 0 ? static_cast<double>(ticks) * 1'000'000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
 }
 
-// The fewest device pixels (at most 31) whose length in DIPs is whole at `scale`: 1 at a whole scale, 3 at 150 %, 5 at 125 %.
+// The fewest device pixels (at most 31) whose length in DIPs is whole at `scale`: 1 at 100 %, 2 at 200 % (a pixel is half a DIP
+// there), 3 at 150 %, 5 at 125 %, 7 at 175 % (review L6).
 [[nodiscard]] float WholeDipPeriod(float scale) noexcept
 {
     for (float pixels = 1.0f; pixels < 32.0f; pixels += 1.0f)
@@ -108,6 +109,7 @@ struct CompositionLayer final
     SIZE sizePx{};
     POINT originPx{};
     POINT surfaceOffsetPx{};
+    DXGI_SURFACE_DESC described{}; // the surface the last BeginDraw handed out (diagnostics)
     uint64_t bytes        = 0u;
     uint64_t paints       = 0u;
     uint64_t paintedFrame = 0u;
@@ -597,6 +599,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     }
     if (t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);
+    if (FAILED(drawSurface->GetDesc(&painted->described)))
+        painted->described = {};
     endSurface.reset();
     painted->undrawn = false;
     LARGE_INTEGER drawEnded{};
@@ -786,15 +790,17 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
     for (const auto& layer : host._compositionLayers->layers)
     {
         described.layers.push_back(
-            Detail::CompositionLayerForTest{.owner                     = layer->owner,
-                                            .sizePx                    = layer->sizePx,
-                                            .originPx                  = layer->originPx,
-                                            .surfaceOffsetPx           = layer->surfaceOffsetPx,
-                                            .bytes                     = layer->bytes,
-                                            .paints                    = layer->paints,
-                                            .drawMicroseconds          = TicksToMicroseconds(layer->drawTicks),
-                                            .record                    = layer->record,
-                                            .promoted                  = layer->state == LayerState::Promoted,
+            Detail::CompositionLayerForTest{.owner            = layer->owner,
+                                            .sizePx           = layer->sizePx,
+                                            .originPx         = layer->originPx,
+                                            .surfaceOffsetPx  = layer->surfaceOffsetPx,
+                                            .describedPx      = SIZE{static_cast<LONG>(layer->described.Width), static_cast<LONG>(layer->described.Height)},
+                                            .describedFormat  = static_cast<uint32_t>(layer->described.Format),
+                                            .bytes            = layer->bytes,
+                                            .paints           = layer->paints,
+                                            .drawMicroseconds = TicksToMicroseconds(layer->drawTicks),
+                                            .record           = layer->record,
+                                            .promoted         = layer->state == LayerState::Promoted,
                                             .promotionMicroseconds     = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionTicks) : 0.0,
                                             .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0});
         described.bytes += layer->bytes;
