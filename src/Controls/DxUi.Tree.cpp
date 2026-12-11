@@ -1406,8 +1406,10 @@ try
             current.id != item.id || ! current.hasChildren || current.expanded != expanded)
         {
             // M1: a refused or failed toggle changes nothing: no chevron turns (nor one for an item that is gone) and its
-            // picture goes with this call.
+            // picture goes with this call. A glide in flight goes on, unless the count moved (round 3: it cannot follow that).
             std::erase_if(_expanderAnimations, [&](const ExpanderAnimationState& animation) { return animation.itemId == item.id; });
+            if (afterCount != count)
+                ClearTreeExpansionAnimation();
             return false;
         }
     }
@@ -1419,12 +1421,14 @@ try
         if (selfLifetime.expired() || ! guard.IsCurrent())
             return false;
     }
-    else
+    else if (afterCount != count)
     {
-        // The rows land; the chevron still turns (an empty folder's, or one whose delegate applies the edit later), as before
-        // W5.5. Only a refused toggle (above) or reduced motion stops it.
+        // The count moved in a way the glide cannot follow (another edit): the rows land.
         ClearTreeExpansionAnimation();
     }
+    // Round 3 (finding 2): a toggle that changes no row count (an empty folder, or a delegate that applies the edit later)
+    // leaves a glide in flight and its picture as they are. The chevron still turns, as before W5.5; only a refused toggle
+    // (above) or reduced motion stops it.
     RefreshAccessibilitySnapshot();
     return ! selfLifetime.expired() && guard.ResumeAfterCallback();
 }

@@ -2135,7 +2135,8 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   300 DIP wide tree, a folder of 49 rows that fill its viewport below the folder) holds one 284 x 312 picture: 354,432
   bytes at 100 %. It is released when the glide
   lands, on the next toggle that glides, `SetModel`, detach, when the tree is hidden (the glide lands), the tree's first paint after a device loss or replacement
-  (no hook tells a control of it at once) and destruction; a toggle that does not glide keeps no picture. The glide's
+  (no hook tells a control of it at once) and destruction; a toggle that does not glide keeps no picture of its own and,
+  unless it changes the row count, leaves the picture of a glide in flight as it is. The glide's
   own block is 536 bytes in x64 at any model size.
 - **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
   outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work

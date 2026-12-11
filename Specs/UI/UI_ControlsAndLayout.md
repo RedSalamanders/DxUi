@@ -1513,7 +1513,9 @@ Tree expansion and collapse retain their model, selection, focus, delegate and a
 The rows move on the [layout transition](#layout-transitions) recorder's band rule, at any row count: no row is captured,
 copied or sorted, and there is no row limit. An expand or collapse glides only when the delegate published the change
 before it returned, the toggled item kept its row and the row count moved the way the toggle moves it; any other change,
-reduced motion included, appears at once.
+reduced motion included, appears at once. A toggle that does not glide and changes no row count (an empty folder, a
+delegate that applies the edit later, a refused toggle) leaves a glide in flight and its picture as they are; one that
+changes the count another way lands it.
 
 - **Expand.** The new rows slide down as one block from under the toggled row, clipped at its bottom edge and fading in
   (their opacity is the part of the block already shown), with the rows below them.
@@ -1525,7 +1527,7 @@ reduced motion included, appears at once.
   offsets, not by walking the run, so a collapse reads and draws at most the rows a viewport shows (and one more per
   band) whatever the run's size, wherever the toggled row is scrolled; a run that ended above those rows, which only the
   published change tells, has no picture. The glide takes the picture only when the collapse glides: a collapse the
-  delegate refuses or that fails keeps nothing, and a glide in flight keeps its own picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
+  delegate refuses, does not publish or that fails keeps nothing, and a glide in flight keeps its own picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
   leaving rows go at once and the rows below still glide.
 - **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
   the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never
@@ -1546,7 +1548,7 @@ reduced motion included, appears at once.
 - **Resources.** The glide holds one block (536 bytes in x64), allocated at an animated toggle and freed when it lands,
   on `SetModel`, on a published change of another row count, when the tree or an ancestor is hidden (a hidden control is
   not ticked: the glide lands, and the tree shown again draws its rows at rest) and when the tree leaves its host; the
-  picture and its device context are released with it, the picture also on the next toggle and, after its device is
+  picture and its device context are released with it, the picture also on the next toggle that glides and, after its device is
   lost or replaced, at the tree's next paint (nothing tells a control of a device loss at once; a glide in flight paints every frame)
   ([page transition snapshots](../Core/Core_PerformanceAndResources.md#page-transition-snapshots)).
 

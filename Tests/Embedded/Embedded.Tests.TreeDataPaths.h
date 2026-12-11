@@ -1177,6 +1177,7 @@ public:
         Apply,
         Refuse,
         Lose,
+        Later, // changes nothing and publishes nothing now (a delegate that loads the children later)
     };
 
     FolderGlideModel(std::vector<Folder> folders, size_t tail) : _folders(std::move(folders)), _tail(tail)
@@ -1274,6 +1275,8 @@ public:
     void OnTreeToggleExpanded(uint64_t itemId, bool expanded) override
     {
         ++toggles;
+        if (answer == Answer::Later)
+            return;
         for (size_t folder = 0u; folder < _folders.size(); ++folder)
         {
             Folder& at = _folders[folder];
@@ -1606,6 +1609,57 @@ inline void TestTreeRefusedCollapseLeavesTheGlideInFlight()
     const size_t frames    = PlayInStep(reference, test, [&] { differing += reference.Pixels() == test.Pixels() ? 0u : 1u; });
     std::cout << "W5.5 M1 a: " << differing << " of " << frames << " frames differ after a refused collapse mid-glide\n";
     Check(differing == 0u, "W5.5 M1 a: a refused collapse mid-glide changes no frame of the glide in flight");
+}
+
+// Round 3, point 2 (re-review finding 2): a toggle that does not glide leaves the glide in flight as it is. A (6 entries)
+// expands, or collapses on its picture; 50 ms later folder B (below A) is expanded and does not glide: its delegate does not
+// publish (it would load the children later), refuses (publishes B still collapsed), or B is an empty folder (the count
+// does not change). At the same instant, before and after B's toggle, every segment's drawn offset and the picture's place
+// are the same, A's rows still glide and A's picture is kept. A failing case lands A's rows (they jump to their places) and
+// releases the picture.
+inline void TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight()
+{
+    enum class Variant : uint8_t
+    {
+        NotPublished,
+        Refused,
+        EmptyFolder,
+    };
+    size_t failing = 0u;
+    for (const bool expandA : {true, false})
+        for (const Variant variant : {Variant::NotPublished, Variant::Refused, Variant::EmptyFolder})
+        {
+            const std::vector<FolderGlideModel::Folder> folders{{.children = 6u, .expanded = ! expandA},
+                                                                {.children = variant == Variant::EmptyFolder ? 0u : 6u}};
+            FolderGlideView glide(96.0f, folders, size_t{10u});
+            FolderGlideModel& model = glide.GetModel();
+            Check(glide.Tree().RequestExpandedState(0u, expandA), "point 2: A toggles");
+            glide.Frame();
+            PlayFor(glide, 50u);
+            Check(glide.Moving(), "point 2: 50 ms later A still glides");
+            const std::optional<size_t> b = model.FindVisibleItemById(FolderGlideModel::FolderId(1u));
+            Check(b.has_value(), "point 2: B is shown");
+            const DxUi::TreeGlideGeometry before = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+            const uint64_t pictureBefore         = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+            model.answer                         = variant == Variant::NotPublished ? FolderGlideModel::Answer::Later
+                                                   : variant == Variant::Refused    ? FolderGlideModel::Answer::Refuse
+                                                                                    : FolderGlideModel::Answer::Apply;
+            static_cast<void>(glide.Tree().RequestExpandedState(*b, true));
+            model.answer                        = FolderGlideModel::Answer::Apply;
+            const DxUi::TreeGlideGeometry after = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+            const uint64_t pictureAfter         = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+            bool same = glide.Moving() && after.bandCount == before.bandCount && after.ghostSegment == before.ghostSegment &&
+                        after.ghostDest.top == before.ghostDest.top && pictureAfter == pictureBefore && (expandA || pictureBefore > 0u);
+            for (size_t segment = 0u; same && segment <= before.bandCount; ++segment)
+                same = after.offsetDip[segment] == before.offsetDip[segment];
+            const char* const names[]{"not published", "refused", "empty folder"};
+            std::cout << "W5.5 r3 point 2: A " << (expandA ? "expanding" : "collapsing") << ", B's toggle " << names[static_cast<size_t>(variant)]
+                      << ": still gliding " << glide.Moving() << ", bands " << before.bandCount << " -> " << after.bandCount << ", offset of the rows below A "
+                      << before.offsetDip[before.bandCount] << " -> " << after.offsetDip[after.bandCount] << " DIP, picture " << pictureBefore << " -> "
+                      << pictureAfter << " bytes\n";
+            failing += same ? 0u : 1u;
+        }
+    Check(failing == 0u, "W5.5 r3 point 2: a toggle that does not glide leaves the glide in flight and its picture as they are");
 }
 
 // M1 b, c: a collapse that does not glide keeps nothing: refused (published unchanged) or failed (the item is gone after the
@@ -2213,6 +2267,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeGlideRegionFramesMatchWholeFrames", &TestTreeGlideRegionFramesMatchWholeFrames},
         {L"TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide", &TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide},
         {L"TestTreeReversedToggleKeepsTheFade", &TestTreeReversedToggleKeepsTheFade},
+        {L"TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight", &TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
