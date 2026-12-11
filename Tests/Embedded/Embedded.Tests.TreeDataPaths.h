@@ -1328,6 +1328,8 @@ public:
                 at.gone = true;
             else if (answer == Answer::Apply && itemId == FolderId(folder))
                 at.expanded = expanded;
+            else if (answer == Answer::Apply && accordion && expanded && itemId >= FolderId(0u) && (itemId & 0xffff'ffffu) == 0u)
+                at.expanded = false; // an accordion: expanding a top-level folder collapses the others
             else if (answer == Answer::Apply && at.subAt < at.children && itemId == FolderId(folder) + 1u + at.subAt)
                 at.subExpanded = expanded;
         }
@@ -1350,6 +1352,7 @@ public:
     size_t toggles       = 0u;
     size_t renamedEntry  = kNone; // this entry of the first folder reads " renamed" after its text
     Answer answer        = Answer::Apply;
+    bool accordion       = false; // expanding a top-level folder collapses the other top-level folders
     std::function<void(size_t)> onRead;
 
 private:
@@ -1758,6 +1761,30 @@ inline void TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight()
             failing += same ? 0u : 1u;
         }
     Check(failing == 0u, "W5.5 r3 point 2: a toggle that does not glide leaves the glide in flight and its picture as they are");
+    // Round 4, point 2 (third review, finding 4): an accordion. Expanding B collapses A, both of 6 entries, while A's expansion
+    // still glides: the count is the same, but the rows are others (B moved to row 1, its entries are where A's were). The
+    // toggle publishes a change the glide cannot follow, so it lands. A failing case keeps A's band on B's row and entries.
+    {
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 6u}, {.children = 6u}}, size_t{10u});
+        FolderGlideModel& model = glide.GetModel();
+        Check(glide.Tree().RequestExpandedState(0u, true), "point 2: A expands");
+        glide.Frame();
+        PlayFor(glide, 50u);
+        Check(glide.Moving(), "point 2: 50 ms later A still glides");
+        const DxUi::TreeGlideGeometry before = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+        const size_t countBefore             = model.GetVisibleItemCount();
+        model.accordion                      = true;
+        Check(glide.Tree().RequestExpandedState(model.FindVisibleItemById(FolderGlideModel::FolderId(1u)).value(), true), "point 2: B expands");
+        model.accordion                     = false;
+        const DxUi::TreeGlideGeometry after = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+        std::cout << "W5.5 r4 point 2 (accordion): rows " << countBefore << " -> " << model.GetVisibleItemCount() << ", B at row "
+                  << model.FindVisibleItemById(FolderGlideModel::FolderId(1u)).value() << "; still gliding " << glide.Moving() << ", bands " << before.bandCount
+                  << " -> " << after.bandCount << ", B's row offset " << before.offsetDip[before.bandCount] << " -> "
+                  << (after.bandCount > 0u ? after.offsetDip[1u] : 0.0f) << " DIP at fraction " << (after.bandCount > 0u ? after.bands[0].fraction : 1.0f)
+                  << ", picture " << DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) << " bytes\n";
+        Check(! glide.Moving() && after.bandCount == 0u && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) == 0u,
+              "W5.5 r4 point 2: a published toggle that keeps the count but changes the rows lands the glide in flight");
+    }
 }
 
 // Round 3, point 3 (re-review finding 3): a collapse that makes the scroll offset clamp. 30 folders, then folder F of 5

@@ -1444,14 +1444,29 @@ try
         if (selfLifetime.expired() || ! guard.IsCurrent())
             return false;
     }
-    else if (afterCount != count)
+    else if (_layoutTransition)
     {
-        // The count moved in a way the glide cannot follow (another edit): the rows land.
-        ClearTreeExpansionAnimation();
+        // Round 3 (finding 2): a toggle that changes no row leaves a glide in flight and its picture as they are: one that
+        // published nothing and kept the count (a delegate that applies the edit later), or a published toggle of an empty
+        // folder (it kept its row and the count, and the row after it is not nested in it). Round 4 (third review, finding 4):
+        // any other toggle may have changed the rows while keeping the count (an accordion that collapses another folder of as
+        // many rows), and the glide cannot follow that: the rows land, as for a count that moved.
+        bool keeps = afterCount == count;
+        if (keeps && _modelRevision != revisionBeforeToggle)
+        {
+            keeps = currentIndex == std::optional<size_t>(visibleIndex);
+            TreeItemData next;
+            if (keeps && visibleIndex + 1u < afterCount)
+            {
+                if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex + 1u, next); }) || ! guard.IsCurrent())
+                    return false;
+                keeps = next.depth <= item.depth;
+            }
+        }
+        if (! keeps)
+            ClearTreeExpansionAnimation();
     }
-    // Round 3 (finding 2): a toggle that changes no row count (an empty folder, or a delegate that applies the edit later)
-    // leaves a glide in flight and its picture as they are. The chevron still turns, as before W5.5; only a refused toggle
-    // (above) or reduced motion stops it.
+    // The chevron still turns, as before W5.5; only a refused toggle (above) or reduced motion stops it.
     RefreshAccessibilitySnapshot();
     return ! selfLifetime.expired() && guard.ResumeAfterCallback();
 }
