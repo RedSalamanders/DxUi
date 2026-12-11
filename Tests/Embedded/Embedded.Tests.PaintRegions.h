@@ -1530,6 +1530,48 @@ __declspec(noinline) inline void TestHiddenPageIsNotPainted(GraphicsFixture& gpu
     std::cout << "PASS W5.12 a hidden PageHost page paints nothing, in region and whole frames, 0 differences\n";
 }
 
+// W5.12 round 2: B1 on the transition path. A hidden page that comes in by a transition paints nothing during it: the frame
+// half way equals the same transition to an empty page.
+[[nodiscard]] inline IncrementalParity::ParityFrame CaptureTransitionHalfWay(GraphicsFixture& gpu, std::unique_ptr<DxUi::Control> incoming)
+{
+    EmbeddedParityScene scene(gpu.device.get());
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.reducedMotion      = false;
+    scene.Host().SetTheme(theme);
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* pages = root->AddChild<DxUi::PageHost>();
+    pages->SetBounds(D2D1::RectF(20, 40, 420, 240));
+    auto outgoing = std::make_unique<DxUi::Label>(L"Outgoing page");
+    outgoing->SetBounds(D2D1::RectF(20, 40, 420, 80));
+    pages->SetPage(std::move(outgoing));
+    scene.SetRoot(std::move(root));
+    static_cast<void>(scene.Capture(false));
+    pages->SetPage(std::move(incoming));
+    Check(pages->HasActiveTransition(), "W5.12: a page set with motion on starts a transition");
+    pages->DebugFreezeTransitionProgress(0.5f);
+    return scene.Capture(true);
+}
+
+__declspec(noinline) inline void TestHiddenIncomingPageIsNotPaintedInTransition(GraphicsFixture& gpu)
+{
+    auto hidden = std::make_unique<DxUi::Button>(L"Hidden incoming page");
+    hidden->SetBounds(D2D1::RectF(20, 40, 420, 240));
+    hidden->SetVisible(false);
+    IncrementalParity::ParityFrame withHidden = CaptureTransitionHalfWay(gpu, std::move(hidden));
+    auto empty                                = std::make_unique<DxUi::Panel>();
+    empty->SetBounds(D2D1::RectF(20, 40, 420, 240));
+    IncrementalParity::ParityFrame withEmpty = CaptureTransitionHalfWay(gpu, std::move(empty));
+    // The pixels alone: the two trees differ (a hidden Button, an empty Panel) by design.
+    withHidden.controls.clear();
+    withHidden.uia.clear();
+    withEmpty.controls.clear();
+    withEmpty.uia.clear();
+    const std::string difference = IncrementalParity::FirstDifference(withHidden, withEmpty, 0u, EmbeddedParityScene::kKnownDifferences, nullptr);
+    Check(difference.empty(),
+          std::format("W5.12: a hidden incoming page paints nothing during a PageHost transition (against an empty page): {}", difference).c_str());
+    std::cout << "PASS W5.12 a hidden incoming page paints nothing during a PageHost transition\n";
+}
+
 __declspec(noinline) inline void TestRoundTwoScripts(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
@@ -2081,6 +2123,7 @@ __declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
 
 inline void Run(GraphicsFixture& gpu)
 {
+    TestHiddenIncomingPageIsNotPaintedInTransition(gpu);
     TestRoundTwoScripts(gpu);
     TestScrollPanelInnerHoverAsksForAFrame(gpu);
     TestHiddenPageIsNotPainted(gpu);
