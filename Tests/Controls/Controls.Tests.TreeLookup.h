@@ -466,7 +466,7 @@ inline void TestTreeToggleWithoutPublicationDropsTheIdIndex()
 // whatever the row count: the rows glide on the shared recorder's band rule, and a collapse's removed rows are one picture.
 // This tree never paints, so it makes no picture: the picture's reads on a painted tree are bounded by the viewport in
 // Embedded.Tests.TreeDataPaths.h (TestTreeLargeFolderCollapseReadsOnlyTheViewport, TestTreeGlideGateOnFx11 and
-// TestFx11TreeTransitionsReadOnlyTheViewport).
+// TestFx11TreeTransitionsReadTheItemTheIndexAndThePicture).
 inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
 {
     using namespace DxUi;
