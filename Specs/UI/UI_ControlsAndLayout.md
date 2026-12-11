@@ -1564,7 +1564,7 @@ accordion delegate that collapses another folder of as many rows).
   icon, badge and expander glyph with the box size it has at rest, so it lays no text out again while it slides
   ([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)).
 - **Hit testing and UI Automation** use the final layout during the glide: the glide moves pixels only.
-- **Resources.** The glide holds one block (632 bytes in x64), allocated at an animated toggle and freed when it lands,
+- **Resources.** The glide holds one block (584 bytes in x64 Release), allocated at an animated toggle and freed when it lands,
   on `SetModel`, on a published change of another row count, at a toggle that lands it (above; one that changes the count
   whether published or not), when the tree or an ancestor is hidden (a hidden control is
   not ticked: the glide lands, and the tree shown again draws its rows at rest) and when the tree leaves its host; the

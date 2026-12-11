@@ -9,7 +9,7 @@
   frame asked after that; a second toggle mid-glide continues the rows from where they are drawn, with their speed.
   Row offsets are drawn on whole device pixels, so text does not blur while it moves.
   - The glide no longer copies or keeps any row record, sorts nothing and has no row cap (the 4,096-row limit is gone):
-    it holds one 632-byte block whatever the model's size, plus the collapse's picture (354,432 bytes for a folder that
+    it holds one 584-byte block whatever the model's size, plus the collapse's picture (354,432 bytes for a folder that
     fills `FX11`'s tree at 100 %), counted with the page transition snapshots in
     `EmbeddedStatistics::pageSnapshotBytes`. A `Tree` hidden mid-glide (itself or an ancestor) lands it at once and
     releases the picture, instead of holding it until shown again; a toggle while the `Tree` is not shown (hidden,
