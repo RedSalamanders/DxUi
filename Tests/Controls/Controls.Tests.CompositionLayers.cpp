@@ -771,6 +771,74 @@ void TestCompositionLayerMatchesItsOwnerByLifetimeOnWarp()
     });
 }
 
+namespace
+{
+// Steps frames one at a time while the window has something to paint and checks, at each frame's present (what the layers
+// showed as of their last commit before it) and after its commit, that the main surface or a shown layer holds the card. The main
+// surface holds it after a frame that painted it there, lacks it after one that painted it only into a layer, and keeps what it
+// had after one that did not reach it. Returns the failures, empty when none.
+[[nodiscard]] std::string StepNeverNeither(AttachedHostWindow& window, const Card& card, bool& mainHolds, const char* phase)
+{
+    std::string failures;
+    for (int frame = 0; frame < 16 && (GetUpdateRect(window.Hwnd(), nullptr, FALSE) != FALSE || window.Host().DebugGetFramePacerStateForTest().deferred);
+         ++frame)
+    {
+        const size_t shownBefore = Layers(window.Host()).shownVisuals;
+        Step(window);
+        const bool inMain = PaintedInMain(&card);
+        const bool inLayer =
+            std::any_of(t_cardPaints.begin(), t_cardPaints.end(), [&card](const auto& paint) noexcept { return paint.first == &card && ! paint.second; });
+        mainHolds               = inMain || (! inLayer && mainHolds);
+        const size_t shownAfter = Layers(window.Host()).shownVisuals;
+        std::cerr << std::format("    [W5.9] {} frame {}: main {}, layer painted {}, shown layers {} at the present and {} after the commit\n",
+                                 phase,
+                                 frame,
+                                 mainHolds ? "holds the card" : "lacks the card",
+                                 inLayer ? "yes" : "no",
+                                 shownBefore,
+                                 shownAfter);
+        if (! mainHolds && (shownBefore == 0u || shownAfter == 0u))
+            failures += std::format("{}{} frame {}: the card is nowhere {}",
+                                    failures.empty() ? "" : "; ",
+                                    phase,
+                                    frame,
+                                    shownBefore == 0u ? "at its present (no layer shown, the main surface without it)" : "after its commit");
+        // No message pump here: it would paint the next frame unobserved.
+    }
+    return failures;
+}
+} // namespace
+
+void TestCompositionLayerPromotionAndDemotionNeverLeaveAHoleOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        Place(*window, 96u);
+        bool mainHolds = true;
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+        std::string failures = StepNeverNeither(*window, *scene.card, mainHolds, "promotion");
+        Require(Layers(host).layers.size() == 1u && Layers(host).shownVisuals == 1u && ! mainHolds && ! CardInMainSurface(*window),
+                "after the promotion the layer is shown and the main surface lacks the card");
+        Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card is demoted");
+        const std::string demotion = StepNeverNeither(*window, *scene.card, mainHolds, "demotion");
+        failures += (failures.empty() || demotion.empty() ? "" : "; ") + demotion;
+        Require(Layers(host).layers.empty() && Layers(host).shownVisuals == 0u && mainHolds && CardInMainSurface(*window),
+                "after the demotion no layer is shown and the main surface holds the card");
+        Require(failures.empty(), std::format("a promotion or a demotion leaves the card nowhere: {}", failures).c_str());
+    });
+}
+
 void TestCompositionLayerDemotedInItsOwnPaintOnWarp()
 {
     if (! DxUi::TestSupport::HasInteractiveWindowStation())
@@ -873,6 +941,33 @@ void TestCompositionLayerCostsAreMeasured()
                         draws.push_back(layers.layers.front().drawMicroseconds);
                         waits.push_back(DxUi::Detail::DebugWaitForLayerCommitForTest(host));
                     }
+                    // Design 3.4's promotion, whole (the frame that paints the layer while the main surface holds the subtree, its
+                    // commit and wait, and the frame that takes the subtree out of the main surface), in both variants.
+                    std::string promotionLine;
+                    for (const bool wait : {true, false})
+                    {
+                        DxUi::Detail::DebugSetPromotionWaitsForCommitForTest(wait);
+                        std::vector<double> promotions;
+                        std::vector<double> promotionWaits;
+                        for (size_t sample = 0u; sample < kSamples; ++sample)
+                        {
+                            Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card is demoted");
+                            PumpFrames(*window);
+                            Require(Layers(host).layers.empty(), "the demotion completes");
+                            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted again");
+                            PumpFrames(*window);
+                            const auto promoted = Layers(host);
+                            Require(promoted.layers.size() == 1u && promoted.layers.front().promoted && promoted.layers.front().promotionMicroseconds > 0.0,
+                                    "the promotion completes");
+                            promotions.push_back(promoted.layers.front().promotionMicroseconds);
+                            promotionWaits.push_back(promoted.layers.front().promotionWaitMicroseconds);
+                        }
+                        promotionLine += std::format("; promotion variant ({}) {}, of it waiting {}",
+                                                     wait ? "a, WaitForCommitCompletion" : "b, no wait",
+                                                     MedianAndWorst(promotions),
+                                                     MedianAndWorst(promotionWaits));
+                    }
+                    DxUi::Detail::DebugSetPromotionWaitsForCommitForTest(true);
                     const auto layers = Layers(host);
                     std::string line = std::format("    [W5.9] cost {} {} layer {}x{} px ({} B) at {} DPI: BeginDraw to EndDraw {}; WaitForCommitCompletion {}",
                                                    warp ? "WARP" : "default adapter",
@@ -882,7 +977,8 @@ void TestCompositionLayerCostsAreMeasured()
                                                    layers.bytes,
                                                    dpi,
                                                    MedianAndWorst(draws),
-                                                   MedianAndWorst(waits));
+                                                   MedianAndWorst(waits)) +
+                                       promotionLine;
                     if (! warp && hardware)
                         line += std::format("; local video memory {} B before, {} B after the promotion ({:+} B)",
                                             memoryBefore,

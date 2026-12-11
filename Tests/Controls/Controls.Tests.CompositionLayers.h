@@ -33,3 +33,6 @@ void TestCompositionLayerMatchesItsOwnerByLifetimeOnWarp();
 // The subtree's own paint into its layer demotes that layer through the test hook: nothing writes to the layer afterwards (proven
 // under the address sanitizer), the layer goes and the card is back in the main surface.
 void TestCompositionLayerDemotedInItsOwnPaintOnWarp();
+// The promotion order of design 3.4: frame by frame through a promotion and a demotion, at each frame's present and after its
+// commit, the main surface or a shown layer holds the card (never neither).
+void TestCompositionLayerPromotionAndDemotionNeverLeaveAHoleOnWarp();

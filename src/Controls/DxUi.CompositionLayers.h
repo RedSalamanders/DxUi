@@ -25,12 +25,19 @@ struct CompositionLayerForTest final
     uint64_t paints         = 0u;
     double drawMicroseconds = 0.0;  // the last paint, from the surface's BeginDraw to its EndDraw
     WindowHostBitmapCapture record; // premultiplied BGRA of sizePx; empty unless records were on at its last paint
+    bool promoted = false;          // committed, and the main surface no longer paints the subtree (design 3.4)
+    // The promotion, once complete: the UI thread time of the frame that painted the layer while the main surface still held the
+    // subtree (with its commit and the wait) and of the frame that took the subtree out of the main surface; and the wait alone.
+    double promotionMicroseconds     = 0.0;
+    double promotionWaitMicroseconds = 0.0;
 };
 struct CompositionLayersForTest final
 {
     bool layersObject = false;
     std::vector<CompositionLayerForTest> layers;
-    uint64_t bytes = 0u;
+    uint64_t bytes      = 0u;
+    uint64_t commits    = 0u; // the layers' commits
+    size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
 };
 } // namespace Detail
 
@@ -42,8 +49,15 @@ struct CompositionLayersAccess final
     {
         return host._compositionLayers != nullptr && DivertPromoted(host, child);
     }
-    // The end of a native frame (Render, every path after its frame-in-flight check): a layer whose owner is gone or hidden is
-    // demoted, and what the frame changed in the layers is committed once, after the present.
+    // Render, just before the main surface's BeginDraw: the host's own frame begins (its present count is noted).
+    static void BeginFrame(ControlHost& host) noexcept
+    {
+        if (host._compositionLayers != nullptr)
+            BeginFramePromoted(host);
+    }
+    // The end of a native frame (Render, every path after its frame-in-flight check): a layer the tree no longer shows is demoted
+    // and, when the frame presented, what it changed in the layers is committed once, after the present; a promotion painted in
+    // this frame then waits for its commit and leaves the subtree to the layer from the next frame (design 3.4).
     static void EndFrame(ControlHost& host) noexcept
     {
         if (host._compositionLayers != nullptr)
@@ -65,6 +79,7 @@ struct CompositionLayersAccess final
 
 private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
+    static void BeginFramePromoted(ControlHost& host) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
 };
@@ -82,6 +97,10 @@ bool DebugDemoteForTest(ControlHost& host, const Control& control) noexcept;
 void DebugSetLayersEnabledForTest(bool enabled) noexcept;
 // Keep a CPU record of each layer's pixels at its paint (off by default, on the calling thread).
 void DebugSetLayerRecordsForTest(bool enabled) noexcept;
+// Measurement of the promotion's two variants (on the calling thread): true (the default, variant a) waits with
+// WaitForCommitCompletion between the layer's commit and the frame that takes the subtree out of the main surface; false
+// (variant b) does not wait, the subtree simply leaving the main surface one presented frame later.
+void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept;
 [[nodiscard]] CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host);
 // What the compositor shows, composed on the CPU: a whole frame of the main surface (DebugCaptureBitmap, with records on), then
 // each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.

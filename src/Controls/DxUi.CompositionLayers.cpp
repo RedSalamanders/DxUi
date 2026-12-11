@@ -26,6 +26,14 @@ namespace
 {
 thread_local bool t_layersEnabled = true;
 thread_local bool t_layerRecords  = false;
+thread_local bool t_promotionWait = true; // variant (a) of the promotion: WaitForCommitCompletion before the main surface lets go
+
+[[nodiscard]] int64_t Ticks() noexcept
+{
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
 
 [[nodiscard]] double TicksToMicroseconds(uint64_t ticks) noexcept
 {
@@ -70,6 +78,16 @@ thread_local bool t_layerRecords  = false;
 }
 } // namespace
 
+// Where a layer is in design 3.4's protocol. Promoting: the layer is painted while the main surface still paints the subtree,
+// until a presented frame's commit shows it. Promoted: the main surface no longer paints the subtree. Demoting: the main surface
+// paints the subtree again; the visual goes once a later frame has presented that (never a frame with the subtree nowhere).
+enum class LayerState : uint8_t
+{
+    Promoting,
+    Promoted,
+    Demoting,
+};
+
 // One promoted subtree. Slice 1 writes neither offset, opacity nor clip: the visual sits at the layer's origin, opacity 1.
 struct CompositionLayer final
 {
@@ -91,6 +109,16 @@ struct CompositionLayer final
     uint64_t paintedFrame = 0u;
     uint64_t drawTicks    = 0u; // QueryPerformanceCounter ticks of the last paint, BeginDraw to EndDraw
     bool visualAdded      = false;
+    LayerState state      = LayerState::Promoting;
+    uint64_t mainFrame    = 0u; // the last frame whose main surface painted the subtree (Promoting, Demoting)
+    uint64_t divertFrame  = 0u; // the last frame whose main surface left the subtree to the layer (Promoted)
+    uint64_t mainShown    = 0u; // Demoting: the presented frame that put the subtree back into the main surface
+    // The promotion's UI thread time (QueryPerformanceCounter ticks): the frame that painted the layer while the main surface held
+    // the subtree, with its commit and wait, then the frame that took the subtree out of the main surface.
+    uint64_t promotionTicks     = 0u;
+    uint64_t promotionWaitTicks = 0u;
+    bool removalPending         = false; // promoted; the frame that takes the subtree out of the main surface is still to come
+    bool promotionMeasured      = false;
     // The world and pixel scale the subtree was last met under (Panel::Paint's), so the end of a frame can ask whether its extent
     // still meets the view.
     D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Identity();
@@ -111,6 +139,12 @@ struct CompositionLayers final
     wil::com_ptr_nothrow<ID2D1DeviceContext> context; // the layers' own, on the host's Direct2D device
     uint64_t frame     = 1u;
     bool commitPending = false;
+    // The host's frame between BeginFrame and EndFrame: its successful presents when it began, and when it began.
+    bool frameBegun          = false;
+    uint64_t presentsAtBegin = 0u;
+    int64_t frameStartTicks  = 0;
+    uint64_t commits         = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
+    size_t shownVisuals      = 0u;
 };
 
 namespace Detail
@@ -135,6 +169,16 @@ void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* 
         layers.commitPending = true;
     }
     layers.layers.erase(layers.layers.begin() + static_cast<std::ptrdiff_t>(index));
+}
+
+// Commits what the layers changed on the device, and notes what the compositor then shows.
+void CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device) noexcept
+{
+    static_cast<void>(device.Commit());
+    layers.commitPending = false;
+    ++layers.commits;
+    layers.shownVisuals = static_cast<size_t>(
+        std::count_if(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->paints != 0u; }));
 }
 
 // The layer is `control`'s (review M1): same address AND the same live lifetime token, so a control made at a destroyed owner's
@@ -296,12 +340,25 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     if (! found)
         return false;
     CompositionLayer& layer = *found;
-    // A verifier's reference paint reads: it draws no layer (the subtree is not in the main surface it compares either).
-    if (Detail::VerifierPaintDropsRequests() || layer.paintedFrame == layers.frame)
-        return true;
+    // A verifier's reference paint reads: it draws no layer, and paints the subtree where the main surface does.
+    if (Detail::VerifierPaintDropsRequests())
+        return layer.state == LayerState::Promoted;
+    // Whether the main surface leaves the subtree to the layer (Promoted) or paints it too (design 3.4: Promoting, Demoting).
+    const auto leaveToLayer = [&layers](CompositionLayer& entry) noexcept
+    {
+        if (entry.state == LayerState::Promoted)
+        {
+            entry.divertFrame = layers.frame;
+            return true;
+        }
+        entry.mainFrame = layers.frame;
+        return false;
+    };
+    if (layer.state == LayerState::Demoting || layer.paintedFrame == layers.frame)
+        return leaveToLayer(layer);
     ID2D1DeviceContext* const dc = host._d2dContext.get();
     if (! dc || ! host._dcompDevice || ! host._dcompVisual)
-        return true;
+        return leaveToLayer(layer);
 
     // The layer's rectangle in device pixels of the view: the subtree's extent under the frame's world, or the whole view.
     D2D1_MATRIX_3X2_F world{};
@@ -317,7 +374,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Nothing of it is in the view: nothing to paint here or in the main surface; the end of the frame demotes it (review M5).
     if (! ViewRectPx(
             host, child, world, layer.scale, D2D1::SizeF(static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)), view))
-        return true;
+        return leaveToLayer(layer);
     float left         = view.left;
     float top          = view.top;
     const float right  = view.right;
@@ -332,7 +389,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     {
         const D2D1_RECT_F clip = host._paintClipDip;
         if (clip.right <= left / sx || clip.left >= right / sx || clip.bottom <= top / sy || clip.top >= bottom / sy)
-            return true;
+            return leaveToLayer(layer);
     }
     const auto widthPx  = static_cast<UINT>(right - left + padX);
     const auto heightPx = static_cast<UINT>(bottom - top + padY);
@@ -414,7 +471,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
     // Never held by a test's lifetime tracker, as a swap chain's buffer: the surface is DirectComposition's, lent until EndDraw.
     if (FAILED(CountedCreateSwapChainTargetBitmap(context, drawSurface.get(), &properties, bitmap.put())) || ! bitmap)
-        return true; // the surface's EndDraw keeps what the layer showed; the next frame tries again
+        return leaveToLayer(layer); // the surface's EndDraw keeps what the layer showed; the next frame tries again
 
     ID2D1DeviceContext& target = *context;
     target.SetTarget(bitmap.get());
@@ -472,11 +529,13 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     endDraw.reset();
     // The paint may have released the layers (a device loss inside it), the owner, or demoted this layer (review L1): the layer is
     // found again by its owner's identity, never written through the reference held across the paint.
-    if (host._compositionLayers.get() != &layers || ownerLifetime.expired())
-        return true;
+    if (ownerLifetime.expired())
+        return true; // nothing left to paint
+    if (host._compositionLayers.get() != &layers)
+        return false; // the layers are gone: the main surface paints the subtree
     CompositionLayer* const painted = FindLayer(layers, child);
     if (painted != &layer)
-        return false; // demoted while it painted: the main surface paints the subtree
+        return false; // removed while it painted: the main surface paints the subtree
     if (SUCCEEDED(drawn) && t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);
     endSurface.reset();
@@ -487,25 +546,77 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     painted->paintedFrame    = layers.frame;
     ++painted->paints;
     layers.commitPending = true;
-    return true;
+    return leaveToLayer(*painted);
+}
+
+void CompositionLayersAccess::BeginFramePromoted(ControlHost& host) noexcept
+{
+    CompositionLayers& layers = *host._compositionLayers;
+    layers.frameBegun         = true;
+    layers.presentsAtBegin    = host._presentsSucceeded;
+    layers.frameStartTicks    = Ticks();
 }
 
 void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
 {
     CompositionLayers& layers = *host._compositionLayers;
+    // Only a frame that presented changes what the screen shows (design 3.4: the layers commit after the main surface's present).
+    const bool presented = std::exchange(layers.frameBegun, false) && host._presentsSucceeded != layers.presentsAtBegin;
+    const D2D1_SIZE_F viewPx{static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)};
+    bool invalidate = false;
     for (size_t index = layers.layers.size(); index-- > 0u;)
     {
-        const CompositionLayer& layer = *layers.layers[index];
-        if (layer.ownerLifetime.expired() ||
-            ! ShownByTree(host, host._root.get(), D2D1::SizeF(static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)), layer))
+        CompositionLayer& layer = *layers.layers[index];
+        if (layer.ownerLifetime.expired() || ! ShownByTree(host, host._root.get(), viewPx, layer))
         {
             RemoveLayer(layers, index, host._dcompVisual.get());
-            host.Invalidate();
+            invalidate = true;
+        }
+        else if (presented && layer.state == LayerState::Demoting && layer.mainShown != 0u && layer.mainShown < layers.frame)
+            RemoveLayer(layers, index, host._dcompVisual.get()); // a later frame than the one that put the subtree back has presented
+        else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainFrame == layers.frame)
+        {
+            // The main surface holds the subtree from this present: the visual goes after the next presented frame, never in the same
+            // commit as this present (their order is not documented).
+            layer.mainShown = layers.frame;
+            PaintExtentAccess::Invalidate(host, *layer.owner);
         }
     }
-    if (layers.commitPending && host._dcompDevice)
-        static_cast<void>(host._dcompDevice->Commit());
-    layers.commitPending = false;
+    if (presented && layers.commitPending && host._dcompDevice)
+    {
+        CommitLayers(layers, *host._dcompDevice);
+        // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; now committed, the
+        // next frame takes the subtree out of the main surface. Variant (a) waits until the engine has processed the commit.
+        int64_t waitTicks = -1;
+        for (const auto& entry : layers.layers)
+        {
+            CompositionLayer& layer = *entry;
+            if (layer.state != LayerState::Promoting || layer.paintedFrame != layers.frame)
+                continue;
+            if (waitTicks < 0)
+            {
+                const int64_t waitStarted = Ticks();
+                if (t_promotionWait)
+                    static_cast<void>(host._dcompDevice->WaitForCommitCompletion());
+                waitTicks = Ticks() - waitStarted;
+            }
+            layer.state              = LayerState::Promoted;
+            layer.removalPending     = true;
+            layer.promotionWaitTicks = static_cast<uint64_t>(waitTicks);
+            layer.promotionTicks     = static_cast<uint64_t>(Ticks() - layers.frameStartTicks);
+            PaintExtentAccess::Invalidate(host, *layer.owner);
+        }
+    }
+    // The frame that took the subtree out of the main surface completes the promotion's measurement.
+    for (const auto& entry : layers.layers)
+        if (presented && entry->removalPending && entry->divertFrame == layers.frame)
+        {
+            entry->promotionTicks += static_cast<uint64_t>(Ticks() - layers.frameStartTicks);
+            entry->removalPending    = false;
+            entry->promotionMeasured = true;
+        }
+    if (invalidate)
+        host.Invalidate();
     ++layers.frame;
 }
 
@@ -556,12 +667,18 @@ bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) 
 {
     if (! host._compositionLayers)
         return false;
-    CompositionLayers& layers           = *host._compositionLayers;
-    const CompositionLayer* const layer = FindLayer(layers, control);
+    CompositionLayers& layers     = *host._compositionLayers;
+    CompositionLayer* const layer = FindLayer(layers, control);
     if (! layer)
         return false;
-    RemoveLayer(layers, *layer, host._dcompVisual.get());
-    host.Invalidate();
+    // Design 3.4, demotion: the main surface paints the subtree from the next frame; the visual goes a presented frame later.
+    if (layer->state != LayerState::Demoting)
+    {
+        layer->state          = LayerState::Demoting;
+        layer->mainShown      = 0u;
+        layer->removalPending = false;
+        host.Invalidate();
+    }
     return true;
 }
 
@@ -571,16 +688,22 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
     described.layersObject = host._compositionLayers != nullptr;
     if (! host._compositionLayers)
         return described;
+    described.commits      = host._compositionLayers->commits;
+    described.shownVisuals = host._compositionLayers->shownVisuals;
     for (const auto& layer : host._compositionLayers->layers)
     {
-        described.layers.push_back(Detail::CompositionLayerForTest{.owner            = layer->owner,
-                                                                   .sizePx           = layer->sizePx,
-                                                                   .originPx         = layer->originPx,
-                                                                   .surfaceOffsetPx  = layer->surfaceOffsetPx,
-                                                                   .bytes            = layer->bytes,
-                                                                   .paints           = layer->paints,
-                                                                   .drawMicroseconds = TicksToMicroseconds(layer->drawTicks),
-                                                                   .record           = layer->record});
+        described.layers.push_back(
+            Detail::CompositionLayerForTest{.owner                     = layer->owner,
+                                            .sizePx                    = layer->sizePx,
+                                            .originPx                  = layer->originPx,
+                                            .surfaceOffsetPx           = layer->surfaceOffsetPx,
+                                            .bytes                     = layer->bytes,
+                                            .paints                    = layer->paints,
+                                            .drawMicroseconds          = TicksToMicroseconds(layer->drawTicks),
+                                            .record                    = layer->record,
+                                            .promoted                  = layer->state == LayerState::Promoted,
+                                            .promotionMicroseconds     = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionTicks) : 0.0,
+                                            .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0});
         described.bytes += layer->bytes;
     }
     return described;
@@ -658,6 +781,11 @@ void DebugSetLayersEnabledForTest(bool enabled) noexcept
 void DebugSetLayerRecordsForTest(bool enabled) noexcept
 {
     t_layerRecords = enabled;
+}
+
+void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept
+{
+    t_promotionWait = wait;
 }
 
 CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host)
