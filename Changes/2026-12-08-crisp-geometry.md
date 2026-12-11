@@ -29,6 +29,10 @@
     `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside a sliding
     subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35 of 40
     frames at 175%).
+  - A render transform that is a pure translation now moves its subtree by exactly its value also when it is composed
+    about the control's centre: before, at 125%, 150% and 175% a move of one pixel landed up to 0.000023 pixels off
+    horizontally, so rounded corners, the caret and a toggle's knob differed by a level or two from the same control at
+    rest moved by that pixel.
   - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
     inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
     cover part of the separator above them.
