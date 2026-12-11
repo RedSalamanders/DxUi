@@ -144,14 +144,17 @@ struct CompositionLayers final
     wil::com_ptr_nothrow<ID2D1DeviceContext> context; // the layers' own, on the host's Direct2D device
     uint64_t frame     = 1u;
     bool commitPending = false;
-    // The host's frame between BeginFrame and EndFrame: its successful presents when it began, and when it began.
-    bool frameBegun          = false;
-    uint64_t presentsAtBegin = 0u;
-    int64_t frameStartTicks  = 0;
-    uint64_t commits         = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
-    size_t shownVisuals      = 0u;
-    uint64_t undrawnCommits  = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
-    HRESULT lost             = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
+    // The host's frame between BeginFrame and EndFrame: its successful presents when it began, and when it began; the context it
+    // paints its own target with (review M6), and whether it only captures (review L3).
+    ID2D1DeviceContext* frameContext = nullptr;
+    bool captureOnly                 = false;
+    bool frameBegun                  = false;
+    uint64_t presentsAtBegin         = 0u;
+    int64_t frameStartTicks          = 0;
+    uint64_t commits                 = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
+    size_t shownVisuals              = 0u;
+    uint64_t undrawnCommits          = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
+    HRESULT lost                     = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
 };
 
 namespace Detail
@@ -351,6 +354,13 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     CompositionLayer& layer = *found;
     // A verifier's reference paint reads: it draws no layer, and paints the subtree where the main surface does.
     if (Detail::VerifierPaintDropsRequests())
+        return layer.state == LayerState::Promoted;
+    // Review M6: only the host's own frame, on the context it began with, paints a layer; a paint on another context (a PageHost
+    // snapshot, any swapped context) or outside a frame paints the subtree where it is asked and touches no layer.
+    if (! layers.frameBegun || host._d2dContext.get() != layers.frameContext)
+        return false;
+    // Review L3: a capture-only frame paints the main surface as the screen has it and leaves the layers as they are.
+    if (layers.captureOnly)
         return layer.state == LayerState::Promoted;
     // Whether the main surface leaves the subtree to the layer (Promoted) or paints it too (design 3.4: Promoting, Demoting).
     const auto leaveToLayer = [&layers](CompositionLayer& entry) noexcept
@@ -595,9 +605,11 @@ HRESULT CompositionLayersAccess::LostPromoted(const ControlHost& host) noexcept
     return host._compositionLayers->lost;
 }
 
-void CompositionLayersAccess::BeginFramePromoted(ControlHost& host) noexcept
+void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly) noexcept
 {
     CompositionLayers& layers = *host._compositionLayers;
+    layers.frameContext       = host._d2dContext.get();
+    layers.captureOnly        = captureOnly;
     layers.frameBegun         = true;
     layers.presentsAtBegin    = host._presentsSucceeded;
     layers.frameStartTicks    = Ticks();
@@ -812,8 +824,75 @@ double CompositionLayersAccess::WaitForCommit(ControlHost& host) noexcept
     return TicksToMicroseconds(static_cast<uint64_t>(ended.QuadPart - started.QuadPart));
 }
 
+bool CompositionLayersAccess::PaintElsewhere(
+    ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out)
+{
+    out = {};
+    if (! host._d2dContext || sizePx.cx <= 0 || sizePx.cy <= 0)
+        return false;
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    host._d2dContext->GetDevice(device.put());
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    if (! device || FAILED(CountedCreateDeviceContext(device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put())) || ! context)
+        return false;
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    host._d2dContext->GetDpi(&dpiX, &dpiY);
+    const D2D1_PIXEL_FORMAT format             = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    const D2D1_SIZE_U size                     = D2D1::SizeU(static_cast<UINT32>(sizePx.cx), static_cast<UINT32>(sizePx.cy));
+    const D2D1_BITMAP_PROPERTIES1 targetFormat = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format, dpiX, dpiY);
+    const D2D1_BITMAP_PROPERTIES1 readFormat   = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format, dpiX, dpiY);
+    wil::com_ptr_nothrow<ID2D1Bitmap1> target;
+    wil::com_ptr_nothrow<ID2D1Bitmap1> readable;
+    if (FAILED(CountedCreateBitmap(context, size, nullptr, 0u, &targetFormat, target.put())) ||
+        FAILED(CountedCreateBitmap(context, size, nullptr, 0u, &readFormat, readable.put())))
+        return false;
+    context->SetTarget(target.get());
+    context->SetDpi(dpiX, dpiY);
+    context->BeginDraw();
+    context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    context->SetTransform(world);
+    {
+        std::swap(host._d2dContext, context);
+        bool clipBounded = false;
+        std::swap(host._paintClipBounded, clipBounded);
+        const auto swapBack = wil::scope_exit([&]() noexcept
+        {
+            std::swap(host._d2dContext, context);
+            std::swap(host._paintClipBounded, clipBounded);
+        });
+        const PaintExtentAccess::PaintingScope painting(host, control);
+        if (! painting.SkipsPaint())
+        {
+            control.Paint(host);
+            control.PaintOverlay(host);
+        }
+    }
+    const HRESULT drawn = context->EndDraw();
+    context->SetTarget(nullptr);
+    if (FAILED(drawn) || FAILED(readable->CopyFromBitmap(nullptr, target.get(), nullptr)))
+        return false;
+    D2D1_MAPPED_RECT mapped{};
+    if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped)))
+        return false;
+    out.widthPx  = size.width;
+    out.heightPx = size.height;
+    out.bgraPixels.resize(static_cast<size_t>(size.width) * size.height * 4u);
+    for (UINT32 row = 0u; row < size.height; ++row)
+        std::copy_n(mapped.bits + static_cast<size_t>(row) * mapped.pitch,
+                    static_cast<size_t>(size.width) * 4u,
+                    out.bgraPixels.data() + static_cast<size_t>(row) * size.width * 4u);
+    static_cast<void>(readable->Unmap());
+    return true;
+}
+
 namespace Detail
 {
+bool DebugPaintOnAnotherTargetForTest(ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out)
+{
+    return CompositionLayersAccess::PaintElsewhere(host, control, sizePx, world, out);
+}
+
 double DebugWaitForLayerCommitForTest(ControlHost& host) noexcept
 {
     return CompositionLayersAccess::WaitForCommit(host);

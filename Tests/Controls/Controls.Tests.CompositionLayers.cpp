@@ -75,6 +75,35 @@ public:
     }
 };
 
+// Review M6: when armed, its paint in the host's frame paints `target` on another context (the host's swapped, as a PageHost
+// snapshot does) under a translated world, once.
+class Snapshotter final : public DxUi::Control
+{
+public:
+    void Arm(const DxUi::Control& control, SIZE size, D2D1_POINT_2F shiftDip) noexcept
+    {
+        target = &control;
+        sizePx = size;
+        shift  = shiftDip;
+        taken  = false;
+        RequestInvalidate();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (! target)
+            return;
+        taken  = DxUi::Detail::DebugPaintOnAnotherTargetForTest(host, *target, sizePx, D2D1::Matrix3x2F::Translation(shift.x, shift.y), shot);
+        target = nullptr;
+    }
+    mutable bool taken = false;
+    mutable WindowHostBitmapCapture shot;
+
+private:
+    mutable const DxUi::Control* target = nullptr;
+    SIZE sizePx{};
+    D2D1_POINT_2F shift{};
+};
+
 // The promoted child: a soft edge (rings of low alpha outside its bounds), a half-transparent rounded fill, a rounded border,
 // and a label. `flips`: the fill changes color at every paint (the oracle's negative control).
 class Card final : public DxUi::Panel
@@ -325,9 +354,10 @@ void TestCompositionLayerPromotesAPopupChildOnWarp()
 
         Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "a PopupLayer child of a composition host is promoted");
         Require(! DxUi::Detail::DebugPromoteForTest(host, *scene.popup), "a control that is no PopupLayer child is not promoted");
-        PumpFrames(window);
+        // Records on before the layer's presented paints (review L3: a capture-only frame paints no layer).
         DxUi::Detail::DebugSetLayerRecordsForTest(true);
-        const auto recordsOff              = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        PumpFrames(window);
         const WindowHostBitmapCapture main = Capture(window, "the main surface renders with the layer");
         const auto layers                  = Layers(host);
         Require(layers.layersObject && layers.layers.size() == 1u, "exactly one layer after the promotion");
@@ -492,7 +522,13 @@ void TestCompositionLayerComposedReadEqualsLayersOffOnWarp()
     {
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
         Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
-        const auto layersOn = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+        const auto layersOn = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayersEnabledForTest(true);
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+        });
+        // Records on before the layer's presented paints (review L3: a capture-only frame paints no layer).
+        DxUi::Detail::DebugSetLayerRecordsForTest(true);
         // The composed read against the frame with layers off, at one DPI; `flips`: the negative control's card.
         const auto compare = [](UINT dpi, bool flips)
         {
@@ -562,13 +598,17 @@ void TestCompositionLayerPresentedImageEqualsCompositeOnWarp()
         host.SetTheme(theme);
         const Scene scene = BuildScene(host);
         Place(window, 96u);
+        // Records on before the layer's presented paints: a capture-only frame paints and commits no layer (review L3), so the
+        // composed read is the capture of the main surface and the record of the layer's last presented paint.
+        DxUi::Detail::DebugSetLayerRecordsForTest(true);
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
         Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
         PumpFrames(window);
         WindowHostBitmapCapture composed;
         Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
         const auto layers = Layers(host);
         Require(layers.layers.size() == 1u, "one layer");
-        // The capture's own frame of the layer is committed: the window shows main's last present and that layer.
+        // The window shows main's last present and the layer as its last presented frame committed it.
         constexpr COLORREF kBackdrop = RGB(0, 0, 0);
         const DxUi::TestSupport::PresentedWindowImage expected =
             DxUi::TestSupport::ComposeOverBackdrop(composed.widthPx, composed.heightPx, composed.bgraPixels, true, kBackdrop);
@@ -634,6 +674,22 @@ namespace
     const auto layersOn                     = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
     const WindowHostBitmapCapture reference = Capture(window, context);
     return DifferingPixels(composed, reference);
+}
+
+// The composed read against the frame painted with layers off within design K1's bound (exact where the one layer is transparent
+// or opaque, at most 1 per channel elsewhere; exact without a layer).
+[[nodiscard]] bool ComposedWithinK1(AttachedHostWindow& window, const char* context)
+{
+    WindowHostBitmapCapture composed;
+    Require(DxUi::Detail::DebugCaptureComposedForTest(window.Host(), composed), context);
+    const auto layers = Layers(window.Host());
+    DxUi::Detail::DebugSetLayersEnabledForTest(false);
+    const auto layersOn                     = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+    const WindowHostBitmapCapture reference = Capture(window, context);
+    if (layers.layers.empty())
+        return DifferingPixels(composed, reference) == 0u;
+    const OracleCounts counts = CompareByLayerAlpha(composed, reference, layers.layers.front());
+    return counts.alphaZero == 0u && counts.alphaOpaque == 0u && counts.largest <= 1u;
 }
 } // namespace
 
@@ -1090,6 +1146,79 @@ void TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp()
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         }
         Require(failures.empty(), std::format("a failed layer paint leaves something wrong: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        auto* snapshotter      = scene.root->AddChild<Snapshotter>();
+        Require(snapshotter != nullptr, "the snapshotter is added");
+        snapshotter->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+        Place(*window, 96u);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+        PumpFrames(*window);
+        Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card's layer is promoted");
+        std::string found;
+        const auto note = [&found](const std::string& what) { found += std::format("{}{}", found.empty() ? "" : "; ", what); };
+
+        // Review M6: inside the host's frame, the PopupLayer painted on another context (a snapshot) under a shifted world.
+        constexpr D2D1_POINT_2F kShift{13.0f, 7.0f};
+        const SIZE viewPx               = ClientPx(96u);
+        const uint64_t paintsBeforeShot = Layers(host).layers.front().paints;
+        const POINT originBeforeShot    = Layers(host).layers.front().originPx;
+        snapshotter->Arm(*scene.popup, viewPx, kShift);
+        PumpFrames(*window);
+        Require(snapshotter->taken, "the snapshot is painted");
+        const auto x                        = static_cast<size_t>(std::lround(kCardDip.left + 12.0f + kShift.x));
+        const auto y                        = static_cast<size_t>(std::lround(kCardDip.top + 12.0f + kShift.y));
+        const WindowHostBitmapCapture& shot = snapshotter->shot;
+        if (x >= shot.widthPx || y >= shot.heightPx || shot.bgraPixels[((y * shot.widthPx) + x) * 4u + 3u] == 0u)
+            note("the snapshot lacks the card (it was diverted into the layer)");
+        const auto afterShot = Layers(host);
+        if (afterShot.layers.size() != 1u || afterShot.layers.front().originPx.x != originBeforeShot.x ||
+            afterShot.layers.front().originPx.y != originBeforeShot.y)
+            note("the snapshot moved the layer");
+        const bool withinAfterShot = ComposedWithinK1(*window, "the composed read renders after the snapshot");
+        if (! withinAfterShot)
+            note("the composed read differs from the frame with layers off after the snapshot (beyond K1)");
+        std::cerr << std::format("    [W5.9] snapshot: layer paints {} before, {} after; origin ({}, {}) before, ({}, {}) after; composed read {}\n",
+                                 paintsBeforeShot,
+                                 afterShot.layers.empty() ? 0u : afterShot.layers.front().paints,
+                                 originBeforeShot.x,
+                                 originBeforeShot.y,
+                                 afterShot.layers.empty() ? 0 : afterShot.layers.front().originPx.x,
+                                 afterShot.layers.empty() ? 0 : afterShot.layers.front().originPx.y,
+                                 withinAfterShot ? "within K1" : "beyond K1");
+
+        // Review L3: a capture-only frame neither paints nor commits a layer (nothing it does reaches the screen).
+        PumpFrames(*window);
+        const auto beforeCapture = Layers(host);
+        scene.card->Repaint();
+        static_cast<void>(Capture(*window, "the capture renders"));
+        const auto afterCapture = Layers(host);
+        if (afterCapture.layers.size() != 1u || afterCapture.layers.front().paints != beforeCapture.layers.front().paints)
+            note("a capture-only frame painted the layer");
+        if (afterCapture.commits != beforeCapture.commits)
+            note("a capture-only frame committed the layers");
+        PumpFrames(*window);
+        if (Layers(host).layers.size() != 1u || Layers(host).layers.front().paints == beforeCapture.layers.front().paints)
+            note("the presented frame after the capture did not paint the invalidated layer");
+        if (! ComposedWithinK1(*window, "the composed read renders after the capture"))
+            note("the composed read differs from the frame with layers off after the capture (beyond K1)");
+        Require(found.empty(), std::format("a paint that is not the host's own presented frame touched a layer: {}", found).c_str());
     });
 }
 #pragma warning(pop)

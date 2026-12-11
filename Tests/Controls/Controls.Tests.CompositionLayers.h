@@ -40,3 +40,6 @@ void TestCompositionLayerPromotionAndDemotionNeverLeaveAHoleOnWarp();
 // not wholly drawn, demotes the layer in that frame, leaves the host's paint context the main one, and the card is in the main surface by the next frame; a
 // device loss reaches the host's loss handling and the layers' release commits nothing on it.
 void TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp();
+// Review M6 and L3: a paint of the PopupLayer on another context inside the host's frame (as a PageHost snapshot, shifted world)
+// paints the card where it is asked and touches no layer; a capture-only frame neither paints nor commits a layer.
+void TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp();

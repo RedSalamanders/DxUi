@@ -58,11 +58,12 @@ struct CompositionLayersAccess final
     {
         return host._compositionLayers != nullptr && DivertPromoted(host, child);
     }
-    // Render, just before the main surface's BeginDraw: the host's own frame begins (its present count is noted).
-    static void BeginFrame(ControlHost& host) noexcept
+    // Render, just before the main surface's BeginDraw: the host's own frame begins (its present count and paint context are
+    // noted); `captureOnly`: a frame that presents nothing (a capture), which paints no layer.
+    static void BeginFrame(ControlHost& host, bool captureOnly) noexcept
     {
         if (host._compositionLayers != nullptr)
-            BeginFramePromoted(host);
+            BeginFramePromoted(host, captureOnly);
     }
     // The end of a native frame (Render, every path after its frame-in-flight check): a layer the tree no longer shows is demoted
     // and, when the frame presented, what it changed in the layers is committed once, after the present; a promotion painted in
@@ -91,11 +92,13 @@ struct CompositionLayersAccess final
     [[nodiscard]] static Detail::CompositionLayersForTest Describe(const ControlHost& host);
     [[nodiscard]] static bool CaptureComposed(ControlHost& host, WindowHostBitmapCapture& out);
     [[nodiscard]] static double WaitForCommit(ControlHost& host) noexcept;
+    [[nodiscard]] static bool PaintElsewhere(
+        ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out);
 
 private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
     [[nodiscard]] static HRESULT LostPromoted(const ControlHost& host) noexcept;
-    static void BeginFramePromoted(ControlHost& host) noexcept;
+    static void BeginFramePromoted(ControlHost& host, bool captureOnly) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
 };
@@ -128,6 +131,11 @@ void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept;
 [[nodiscard]] size_t DebugLiveCompositionLayersForTest() noexcept;
 // Forces the next layer paint on the calling thread (once) into `failure`; `hr` is what it reports (E_FAIL when S_OK).
 void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr) noexcept;
+// Paints `control` (its Paint, then its overlay pass) on a device context of its own over a transparent bitmap of `sizePx`
+// under `world`, with the host's paint context swapped for it as PageHost's snapshots do, and reads the pixels into `out`.
+// False when the host has no device context.
+[[nodiscard]] bool DebugPaintOnAnotherTargetForTest(
+    ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out);
 // The commits the layers' releases made, in the process (review L2: none on a device reported lost).
 [[nodiscard]] uint64_t DebugLayerReleaseCommitsForTest() noexcept;
 } // namespace Detail

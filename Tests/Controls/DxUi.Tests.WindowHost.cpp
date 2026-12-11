@@ -8301,6 +8301,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerDemotedInItsOwnPaintOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPromotionAndDemotionNeverLeaveAHoleOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);
