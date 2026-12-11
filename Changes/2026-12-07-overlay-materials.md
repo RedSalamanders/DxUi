@@ -23,3 +23,6 @@
   - A right-to-left `TextField` no longer moves its text a little further at every repaint, so the text no longer
     shifts when the field turns left-to-right again or is moved into another panel.
   - A hidden page of a `PageHost` is no longer drawn: before, its controls showed where the page had last been laid out.
+  - A right-to-left editable `ComboBox` with text wider than the box no longer moves its text at every repaint.
+  - A control whose edge lies exactly on the edge of a scaled `ScrollPanel`'s viewport is now repainted, and its
+    animations keep running: before, a faint line it draws along that edge could stay out of date.
