@@ -15,19 +15,19 @@ measured on the `FX9` variant `rows-1m-lean`, whose model writes its cells witho
 grown). The variant `rows-1m` (the same 1,000,000 rows over the allocating model) is given for information.
 
 Environment:
-- Source: branch `pm/w10-1-closing` at `a43c90c02` (a merge of the item's slices; the receipts record
-  `sourceDirty: false`), x64 Release (MSVC 19.52.37025), Windows build 26300, AMD Ryzen 9 9950X3D.
+- Source: branch `pm/w10-1-closing` at `985a338db` (the item's code is the merge `a43c90c02`; the one change since is the
+  fixture's additional `shown-trimmed` memory sample; the receipts record `sourceDirty: false`), x64 Release (MSVC 19.52.37025), Windows build 26300, AMD Ryzen 9 9950X3D.
 - Hardware rows: NVIDIA GeForce RTX 5080, driver 32.0.16.2147. WARP rows: WARP 10.0.26100.10068.
 - Host: the embedded host (no window, no swap chain). Every run is one fresh process.
-- The machine was shared with other workers' builds (the receipts record 39% and 100% busy for the host-idle second
-  before the `rows-1m-lean` runs). Counters and allocation counts do not depend on load; no time is given in this folder.
+- The machine was shared with other workers' builds (each receipt records the host-idle figure of the second before its run). Counters and allocation counts do not depend on load; no time is given in this folder.
 - `FX9` has no timing in these receipts (`timing: not measured`).
 
 ## Receipts
 
 Six receipts, as `performance-fixtures.ps1` wrote them (not edited by hand; each is `fx9-<variant>-embedded-<adapter>-x64-release.json`),
-and the output of the three counter tests of the item. Files marked `repeat/` are a second hardware run of each variant
-taken to see the noise of the memory figures (section 3).
+and the output of the three counter tests of the item. Files in `repeat/` are a second hardware run of each variant,
+taken to see the noise of the memory figures (section 3); a third hardware run is kept under `.build` only. The three
+counter logs were taken on `a43c90c02`; the code they exercise is unchanged since (only the fixture's sampling changed).
 
 ```
 ./test.ps1 -Configuration Release -Suites Grid -SkipTooling        # builds the tip and proves it: PASS
@@ -105,44 +105,83 @@ The regular variant's 8 allocations per step are all the `Grid` model's own (`mo
 ## 3. Resident bytes, 1,000,000 rows against 100,000 rows
 
 The gate: within 1% of the 100,000-row run. The fixture samples memory after each phase's last step
-(`memory.samples`, `at: "phase"`), after the run's resource tracker was swept. The gate figure is the sample after the
-last phase (`tree-keys`, after the `Grid` and the `Tree` were each scrolled for 1,200 frames), so it is what the scene
-holds after it has scrolled a list of that many rows. Four figures of that sample:
+(`memory.samples`, `at: "phase"`), after the run's resource tracker was swept. The gate figure is taken after the last
+phase (`tree-keys`, after the `Grid` and the `Tree` were each scrolled for 1,200 frames). Since the first version of this
+folder the fixture takes one more sample, `shown-trimmed`, directly after that last phase and before anything else
+happens to the scene: the application's immediate context is cleared and `IDXGIDevice3::Trim` is called on the
+fixture's device, then it samples exactly as the other samples do (`Embedded.Tests.PerformanceFixtures.h`, "W10.1").
+The `phase` samples are untrimmed: on a hardware adapter the driver keeps freed textures in a pool until a Present or a
+Trim, and the embedded host presents nothing. The `hidden-application-trim` sample (W9.2) trims too, but after the view
+was hidden, so it is not the scene's steady state.
 
-| Figure of the sample after `tree-keys` | `default` (100,000) | `rows-1m` | difference | `rows-1m-lean` | difference |
-| --- | --- | --- | --- | --- | --- |
-| `trackedLiveBytes` (live C++ bytes since the scene build: the library, the models and the fixture; counted by the `operator new` of the test), both adapters | 123,714 | 124,130 | +416 B, +0.34% | 124,114 | +400 B, +0.32% |
-| `heap.total.liveBytes` (heap walk), WARP | 69,198,645 | 69,010,561 | -0.27% | 69,266,160 | +0.10% |
-| `heap.total.liveBytes` (heap walk), RTX 5080 | 18,094,231 | 18,011,779 | -0.46% | 18,161,175 | +0.37% |
-| `privateBytes`, WARP | 93,716,480 | 93,401,088 | -0.34% | 94,539,776 | +0.88% |
-| `privateBytes`, RTX 5080 (not trimmed) | 85,139,456 | 85,090,304 | -0.06% | 82,997,248 | **-2.52%** |
-| `privateBytes`, RTX 5080, second run (`repeat/`, not trimmed) | 85,901,312 | 84,471,808 | **-1.66%** | 83,324,928 | **-3.00%** |
+All receipts here come from `985a338db` (the fixture change), `sourceDirty: false`. The work counters of these receipts
+are identical, series by series, to those of the first version of this folder (compared for all six; 0 differences),
+and `trackedLiveBytes` is the same to the byte. The runs: WARP once, the RTX 5080 three times (`fx9-*-hardware-*` is run
+1, `repeat/` is run 2; run 3's raw receipts are kept under `.build` only: its numbers are in the table).
 
-Which figure is which:
-- `trackedLiveBytes` is the memory that depends on the row count if anything does: it is deterministic (the same
-  to the byte on both adapters and in both runs), it counts what the library and the models allocate, and it is
-  independent of the driver. The 1,000,000-row run holds 416 B more than the 100,000-row one (this folder does not
-  attribute the 416 B): within 1%.
-- `heap.total.liveBytes` is the walk of the process heap (`Support.Tests.HeapWalk.h`): it also holds the test's
-  and the platform's allocations (WARP's own heap use is in it: 69 MB on WARP against 18 MB on the RTX 5080). Within 1%
-  on both adapters.
-- `privateBytes` is the process's committed private memory, which on a hardware adapter includes the driver's
-  pool of freed textures. **The fixture does not call `IDXGIDevice3::Trim` before its phase samples** (the embedded host
-  presents nothing, so nothing returns the driver's pool); it calls it once, after hiding the view, for the
-  `hidden-application-trim` sample (`gpu.context->ClearState(); applicationDevice3->Trim()` in
-  `Tests/Embedded/Embedded.Tests.PerformanceFixtures.h`). The hardware `privateBytes` rows above are therefore **not
-  trimmed**, and they move by about 1 to 2 MB from run to run on the same variant (`default`: 85,139,456 and
-  85,901,312; the process was 1.2 MB lower already at its `device` sample for `rows-1m-lean`, 69,480,448 against
-  70,717,440). The `hidden-application-trim` sample (after the view was hidden, so not the scene's steady state) gives
-  -0.41% and -0.84% in the first hardware run, and +0.23% and -1.55% in the second.
+### 3a. Trimmed, shown (`shown-trimmed`), the gate's reading on hardware
 
-Verdict, stated by figure: **met** on `trackedLiveBytes` (both adapters) and on the heap walk (both adapters) and on
-`privateBytes` on WARP; **not met on the hardware adapter's untrimmed `privateBytes`**: `rows-1m-lean` is 2.52% and 3.00%
-below `default`, and `rows-1m` 1.66% below it in the second run. The 100,000-row run itself varies by 0.9% between its two
-hardware runs, and the 1,000,000-row runs are the lower ones, so this is the driver's pool and not a cost of the row
-count: a gate read as `privateBytes` on hardware needs a probe that trims before it samples (the
-`--measure-text-layout-bound` probe of `W6.5` does), which this fixture does not do and this item does not change.
+`privateBytes` of the sample, each 1,000,000-row variant against `default` (100,000 rows) of the same run. The heap-walk
+live bytes and the tracked bytes of the same sample follow.
 
+| Adapter | Run | `default` private | `rows-1m` private | diff | `rows-1m-lean` private | diff | Within 1% |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| RTX 5080 | 1 | 81,776,640 | 81,084,416 | -0.85% | 80,441,344 | **-1.63%** | `rows-1m` yes, lean **no** |
+| RTX 5080 | 2 | 80,793,600 | 81,903,616 | **+1.37%** | 82,300,928 | **+1.87%** | **no**, **no** |
+| RTX 5080 | 3 | 79,994,880 | 80,711,680 | +0.90% | 79,785,984 | -0.26% | yes, yes |
+| WARP | 1 | 39,272,448 | 38,522,880 | **-1.91%** | 36,548,608 | **-6.94%** | **no**, **no** |
+
+| Adapter | Run | heap-walk live bytes: `default` | `rows-1m` | diff | `rows-1m-lean` | diff | tracked bytes: `default`, `rows-1m`, `rows-1m-lean` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| RTX 5080 | 1 | 15,936,477 | 15,914,667 | -0.14% | 15,914,777 | -0.14% | 123,714; 124,130 (+0.34%); 124,114 (+0.32%) |
+| RTX 5080 | 2 | 15,913,443 | 15,954,675 | +0.26% | 15,949,501 | +0.23% | same |
+| RTX 5080 | 3 | 16,001,697 | 15,953,867 | -0.30% | 15,914,169 | -0.55% | same |
+| WARP | 1 | 12,097,146 | 12,528,401 | **+3.56%** | 12,581,160 | **+4.00%** | same |
+
+**Verdict, stated plainly.**
+- Trimmed `privateBytes` on the RTX 5080: **the 1% clause is NOT met.** 3 of the 6 comparisons are outside 1% (-1.63%,
+  +1.37% and +1.87%; the other three, -0.85%, +0.90% and -0.26%, are inside), and the sign changes from run to run:
+  the three runs of the 100,000-row variant alone span 79,994,880 to 81,776,640 bytes (2.2%), more than the gate's width.
+  This reading cannot show 1% on this machine, trimmed or not; the difference is not a function of the row count (the
+  1,000,000-row runs are below in run 1 and above in run 2).
+- Trimmed `privateBytes` on WARP: **not met** (-1.91% and -6.94%, one run). WARP's `Trim` also changes what the process
+  holds (the same variant's untrimmed sample is 93 to 186 MB, the trimmed one 37 to 39 MB), and the one WARP run of
+  `default` is the odd one of the untrimmed set (see 3b).
+- Heap-walk live bytes (trimmed): **met on the RTX 5080** in all three runs (at most 0.55%); **not met on WARP** in the one
+  run (+3.56% and +4.00%; `default` held 12.10 MB, the others 12.5 to 12.6 MB). I did not find the cause of the WARP
+  difference; the untrimmed WARP heap figures of the first version of this folder were within 0.3% (3b).
+- `trackedLiveBytes` (the C++ bytes the library, the models and the fixture allocate since the scene build): **met** on
+  both adapters, in every run: +0.34% and +0.32%. This is the only reading that does not depend on the driver, the
+  process or the platform heap; the folder does not attribute the 416 B.
+
+### 3b. Untrimmed, as before (`phase` sample after `tree-keys`), private bytes against `default`
+
+| Adapter | Run | `default` | `rows-1m` | diff | `rows-1m-lean` | diff |
+| --- | --- | --- | --- | --- | --- | --- |
+| RTX 5080 | 1 | 84,889,600 | 84,393,984 | -0.58% | 83,542,016 | -1.59% |
+| RTX 5080 | 2 | 83,365,888 | 85,037,056 | +2.00% | 85,381,120 | +2.42% |
+| RTX 5080 | 3 | 82,935,808 | 84,267,008 | +1.61% | 83,533,824 | +0.72% |
+| WARP | 1 | 185,982,976 | 93,212,672 | -49.88% | 93,106,176 | -49.94% |
+
+The first version of this folder (source `a43c90c02`, no `shown-trimmed` sample) measured, untrimmed: RTX 5080
+-0.06% / -2.52% and -1.66% / -3.00% (runs 1 and 2); WARP -0.34% / +0.88%. The WARP `default` run above (186 MB, twice
+the 93 MB of the other WARP runs) is an outlier I did not investigate: the heap-walk live bytes of that sample are also
+about twice (-49.8% for the 1,000,000-row variants against it). Heap-walk live bytes, untrimmed, RTX 5080: -0.11% and
+-0.11%, +0.22% and +0.19%, -0.26% and -0.48%: within 1%.
+
+### 3c. After the view is hidden and the application trims (`hidden-application-trim`)
+
+| Adapter | Run | `default` private | `rows-1m` | diff | `rows-1m-lean` | diff | tracked bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| RTX 5080 | 1 | 82,034,688 | 80,633,856 | -1.71% | 80,187,392 | -2.25% | 13,956 all |
+| RTX 5080 | 2 | 79,114,240 | 82,710,528 | +4.55% | 81,866,752 | +3.48% | 13,956 all |
+| RTX 5080 | 3 | 79,626,240 | 80,707,584 | +1.36% | 80,560,128 | +1.17% | 13,956 all |
+| WARP | 1 | 32,829,440 | 32,608,256 | -0.67% | 31,891,456 | -2.86% | 13,956 all |
+
+First version of this folder (previous receipts, same sample): RTX 5080 run 1 -0.41% / -0.84% (75,976,704; 75,665,408;
+75,337,728), run 2 +0.23% / -1.55% (77,471,744; 77,651,968; 76,271,616); WARP +13.34% / +15.04% (31,379,456; 35,565,568;
+36,098,048); heap-walk live bytes in that sample: all within 0.6%. That earlier table is superseded by the receipts in
+this folder (the receipts were replaced), so its numbers are reproduced here only.
 ## 4. `FX4` menu and `FX9` `Tree` on the same primitive
 
 From the code (`src/Support/ListExtents.h`, `src/Foundation/ListExtents.cpp`; line numbers of this commit):
