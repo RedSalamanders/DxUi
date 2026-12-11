@@ -11,6 +11,7 @@
 #include <dxgi1_2.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -25,11 +26,14 @@ namespace DxUi
 {
 namespace
 {
-thread_local bool t_layersEnabled                             = true;
-thread_local bool t_layerRecords                              = false;
-thread_local bool t_promotionWait                             = true; // variant (a) of the promotion: WaitForCommitCompletion before the main surface lets go
-thread_local Detail::LayerPaintFailureForTest t_failNextPaint = Detail::LayerPaintFailureForTest::None;
-thread_local HRESULT t_failNextPaintHr                        = E_FAIL;
+thread_local bool t_layersEnabled = true;
+thread_local bool t_layerRecords  = false;
+// How a promotion's commit is confirmed (round 2a); the default, variant (a), waits with WaitForCommitCompletion.
+thread_local Detail::PromotionConfirmForTest t_promotionConfirm = Detail::PromotionConfirmForTest::Wait;
+thread_local Detail::LayerPaintFailureForTest t_failNextPaint   = Detail::LayerPaintFailureForTest::None;
+thread_local HRESULT t_failNextPaintHr                          = E_FAIL;
+thread_local HRESULT t_failNextWaitHr                           = S_OK;
+thread_local bool t_compositorIdle                              = false;
 std::atomic<uint64_t> g_releaseCommits{0u};
 
 [[nodiscard]] int64_t Ticks() noexcept
@@ -37,6 +41,60 @@ std::atomic<uint64_t> g_releaseCommits{0u};
     LARGE_INTEGER now{};
     QueryPerformanceCounter(&now);
     return now.QuadPart;
+}
+
+// Round 2a (review finding 5): the compositor composes: its last frame is within four frame periods of now (DirectComposition's
+// frame statistics, in their own time base). A compositor that is not composing (a locked or disconnected session, a display
+// asleep) is not waited on.
+[[nodiscard]] bool Composing(IDCompositionDevice2& device) noexcept
+{
+    if (t_compositorIdle)
+        return false;
+    DCOMPOSITION_FRAME_STATISTICS statistics{};
+    if (FAILED(device.GetFrameStatistics(&statistics)) || statistics.timeFrequency.QuadPart <= 0 || statistics.lastFrameTime.QuadPart == 0)
+        return false;
+    const DXGI_RATIONAL rate = statistics.currentCompositionRate;
+    const double period      = rate.Numerator != 0u && rate.Denominator != 0u
+                                   ? static_cast<double>(statistics.timeFrequency.QuadPart) * rate.Denominator / rate.Numerator
+                                   : static_cast<double>(statistics.timeFrequency.QuadPart) / 60.0;
+    const auto since         = static_cast<double>(statistics.currentTime.QuadPart - statistics.lastFrameTime.QuadPart);
+    return since <= 4.0 * period;
+}
+
+// Variant (c): how many composition frames that began after `ticks` (QueryPerformanceCounter) have completed, counted up to
+// `wanted` (DCompositionGetFrameId and DCompositionGetStatistics, looked up at run time: they are not in every dcomp.dll). 0 when
+// the statistics cannot be read.
+[[nodiscard]] uint32_t ComposedFramesSince(int64_t ticks, uint32_t wanted) noexcept
+{
+    using GetFrameId    = HRESULT(WINAPI*)(COMPOSITION_FRAME_ID_TYPE, COMPOSITION_FRAME_ID*);
+    using GetStatistics = HRESULT(WINAPI*)(COMPOSITION_FRAME_ID, COMPOSITION_FRAME_STATS*, UINT, COMPOSITION_TARGET_ID*, UINT*);
+    struct Api final
+    {
+        GetFrameId frameId       = nullptr;
+        GetStatistics statistics = nullptr;
+    };
+    static const Api api = []() noexcept
+    {
+        Api found;
+        if (const HMODULE module = GetModuleHandleW(L"dcomp.dll"))
+        {
+            found.frameId    = reinterpret_cast<GetFrameId>(reinterpret_cast<void*>(GetProcAddress(module, "DCompositionGetFrameId")));
+            found.statistics = reinterpret_cast<GetStatistics>(reinterpret_cast<void*>(GetProcAddress(module, "DCompositionGetStatistics")));
+        }
+        return found;
+    }();
+    COMPOSITION_FRAME_ID id = 0u;
+    if (! api.frameId || ! api.statistics || FAILED(api.frameId(COMPOSITION_FRAME_ID_COMPLETED, &id)))
+        return 0u;
+    uint32_t count = 0u;
+    for (; count < wanted && id != 0u; --id)
+    {
+        COMPOSITION_FRAME_STATS statistics{};
+        if (FAILED(api.statistics(id, &statistics, 0u, nullptr, nullptr)) || statistics.startTime <= static_cast<uint64_t>(ticks))
+            break;
+        ++count;
+    }
+    return count;
 }
 
 [[nodiscard]] double TicksToMicroseconds(uint64_t ticks) noexcept
@@ -127,6 +185,13 @@ struct CompositionLayer final
     // A paint of the layer failed in this frame: the frame keeps the decision it began with (a Promoted layer stays out of the main
     // surface, so a region frame never paints part of it), and the frame's end demotes it through the protocol.
     bool retiring = false;
+    // Round 2a (review finding 5): Promoting, committed, its commit not yet confirmed; when the last commit returned; the frames
+    // asked for its confirmation; the presented frames counted when it was first committed, and from there to the take-out frame.
+    bool confirmPending      = false;
+    int64_t commitTicks      = 0;
+    uint32_t confirmAsks     = 0u;
+    uint64_t commitPresented = 0u;
+    uint32_t promotionFrames = 0u;
     // The promotion's UI thread time (QueryPerformanceCounter ticks): the frame that painted the layer while the main surface held
     // the subtree, with its commit and wait, then the frame that took the subtree out of the main surface.
     uint64_t promotionTicks     = 0u;
@@ -158,13 +223,19 @@ struct CompositionLayers final
     ID2D1DeviceContext* frameContext = nullptr;
     bool captureOnly                 = false;
     bool wholeFrame                  = false; // the frame paints the whole view (round 2a)
-    bool frameBegun                  = false;
-    uint64_t presentsAtBegin         = 0u;
-    int64_t frameStartTicks          = 0;
-    uint64_t commits                 = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
-    size_t shownVisuals              = 0u;
-    uint64_t undrawnCommits          = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
-    HRESULT lost                     = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
+    bool quietFrame                  = false; // the frame repaints only what the last end of frame asked for (round 2a)
+    bool asked                       = false; // askedRegion is what the next frame repaints if nothing else changes
+    std::array<RECT, 8u> askedRects{};        // ControlHost::PaintRegion's rectangles (a private type: copied, sizes checked)
+    uint8_t askedCount       = 0u;
+    bool askedFull           = false;
+    uint64_t presentedFrames = 0u;
+    bool frameBegun          = false;
+    uint64_t presentsAtBegin = 0u;
+    int64_t frameStartTicks  = 0;
+    uint64_t commits         = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
+    size_t shownVisuals      = 0u;
+    uint64_t undrawnCommits  = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
+    HRESULT lost             = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
 };
 
 namespace Detail
@@ -417,6 +488,10 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         return false;
     };
     if (layer.state == LayerState::Demoting || ! inPlace || layer.paintedFrame == layers.frame)
+        return leaveToLayer(layer);
+    // Round 2a: a committed promotion awaiting its confirmation, in a frame that repaints only what the layers asked for, is
+    // current: it is not painted (or committed) again, which would restart its confirmation.
+    if (layers.quietFrame && layer.state == LayerState::Promoting && layer.confirmPending && layer.paints != 0u && ! layer.undrawn)
         return leaveToLayer(layer);
     ID2D1DeviceContext* const dc = host._d2dContext.get();
     if (! dc || ! host._dcompDevice || ! host._dcompVisual)
@@ -675,15 +750,32 @@ HRESULT CompositionLayersAccess::LostPromoted(const ControlHost& host) noexcept
     return host._compositionLayers->lost;
 }
 
-void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole) noexcept
+void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept
 {
     CompositionLayers& layers = *host._compositionLayers;
-    layers.frameContext       = host._d2dContext.get();
-    layers.captureOnly        = captureOnly;
-    layers.wholeFrame         = whole;
-    layers.frameBegun         = true;
-    layers.presentsAtBegin    = host._presentsSucceeded;
-    layers.frameStartTicks    = Ticks();
+    // Round 2a: the frame repaints exactly what the last end of frame asked for, nothing else having changed since: a layer's
+    // content painted before is still current (Divert does not paint it again). A capture leaves the comparison to the next frame.
+    if (! captureOnly)
+    {
+        const auto holds = [&region](const RECT& rect) noexcept
+        {
+            return std::any_of(region.rects.begin(), region.rects.begin() + region.count, [&rect](const RECT& other) noexcept {
+                return other.left == rect.left && other.top == rect.top && other.right == rect.right && other.bottom == rect.bottom;
+            });
+        };
+        // A frame asked with nothing in the region repaints one pixel (ControlHost::InvalidatePaintRegion).
+        const bool onePixel = layers.askedCount == 0u && region.count == 1u && region.rects[0].left == 0 && region.rects[0].top == 0 &&
+                              region.rects[0].right == 1 && region.rects[0].bottom == 1;
+        layers.quietFrame =
+            std::exchange(layers.asked, false) && ! region.full && ! layers.askedFull &&
+            (onePixel || (region.count == layers.askedCount && std::all_of(layers.askedRects.begin(), layers.askedRects.begin() + layers.askedCount, holds)));
+    }
+    layers.frameContext    = host._d2dContext.get();
+    layers.captureOnly     = captureOnly;
+    layers.wholeFrame      = whole;
+    layers.frameBegun      = true;
+    layers.presentsAtBegin = host._presentsSucceeded;
+    layers.frameStartTicks = Ticks();
 }
 
 void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
@@ -691,6 +783,8 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     CompositionLayers& layers = *host._compositionLayers;
     // Only a frame that presented changes what the screen shows (design 3.4: the layers commit after the main surface's present).
     const bool presented = std::exchange(layers.frameBegun, false) && host._presentsSucceeded != layers.presentsAtBegin;
+    // Nothing is pending for the next frame yet but what this end of frame asks for (round 2a: the layers' content stays current).
+    const bool quietBefore = ! host._paintRegion.full && host._paintRegion.count == 0u;
     const D2D1_SIZE_F viewPx{static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)};
     bool invalidate = false;
     for (size_t index = layers.layers.size(); index-- > 0u;)
@@ -728,41 +822,98 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     // Round 2a: a surface update not wholly drawn (a failed paint) is never published: no commit while its visual is in the tree.
     const bool undrawnShown =
         std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->undrawn; });
+    if (presented)
+        ++layers.presentedFrames;
     if (presented && layers.commitPending && host._dcompDevice && ! undrawnShown)
     {
         CommitLayers(layers, *host._dcompDevice);
-        // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; now committed, the
-        // next frame takes the subtree out of the main surface. Variant (a) waits until the engine has processed the commit.
-        int64_t waitTicks = -1;
+        // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; the subtree leaves the
+        // main surface once this commit is confirmed (below). The time the commit returned is what the compositor's frames are
+        // counted from (variant c); a later commit of a layer still promoting (its content changed) restarts the count.
+        const int64_t committed = Ticks();
         for (const auto& entry : layers.layers)
         {
             CompositionLayer& layer = *entry;
             if (layer.state != LayerState::Promoting || layer.paintedFrame != layers.frame)
                 continue;
-            if (waitTicks < 0)
+            if (! layer.confirmPending)
             {
-                const int64_t waitStarted = Ticks();
-                if (t_promotionWait)
-                    static_cast<void>(host._dcompDevice->WaitForCommitCompletion());
-                waitTicks = Ticks() - waitStarted;
+                layer.confirmPending     = true;
+                layer.confirmAsks        = 0u;
+                layer.promotionTicks     = 0u;
+                layer.promotionWaitTicks = 0u;
+                layer.commitPresented    = layers.presentedFrames;
+                layer.promotionMeasured  = false;
             }
-            layer.state              = LayerState::Promoted;
-            layer.removalPending     = true;
-            layer.promotionWaitTicks = static_cast<uint64_t>(waitTicks);
-            layer.promotionTicks     = static_cast<uint64_t>(Ticks() - layers.frameStartTicks);
-            PaintExtentAccess::Invalidate(host, *layer.owner);
+            layer.commitTicks = committed;
         }
+    }
+    // Round 2a (review finding 5): a committed promotion is confirmed before the next frame takes the subtree out of the main
+    // surface. (a, the default) WaitForCommitCompletion, entered only while the compositor composes (its last frame within a few
+    // frame periods) and once per frame for all layers; its result is checked. (c) No wait: the compositor's statistics show N
+    // frames that began after the commit returned. (b, measurement only) none. Unconfirmed, the layer stays Promoting (the main
+    // surface keeps painting the subtree) and tries again at the next presented frame, which it asks for a bounded number of times.
+    if (presented && host._dcompDevice)
+    {
+        bool waited                     = false;
+        bool waitConfirms               = false;
+        int64_t waitTicks               = 0;
+        bool askFrame                   = false;
+        constexpr uint32_t kConfirmAsks = 8u;
+        for (const auto& entry : layers.layers)
+        {
+            CompositionLayer& layer = *entry;
+            if (layer.state != LayerState::Promoting || ! layer.confirmPending)
+                continue;
+            bool confirmed = false;
+            switch (t_promotionConfirm)
+            {
+                case Detail::PromotionConfirmForTest::Wait:
+                    if (! std::exchange(waited, true) && Composing(*host._dcompDevice))
+                    {
+                        const int64_t waitStarted = Ticks();
+                        const HRESULT forced      = std::exchange(t_failNextWaitHr, S_OK);
+                        waitConfirms              = (FAILED(forced) ? forced : host._dcompDevice->WaitForCommitCompletion()) == S_OK;
+                        waitTicks                 = Ticks() - waitStarted;
+                    }
+                    confirmed = waitConfirms;
+                    break;
+                case Detail::PromotionConfirmForTest::NextFrame: confirmed = true; break;
+                case Detail::PromotionConfirmForTest::ComposedFrames1: confirmed = ComposedFramesSince(layer.commitTicks, 1u) >= 1u; break;
+                case Detail::PromotionConfirmForTest::ComposedFrames2: confirmed = ComposedFramesSince(layer.commitTicks, 2u) >= 2u; break;
+            }
+            layer.promotionWaitTicks += static_cast<uint64_t>(waitTicks);
+            layer.promotionTicks += static_cast<uint64_t>(Ticks() - layers.frameStartTicks);
+            if (confirmed)
+            {
+                layer.state          = LayerState::Promoted;
+                layer.confirmPending = false;
+                layer.removalPending = true;
+                PaintExtentAccess::Invalidate(host, *layer.owner);
+            }
+            else if (++layer.confirmAsks <= kConfirmAsks)
+                askFrame = true;
+        }
+        if (askFrame)
+            host.RequestRegionFrame(); // a frame that repaints nothing of the layers (the content stays current, Divert)
     }
     // The frame that took the subtree out of the main surface completes the promotion's measurement.
     for (const auto& entry : layers.layers)
         if (presented && entry->removalPending && entry->divertFrame == layers.frame)
         {
             entry->promotionTicks += static_cast<uint64_t>(Ticks() - layers.frameStartTicks);
+            entry->promotionFrames   = static_cast<uint32_t>(layers.presentedFrames - entry->commitPresented);
             entry->removalPending    = false;
             entry->promotionMeasured = true;
         }
     if (invalidate)
         host.Invalidate();
+    // What the next frame will repaint if nothing else changes before it: only what the layers asked for (round 2a, Divert).
+    static_assert(sizeof(host._paintRegion.rects) == sizeof(layers.askedRects));
+    std::copy(host._paintRegion.rects.begin(), host._paintRegion.rects.end(), layers.askedRects.begin());
+    layers.askedCount = host._paintRegion.count;
+    layers.askedFull  = host._paintRegion.full;
+    layers.asked      = quietBefore;
     ++layers.frame;
 }
 
@@ -879,7 +1030,8 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
                                             .demoting         = layer->state == LayerState::Demoting,
                                             .diverts          = layer->diverts,
                                             .promotionMicroseconds     = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionTicks) : 0.0,
-                                            .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0});
+                                            .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0,
+                                            .promotionFrames           = layer->promotionMeasured ? layer->promotionFrames : 0u});
         described.bytes += layer->bytes;
     }
     return described;
@@ -1032,9 +1184,9 @@ void DebugSetLayerRecordsForTest(bool enabled) noexcept
     t_layerRecords = enabled;
 }
 
-void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept
+void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept
 {
-    t_promotionWait = wait;
+    t_promotionConfirm = confirm;
 }
 
 CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host)
@@ -1056,6 +1208,16 @@ void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr
 {
     t_failNextPaint   = failure;
     t_failNextPaintHr = SUCCEEDED(hr) ? E_FAIL : hr;
+}
+
+void DebugFailNextLayerCommitWaitForTest(HRESULT hr) noexcept
+{
+    t_failNextWaitHr = hr;
+}
+
+void DebugSetCompositorIdleForTest(bool idle) noexcept
+{
+    t_compositorIdle = idle;
 }
 
 bool DebugPaintClipForTest(const ControlHost& host, D2D1_RECT_F& clipDip) noexcept

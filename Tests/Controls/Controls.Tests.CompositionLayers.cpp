@@ -1100,13 +1100,19 @@ void TestCompositionLayerCostsAreMeasured()
                         waits.push_back(DxUi::Detail::DebugWaitForLayerCommitForTest(host));
                     }
                     // Design 3.4's promotion, whole (the frame that paints the layer while the main surface holds the subtree, its
-                    // commit and wait, and the frame that takes the subtree out of the main surface), in both variants.
+                    // commit and its confirmation, any frame that waits for it, and the frame that takes the subtree out of the main
+                    // surface), in every variant (round 2a: a, the wait; c, N composed frames, N = 1 and 2; b, no confirmation).
+                    using DxUi::Detail::PromotionConfirmForTest;
                     std::string promotionLine;
-                    for (const bool wait : {true, false})
+                    for (const PromotionConfirmForTest confirm : {PromotionConfirmForTest::Wait,
+                                                                  PromotionConfirmForTest::ComposedFrames1,
+                                                                  PromotionConfirmForTest::ComposedFrames2,
+                                                                  PromotionConfirmForTest::NextFrame})
                     {
-                        DxUi::Detail::DebugSetPromotionWaitsForCommitForTest(wait);
+                        DxUi::Detail::DebugSetPromotionConfirmForTest(confirm);
                         std::vector<double> promotions;
                         std::vector<double> promotionWaits;
+                        std::vector<double> promotionFrames;
                         for (size_t sample = 0u; sample < kSamples; ++sample)
                         {
                             Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card is demoted");
@@ -1119,13 +1125,23 @@ void TestCompositionLayerCostsAreMeasured()
                                     "the promotion completes");
                             promotions.push_back(promoted.layers.front().promotionMicroseconds);
                             promotionWaits.push_back(promoted.layers.front().promotionWaitMicroseconds);
+                            promotionFrames.push_back(static_cast<double>(promoted.layers.front().promotionFrames));
                         }
-                        promotionLine += std::format("; promotion variant ({}) {}, of it waiting {}",
-                                                     wait ? "a, WaitForCommitCompletion" : "b, no wait",
+                        std::sort(promotionFrames.begin(), promotionFrames.end());
+                        const char* variant = confirm == PromotionConfirmForTest::Wait              ? "a, WaitForCommitCompletion"
+                                              : confirm == PromotionConfirmForTest::ComposedFrames1 ? "c, 1 composed frame"
+                                              : confirm == PromotionConfirmForTest::ComposedFrames2 ? "c, 2 composed frames"
+                                                                                                    : "b, no confirmation";
+                        promotionLine += std::format("; promotion variant ({}) {}, of it waiting {}, presented frames from the commit to the take-out "
+                                                     "median {} worst {} fewest {}",
+                                                     variant,
                                                      MedianAndWorst(promotions),
-                                                     MedianAndWorst(promotionWaits));
+                                                     MedianAndWorst(promotionWaits),
+                                                     promotionFrames[promotionFrames.size() / 2u],
+                                                     promotionFrames.back(),
+                                                     promotionFrames.front());
                     }
-                    DxUi::Detail::DebugSetPromotionWaitsForCommitForTest(true);
+                    DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::Wait);
                     const auto layers = Layers(host);
                     std::string line = std::format("    [W5.9] cost {} {} layer {}x{} px ({} B) at {} DPI: BeginDraw to EndDraw {}; WaitForCommitCompletion {}",
                                                    warp ? "WARP" : "default adapter",
@@ -1622,6 +1638,78 @@ void TestCompositionLayerReleasePathsKeepTheCardShownOnWarp()
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the windows close");
         }
         Require(failures.empty(), std::format("a release path leaves the card nowhere: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto restore = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugFailNextLayerCommitWaitForTest(S_OK);
+            DxUi::Detail::DebugSetCompositorIdleForTest(false);
+        });
+        enum class Case : uint8_t
+        {
+            WaitFails,
+            CompositorIdle,
+        };
+        std::string failures;
+        for (const Case which : {Case::WaitFails, Case::CompositorIdle})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            const char* name  = which == Case::WaitFails ? "the wait for the commit fails" : "the compositor is not composing";
+            ScreenModel model = StartModel(host);
+            if (which == Case::WaitFails)
+                DxUi::Detail::DebugFailNextLayerCommitWaitForTest(DCOMPOSITION_ERROR_SURFACE_BEING_RENDERED);
+            else
+                DxUi::Detail::DebugSetCompositorIdleForTest(true);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            // The frame that paints and commits the layer, then two more frames (asked or not): the layer must not have advanced,
+            // the main surface keeping the card whole.
+            std::string found;
+            for (int frame = 0; frame < 3; ++frame)
+            {
+                if (frame != 0 && GetUpdateRect(window->Hwnd(), nullptr, FALSE) == FALSE && ! host.DebugGetFramePacerStateForTest().deferred)
+                    break;
+                Require(AwaitFrameCreditForTest(host), "a credit for the layer frame");
+                static_cast<void>(UpdateWindow(window->Hwnd()));
+                Observe(host, *scene.card, model, std::format("{} frame {}", name, frame));
+                const auto layers = Layers(host);
+                if (which == Case::WaitFails && frame > 0)
+                    break; // the wait failed once: the next frames may complete the promotion
+                if (! layers.layers.empty() && layers.layers.front().promoted)
+                    found += std::format("{}promoted after frame {}", found.empty() ? "" : ", ", frame);
+                if (! model.mainWhole)
+                    found += std::format("{}the main surface lacks the card after frame {}", found.empty() ? "" : ", ", frame);
+            }
+            // Once the compositor composes (or the wait succeeds), the promotion completes through the protocol.
+            DxUi::Detail::DebugSetCompositorIdleForTest(false);
+            if (which == Case::CompositorIdle)
+                scene.card->Repaint();
+            StepObserved(*window, *scene.card, model, std::format("after {}", name).c_str());
+            const auto layers = Layers(host);
+            if (layers.layers.size() != 1u || ! layers.layers.front().promoted || model.mainWhole || model.shown != 1u)
+                found += std::format("{}the promotion did not complete afterwards", found.empty() ? "" : ", ");
+            if (! found.empty())
+                failures += std::format("{}{} ({})", failures.empty() ? "" : "; ", name, found);
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a promotion advanced without a confirmed commit: {}", failures).c_str());
     });
 }
 #pragma warning(pop)

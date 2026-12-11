@@ -35,6 +35,8 @@ struct CompositionLayerForTest final
     // subtree (with its commit and the wait) and of the frame that took the subtree out of the main surface; and the wait alone.
     double promotionMicroseconds     = 0.0;
     double promotionWaitMicroseconds = 0.0;
+    // The presented frames from the commit's frame to the frame that took the subtree out (1: the next presented frame).
+    uint32_t promotionFrames = 0u;
 };
 struct CompositionLayersForTest final
 {
@@ -45,6 +47,14 @@ struct CompositionLayersForTest final
     size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
     // Commits made while a visual in the tree held a surface whose last update was not wholly drawn (review M4: never).
     uint64_t undrawnCommits = 0u;
+};
+// How a promotion's commit is confirmed before the next frame takes the subtree out of the main surface (DebugSetPromotionConfirmForTest).
+enum class PromotionConfirmForTest : uint8_t
+{
+    Wait,            // (a, the default) WaitForCommitCompletion, entered only while the compositor composes; its result checked
+    NextFrame,       // (b) no confirmation: the subtree leaves the main surface one presented frame later
+    ComposedFrames1, // (c) no wait: the compositor's statistics show 1 frame begun after the commit returned, and completed
+    ComposedFrames2, // (c) the same with 2 frames
 };
 // The failure the next layer paint is forced into (DebugFailNextLayerPaintForTest).
 enum class LayerPaintFailureForTest : uint8_t
@@ -72,10 +82,10 @@ struct CompositionLayersAccess final
     // Render, just before the main surface's BeginDraw: the host's own frame begins (its present count and paint context are
     // noted); `captureOnly`: a frame that presents nothing (a capture), which paints no layer; `whole`: the frame paints the whole
     // view (its main surface then holds every subtree it does not leave to a layer, round 2a).
-    static void BeginFrame(ControlHost& host, bool captureOnly, bool whole) noexcept
+    static void BeginFrame(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept
     {
         if (host._compositionLayers != nullptr)
-            BeginFramePromoted(host, captureOnly, whole);
+            BeginFramePromoted(host, captureOnly, whole, region);
     }
     // The end of a native frame (Render, every path after its frame-in-flight check): a layer the tree no longer shows is demoted
     // and, when the frame presented, what it changed in the layers is committed once, after the present; a promotion painted in
@@ -121,7 +131,7 @@ private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
     [[nodiscard]] static bool DivertOverlayPromoted(const ControlHost& host, const Control& child) noexcept;
     [[nodiscard]] static HRESULT LostPromoted(const ControlHost& host) noexcept;
-    static void BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole) noexcept;
+    static void BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
     static void DemoteAllPromoted(ControlHost& host) noexcept;
@@ -140,10 +150,8 @@ bool DebugDemoteForTest(ControlHost& host, const Control& control) noexcept;
 void DebugSetLayersEnabledForTest(bool enabled) noexcept;
 // Keep a CPU record of each layer's pixels at its paint (off by default, on the calling thread).
 void DebugSetLayerRecordsForTest(bool enabled) noexcept;
-// Measurement of the promotion's two variants (on the calling thread): true (the default, variant a) waits with
-// WaitForCommitCompletion between the layer's commit and the frame that takes the subtree out of the main surface; false
-// (variant b) does not wait, the subtree simply leaving the main surface one presented frame later.
-void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept;
+// Measurement of the promotion's variants (on the calling thread; round 2a, review finding 5).
+void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept;
 [[nodiscard]] CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host);
 // What the compositor shows, composed on the CPU: a whole frame of the main surface (DebugCaptureBitmap, with records on), then
 // each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.
@@ -153,6 +161,10 @@ void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept;
 [[nodiscard]] double DebugWaitForLayerCommitForTest(ControlHost& host) noexcept;
 // Layers alive in the process (LiveResource::CompositionLayer).
 [[nodiscard]] size_t DebugLiveCompositionLayersForTest() noexcept;
+// Forces the next wait for a promotion's commit on the calling thread (once) to report `hr` (round 2a, review finding 5).
+void DebugFailNextLayerCommitWaitForTest(HRESULT hr) noexcept;
+// While true (on the calling thread), the compositor is taken as not composing (its last frame long past): no wait is entered.
+void DebugSetCompositorIdleForTest(bool idle) noexcept;
 // Forces the next layer paint on the calling thread (once) into `failure`; `hr` is what it reports (E_FAIL when S_OK).
 void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr) noexcept;
 // Paints `control` (its Paint, then its overlay pass) on a device context of its own over a transparent bitmap of `sizePx`

@@ -10258,7 +10258,7 @@ try
         const VerifiedFrameClockHoldScope clockHold(this, verifyRegion && ! _animationClockForTest.has_value());
 #endif
         ++Detail::Work().frame.renders;
-        CompositionLayersAccess::BeginFrame(*this, captureOnly, ! isPartialDirty); // W5.9: the host's own frame (one null test without layers)
+        CompositionLayersAccess::BeginFrame(*this, captureOnly, ! isPartialDirty, region); // W5.9: the host's own frame (one null test without layers)
         _d2dContext->BeginDraw();
         drewIntoBackBuffer = true;
         auto endDrawGuard  = wil::scope_exit([&]() noexcept { (void)Detail::EndDrawNative(_d2dContext.get()); });

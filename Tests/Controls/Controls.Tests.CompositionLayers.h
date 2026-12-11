@@ -20,8 +20,9 @@ void TestCompositionLayerComposedReadEqualsLayersOffOnWarp();
 void TestCompositionLayerPresentedImageEqualsCompositeOnWarp();
 // Measurements only (printed, not judged): the layer's BeginDraw to EndDraw and WaitForCommitCompletion for a 400 by 300 DIP
 // layer and a full-window layer at 96 and 192 DPI, median and worst of 50, on WARP and on the default adapter; on a hardware
-// default adapter, the process's local video memory before and after the promotion; and design 3.4's promotion whole, with and
-// without its WaitForCommitCompletion. Runs only with DXUI_W59_LAYER_MEASUREMENTS=1 (review L5); otherwise prints and returns.
+// default adapter, the process's local video memory before and after the promotion; and design 3.4's promotion whole, in each
+// variant of its confirmation (a, the wait; c, 1 and 2 composed frames; b, none), with the presented frames from its commit to the
+// frame that takes the subtree out. Runs only with DXUI_W59_LAYER_MEASUREMENTS=1 (review L5); otherwise prints and returns.
 void TestCompositionLayerCostsAreMeasured();
 // A layer never shows what the tree no longer shows: after the card's PopupLayer is hidden, the card is taken out and kept, the
 // root is replaced while the old tree is kept, or the card moves wholly out of the view, the next frame leaves no layer and
@@ -56,3 +57,7 @@ void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp();
 // model every presented frame shows the card (no release commits the removal before the main surface holds it), and the layer
 // ends with the card whole in the main surface.
 void TestCompositionLayerReleasePathsKeepTheCardShownOnWarp();
+// Round 2a, review finding 5: a promotion whose wait for its commit fails (forced) does not advance in that frame, and one whose
+// compositor is not composing (forced) enters no wait and stays Promoting through the next frames; the main surface keeps the
+// card whole meanwhile, and the promotion completes once the compositor composes.
+void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp();
