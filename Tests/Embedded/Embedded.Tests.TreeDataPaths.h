@@ -1981,6 +1981,123 @@ inline void TestTreeGlideRegionFramesMatchWholeFrames()
     Check(failures.empty(), "W5.5 r2b point 4: a region frame during a glide, with the pointer moving and a row's text changing, equals a whole frame");
 }
 
+// Round 2c, point 5: "Hit testing and UI Automation use the final layout during the glide" (UI_ControlsAndLayout.md, Tree
+// expansion and collapse motion). A folder of 3 entries above 10 tail rows; the clock is held where the first tail row is drawn
+// about half way between its two places (an expand and a collapse). A press and release at the first tail row's DRAWN place
+// selects the row of the FINAL layout that lies there (not the tail row drawn there); at its FINAL place they select the tail
+// row. The UI Automation element at either point is the row of the final layout there, with that row's final rectangle.
+// Each check is printed with the numbers; the ones that fail are listed after them and make the test fail.
+inline void TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide()
+{
+    namespace Fx11      = PerformanceFixtures::Fx11;
+    const auto& variant = Fx11::kVariants[0];
+    std::vector<std::string> failures;
+    for (const bool expand : {true, false})
+    {
+        const char* const what = expand ? "expand" : "collapse";
+        constexpr size_t kKids = 3u;
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = kKids, .expanded = ! expand}}, size_t{10u});
+        FolderGlideModel& model = glide.GetModel();
+        AccessibilityBuildCost::Client client(glide.View(), expand ? 0x5C2A01u : 0x5C2A02u, variant.width, variant.height);
+        static_cast<void>(client.Publish());
+        Check(glide.Tree().RequestExpandedState(0u, expand), "point 5: the folder toggles");
+        glide.Frame();
+        // The first tail row's index in the final layout, and where it is drawn at the start.
+        const size_t finalIndex     = expand ? 1u + kKids : 1u;
+        const D2D1_RECT_F finalRect = *glide.Tree().GetVisibleItemHitRect(finalIndex);
+        const float contentTop      = glide.Tree().GetVisibleItemHitRect(0u)->top;
+        const float distance        = static_cast<float>(kKids) * 28.0f;
+        float drawnTop              = finalRect.top;
+        size_t held                 = 0u;
+        for (size_t step = 1u; step <= 40u; ++step)
+        {
+            static_cast<void>(glide.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u)));
+            glide.Frame();
+            drawnTop = DrawnTop(DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs()), finalIndex, finalRect.top);
+            if (std::fabs(drawnTop - finalRect.top) <= distance * 0.5f)
+            {
+                held = step;
+                break;
+            }
+        }
+        Check(held != 0u && glide.Moving(), "point 5: the clock stops with the glide half way");
+        const float offset = drawnTop - finalRect.top;
+        const float drawnY = drawnTop + 14.0f;
+        const float finalY = finalRect.top + 14.0f;
+        // The row of the final layout under the drawn place.
+        size_t underDrawn  = static_cast<size_t>(-1);
+        const size_t count = model.GetVisibleItemCount();
+        for (size_t row = 0u; row < count; ++row)
+        {
+            const std::optional<D2D1_RECT_F> rect = glide.Tree().GetVisibleItemHitRect(row);
+            if (rect && drawnY >= rect->top && drawnY < rect->bottom)
+                underDrawn = row;
+        }
+        Check(underDrawn != static_cast<size_t>(-1) && underDrawn != finalIndex && underDrawn != 0u,
+              "point 5: the drawn place lies on another row of the final layout");
+        DxUi::TreeItemData drawnItem, finalItem;
+        model.GetVisibleItem(underDrawn, drawnItem);
+        model.GetVisibleItem(finalIndex, finalItem);
+        std::cout << "W5.5 r2c point 5 (" << what << "): clock held at frame " << held << "; first tail row (final index " << finalIndex << ") drawn at top "
+                  << drawnTop << " DIP, final top " << finalRect.top << " (offset " << offset << ", content top " << contentTop
+                  << "); the final layout's row at the drawn place is " << underDrawn << "\n";
+        const auto click = [&](float y) -> std::vector<uint64_t>
+        {
+            static_cast<void>(glide.View().DispatchPointer({DxUi::PointerAction::Move, 120.0f, y}));
+            static_cast<void>(glide.View().DispatchPointer({DxUi::PointerAction::Down, 120.0f, y}));
+            static_cast<void>(glide.View().DispatchPointer({DxUi::PointerAction::Up, 120.0f, y}));
+            return glide.Tree().GetSelectedItemIds();
+        };
+        const auto ids = [](const std::vector<uint64_t>& selected)
+        {
+            std::string text;
+            for (const uint64_t id : selected)
+                text += std::format(" {:#x}", id);
+            return selected.empty() ? std::string(" none") : text;
+        };
+        const std::vector<uint64_t> atDrawn = click(drawnY);
+        const std::vector<uint64_t> atFinal = click(finalY);
+        std::cout << "W5.5 r2c point 5 (" << what << "): a click at the drawn place (y " << drawnY << ") selects" << ids(atDrawn)
+                  << " (final layout's row there: " << std::format("{:#x}", drawnItem.id) << "), a click at the final place (y " << finalY << ") selects"
+                  << ids(atFinal) << " (the tail row: " << std::format("{:#x}", finalItem.id) << ")\n";
+        if (atDrawn != std::vector<uint64_t>{drawnItem.id})
+            failures.push_back(std::format("{}: a click at the drawn place did not select the final layout's row there", what));
+        if (atFinal != std::vector<uint64_t>{finalItem.id})
+            failures.push_back(std::format("{}: a click at the final place did not select the tail row", what));
+        Check(glide.Moving(), "point 5: the clicks leave the glide running");
+        // UI Automation. The same two points.
+        glide.Frame();
+        static_cast<void>(client.Publish());
+        const auto element = [&](float y, const std::wstring& expectedName, const D2D1_RECT_F& expectedRect, const char* place)
+        {
+            wil::com_ptr_nothrow<IRawElementProviderFragment> hit;
+            Hr(client.Provider()->ElementProviderFromPoint(120.0, y, hit.put()), "point 5: UIA element from point");
+            if (! hit)
+            {
+                failures.push_back(std::format("{}: no UIA element at the {} place", what, place));
+                return;
+            }
+            wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+            Hr(hit->QueryInterface(IID_PPV_ARGS(simple.put())), "point 5: UIA simple provider");
+            wil::unique_variant value;
+            Hr(simple->GetPropertyValue(UIA_NamePropertyId, value.addressof()), "point 5: UIA name");
+            const std::wstring name = value.vt == VT_BSTR && value.bstrVal ? value.bstrVal : L"";
+            UiaRect bounds{};
+            Hr(hit->get_BoundingRectangle(&bounds), "point 5: UIA bounding rectangle");
+            std::wcout << L"W5.5 r2c point 5 (" << (expand ? L"expand" : L"collapse") << L"): UIA at the " << (place[0] == 'd' ? L"drawn" : L"final")
+                       << L" place: \"" << name << L"\" top " << bounds.top << L" height " << bounds.height << L" (the final layout's row there: \""
+                       << expectedName << L"\" top " << expectedRect.top << L")\n";
+            if (name.find(expectedName) == std::wstring::npos || std::fabs(bounds.top - static_cast<double>(expectedRect.top)) > 0.5)
+                failures.push_back(std::format("{}: the UIA element at the {} place is not the final layout's row there", what, place));
+        };
+        element(drawnY, drawnItem.text, *glide.Tree().GetVisibleItemHitRect(underDrawn), "drawn");
+        element(finalY, finalItem.text, finalRect, "final");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 r2c point 5: " << failure << '\n';
+    Check(failures.empty(), "W5.5 r2c point 5: hit testing and UI Automation use the final layout while the rows glide");
+}
+
 // The W5.5 review corrections, by name (--test-tree-glide <name>, no window); "all" runs each. Returns 1 for an unknown name.
 inline int RunCorrection(std::wstring_view name)
 {
@@ -1996,6 +2113,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeCollapsePictureUnderATranslatedParent", &TestTreeCollapsePictureUnderATranslatedParent},
         {L"TestTreeHiddenMidCollapseHoldsNoPicture", &TestTreeHiddenMidCollapseHoldsNoPicture},
         {L"TestTreeGlideRegionFramesMatchWholeFrames", &TestTreeGlideRegionFramesMatchWholeFrames},
+        {L"TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide", &TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)
