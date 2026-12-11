@@ -229,6 +229,8 @@ struct CompositionLayers final
     std::array<RECT, 8u> askedRects{};        // ControlHost::PaintRegion's rectangles (a private type: copied, sizes checked)
     uint8_t askedCount       = 0u;
     bool askedFull           = false;
+    uint64_t heldBytes       = 0u; // pixel bytes of the layers' surfaces held now (width * height * 4 each)
+    uint64_t peakBytes       = 0u; // the most held at once since the layers object was made
     uint64_t askedEpoch      = 0u; // the host's invalidation epoch then (W2.4): no invalidation since, the region is the asked one
     uint64_t presentedFrames = 0u;
     bool frameBegun          = false;
@@ -261,6 +263,7 @@ void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* 
         static_cast<void>(layer.visual->SetContent(nullptr));
         layers.commitPending = true;
     }
+    layers.heldBytes -= layer.bytes;
     layers.layers.erase(layers.layers.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
@@ -568,7 +571,11 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         }
         layer.content = std::move(surface);
         layer.sizePx  = SIZE{static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
-        layer.bytes   = static_cast<uint64_t>(widthPx) * heightPx * 4u;
+        // Round 2a (review L6, finding 9): the bytes held now (the replaced surface's go) and their peak.
+        layers.heldBytes -= layer.bytes;
+        layer.bytes = static_cast<uint64_t>(widthPx) * heightPx * 4u;
+        layers.heldBytes += layer.bytes;
+        layers.peakBytes = (std::max)(layers.peakBytes, layers.heldBytes);
         if (layer.paints == 0u)
             layer.live = Detail::LiveResourceCount(Detail::LiveResource::CompositionLayer, 1u);
         Detail::Work().memory.compositionLayerBytes += layer.bytes;
@@ -1076,8 +1083,9 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
                                             .promotionMicroseconds     = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionTicks) : 0.0,
                                             .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0,
                                             .promotionFrames           = layer->promotionMeasured ? layer->promotionFrames : 0u});
-        described.bytes += layer->bytes;
     }
+    described.bytes     = host._compositionLayers->heldBytes;
+    described.peakBytes = host._compositionLayers->peakBytes;
     return described;
 }
 

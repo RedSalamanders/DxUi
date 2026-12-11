@@ -42,7 +42,8 @@ struct CompositionLayersForTest final
 {
     bool layersObject = false;
     std::vector<CompositionLayerForTest> layers;
-    uint64_t bytes      = 0u;
+    uint64_t bytes      = 0u; // the layers' surface bytes held now, kept as surfaces are made, remade and dropped (round 2a)
+    uint64_t peakBytes  = 0u; // the most held at once since the layers object was made
     uint64_t commits    = 0u; // the layers' commits
     size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
     // Commits made while a visual in the tree held a surface whose last update was not wholly drawn (review M4: never).

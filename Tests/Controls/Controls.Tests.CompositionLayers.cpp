@@ -434,7 +434,12 @@ void TestCompositionLayerPromotesAPopupChildOnWarp()
                     .c_str());
         Require(layer.bytes == static_cast<uint64_t>(layer.sizePx.cx) * static_cast<uint64_t>(layer.sizePx.cy) * 4u,
                 "the layer's bytes are its update rectangle at the described format's 4 bytes a pixel");
-        Require(layers.bytes == layer.bytes, "the host's layer bytes are the layer's");
+        // Round 2a (review L6, finding 9): the bytes the host's layers hold now, and their peak, kept by the layers as surfaces come
+        // and go (not summed from the layers here).
+        Require(
+            layers.bytes == layer.bytes && layers.peakBytes == layer.bytes,
+            std::format("after the promotion the layers hold the layer's {} B now ({} B) and at their peak ({} B)", layer.bytes, layers.bytes, layers.peakBytes)
+                .c_str());
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 1u, "one layer lives");
         std::cerr << std::format("    [W5.9] layer {}x{} px at ({}, {}), {} B, surface offset ({}, {}), {} paints\n",
                                  layer.sizePx.cx,
@@ -459,7 +464,13 @@ void TestCompositionLayerPromotesAPopupChildOnWarp()
 
         Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card's layer is demoted");
         PumpFrames(window);
-        Require(Layers(host).layers.empty(), "no layer after the demotion");
+        const auto demoted = Layers(host);
+        Require(demoted.layers.empty(), "no layer after the demotion");
+        Require(
+            demoted.layersObject && demoted.bytes == 0u && demoted.peakBytes == layer.bytes,
+            std::format(
+                "after the demotion the layers hold 0 B now ({} B) and the layer's {} B at their peak ({} B)", demoted.bytes, layer.bytes, demoted.peakBytes)
+                .c_str());
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives after the demotion");
         Require(DifferingPixels(Capture(window, "the main surface renders after the demotion"), whole) == 0u, "the demoted card is back in the main surface");
     });
@@ -1019,7 +1030,8 @@ void TestCompositionLayerDemotedInItsOwnPaintOnWarp()
         Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
         PumpFrames(*window);
         Require(Layers(host).layers.size() == 1u, "the card's layer exists");
-        // The card's next paint into its layer demotes that layer (the address sanitizer sees any write to it afterwards).
+        // A committed layer: the card's next paint into it demotes it, which only marks it Demoting (the layer object stays until
+        // the frame's end); what this guards is that the rest of that paint and the frame's end take it out through the protocol.
         scene.card->demoteInPaint = true;
         scene.card->Repaint();
         PumpFrames(*window);
@@ -1028,6 +1040,22 @@ void TestCompositionLayerDemotedInItsOwnPaintOnWarp()
         Require(Layers(host).layers.empty(), "the layer demoted in its own paint is gone");
         Require(CardInMainSurface(*window), "the card demoted in its own paint is back in the main surface");
         Require(ComposedAgainstLayersOff(*window, "the composed read renders") == 0u, "the composed read equals the frame with layers off");
+
+        // Round 2a (finding 9): a layer no commit has shown is removed at once by its demotion (review finding 8), so a demotion in
+        // its very first paint destroys the layer while Divert is inside that paint: Divert finds it again after the subtree's
+        // paint (review L1) and touches it no more (the address sanitizer sees any access to it afterwards).
+        const uint64_t commits    = Layers(host).commits;
+        scene.card->demoteInPaint = true;
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted again");
+        PumpFrames(*window);
+        scene.card->demoteInPaint = false;
+        const auto first          = Layers(host);
+        Require(first.layers.empty() && DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "the layer demoted in its first paint is gone at once");
+        Require(first.shownVisuals == 0u,
+                std::format("no commit showed the layer demoted in its first paint ({} commit(s) since)", first.commits - commits).c_str());
+        Require(CardInMainSurface(*window), "the card demoted in its first layer paint stays in the main surface");
+        Require(ComposedAgainstLayersOff(*window, "the composed read renders after the first-paint demotion") == 0u,
+                "the composed read equals the frame with layers off after the first-paint demotion");
     });
 }
 
