@@ -284,7 +284,7 @@ void LayoutTransitionRecorder::NoteBandSettle() noexcept
 
 bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
-    if (! policy.ShouldAnimate() || ! std::isfinite(change.extent))
+    if (! policy.ShouldAnimate() || ! std::isfinite(change.extent) || ! std::isfinite(change.shift))
     {
         _bandCount    = 0u;
         _bandSettleUs = 0u;
@@ -305,18 +305,38 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         }
         return index >= at ? index + change.inserted : index;
     };
+    const bool items   = change.inserted != 0u || change.removed != 0u;
     const uint64_t key = at + change.inserted;
     float value        = change.inserted != 0u ? -change.extent : change.extent;
     float velocity     = 0.0f;
     uint64_t from      = at;
+    // Round 4 (third review, finding 1): the shift is the one shift band, from item 0. A change of items and the shift it
+    // made are one call, so the room the change's band needs is never made by landing the other.
+    const float shift   = items ? change.shift : change.extent;
+    float shiftValue    = shift;
+    float shiftVelocity = 0.0f;
+    const bool shifts   = shift != 0.0f;
     for (size_t index = 0u; index < _bandCount;)
     {
         Band& band = _bands[index];
-        band.from  = through(band.from);
-        band.key   = through(band.key);
-        if (band.kind == LayoutBandKind::Ghost && (change.inserted != 0u || change.removed != 0u))
+        if (band.shift)
+        {
+            if (! shifts)
+            {
+                ++index;
+                continue;
+            }
+            const MotionSample sample = SampleLayoutMotion(band.offset, band.settleUs, nowUs);
+            shiftValue += sample.value;
+            shiftVelocity += sample.velocity;
+            RemoveBand(index);
+            continue;
+        }
+        band.from = through(band.from);
+        band.key  = through(band.key);
+        if (band.kind == LayoutBandKind::Ghost && items)
             band.kind = LayoutBandKind::Plain; // one picture at a time: the adopter released it (a shift keeps it)
-        if (band.key != key)
+        if (! items || band.key != key)
         {
             ++index;
             continue;
@@ -328,15 +348,20 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         from = (std::min)(from, band.from);
         RemoveBand(index);
     }
-    if (_bandCount == kMaxBands)
+    size_t itemBands = 0u;
+    for (size_t index = 0u; index < _bandCount; ++index)
+        itemBands += _bands[index].shift ? 0u : 1u;
+    if (items && itemBands == kMaxItemBands)
     {
-        // Full: the band nearest its rest lands (its items take their layout at once).
-        size_t nearest = 0u;
-        float distance = std::fabs(SampleLayoutMotion(_bands[0].offset, _bands[0].settleUs, nowUs).value);
-        for (size_t index = 1u; index < _bandCount; ++index)
+        // Full: the earlier band of items nearest its rest lands (its items take their layout at once).
+        size_t nearest = _bandCount;
+        float distance = 0.0f;
+        for (size_t index = 0u; index < _bandCount; ++index)
         {
+            if (_bands[index].shift)
+                continue;
             const float other = std::fabs(SampleLayoutMotion(_bands[index].offset, _bands[index].settleUs, nowUs).value);
-            if (other < distance)
+            if (nearest == _bandCount || other < distance)
             {
                 distance = other;
                 nearest  = index;
@@ -344,20 +369,17 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         }
         RemoveBand(nearest);
     }
-    Band band{};
-    band.from   = from;
-    band.key    = key;
-    band.extent = change.extent;
-    band.kind   = change.inserted != 0u ? LayoutBandKind::Reveal : (change.ghost ? LayoutBandKind::Ghost : LayoutBandKind::Plain);
-    band.offset.Launch(value, velocity, 0.0f, nowUs, policy, MotionToken::SpringSpatial);
     MotionSpec settle = GetMotionSpec(MotionToken::SpringSpatial);
     if (change.settleDistance > 0.0f && std::isfinite(change.settleDistance))
         settle.settleEpsilon = change.settleDistance;
-    band.settleUs = band.offset.IsAtRest() ? 0u : band.offset.SettleUs(settle);
-    if (band.settleUs <= nowUs)
-        band.offset.Snap(0.0f); // already within the distance: it lands at once and asks for no frame
-    if (! band.offset.IsAtRest())
+    const auto start = [&](Band band, float startValue, float startVelocity) noexcept
     {
+        band.offset.Launch(startValue, startVelocity, 0.0f, nowUs, policy, MotionToken::SpringSpatial);
+        band.settleUs = band.offset.IsAtRest() ? 0u : band.offset.SettleUs(settle);
+        if (band.settleUs <= nowUs)
+            band.offset.Snap(0.0f); // already within the distance: it lands at once and asks for no frame
+        if (band.offset.IsAtRest())
+            return;
         size_t position = _bandCount;
         while (position > 0u && _bands[position - 1u].from > band.from)
         {
@@ -366,6 +388,23 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         }
         _bands[position] = band;
         ++_bandCount;
+    };
+    if (items)
+    {
+        Band band{};
+        band.from   = from;
+        band.key    = key;
+        band.extent = change.extent;
+        band.kind   = change.inserted != 0u ? LayoutBandKind::Reveal : (change.ghost ? LayoutBandKind::Ghost : LayoutBandKind::Plain);
+        start(band, value, velocity);
+    }
+    if (shifts)
+    {
+        // The shift band's sign is the newest shift's: the side it moves the items from.
+        Band band{};
+        band.extent = shift;
+        band.shift  = true;
+        start(band, shiftValue, shiftVelocity);
     }
     NoteBandSettle();
     return _bandCount != 0u;

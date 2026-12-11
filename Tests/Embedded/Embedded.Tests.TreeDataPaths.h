@@ -1833,6 +1833,67 @@ inline void TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces()
         Check(! glide.Moving() && picture == 0u && glide.View().GetStatistics().pageSnapshotBytes == 0u,
               "W5.5 r3 point 3 b: a collapse whose clamp exceeds the viewport lands at once and holds no picture");
     }
+    // (c) Round 4, point 1 (third review, finding 1): three bands in flight when the collapse clamps. X0 (12 entries, open)
+    // collapses while X1 and X2 (6 entries each) expand, at one instant, so the rows from X2's on are drawn at rest (+336 - 168
+    // - 168) while each band is further from its rest than the clamp's 140 DIP. Then, scrolled to the end, F collapses: its
+    // band and the scroll's make five. Every kept row and the picture start where they were drawn; a failing case drops the
+    // collapse's band (the nearest its rest): no picture, and the rows below F drawn a clamp away from where they were.
+    {
+        std::vector<FolderGlideModel::Folder> folders{{.children = 12u, .expanded = true}, {.children = 6u}, {.children = 6u}};
+        folders.resize(3u + 27u, FolderGlideModel::Folder{.children = 1u});
+        folders.push_back({.children = 5u, .expanded = true});
+        FolderGlideView glide(96.0f, folders, size_t{2u});
+        DxUi::Tree& tree        = glide.Tree();
+        FolderGlideModel& model = glide.GetModel();
+        const auto toggle       = [&](size_t folder, bool expand)
+        {
+            const std::optional<size_t> at = model.FindVisibleItemById(FolderGlideModel::FolderId(folder));
+            Check(at.has_value() && tree.RequestExpandedState(*at, expand), "point 1: a folder toggles");
+            glide.Frame();
+        };
+        toggle(0u, false);
+        toggle(1u, true);
+        toggle(2u, true);
+        tree.DebugSetVerticalScrollOffset(1.0e9);
+        glide.Frame();
+        const DxUi::TreeGlideGeometry held = DxUi::TreeTransitionAccess::Geometry(tree, glide.NowUs());
+        Check(held.bandCount == 3u, "point 1: three bands are in flight");
+        const size_t f            = model.FindVisibleItemById(FolderGlideModel::FolderId(30u)).value();
+        const double scrollBefore = tree.DebugGetVerticalScrollOffsetDip();
+        const size_t count        = model.GetVisibleItemCount();
+        std::vector<std::optional<float>> before(count);
+        for (size_t row = 0u; row < count; ++row)
+            if (const std::optional<D2D1_RECT_F> rect = tree.GetVisibleItemHitRect(row))
+                before[row] = DrawnTop(held, row, rect->top);
+        Check(before[f].has_value() && before[f + 1u].has_value(), "point 1: F and its first entry are shown");
+        Check(tree.RequestExpandedState(f, false), "point 1: F collapses");
+        glide.Frame();
+        const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(tree, glide.NowUs());
+        size_t moved = 0u, compared = 0u;
+        float largest = 0.0f;
+        for (size_t row = 0u; row < count; ++row)
+        {
+            if (! before[row] || (row > f && row <= f + 5u))
+                continue;
+            const size_t now                         = row > f ? row - 5u : row;
+            const std::optional<D2D1_RECT_F> restNow = tree.GetVisibleItemHitRect(now);
+            if (! restNow)
+                continue;
+            const float drawn = DrawnTop(geometry, now, restNow->top);
+            ++compared;
+            largest = (std::max)(largest, std::abs(drawn - *before[row]));
+            moved += std::abs(drawn - *before[row]) > 0.5f ? 1u : 0u;
+        }
+        const bool picture = geometry.ghostSegment != 0u;
+        std::cout << "W5.5 r4 point 1 (four bands and the scroll's): scroll " << scrollBefore << " -> " << tree.DebugGetVerticalScrollOffsetDip()
+                  << " DIP; bands " << held.bandCount << " -> " << geometry.bandCount << "; " << moved << " of " << compared
+                  << " kept rows drawn elsewhere (largest " << largest << " DIP); picture " << picture << " at " << geometry.ghostDest.top
+                  << " (entries were at " << before[f + 1u].value() << ")\n";
+        Check(compared > 0u && moved == 0u && picture && std::abs(geometry.ghostDest.top - before[f + 1u].value()) <= 0.5f,
+              "W5.5 r4 point 1: a collapse that clamps beside three bands in flight draws every row and its picture where they were");
+        PlayFor(glide, 1'500u);
+        Check(! glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(tree) == 0u, "point 1: the glide lands");
+    }
 }
 
 // M1 b, c: a collapse that does not glide keeps nothing: refused (published unchanged) or failed (the item is gone after the

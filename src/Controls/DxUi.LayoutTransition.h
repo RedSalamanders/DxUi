@@ -100,8 +100,9 @@ struct LayoutBandSample
 
 // A structural change of an adopter's indexed items: `inserted` items at `at`, or `removed` items [at, at + removed), whose
 // main-axis extent is `extent`. The items after the change moved by +extent (inserted) or -extent (removed). A change of no
-// items is a shift: the items from `at` on moved by -extent (signed; an adopter's scroll that the change moved, as a clamp
-// does). It starts a Plain band from its key `at` and keeps the Ghost band's picture.
+// items is a shift: every item moved by -extent (signed; an adopter's scroll that the change moved, as a clamp does). A
+// shift is the recorder's one shift band (from item 0, merged with an earlier shift, Plain) and keeps the Ghost band's
+// picture. `shift` is the shift the same change made (round 4: one call, so making room for one band never lands the other).
 struct LayoutBandChange
 {
     uint64_t at       = 0u;
@@ -109,6 +110,7 @@ struct LayoutBandChange
     uint64_t removed  = 0u;
     float extent      = 0.0f;
     bool ghost        = false; // a removal whose items the adopter will draw from a picture
+    float shift       = 0.0f;  // with an insertion or removal: the signed shift the same change made (0: none)
     // The remaining offset below which the band lands, in the adopter's units: an adopter that draws the offset on whole
     // device pixels passes half a device pixel, so no frame is asked once the offset can no longer show. 0: the token's
     // settle epsilon.
@@ -118,7 +120,9 @@ struct LayoutBandChange
 class LayoutTransitionRecorder final
 {
 public:
-    static constexpr size_t kMaxBands = 4u;
+    // At most four bands of items and the one shift band (round 4: a change's shift never takes an item band's place).
+    static constexpr size_t kMaxItemBands = 4u;
+    static constexpr size_t kMaxBands     = kMaxItemBands + 1u;
 
     LayoutTransitionRecorder() noexcept                                  = default;
     LayoutTransitionRecorder(const LayoutTransitionRecorder&)            = delete;
@@ -150,8 +154,9 @@ public:
 
     // ---- Bands -----------------------------------------------------------------------------------------------------------
     // A structural change: existing bands' indices move through it, any Ghost band loses its picture (one picture at a time:
-    // the newest), and a band from the change on starts at the items' visual offset, merged with a band of the same key.
-    // Under reduced motion every band lands. Returns whether a band moves after it.
+    // the newest), and a band from the change on starts at the items' visual offset, merged with a band of the same key; its
+    // shift (or a change of no items) merges into the shift band. A fifth band of items lands the earlier band nearest its
+    // rest first, never one the change makes. Under reduced motion every band lands. Returns whether a band moves after it.
     bool ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept;
     // The bands at nowUs, ordered by `from`; returns how many.
     size_t SampleBands(uint64_t nowUs, std::span<LayoutBandSample, kMaxBands> out) const noexcept;
@@ -214,7 +219,8 @@ private:
         float extent        = 0.0f;
         LayoutBandKind kind = LayoutBandKind::Plain;
         MotionValue offset{0.0f, MotionToken::SpringSpatial};
-        uint64_t settleUs = 0u; // solved once, when the band starts
+        uint64_t settleUs = 0u;    // solved once, when the band starts
+        bool shift        = false; // the shift band: from item 0, holds no items, indices never move it
     };
 
     [[nodiscard]] const Moving* FindMoving(uint64_t id) const noexcept;

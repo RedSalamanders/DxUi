@@ -4690,21 +4690,18 @@ void Tree::BeginTreeExpansionAnimation(ControlHost& host,
         bandExtent               = static_cast<float>((std::clamp)(static_cast<double>(extent) - hidden, 0.0, static_cast<double>(extent)));
     }
     // The rows are drawn on whole device pixels (Paint): the glide lands once its offset is within half a device pixel, past
-    // which no frame could show it move.
+    // which no frame could show it move. The scroll is the change's shift: the recorder's shift band from row 0 holds no rows,
+    // and every row starts moved back by it (DrawnBandOffset keeps its sign). Round 4 (third review, finding 1): one call, so
+    // the shift never lands the band this change makes.
     static_cast<void>(transition.recorder.ChangeBands(Detail::LayoutBandChange{.at             = static_cast<uint64_t>(row) + 1u,
                                                                                .inserted       = inserted ? changed : 0u,
                                                                                .removed        = inserted ? 0u : changed,
                                                                                .extent         = bandExtent,
                                                                                .ghost          = ghost,
+                                                                               .shift          = static_cast<float>(scrolledDip),
                                                                                .settleDistance = host.PixelsToDip(0.5f)},
                                                       nowUs,
                                                       Detail::HostMotionPolicy(host)));
-    // The scroll as a band from row 0 that holds no rows: every row starts moved back by it (DrawnBandOffset keeps its sign).
-    if (scrolledDip != 0.0)
-        static_cast<void>(transition.recorder.ChangeBands(
-            Detail::LayoutBandChange{.at = 0u, .extent = static_cast<float>(scrolledDip), .settleDistance = host.PixelsToDip(0.5f)},
-            nowUs,
-            Detail::HostMotionPolicy(host)));
     transition.itemId   = itemId;
     transition.rowCount = countAfter;
 #if DXUI_ENABLE_DIAGNOSTICS
