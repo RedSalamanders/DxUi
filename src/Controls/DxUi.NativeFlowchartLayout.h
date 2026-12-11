@@ -13,6 +13,57 @@ struct FlowchartPoint
 {
     double x{}, y{};
 };
+struct FlowchartConnector
+{
+    static constexpr std::size_t Capacity = 8u;
+    std::array<FlowchartPoint, Capacity> points{};
+    std::size_t count{6u};
+
+    auto begin() noexcept
+    {
+        return points.data();
+    }
+    auto begin() const noexcept
+    {
+        return points.data();
+    }
+    auto end() noexcept
+    {
+        return begin() + count;
+    }
+    auto end() const noexcept
+    {
+        return begin() + count;
+    }
+    auto& operator[](std::size_t index) noexcept
+    {
+        return points[index];
+    }
+    const auto& operator[](std::size_t index) const noexcept
+    {
+        return points[index];
+    }
+    auto& front() noexcept
+    {
+        return points.front();
+    }
+    const auto& front() const noexcept
+    {
+        return points.front();
+    }
+    auto& back() noexcept
+    {
+        return points[count - 1u];
+    }
+    const auto& back() const noexcept
+    {
+        return points[count - 1u];
+    }
+    std::size_t size() const noexcept
+    {
+        return count;
+    }
+};
 struct FlowchartRect
 {
     double x{}, y{}, width{}, height{};
@@ -42,12 +93,12 @@ struct FlowchartPlacedEdge
     FlowchartRelation relation{};
     FlowchartLineStyle style{};
     ErMultiplicity erFrom{}, erTo{};
-    // Six orthogonal vertices include the exact shape attachment points.
+    // Orthogonal vertices include the exact shape attachment points.
     // A sequence note stores its rectangle's top-left/bottom-right in the first
     // two slots instead; it has no connecting route or arrow.
     // Dense ranks keep separate channels. The prepared drawing can add a
     // gap at a proper crossing without changing the route or its attachments.
-    std::array<FlowchartPoint, 6u> path{};
+    FlowchartConnector path{};
     std::array<FlowchartPoint, 3u> arrow{};
     std::array<FlowchartPoint, 4u> diamond{};
     FlowchartRect label;
@@ -101,7 +152,7 @@ public:
                        std::span<const FlowchartSize> toCardinalities   = {},
                        std::span<const FlowchartSize> groupLabels       = {},
                        std::span<const FlowchartSize> ganttTickLabels   = {});
-    // An event handles one node, edge, DFS transition or rank. A stable Kahn
+    // An event handles one node, edge, DFS transition, rank or routing grid row. A stable Kahn
     // choice scans at most 256 nodes; a shared-endpoint route may scan up to
     // 512 edges per endpoint. Units are not elapsed-time guarantees.
     // Begin copies at most 768 measurements into fixed bounded staging arrays.

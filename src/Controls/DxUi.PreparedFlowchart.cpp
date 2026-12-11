@@ -150,7 +150,7 @@ void DrawCrossings(
 }
 
 wil::com_ptr<ID2D1PathGeometry> OpenPath(ID2D1Factory* factory,
-                                         std::array<FlowchartPoint, 6u> points,
+                                         FlowchartConnector points,
                                          const FlowchartPlacedEdge& edge,
                                          std::span<const FlowchartPlacedEdge> routes,
                                          bool rounded,

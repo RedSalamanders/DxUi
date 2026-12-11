@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bitset>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -15,6 +16,7 @@ namespace
 constexpr auto NoIndex  = MarkdownNoNode;
 constexpr double Margin = 8.0, NodeGap = 24.0, RankGap = 24.0, PortGap = 16.0;
 constexpr double FeedbackClearance = 6.0;
+constexpr double ConnectorBendCost = 12.0;
 using Connector                    = decltype(FlowchartPlacedEdge::path);
 
 FlowchartRect SegmentBounds(FlowchartPoint first, FlowchartPoint last) noexcept
@@ -45,13 +47,239 @@ std::pair<double, double> ConnectorCost(const Connector& path) noexcept
         if (bounds.width == 0.0 && bounds.height == 0.0)
             continue;
         if (hadLeg && vertical != (bounds.width == 0.0))
-            bendCost += 12.0;
+            bendCost += ConnectorBendCost;
         length += bounds.width + bounds.height;
         hadLeg   = true;
         vertical = bounds.width == 0.0;
     }
     return {length + bendCost, length};
 }
+
+// Find a shortest path in the selected orthogonal tracks, keeping progress
+// monotone along the ranks. The two scans of each row retain the incoming
+// axis and direction, so a turn costs more than continuing a straight line.
+struct OrthogonalSearch
+{
+    static constexpr std::size_t Tracks                 = 32u;
+    static constexpr std::size_t MaximumRoutes          = 16u;
+    static constexpr std::size_t MaximumCollisionChecks = 120000u;
+    static constexpr auto NoStep                        = std::numeric_limits<std::uint16_t>::max();
+    enum Direction : std::size_t
+    {
+        Vertical,
+        Left,
+        Right,
+        DirectionCount
+    };
+    using Score = std::pair<std::size_t, double>;
+    static constexpr Score Unreachable{std::numeric_limits<std::size_t>::max(), 0.0};
+    static_assert(Tracks * Tracks * DirectionCount < NoStep);
+
+    struct TrackSet
+    {
+        std::array<double, Tracks> values{};
+        std::size_t count{};
+
+        void Add(double value, double minimum, double maximum) noexcept
+        {
+            const auto used = std::span(values).first(count);
+            if (count < Tracks && value >= minimum && value <= maximum && std::ranges::find(used, value) == used.end())
+                values[count++] = value;
+        }
+    };
+    struct Obstacle
+    {
+        FlowchartRect bounds;
+        std::size_t node{NoIndex};
+    };
+    // Future rows need only two rows of scores. Keep the compact backtrace
+    // for the active grid so reaching the target can publish one polyline.
+    std::array<Score, 2u * Tracks * DirectionCount> scores;
+    std::array<std::uint16_t, Tracks * Tracks * DirectionCount> predecessors;
+    std::array<Obstacle, 64u> obstacles{};
+    std::array<FlowchartRect, 192u> peers{};
+    TrackSet columns, rows;
+    std::size_t obstacleCount{}, peerCount{}, row{}, startColumn{}, finishColumn{};
+    FlowchartPoint first, last;
+    FlowchartRect allowed;
+    double costLimit{};
+
+    std::size_t At(std::size_t y, std::size_t x, Direction direction) const noexcept
+    {
+        return (y * Tracks + x) * DirectionCount + direction;
+    }
+    FlowchartPoint Point(std::size_t step) const noexcept
+    {
+        const auto vertex = step / DirectionCount;
+        return {columns.values[vertex % Tracks], rows.values[vertex / Tracks]};
+    }
+    Score& Cost(std::size_t step) noexcept
+    {
+        return scores[step % scores.size()];
+    }
+    const Score& Cost(std::size_t step) const noexcept
+    {
+        return scores[step % scores.size()];
+    }
+    bool Inside(FlowchartRect box) const noexcept
+    {
+        return box.x >= allowed.x && box.y >= allowed.y && box.x + box.width <= allowed.x + allowed.width && box.y + box.height <= allowed.y + allowed.height;
+    }
+    bool AddObstacle(FlowchartRect box, std::size_t node = NoIndex) noexcept
+    {
+        if (! Touches(allowed, box, FeedbackClearance))
+            return true;
+        if (obstacleCount == obstacles.size())
+            return false;
+        obstacles[obstacleCount++] = {box, node};
+        constexpr auto offset      = FeedbackClearance + 1.0;
+        columns.Add(box.x - offset, allowed.x, allowed.x + allowed.width);
+        columns.Add(box.x + box.width + offset, allowed.x, allowed.x + allowed.width);
+        const auto [low, high] = std::minmax(first.y, last.y);
+        rows.Add(box.y - offset, low, high);
+        rows.Add(box.y + box.height + offset, low, high);
+        return true;
+    }
+    bool AddPeer(FlowchartRect leg) noexcept
+    {
+        if ((leg.width == 0.0 && leg.height == 0.0) || ! Touches(allowed, leg, FeedbackClearance))
+            return true;
+        if (peerCount == peers.size())
+            return false;
+        peers[peerCount++] = leg;
+        return true;
+    }
+    bool Clear(FlowchartRect box, std::size_t firstPort = NoIndex, std::size_t lastPort = NoIndex) const noexcept
+    {
+        return Inside(box) && std::ranges::none_of(std::span(obstacles).first(obstacleCount), [&](const auto& obstacle) {
+            return (obstacle.node == NoIndex || (obstacle.node != firstPort && obstacle.node != lastPort)) && Touches(box, obstacle.bounds, FeedbackClearance);
+        });
+    }
+    std::optional<std::size_t> Crossings(FlowchartPoint firstPoint, FlowchartPoint lastPoint, bool complete) const noexcept
+    {
+        const auto segment  = SegmentBounds(firstPoint, lastPoint);
+        const bool vertical = segment.width == 0.0;
+        std::size_t crossings{};
+        for (const auto& peer : std::span(peers).first(peerCount))
+        {
+            if (! Touches(segment, peer, 0.0))
+                continue;
+            if (vertical == (peer.width == 0.0))
+                return {};
+            const auto v = vertical ? segment : peer;
+            const auto h = vertical ? peer : segment;
+            // A bridge needs space on both sides. During search use a half-open
+            // step so a crossing on a track intersection is charged once.
+            if (vertical ? v.x - h.x <= FeedbackClearance || h.x + h.width - v.x <= FeedbackClearance
+                         : h.y - v.y <= FeedbackClearance || v.y + v.height - h.y <= FeedbackClearance)
+                return {};
+            if (complete && (vertical ? h.y - v.y <= FeedbackClearance || v.y + v.height - h.y <= FeedbackClearance
+                                      : v.x - h.x <= FeedbackClearance || h.x + h.width - v.x <= FeedbackClearance))
+                return {};
+            crossings += complete || (vertical ? h.y != firstPoint.y : v.x != firstPoint.x);
+        }
+        return crossings;
+    }
+    void Initialize() noexcept
+    {
+        auto xs = std::span(columns.values).first(columns.count);
+        auto ys = std::span(rows.values).first(rows.count);
+        std::ranges::sort(xs);
+        std::ranges::sort(ys);
+        if (first.y > last.y)
+            std::ranges::reverse(ys);
+        startColumn  = static_cast<std::size_t>(std::ranges::find(xs, first.x) - xs.begin());
+        finishColumn = static_cast<std::size_t>(std::ranges::find(xs, last.x) - xs.begin());
+    }
+    void Relax(std::size_t target, std::size_t straight, std::size_t turn) noexcept
+    {
+        const auto& along  = Cost(straight);
+        const auto& across = Cost(turn);
+        if (along == Unreachable && across == Unreachable)
+            return;
+        const auto bent     = Score{across.first, across.second + ConnectorBendCost};
+        const bool turnWins = across != Unreachable && bent < along;
+        const auto prior    = turnWins ? turn : straight;
+        const auto from = Point(prior), to = Point(target);
+        const auto travel = std::abs(from.x - to.x) + std::abs(from.y - to.y);
+        auto cost         = turnWins ? bent : along;
+        cost.second += travel;
+        const auto remaining = std::abs(to.x - last.x) + std::abs(to.y - last.y);
+        if (cost.second + remaining > costLimit || ! Clear(SegmentBounds(from, to)))
+            return;
+        if (const auto crossings = Crossings(from, to, false))
+        {
+            cost.first += *crossings;
+            Cost(target)         = cost;
+            predecessors[target] = static_cast<std::uint16_t>(prior);
+        }
+    }
+    void AdvanceRow() noexcept
+    {
+        const auto offset = At(row, 0u, Vertical);
+        std::fill_n(&Cost(offset), columns.count * DirectionCount, Unreachable);
+        std::fill_n(predecessors.data() + offset, columns.count * DirectionCount, NoStep);
+        if (row == 0u)
+            Cost(At(0u, startColumn, Vertical)) = {0u, 0.0};
+        else
+            for (std::size_t x = 0u; x < columns.count; ++x)
+            {
+                const auto left = At(row - 1u, x, Left), right = At(row - 1u, x, Right);
+                Relax(At(row, x, Vertical), At(row - 1u, x, Vertical), Cost(left) < Cost(right) ? left : right);
+            }
+        for (std::size_t x = 1u; x < columns.count; ++x)
+            Relax(At(row, x, Right), At(row, x - 1u, Right), At(row, x - 1u, Vertical));
+        for (std::size_t x = columns.count - 1u; x > 0u; --x)
+            Relax(At(row, x - 1u, Left), At(row, x, Left), At(row, x, Vertical));
+        ++row;
+    }
+    std::optional<Connector> Path(FlowchartPoint start, FlowchartPoint finish) const noexcept
+    {
+        auto best  = At(row - 1u, finishColumn, Vertical);
+        auto score = Cost(best);
+        for (const auto direction : {Left, Right})
+        {
+            const auto step = At(row - 1u, finishColumn, direction);
+            const auto cost = Cost(step);
+            if (cost != Unreachable && Score{cost.first, cost.second + ConnectorBendCost} < score)
+            {
+                best  = step;
+                score = {cost.first, cost.second + ConnectorBendCost};
+            }
+        }
+        if (score == Unreachable)
+            return {};
+        Connector path{};
+        path.count        = 1u;
+        path.front()      = finish;
+        const auto append = [&](FlowchartPoint point)
+        {
+            if (point.x == path.back().x && point.y == path.back().y)
+                return true;
+            if (path.count >= 2u)
+            {
+                const auto before = path[path.count - 2u];
+                const auto end    = path.back();
+                if ((before.x == end.x && end.x == point.x) || (before.y == end.y && end.y == point.y))
+                {
+                    path.back() = point;
+                    return true;
+                }
+            }
+            if (path.count == path.points.size())
+                return false;
+            path[path.count++] = point;
+            return true;
+        };
+        for (auto step = best; step != NoStep; step = predecessors[step])
+            if (! append(Point(step)))
+                return {};
+        if (! append(start))
+            return {};
+        std::ranges::reverse(path);
+        return path;
+    }
+};
 bool Valid(FlowchartSize value) noexcept
 {
     return std::isfinite(value.width) && std::isfinite(value.height) && value.width >= 0.0 && value.height >= 0.0 &&
@@ -130,6 +358,7 @@ struct NativeFlowchartLayout::Preparation
         ShortenRoutes,
         ClearStraightLabels,
         DenseLabels,
+        SearchRoutes,
         TransformNodes,
         TransformGroups,
         TransformEdges,
@@ -145,6 +374,10 @@ struct NativeFlowchartLayout::Preparation
     };
     std::shared_ptr<const FlowchartModel> graph;
     std::shared_ptr<FlowchartLayoutPlan> plan;
+    std::unique_ptr<OrthogonalSearch> routeSearch;
+    std::size_t searchedRoutes{};
+    OrthogonalSearch::Score incumbentRoute{};
+    bool searchingRoute{};
     std::array<FlowchartSize, Nodes> nodeLabels{};
     std::array<FlowchartSize, Edges> edgeLabels{};
     std::array<FlowchartSize, Edges> fromCardinalities{}, toCardinalities{};
@@ -271,9 +504,11 @@ struct NativeFlowchartLayout::Preparation
             hasCardinality = hasCardinality || ! edge.fromCardinality.empty() || ! edge.toCardinality.empty();
         for (const auto& node : graph->nodes)
             hasNotes = hasNotes || node.shape == FlowchartShape::Note;
+        horizontal = graph->direction == FlowchartDirection::LeftRight || graph->direction == FlowchartDirection::RightLeft;
+        if (horizontal && graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && edges.size() >= 3u && nodes.size() >= 3u)
+            routeSearch = std::make_unique_for_overwrite<OrthogonalSearch>();
         if (hasCardinality || (graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() && ! hasNotes && edges.size() > 1u))
             relationshipAttachments.emplace(graph->nodes.size(), graph->edges.size());
-        horizontal = graph->direction == FlowchartDirection::LeftRight || graph->direction == FlowchartDirection::RightLeft;
     }
     void Fail(FlowchartLayoutIssue issue) noexcept
     {
@@ -588,7 +823,7 @@ struct NativeFlowchartLayout::Preparation
         const auto middle = (first.x + last.x) / 2.0;
         FlowchartPlacedEdge placed;
         placed.relation = FlowchartRelation::Line;
-        placed.path     = {{first, first, {middle, first.y}, {middle, last.y}, last, last}};
+        placed.path     = {{{first, first, {middle, first.y}, {middle, last.y}, last, last}}};
         plan->edges.push_back(placed);
     }
     void SequenceNodes()
@@ -647,7 +882,7 @@ struct NativeFlowchartLayout::Preparation
             FlowchartPlacedEdge placed;
             placed.sequenceNote = true;
             placed.hasLabel     = true;
-            placed.path         = {{{x, sequenceY}, {x + width, bottom}, {x + width, bottom}, {x + width, bottom}, {x + width, bottom}, {x + width, bottom}}};
+            placed.path         = {{{{x, sequenceY}, {x + width, bottom}, {x + width, bottom}, {x + width, bottom}, {x + width, bottom}, {x + width, bottom}}}};
             placed.label        = {x + (width - label.width) / 2.0, sequenceY + 8.0, label.width, label.height};
             sequenceWidth       = std::max(sequenceWidth, x + width);
             sequenceY           = bottom + 24.0;
@@ -665,9 +900,9 @@ struct NativeFlowchartLayout::Preparation
         placed.openArrow  = edge.openArrow;
         const double endY = self ? lineY + 20.0 : lineY;
         if (self)
-            placed.path = {{{fromX, lineY}, {fromX + 24.0, lineY}, {fromX + 24.0, endY}, {toX, endY}, {toX, endY}, {toX, endY}}};
+            placed.path = {{{{fromX, lineY}, {fromX + 24.0, lineY}, {fromX + 24.0, endY}, {toX, endY}, {toX, endY}, {toX, endY}}}};
         else
-            placed.path = {{{fromX, lineY}, {fromX, lineY}, {fromX, lineY}, {toX, lineY}, {toX, lineY}, {toX, lineY}}};
+            placed.path = {{{{fromX, lineY}, {fromX, lineY}, {fromX, lineY}, {toX, lineY}, {toX, lineY}, {toX, lineY}}}};
         const double arrowBase = toX + (self || toX < fromX ? 8.0 : -8.0);
         placed.arrow           = {{{toX, endY}, {arrowBase, endY - 4.0}, {arrowBase, endY + 4.0}}};
         const double labelX    = self ? fromX + 8.0 : (fromX + toX - label.width) / 2.0;
@@ -1395,10 +1630,10 @@ struct NativeFlowchartLayout::Preparation
         const auto port  = right - AttachmentInset(node.shape, node.bounds.height / 2.0, node.bounds.width / 2.0, gap);
         const auto outer = right + laneOffset[index];
         const FlowchartPoint first{port, mid - gap}, last{port, mid + gap};
-        placed.path = {{first, first, {outer, first.y}, {outer, last.y}, last, last}};
+        placed.path = {{{first, first, {outer, first.y}, {outer, last.y}, last, last}}};
         if (useOrdering && ! restoringRoutes)
         {
-            originalPaths[index] = placed.path;
+            std::ranges::copy(placed.path, originalPaths[index].begin());
             for (auto& point : originalPaths[index])
                 point.x += originalX[edge.from] - node.bounds.x;
         }
@@ -1443,7 +1678,7 @@ struct NativeFlowchartLayout::Preparation
                 first              = {from.bounds.x + from.bounds.width / 2.0, forward ? from.bounds.y + from.bounds.height : from.bounds.y};
                 last               = {to.bounds.x + to.bounds.width / 2.0, forward ? to.bounds.y : to.bounds.y + to.bounds.height};
             }
-            placed.path     = {first, first, first, last, last, last};
+            placed.path     = {{{first, first, first, last, last, last}}};
             placed.relation = edge.relation;
             placed.style    = edge.style;
             return;
@@ -1521,7 +1756,7 @@ struct NativeFlowchartLayout::Preparation
         const auto cross       = direct[index]      ? toX
                                  : leftRoute[index] ? Margin + leftWidth - laneOffset[index] - laneWidth[index]
                                                     : bandLeft + bandWidth + Margin + laneOffset[index];
-        placed.path            = {{{fromX, start}, {fromX, first}, {cross, first}, {cross, last}, {toX, last}, {toX, end}}};
+        placed.path            = {{{{fromX, start}, {fromX, first}, {cross, first}, {cross, last}, {toX, last}, {toX, end}}}};
         const auto labelMiddle = routeCycles && direct[index] && from.shape == FlowchartShape::Diamond
                                      ? (rowTop[from.rank] + rowHeight[from.rank] + static_cast<double>(after[from.rank]) * PortGap + rowTop[to.rank] -
                                         static_cast<double>(before[to.rank]) * PortGap) /
@@ -1540,14 +1775,14 @@ struct NativeFlowchartLayout::Preparation
             const auto arrival      = departureEnd + Margin + static_cast<double>(endPort[index]) * PortGap;
             const auto offset       = std::copysign(std::min(std::abs(fromX - toX) / 4.0, 12.0), toX - fromX);
             const auto column       = (fromX + toX) / 2.0 + offset;
-            placed.path             = {{{fromX, start}, {fromX, first}, {column, first}, {column, arrival}, {toX, arrival}, {toX, end}}};
+            placed.path             = {{{{fromX, start}, {fromX, first}, {column, first}, {column, arrival}, {toX, arrival}, {toX, end}}}};
         }
         else if (direct[index] && (compactRouting || routeCycles || ! edge.label.empty()))
-            placed.path = {{{fromX, start}, {fromX, labelMiddle}, {fromX, labelMiddle}, {toX, labelMiddle}, {toX, labelMiddle}, {toX, end}}};
+            placed.path = {{{{fromX, start}, {fromX, labelMiddle}, {fromX, labelMiddle}, {toX, labelMiddle}, {toX, labelMiddle}, {toX, end}}}};
         if (useOrdering && ! restoringRoutes)
         {
-            auto& original     = originalPaths[index];
-            original           = placed.path;
+            auto& original = originalPaths[index];
+            std::ranges::copy(placed.path, original.begin());
             const auto oldFrom = originalX[edge.from] + fromX - from.bounds.x;
             const auto oldTo   = originalX[edge.to] + toX - to.bounds.x;
             original[0u].x = original[1u].x = oldFrom;
@@ -1585,7 +1820,7 @@ struct NativeFlowchartLayout::Preparation
         placed.fromCardinality = {fromX + 4.0, start + (back ? -Major(fromSize) - 2.0 : 2.0), Cross(fromSize), Major(fromSize)};
         placed.toCardinality   = {toX + 4.0, end + (back ? 2.0 : -Major(toSize) - 2.0), Cross(toSize), Major(toSize)};
     }
-    static std::size_t ProperCrossings(const std::array<FlowchartPoint, 6u>& first, const std::array<FlowchartPoint, 6u>& second) noexcept
+    static std::size_t ProperCrossings(std::span<const FlowchartPoint> first, std::span<const FlowchartPoint> second) noexcept
     {
         std::size_t result{};
         for (std::size_t a = 1u; a < first.size(); ++a)
@@ -1637,7 +1872,11 @@ struct NativeFlowchartLayout::Preparation
     {
         if (hasDenseRoutes)
             return Stage::DenseLabels;
-        return canShorten.any() || (horizontal && routeCycles) ? Stage::ShortenRoutes : Stage::TransformNodes;
+        return canShorten.any() || (horizontal && routeCycles) ? Stage::ShortenRoutes : AfterLocalRouting();
+    }
+    Stage AfterLocalRouting() const noexcept
+    {
+        return routeSearch && routeCycles && maximumRank >= 2u ? Stage::SearchRoutes : Stage::TransformNodes;
     }
     bool FeedbackPathClear(std::size_t index, const Connector& path, bool denseJoin = false) const noexcept
     {
@@ -1742,7 +1981,7 @@ struct NativeFlowchartLayout::Preparation
                 const auto fromX = side * std::clamp(lane, source.first, source.second);
                 const auto toX   = side * std::clamp(lane, target.first, target.second);
                 const Connector candidate{
-                    {attachment(from, fromX, true), {fromX, first}, {cross, first}, {cross, last}, {toX, last}, attachment(to, toX, false)}};
+                    {{attachment(from, fromX, true), {fromX, first}, {cross, first}, {cross, last}, {toX, last}, attachment(to, toX, false)}}};
                 const auto cost = ConnectorCost(candidate);
                 if (cost >= best || cost.second >= original.second || ! FeedbackPathClear(index, candidate))
                     continue;
@@ -1934,7 +2173,7 @@ struct NativeFlowchartLayout::Preparation
         const auto count           = plan->edges.size();
         if (cursor == count * (horizontalCycle ? 2u : 1u))
         {
-            Then(horizontalCycle ? Stage::ClearStraightLabels : Stage::TransformNodes);
+            Then(horizontalCycle ? Stage::ClearStraightLabels : AfterLocalRouting());
             return;
         }
         // Move returns first so a forward skip can reuse their vacated lane.
@@ -2115,7 +2354,7 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == plan->edges.size())
         {
-            Then(canShorten.any() || (horizontal && routeCycles) ? Stage::ShortenRoutes : Stage::TransformNodes);
+            Then(canShorten.any() || (horizontal && routeCycles) ? Stage::ShortenRoutes : AfterLocalRouting());
             return;
         }
         const auto index = cursor++;
@@ -2169,7 +2408,7 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == plan->edges.size())
         {
-            Then(Stage::TransformNodes);
+            Then(AfterLocalRouting());
             return;
         }
         const auto index = cursor++;
@@ -2199,6 +2438,209 @@ struct NativeFlowchartLayout::Preparation
                 distance   = displacement;
             }
         }
+    }
+    bool BeginRouteSearch(std::size_t index) noexcept
+    {
+        const auto& model    = graph->edges[index];
+        const auto& edge     = plan->edges[index];
+        const auto groupMask = graph->nodes[model.from].groupMask;
+        const auto fromRank = rank[model.from], toRank = rank[model.to];
+        const auto span = std::max(fromRank, toRank) - std::min(fromRank, toRank);
+        const bool back = edge.route == FlowchartRoute::Back;
+        if (! canShorten[index] || span < (back ? 3u : 2u) || edge.style == FlowchartLineStyle::Invisible || edge.separateCrossings ||
+            groupMask != graph->nodes[model.to].groupMask)
+            return false;
+
+        const auto start = edge.path.front(), finish = edge.path.back();
+        const auto& from          = plan->nodes[model.from].bounds;
+        const auto& to            = plan->nodes[model.to].bounds;
+        const auto [cost, length] = ConnectorCost(edge.path);
+        const auto directLength   = std::abs(start.x - finish.x) + std::abs(start.y - finish.y);
+        if (cost == directLength)
+            return false;
+        const auto direction = back ? -1.0 : 1.0;
+        const FlowchartPoint first{start.x, (back ? from.y : from.y + from.height) + direction * Margin};
+        const FlowchartPoint last{finish.x, (back ? to.y + to.height : to.y) - direction * Margin};
+        if (direction * (last.y - first.y) <= 0.0)
+            return false;
+
+        ++searchedRoutes;
+        std::size_t crossings{};
+        for (std::size_t peer = 0u; peer < plan->edges.size(); ++peer)
+            if (peer != index && plan->edges[peer].style != FlowchartLineStyle::Invisible)
+                crossings += ProperCrossings(edge.path, plan->edges[peer].path);
+        if (crossings == 0u && length <= directLength + PortGap)
+            return false;
+
+        auto& search         = *routeSearch;
+        search.columns.count = search.rows.count = search.obstacleCount = search.peerCount = search.row = 0u;
+        search.first                                                                                    = first;
+        search.last                                                                                     = last;
+        search.costLimit = cost + 4.0 * PortGap - std::abs(first.y - start.y) - std::abs(last.y - finish.y);
+        // Include the incumbent's exterior lane and its two neighboring
+        // tracks, so enclosure geometry can cap excursions on either side.
+        auto left  = std::min(first.x, last.x);
+        auto right = std::max(first.x, last.x);
+        for (const auto point : edge.path)
+        {
+            left  = std::min(left, point.x);
+            right = std::max(right, point.x);
+        }
+        left        = std::max(Margin, left - 2.0 * PortGap);
+        right       = std::min(bandLeft + bandWidth + rightWidth + Margin, right + 2.0 * PortGap);
+        auto top    = std::min(start.y, finish.y) - Margin;
+        auto bottom = std::max(start.y, finish.y) + Margin;
+        for (std::size_t group = 0u; group < plan->groups.size(); ++group)
+            if ((groupMask & (1u << group)) != 0u)
+            {
+                const auto bounds = plan->groups[group].bounds;
+                left              = std::max(left, bounds.x + FeedbackClearance);
+                right             = std::min(right, bounds.x + bounds.width - FeedbackClearance);
+                top               = std::max(top, bounds.y + FeedbackClearance);
+                bottom            = std::min(bottom, bounds.y + bounds.height - FeedbackClearance);
+            }
+        search.allowed = {left, top, right - left, bottom - top};
+        if (! search.Inside(SegmentBounds(first, last)))
+            return false;
+        const auto [low, high] = std::minmax(first.y, last.y);
+        search.columns.Add(first.x, left, right);
+        search.columns.Add(last.x, left, right);
+        search.columns.Add(left, left, right);
+        search.columns.Add(right, left, right);
+        search.rows.Add(first.y, low, high);
+        search.rows.Add(last.y, low, high);
+        for (const auto point : edge.path)
+        {
+            search.columns.Add(point.x, left, right);
+            search.rows.Add(point.y, low, high);
+        }
+        for (std::size_t node = 0u; node < plan->nodes.size(); ++node)
+            if (! search.AddObstacle(plan->nodes[node].bounds, node))
+                return false;
+        for (std::size_t group = 0u; group < plan->groups.size(); ++group)
+        {
+            const auto& placed = plan->groups[group];
+            const auto bounds  = (groupMask & (1u << group)) != 0u ? placed.label : placed.bounds;
+            if (! search.AddObstacle(bounds))
+                return false;
+        }
+        for (std::size_t peer = 0u; peer < plan->edges.size(); ++peer)
+        {
+            const auto& other = plan->edges[peer];
+            if (peer == index || other.style == FlowchartLineStyle::Invisible)
+                continue;
+            if (other.hasLabel && ! search.AddObstacle(other.label))
+                return false;
+            auto leg = other.path.front(), end = leg;
+            for (const auto point : other.path)
+            {
+                if ((leg.x == end.x && end.x == point.x) || (leg.y == end.y && end.y == point.y))
+                {
+                    end = point;
+                    continue;
+                }
+                if (! search.AddPeer(SegmentBounds(leg, end)))
+                    return false;
+                leg = end;
+                end = point;
+            }
+            if (! search.AddPeer(SegmentBounds(leg, end)))
+                return false;
+        }
+        // A cell has at most three incoming steps. Screen crowded corridors
+        // before spending the cooperative row events on a bounded fallback.
+        const auto collisionChecks = 3u * search.columns.count * search.rows.count * (search.obstacleCount + search.peerCount);
+        if (collisionChecks > OrthogonalSearch::MaximumCollisionChecks)
+            return false;
+        incumbentRoute = {crossings, cost};
+        search.Initialize();
+        return true;
+    }
+    std::optional<FlowchartRect> SearchLabel(std::size_t index, const Connector& path) const noexcept
+    {
+        const auto& edge = plan->edges[index];
+        if (! edge.hasLabel)
+            return edge.label;
+        std::optional<FlowchartRect> best;
+        auto distance = std::numeric_limits<double>::infinity();
+        for (std::size_t step = 1u; step < path.size(); ++step)
+        {
+            const auto bounds      = SegmentBounds(path[step - 1u], path[step]);
+            const bool vertical    = bounds.width == 0.0;
+            const auto legLength   = bounds.width + bounds.height;
+            const auto labelLength = vertical ? edge.label.height : edge.label.width;
+            if (legLength < labelLength + 2.0 * FeedbackClearance)
+                continue;
+            for (const auto position : {.5, .25, .75})
+                for (const auto side : {-1.0, 1.0})
+                {
+                    auto label       = edge.label;
+                    label.x          = bounds.x + (vertical ? (side > 0.0 ? Margin : -Margin - label.width)
+                                                            : FeedbackClearance + position * (legLength - labelLength - 2.0 * FeedbackClearance));
+                    label.y          = bounds.y + (vertical ? FeedbackClearance + position * (legLength - labelLength - 2.0 * FeedbackClearance)
+                                                            : (side > 0.0 ? Margin : -Margin - label.height));
+                    const auto delta = std::abs(label.x - edge.label.x) + std::abs(label.y - edge.label.y);
+                    if (delta < distance && routeSearch->Clear(label) && ! TouchesConnector(label, path, FeedbackClearance) && FeedbackLabelClear(index, label))
+                    {
+                        best     = label;
+                        distance = delta;
+                    }
+                }
+        }
+        return best;
+    }
+    void FinishRouteSearch(std::size_t index) noexcept
+    {
+        const auto& model    = graph->edges[index];
+        auto& edge           = plan->edges[index];
+        const auto candidate = routeSearch->Path(edge.path.front(), edge.path.back());
+        if (! candidate)
+            return;
+        std::size_t crossings{};
+        for (std::size_t step = 1u; step < candidate->size(); ++step)
+        {
+            const auto start = (*candidate)[step - 1u], end = (*candidate)[step];
+            const auto bounds           = SegmentBounds(start, end);
+            const auto sourceNodeAtPort = step == 1u ? model.from : NoIndex;
+            const auto targetNodeAtPort = step + 1u == candidate->size() ? model.to : NoIndex;
+            if (! routeSearch->Clear(bounds, sourceNodeAtPort, targetNodeAtPort))
+                return;
+            const auto hits = routeSearch->Crossings(start, end, true);
+            if (! hits)
+                return;
+            crossings += *hits;
+        }
+        const auto cost = ConnectorCost(*candidate).first;
+        if (OrthogonalSearch::Score{crossings, cost} >= incumbentRoute || cost > incumbentRoute.second + 4.0 * PortGap)
+            return;
+        if (const auto label = SearchLabel(index, *candidate))
+        {
+            edge.path            = *candidate;
+            edge.label           = *label;
+            edge.bridgeCrossings = edge.bridgeCrossings || crossings != 0u;
+        }
+    }
+    void SearchRoutes() noexcept
+    {
+        if (cursor == plan->edges.size() || (! searchingRoute && searchedRoutes == OrthogonalSearch::MaximumRoutes))
+        {
+            Then(Stage::TransformNodes);
+            return;
+        }
+        if (! searchingRoute)
+        {
+            searchingRoute = BeginRouteSearch(cursor);
+            if (! searchingRoute)
+                ++cursor;
+            return;
+        }
+        if (routeSearch->row < routeSearch->rows.count)
+        {
+            routeSearch->AdvanceRow();
+            return;
+        }
+        FinishRouteSearch(cursor++);
+        searchingRoute = false;
     }
     void TransformNodes()
     {
@@ -2408,6 +2850,7 @@ struct NativeFlowchartLayout::Preparation
             case Stage::ShortenRoutes: ShortenRoutes(); break;
             case Stage::ClearStraightLabels: ClearStraightLabels(); break;
             case Stage::DenseLabels: DenseLabels(); break;
+            case Stage::SearchRoutes: SearchRoutes(); break;
             case Stage::TransformNodes: TransformNodes(); break;
             case Stage::TransformGroups: TransformGroups(); break;
             case Stage::TransformEdges: TransformEdges(); break;
