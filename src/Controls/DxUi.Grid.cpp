@@ -4846,15 +4846,31 @@ void Grid::Paint(ControlHost& host) const
         // W5.13: not while an exception unwinds the paint (a model getter that threw, on its way to the failure policy below):
         // GetSolidBrush may throw, and a throw out of this noexcept scope during unwinding would end the process before the
         // failure is reported. That paint is abandoned anyway, so it needs no border.
+        // On a normal exit the same call may throw (std::bad_alloc), and nothing above this scope would catch it: it is caught
+        // here and goes to the failure policy as the paint's own catch below does. The brush is fetched here and not before the
+        // scope: the host's brush cache hands out its brushes for the frame that asks, and a brush kept across the whole paint
+        // (which draws with many colors, and where a transition may bring brushes of its own) is not promised to stay the
+        // cache's to give.
         const int exceptionsAtBorderScope = std::uncaught_exceptions();
         const auto drawBorderLast         = wil::scope_exit([&]() noexcept
         {
             if (std::uncaught_exceptions() > exceptionsAtBorderScope)
                 return;
-            if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
+            try
             {
-                const HairlineBorder border = ResolveHairlineBorder(host, bounds, 0.0f);
-                dc->DrawRectangle(border.stroke.rect, brush, border.widthDip);
+                if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
+                {
+                    const HairlineBorder border = ResolveHairlineBorder(host, bounds, 0.0f);
+                    dc->DrawRectangle(border.stroke.rect, brush, border.widthDip);
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                Failure::FailAllocation();
+            }
+            catch (const std::exception&)
+            {
+                Failure::FailUnexpected();
             }
         });
 
