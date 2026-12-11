@@ -666,7 +666,8 @@ offsets, so nothing asks for layout during the glide. Two forms share it:
   insertion's items are revealed, a removal's can be drawn from one picture. At most four bands are held, inline.
 
 A change mid-glide starts every motion from the item's current place and velocity: nothing jumps and the speed is
-continuous; two bands that move the same items are merged into one whose motion is their sum. A band past its first
+continuous, with one exception: a fifth band, when four are held, puts the band nearest its rest at its layout at once
+(a jump of the distance it still had to go, the smallest of the four); two bands that move the same items are merged into one whose motion is their sum. A band past its first
 arrival lands at a change, and while other bands still move, so a later change never adds an overshoot that an adopter
 drawing no overshoot (the `Tree`) did not show; a band alone keeps its spring to its settle instant. An adopter may give the
 distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):
@@ -1528,11 +1529,12 @@ reduced motion included, appears at once.
   leaving rows go at once and the rows below still glide.
 - **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
   the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never
-  slide under it. The glide lands at the first frame that draws every band within half a device pixel of its place:
-  about 283 ms whatever the row count (the spring's first arrival does not depend on its distance), 17 frames at 60 Hz;
-  no frame is asked after that, the landing's own repaint included. A second toggle mid-glide continues the rows from
-  where they are drawn, with their velocity; a toggle at the instant of the previous one, before anything moved, leaves
-  the rows where they are.
+  slide under it. The spring's first arrival at a band's place (within half a device pixel) does not depend on the
+  distance, so the time is the same whatever the row count. The glide lands one frame after the first frame that draws
+  every band at rest: 333 ms (10 frames) at 30 Hz, 300 ms (18 frames) at 60 Hz, 292 ms at 144 Hz and 283 to 288 ms at
+  240 Hz (`FX11`); no frame is asked after that, the landing's own repaint included. A second toggle mid-glide
+  continues the rows from where they are drawn, with their velocity; a toggle at the instant of the previous one,
+  before anything moved, leaves the rows where they are.
 - **Drawing.** Each row is drawn at its final layout moved by its band's offset, rounded to whole device pixels, so its
   text keeps the pixel phase it has at rest; the picture moves with the rows below it. A toggle inside rows that are
   still sliding open keeps their clip and fade: a row is never drawn above the bottom edge of the row above any band
@@ -1608,7 +1610,10 @@ refresh, a toggled item, the dragged row, a parent for Left) in one of two ways,
   than 2^32 - 1 rows, where the model's lookup is used.
 
 The tree tells the two apart on its first lookup after `SetModel`: a lookup that reaches the default implementation marks
-the model as using it, also when an override delegates to it for that id. The index is rebuilt on the next lookup after
+the model as using it, also when an override delegates to it for that id. That first lookup scans the model as the default
+does, up to the match; from the second lookup on a model with the default lookup is answered from the index, so an
+animated expand or collapse, which finds the toggled item again after the change, reads every visible row of the model
+once to build it. The index is rebuilt on the next lookup after
 any of these:
 
 | Change of the visible rows | What the tree sees |

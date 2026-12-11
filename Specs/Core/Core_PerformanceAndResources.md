@@ -2129,8 +2129,9 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   own bitmaps are still held, and they are released at once after it.
 - **Tree collapse picture.** A `Tree` collapse (plan item `W5.5`; Specs/UI/UI_ControlsAndLayout.md, "Tree expansion and
   collapse motion") makes one snapshot the same way, at the toggle, of the removed rows the viewport shows: at most the
-  tree's content width by its viewport height, 4 bytes per device pixel, within the same 16 MiB budget (a picture that
-  would not fit is not made and the rows go at once). A typical collapse in `FX11`'s view (the 10,000-row model in a
+  tree's content width by its viewport height, 4 bytes per device pixel, within a 16 MiB budget of its own: the bytes
+  the view's `PageHost` snapshots hold are not counted against it (a picture that would not fit is not made and the
+  rows go at once). A typical collapse in `FX11`'s view (the 10,000-row model in a
   300 DIP wide tree, a folder of 49 rows that fill its viewport below the folder) holds one 284 x 312 picture: 354,432
   bytes at 100 %. It is released when the glide
   lands, on the next toggle that glides, `SetModel`, detach, when the tree is hidden (the glide lands), the tree's first paint after a device loss or replacement

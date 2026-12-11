@@ -1870,7 +1870,12 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
             settleTickMs = (std::max)(settleTickMs, animation.startTickMs + _treeExpanderAnimationDurationMs);
     }
     if (HasActiveTreeExpansionAnimation())
+    {
+        // The spring's settle (572 ms for a 280 DIP band), not the landing: the glide lands at its first frame at rest, about 300
+        // ms after the toggle, and Tick then asks for nothing. The unseen-motion wake in the window host reads this value as the
+        // time the motion is over; the recorder offers no first-arrival time to report instead.
         settleTickMs = (std::max)(settleTickMs, (_layoutTransition->recorder.SettleUs() + 999u) / 1'000u);
+    }
     if (_verticalScrollbarAnimation.active)
         settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
