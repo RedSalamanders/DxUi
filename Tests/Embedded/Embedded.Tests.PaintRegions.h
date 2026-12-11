@@ -1442,6 +1442,39 @@ inline void StepScrolledPopup(EmbeddedParityScene& scene, Rng&, size_t step)
     }
 }
 
+// --- W5.12 (seed 0x5EED10AC of layout-scopes): the pointer moves from one TextField to another inside the same ScrollPanel.
+// The host's hovered control stays the ScrollPanel; only the hover the ScrollPanel tracks itself changes, and that change
+// alone must ask for the frame that repaints both fields.
+inline void BuildScrolledFields(EmbeddedParityScene& scene)
+{
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+    auto* first  = scroll->AddChild<DxUi::TextField>(L"First");
+    first->SetBounds(D2D1::RectF(40, 40, 300, 72));
+    auto* second = scroll->AddChild<DxUi::TextField>(L"Second");
+    second->SetBounds(D2D1::RectF(40, 90, 300, 122));
+    scroll->SetContentHeight(400.0f);
+    scroll->SetBounds(D2D1::RectF(20, 20, 470, 300));
+    scene.slots[0] = root.get();
+    scene.slots[1] = first;
+    scene.slots[2] = second;
+    scene.SetRoot(std::move(root));
+}
+inline void StepScrolledFields(EmbeddedParityScene& scene, Rng&, size_t step)
+{
+    NoteStep(step % 2u == 1u ? "pointer onto the first TextField" : "pointer onto the second TextField, in the same ScrollPanel");
+    scene.Pointer(ParityPointer::Move, CenterOf(*scene.slots[step % 2u == 1u ? 1u : 2u]));
+}
+
+__declspec(noinline) inline void TestScrollPanelInnerHoverAsksForAFrame(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
+    using Script    = IncrementalParity::ParityScript<EmbeddedParityScene>;
+    RunParityScript(Script{"scrolled-field-to-field-hover", kSeed, 4u, &BuildScrolledFields, &StepScrolledFields}, make, "embedded", kReplay);
+    std::cout << "PASS W5.12 a hover that moves between two children of one ScrollPanel repaints both, 0 differences\n";
+}
+
 __declspec(noinline) inline void TestRoundTwoScripts(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
@@ -1994,6 +2027,7 @@ __declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
 inline void Run(GraphicsFixture& gpu)
 {
     TestRoundTwoScripts(gpu);
+    TestScrollPanelInnerHoverAsksForAFrame(gpu);
     TestParityScenesShareTheirClock(gpu);
     TestGridHoverScripts(gpu);
     TestPageHostCulling(gpu);

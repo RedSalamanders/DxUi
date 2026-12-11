@@ -13026,10 +13026,15 @@ void ScrollPanel::SetInnerHovered(Control* child) noexcept
     if (ControlHost* const host = GetHost(); host && child != _innerHoveredChild)
     {
         // Only a child that is still alive and in this panel (LiveInnerHovered's test, which itself clears through here).
-        if (_innerHoveredChild && ! _innerHoveredLifetime.expired() && IsControlInTree(this, _innerHoveredChild))
+        const bool left = _innerHoveredChild && ! _innerHoveredLifetime.expired() && IsControlInTree(this, _innerHoveredChild);
+        if (left)
             PaintExtentAccess::AddHoverChange(*host, *_innerHoveredChild);
         if (child)
             PaintExtentAccess::AddHoverChange(*host, *child);
+        // W5.12: the host's hovered control may be this panel before and after, so nothing else asks for the frame that paints
+        // the change (a child that is gone or left the panel needs none: it is not drawn here).
+        if (left || child)
+            PaintExtentAccess::RequestHoverFrame(*host);
     }
     _innerHoveredChild    = child;
     _innerHoveredLifetime = child ? child->GetLifetimeToken() : std::weak_ptr<int>{};

@@ -3282,6 +3282,12 @@ void PaintExtentAccess::AddHoverChange(ControlHost& host, const Control& control
             AddToRegion(host, *ancestor, false);
 }
 
+void PaintExtentAccess::RequestHoverFrame(ControlHost& host) noexcept
+{
+    const AttestedInvalidation hoverVisual(&host);
+    host.RequestRegionFrame();
+}
+
 void PaintExtentAccess::ScrollMoved(const ScrollPanel& panel, float previousOffset) noexcept
 {
     ControlHost* const host = panel._host;

@@ -1172,6 +1172,10 @@ struct PaintExtentAccess final
     // Hover moved onto or off `control` (it and what it paints below it), and every ancestor that paints the hover of a
     // control inside it (kPaintsInnerHover). Requests no frame.
     static void AddHoverChange(ControlHost& host, const Control& control) noexcept;
+    // Requests the region frame that paints a hover change added with AddHoverChange, for a hover a control tracks below the
+    // host's own hovered control (a ScrollPanel's inner hover, W5.12): the host's hover did not change, so it asks for none.
+    // Hover is drawn, never published: the invalidation is attested.
+    static void RequestHoverFrame(ControlHost& host) noexcept;
     // A ScrollPanel's offset moved from `previousOffset`: the overlay content below it (drawn through no viewport) moved with
     // it, so its extent at the old and the new offset joins the region, and the panels above extend again.
     static void ScrollMoved(const ScrollPanel& panel, float previousOffset) noexcept;
