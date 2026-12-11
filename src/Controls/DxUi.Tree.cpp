@@ -147,8 +147,9 @@ constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
 // W5.5: a band's offset as the Tree draws it: a drawer stops at its place. The spring's overshoot past rest (about 2 % of
 // the distance with spring.spatial) is not drawn: inserted rows would part from the row above them, and the rows below a
 // removal would slide under the row above. Insertions move the rows below from above their place (offset <= 0), removals
-// from below it (>= 0); a merged band keeps the sign of its newest change. A scroll band (round 3: no rows; its extent is
-// the signed scroll) moves the rows from where the scroll took them: from above (a clamp, extent < 0) or below.
+// from below it (>= 0); a merged band keeps the sign of its newest change. The scroll band (round 3: no rows; round 4: its
+// extent is its signed start, merged scrolls summed) moves the rows from where the scroll took them: from above (extent < 0,
+// a clamp) or below.
 [[nodiscard]] float DrawnBandOffset(const Detail::LayoutBandSample& sample) noexcept
 {
     const bool fromAbove = sample.kind == Detail::LayoutBandKind::Reveal || sample.extent < 0.0f;
@@ -4799,13 +4800,14 @@ float Tree::GetTreeExpansionProgress(uint64_t nowTickMs) const noexcept
 {
     if (! HasActiveTreeExpansionAnimation())
         return 1.0f;
-    // How far the rows have travelled: the band furthest from its rest decides (a spring's overshoot reads 1).
+    // How far the rows have travelled: the band furthest from its rest decides (a spring's overshoot reads 1). Round 4: the
+    // shift band's extent is signed (a clamp's is negative), so its size is taken.
     std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
     const size_t count = _layoutTransition->recorder.SampleBands(Detail::AnimationClockUs(nowTickMs), bands);
     float progress     = 1.0f;
     for (size_t index = 0u; index < count; ++index)
-        if (bands[index].extent > 0.0f)
-            progress = (std::min)(progress, std::clamp(1.0f - (std::fabs(bands[index].offset) / bands[index].extent), 0.0f, 1.0f));
+        if (const float extent = std::fabs(bands[index].extent); extent > 0.0f)
+            progress = (std::min)(progress, std::clamp(1.0f - (std::fabs(bands[index].offset) / extent), 0.0f, 1.0f));
     return progress;
 }
 

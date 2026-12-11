@@ -401,9 +401,10 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
     }
     if (shifts)
     {
-        // The shift band's sign is the newest shift's: the side it moves the items from.
+        // Round 4 (third review, finding 2): the shift band's extent is its start, merged: an adopter that draws a band from
+        // its extent's side only (no overshoot) then draws it from where it is, whatever the newest shift's sign.
         Band band{};
-        band.extent = shift;
+        band.extent = shiftValue;
         band.shift  = true;
         start(band, shiftValue, shiftVelocity);
     }

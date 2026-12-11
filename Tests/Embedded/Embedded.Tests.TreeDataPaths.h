@@ -1335,6 +1335,8 @@ public:
         }
         if (_tree)
             _tree->NotifyDataChanged();
+        if (onToggled)
+            onToggled(); // after the publication (a delegate that scrolls the new rows into view)
     }
     // A change of the row count outside any toggle (one tail row more), published.
     void AddTailRow()
@@ -1354,6 +1356,7 @@ public:
     Answer answer        = Answer::Apply;
     bool accordion       = false; // expanding a top-level folder collapses the other top-level folders
     std::function<void(size_t)> onRead;
+    std::function<void()> onToggled;
 
 private:
     [[nodiscard]] static size_t Shown(const Folder& folder) noexcept
@@ -1956,6 +1959,72 @@ inline void TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces()
               "W5.5 r4 point 1: a collapse that clamps beside three bands in flight draws every row and its picture where they were");
         PlayFor(glide, 1'500u);
         Check(! glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(tree) == 0u, "point 1: the glide lands");
+    }
+    // (d) Round 4, point 4 (third review, finding 2): a shift of the other sign merges. F collapses and clamps the scroll by
+    // -140 DIP; 50 ms later folder X just above F (10 entries) expands and its delegate scrolls the Tree down by 100 DIP (the
+    // new rows into view). The shift band's start is the sum (still about -120, plus 100), whose sign is the old one: drawn
+    // from the newest shift's side it would be 0, a jump of what was left. Every row shown before and kept is drawn where it
+    // was in the expansion's first frame. Also printed: the glide's progress (DebugGetExpansionProgress) beside each band's.
+    {
+        std::vector<FolderGlideModel::Folder> folders(29u, FolderGlideModel::Folder{.children = 1u});
+        folders.push_back({.children = 10u});
+        folders.push_back({.children = 5u, .expanded = true});
+        FolderGlideView glide(96.0f, folders, size_t{2u});
+        DxUi::Tree& tree        = glide.Tree();
+        FolderGlideModel& model = glide.GetModel();
+        tree.DebugSetVerticalScrollOffset(1.0e9);
+        static_cast<void>(glide.Advance(16u));
+        glide.Frame();
+        const double scrollFirst = tree.DebugGetVerticalScrollOffsetDip();
+        Check(tree.RequestExpandedState(30u, false), "point 4: F collapses");
+        glide.Frame();
+        const double scrollClamped = tree.DebugGetVerticalScrollOffsetDip();
+        PlayFor(glide, 50u);
+        Check(glide.Moving(), "point 4: 50 ms later the collapse still glides");
+        const DxUi::TreeGlideGeometry held = DxUi::TreeTransitionAccess::Geometry(tree, glide.NowUs());
+        const float progress               = tree.DebugGetExpansionProgress(glide.View().Controls().GetAnimationTickMs());
+        std::string bands;
+        for (size_t band = 0u; band < held.bandCount; ++band)
+            bands +=
+                std::format(" [{}, {}) offset {} extent {};", held.bands[band].from, held.bands[band].key, held.bands[band].offset, held.bands[band].extent);
+        const size_t count = model.GetVisibleItemCount();
+        std::vector<std::optional<float>> before(count);
+        for (size_t row = 0u; row < count; ++row)
+            if (const std::optional<D2D1_RECT_F> rect = tree.GetVisibleItemHitRect(row))
+                before[row] = DrawnTop(held, row, rect->top);
+        model.onToggled = [&] { tree.DebugSetVerticalScrollOffset(tree.DebugGetVerticalScrollOffsetDip() + 100.0); };
+        Check(tree.RequestExpandedState(29u, true), "point 4: X expands");
+        model.onToggled = nullptr;
+        glide.Frame();
+        const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(tree, glide.NowUs());
+        size_t moved = 0u, compared = 0u;
+        float largest = 0.0f;
+        for (size_t row = 0u; row < count; ++row)
+        {
+            if (! before[row])
+                continue;
+            const size_t now                         = row >= 30u ? row + 10u : row;
+            const std::optional<D2D1_RECT_F> restNow = tree.GetVisibleItemHitRect(now);
+            if (! restNow)
+                continue;
+            const float drawn = DrawnTop(geometry, now, restNow->top);
+            ++compared;
+            largest = (std::max)(largest, std::abs(drawn - *before[row]));
+            moved += std::abs(drawn - *before[row]) > 0.5f ? 1u : 0u;
+        }
+        std::string after;
+        for (size_t band = 0u; band < geometry.bandCount; ++band)
+            after += std::format(" [{}, {}) offset {} extent {};",
+                                 geometry.bands[band].from,
+                                 geometry.bands[band].key,
+                                 geometry.bands[band].offset,
+                                 geometry.bands[band].extent);
+        std::cout << "W5.5 r4 point 4: scroll " << scrollFirst << " -> " << scrollClamped << " -> " << tree.DebugGetVerticalScrollOffsetDip()
+                  << " DIP; at the expansion, progress " << progress << ", bands" << bands << " after" << after << "; " << moved << " of " << compared
+                  << " kept rows drawn elsewhere (largest " << largest << " DIP)\n";
+        Check(compared > 0u && moved == 0u, "W5.5 r4 point 4: a merged shift of the other sign draws every row where it was");
+        PlayFor(glide, 1'500u);
+        Check(! glide.Moving(), "point 4: the glide lands");
     }
 }
 
