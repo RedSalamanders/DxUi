@@ -47,3 +47,8 @@ void TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp();
 // Review M2: a promoted card holding a test control that draws only in the overlay pass: at 96, 120, 144, 168 and 192 DPI the
 // main surface lacks that overlay and the composed read equals the frame with layers off within K1.
 void TestCompositionLayerHoldsItsSubtreesOverlayOnWarp();
+// Round 2a, review finding 4: a layer's removal is never committed in a frame whose main surface does not hold the card's whole
+// extent: (A) a promoted card's label changes and the layer paint of that region frame fails; (B) the promoted card is moved out
+// of its PopupLayer into a PageHost. By the screen model, every frame shows the card, and the layer ends with the card whole in
+// the main surface.
+void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp();

@@ -45,9 +45,16 @@ constexpr uint32_t kStripeB = 0xE0C040u;
 }
 
 // The context the main surface paints with in the current frame (the stripes always paint there), and where each paint of a
-// card went in it (true: the main surface; false: another context, a layer's).
+// card went in it (true: the main surface; false: another context, a layer's), and whether a paint in the main surface covered
+// the card's whole extent (its paint clip unbounded or holding the extent) or only part of it (a region frame's rectangle).
 thread_local ID2D1DeviceContext* t_mainContext = nullptr;
-thread_local std::vector<std::pair<const void*, bool>> t_cardPaints;
+struct CardPaint final
+{
+    const void* first = nullptr;
+    bool second       = false; // in the main surface
+    bool whole        = false; // in the main surface, over the card's whole extent
+};
+thread_local std::vector<CardPaint> t_cardPaints;
 
 [[nodiscard]] bool PaintedInMain(const void* card) noexcept
 {
@@ -144,7 +151,19 @@ public:
         if (! dc)
             return;
         const bool inMain = dc == t_mainContext;
-        t_cardPaints.emplace_back(this, inMain);
+        bool whole        = inMain;
+        if (D2D1_RECT_F clip{}; inMain && DxUi::Detail::DebugPaintClipForTest(host, clip))
+        {
+            // The card's extent (its bounds and its 8 DIP overhang) under the world, against the clip (both DIPs of the target).
+            D2D1_MATRIX_3X2_F world{};
+            dc->GetTransform(&world);
+            const D2D1_RECT_F card = GetBounds();
+            const float left = card.left - 8.0f + world._31, top = card.top - 8.0f + world._32;
+            const float right = card.right + 8.0f + world._31, bottom = card.bottom + 8.0f + world._32;
+            constexpr float kSlack = 0.01f;
+            whole                  = clip.left <= left + kSlack && clip.top <= top + kSlack && clip.right >= right - kSlack && clip.bottom >= bottom - kSlack;
+        }
+        t_cardPaints.push_back(CardPaint{this, inMain, whole});
         // Review L1: the subtree's own paint demotes its layer (slice 3's in-frame demotion looks the same).
         if (demoteInPaint && ! inMain)
             static_cast<void>(DxUi::Detail::DebugDemoteForTest(host, *this));
@@ -1188,7 +1207,8 @@ void TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp()
             const auto after = Layers(host);
             if (after.undrawnCommits != 0u)
                 note("a surface not wholly drawn was committed");
-            if (! after.layers.empty())
+            // Round 2a: the failing frame demotes the layer through the protocol (its visual goes once the main surface holds the card).
+            if (! after.layers.empty() && ! after.layers.front().demoting)
                 note("the failing frame did not demote the layer");
             if (failure != Failure::DeviceLoss && host.GetDeviceContext() != t_mainContext)
                 note("the host's paint context is not the main one after the frame");
@@ -1346,6 +1366,177 @@ void TestCompositionLayerHoldsItsSubtreesOverlayOnWarp()
                                         within ? "" : (mainHasMark ? ", the composed read is beyond K1" : "the composed read is beyond K1"));
         }
         Require(failures.empty(), std::format("the promoted card's overlay pass is not in its layer: {}", failures).c_str());
+    });
+}
+
+namespace
+{
+// The screen as the tests model it (round 2a): the main surface holds the card's WHOLE extent only after a paint that covered it
+// whole (a part repainted keeps what the surface had: whole stays whole, a lack stays a lack) and lacks it after a main pass
+// that left it to a layer; the compositor shows the layer visuals of the last commit seen, the layers' or a release's (a
+// release that commits nothing leaves the screen as it was). A frame shows the card only if the main surface holds it whole
+// or a shown layer holds it.
+struct ScreenModel final
+{
+    bool mainWhole          = true;
+    size_t shown            = 0u;
+    uint64_t commits        = 0u;
+    uint64_t releaseCommits = 0u;
+    uint64_t diverts        = 0u;
+    bool layersObject       = false;
+    std::string failures;
+};
+
+[[nodiscard]] ScreenModel StartModel(const DxUi::ControlHost& host)
+{
+    ScreenModel model;
+    const auto layers    = Layers(host);
+    model.commits        = layers.commits;
+    model.shown          = layers.shownVisuals;
+    model.layersObject   = layers.layersObject;
+    model.releaseCommits = DxUi::Detail::DebugLayerReleaseCommitsForTest();
+    t_cardPaints.clear();
+    return model;
+}
+
+// What happened since the last observation (the card's paints, a main pass leaving it to its layer, the commits): the model moves
+// on, and a moment with the card nowhere is noted in `model.failures` under `what`.
+void Observe(const DxUi::ControlHost& host, const Card& card, ScreenModel& model, const std::string& what)
+{
+    const size_t shownBefore = model.shown;
+    bool wholeInMain         = false;
+    bool partInMain          = false;
+    bool inLayer             = false;
+    for (const CardPaint& paint : t_cardPaints)
+        if (paint.first == &card)
+        {
+            wholeInMain = wholeInMain || paint.whole;
+            partInMain  = partInMain || (paint.second && ! paint.whole);
+            inLayer     = inLayer || ! paint.second;
+        }
+    t_cardPaints.clear();
+    const auto layers = Layers(host);
+    uint64_t diverts  = 0u;
+    for (const auto& layer : layers.layers)
+        if (layer.owner == &card)
+            diverts = layer.diverts;
+    const bool diverted           = diverts != model.diverts && diverts != 0u;
+    model.diverts                 = diverts;
+    model.mainWhole               = wholeInMain || (model.mainWhole && ! diverted);
+    const uint64_t releaseCommits = DxUi::Detail::DebugLayerReleaseCommitsForTest();
+    if (releaseCommits != model.releaseCommits)
+        model.shown = 0u;
+    model.releaseCommits = releaseCommits;
+    if (layers.layersObject && (! model.layersObject || layers.commits != model.commits))
+        model.shown = layers.layersObject && layers.commits != 0u ? layers.shownVisuals : model.shown;
+    model.commits      = layers.commits;
+    model.layersObject = layers.layersObject;
+    std::cerr << std::format("    [W5.9] {}: main {} the card{}{}, layer painted {}, shown layers {} at the present and {} after the commit\n",
+                             what,
+                             model.mainWhole ? "holds" : "lacks",
+                             partInMain ? " (a part repainted)" : "",
+                             diverted ? " (left to the layer)" : "",
+                             inLayer ? "yes" : "no",
+                             shownBefore,
+                             model.shown);
+    if (! model.mainWhole && (shownBefore == 0u || model.shown == 0u))
+        model.failures += std::format("{}{}: the card is nowhere {}",
+                                      model.failures.empty() ? "" : "; ",
+                                      what,
+                                      shownBefore == 0u ? "at its present (no layer shown, the main surface without its whole extent)" : "after its commit");
+}
+
+// Steps frames one at a time while the window has something to paint, observing each.
+void StepObserved(AttachedHostWindow& window, const Card& card, ScreenModel& model, const char* phase)
+{
+    for (int frame = 0; frame < 16 && (GetUpdateRect(window.Hwnd(), nullptr, FALSE) != FALSE || window.Host().DebugGetFramePacerStateForTest().deferred);
+         ++frame)
+    {
+        Require(AwaitFrameCreditForTest(window.Host()), "a credit for the layer frame");
+        static_cast<void>(UpdateWindow(window.Hwnd()));
+        Observe(window.Host(), card, model, std::format("{} frame {}", phase, frame));
+    }
+}
+
+// A promoted card, its promotion stepped and observed (the model starts with the card whole in the main surface).
+[[nodiscard]] ScreenModel PromoteObserved(AttachedHostWindow& window, const Card& card)
+{
+    ScreenModel model = StartModel(window.Host());
+    Require(DxUi::Detail::DebugPromoteForTest(window.Host(), card), "the card is promoted");
+    StepObserved(window, card, model, "promotion");
+    const auto layers = Layers(window.Host());
+    Require(layers.layers.size() == 1u && layers.layers.front().promoted && ! model.mainWhole && model.shown == 1u,
+            "after the promotion the layer is shown and the main surface lacks the card");
+    return model;
+}
+} // namespace
+
+void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        using DxUi::Detail::LayerPaintFailureForTest;
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::None, S_OK);
+        });
+        std::string failures;
+        // (B) The promoted card is moved by the application out of its PopupLayer into a PageHost under the root, at the same
+        // place (the public model gives an existing control no other parent than a PageHost's page or the host's root).
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            auto* pages            = scene.root->AddChild<DxUi::PageHost>();
+            Require(pages != nullptr, "the page host is added");
+            pages->SetBounds(kCardDip);
+            Place(*window, 96u);
+            ScreenModel model                   = PromoteObserved(*window, *scene.card);
+            std::unique_ptr<DxUi::Control> card = scene.popup->TakeChild(0u);
+            Require(card.get() == scene.card, "the card is taken out of its PopupLayer");
+            pages->SetPage(std::move(card));
+            Observe(host, *scene.card, model, "the move into the page host");
+            StepObserved(*window, *scene.card, model, "after the move");
+            if (! Layers(host).layers.empty() || ! model.mainWhole)
+                model.failures +=
+                    std::format("{}after the move: the layer did not end with the card whole in the main surface", model.failures.empty() ? "" : "; ");
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        // (A) The label inside the promoted card changes: the next frame is a region frame over the label only, and its layer
+        // paint fails (the bitmap over the surface, then Direct2D's EndDraw).
+        for (const LayerPaintFailureForTest failure : {LayerPaintFailureForTest::TargetBitmap, LayerPaintFailureForTest::EndDraw})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            ScreenModel model = PromoteObserved(*window, *scene.card);
+            DxUi::Detail::DebugFailNextLayerPaintForTest(failure, E_FAIL);
+            scene.label->SetText(L"Layer text 4567 gq");
+            const char* name = failure == LayerPaintFailureForTest::TargetBitmap ? "a region frame's layer paint without its bitmap"
+                                                                                 : "a region frame's layer paint whose EndDraw fails";
+            StepObserved(*window, *scene.card, model, name);
+            const auto after = Layers(host);
+            if (! after.layers.empty() || ! model.mainWhole)
+                model.failures += std::format("{}{}: the layer did not end with the card whole in the main surface", model.failures.empty() ? "" : "; ", name);
+            if (after.undrawnCommits != 0u)
+                model.failures += std::format("{}{}: a surface not wholly drawn was committed", model.failures.empty() ? "" : "; ", name);
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::None, S_OK);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer's removal leaves the card nowhere: {}", failures).c_str());
     });
 }
 #pragma warning(pop)

@@ -28,7 +28,9 @@ struct CompositionLayerForTest final
     uint64_t paints          = 0u;
     double drawMicroseconds  = 0.0; // the last paint, from the surface's BeginDraw to its EndDraw
     WindowHostBitmapCapture record; // premultiplied BGRA of sizePx; empty unless records were on at its last paint
-    bool promoted = false;          // committed, and the main surface no longer paints the subtree (design 3.4)
+    bool promoted    = false;       // committed, and the main surface no longer paints the subtree (design 3.4)
+    bool demoting    = false;       // the main surface paints the subtree again; the visual goes once that has been presented
+    uint64_t diverts = 0u;          // the main passes of the host's own frames that left the subtree to the layer
     // The promotion, once complete: the UI thread time of the frame that painted the layer while the main surface still held the
     // subtree (with its commit and the wait) and of the frame that took the subtree out of the main surface; and the wait alone.
     double promotionMicroseconds     = 0.0;
@@ -68,11 +70,12 @@ struct CompositionLayersAccess final
         return host._compositionLayers != nullptr && DivertOverlayPromoted(host, child);
     }
     // Render, just before the main surface's BeginDraw: the host's own frame begins (its present count and paint context are
-    // noted); `captureOnly`: a frame that presents nothing (a capture), which paints no layer.
-    static void BeginFrame(ControlHost& host, bool captureOnly) noexcept
+    // noted); `captureOnly`: a frame that presents nothing (a capture), which paints no layer; `whole`: the frame paints the whole
+    // view (its main surface then holds every subtree it does not leave to a layer, round 2a).
+    static void BeginFrame(ControlHost& host, bool captureOnly, bool whole) noexcept
     {
         if (host._compositionLayers != nullptr)
-            BeginFramePromoted(host, captureOnly);
+            BeginFramePromoted(host, captureOnly, whole);
     }
     // The end of a native frame (Render, every path after its frame-in-flight check): a layer the tree no longer shows is demoted
     // and, when the frame presented, what it changed in the layers is committed once, after the present; a promotion painted in
@@ -101,6 +104,7 @@ struct CompositionLayersAccess final
     [[nodiscard]] static Detail::CompositionLayersForTest Describe(const ControlHost& host);
     [[nodiscard]] static bool CaptureComposed(ControlHost& host, WindowHostBitmapCapture& out);
     [[nodiscard]] static double WaitForCommit(ControlHost& host) noexcept;
+    [[nodiscard]] static bool PaintClip(const ControlHost& host, D2D1_RECT_F& clipDip) noexcept;
     [[nodiscard]] static bool PaintElsewhere(
         ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out);
 
@@ -108,7 +112,7 @@ private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
     [[nodiscard]] static bool DivertOverlayPromoted(const ControlHost& host, const Control& child) noexcept;
     [[nodiscard]] static HRESULT LostPromoted(const ControlHost& host) noexcept;
-    static void BeginFramePromoted(ControlHost& host, bool captureOnly) noexcept;
+    static void BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
 };
@@ -146,6 +150,9 @@ void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr
 // False when the host has no device context.
 [[nodiscard]] bool DebugPaintOnAnotherTargetForTest(
     ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out);
+// The paint clip of the paint running on `host` (DIPs of its target): true and the clip when the paint is bounded by one (a
+// region frame's rectangle), false when it paints its whole target. For a test control's Paint (the screen model of the tests).
+[[nodiscard]] bool DebugPaintClipForTest(const ControlHost& host, D2D1_RECT_F& clipDip) noexcept;
 // The commits the layers' releases made, in the process (review L2: none on a device reported lost).
 [[nodiscard]] uint64_t DebugLayerReleaseCommitsForTest() noexcept;
 } // namespace Detail

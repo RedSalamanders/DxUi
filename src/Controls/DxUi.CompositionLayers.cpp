@@ -120,6 +120,13 @@ struct CompositionLayer final
     uint64_t mainFrame    = 0u; // the last frame whose main surface painted the subtree (Promoting, Demoting)
     uint64_t divertFrame  = 0u; // the last frame whose main surface left the subtree to the layer (Promoted)
     uint64_t mainShown    = 0u; // Demoting: the presented frame that put the subtree back into the main surface
+    uint64_t diverts      = 0u; // diagnostics: the main passes that left the subtree to the layer
+    // Round 2a (review finding 4): the main surface holds the subtree's whole extent (a main pass painted it under a paint area
+    // holding that extent, and none has left it to the layer since). A visual's removal waits for it.
+    bool mainWhole = false;
+    // A paint of the layer failed in this frame: the frame keeps the decision it began with (a Promoted layer stays out of the main
+    // surface, so a region frame never paints part of it), and the frame's end demotes it through the protocol.
+    bool retiring = false;
     // The promotion's UI thread time (QueryPerformanceCounter ticks): the frame that painted the layer while the main surface held
     // the subtree, with its commit and wait, then the frame that took the subtree out of the main surface.
     uint64_t promotionTicks     = 0u;
@@ -150,6 +157,7 @@ struct CompositionLayers final
     // paints its own target with (review M6), and whether it only captures (review L3).
     ID2D1DeviceContext* frameContext = nullptr;
     bool captureOnly                 = false;
+    bool wholeFrame                  = false; // the frame paints the whole view (round 2a)
     bool frameBegun                  = false;
     uint64_t presentsAtBegin         = 0u;
     int64_t frameStartTicks          = 0;
@@ -220,17 +228,6 @@ void DropExpired(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
     for (size_t index = layers.layers.size(); index-- > 0u;)
         if (layers.layers[index]->ownerLifetime.expired())
             RemoveLayer(layers, index, root);
-}
-
-// Removes `layer` from `layers` when it is still there.
-void RemoveLayer(CompositionLayers& layers, const CompositionLayer& layer, IDCompositionVisual2* root) noexcept
-{
-    for (size_t index = 0u; index < layers.layers.size(); ++index)
-        if (layers.layers[index].get() == &layer)
-        {
-            RemoveLayer(layers, index, root);
-            return;
-        }
 }
 
 // Copies the update rectangle of the surface DirectComposition handed out, after Direct2D's EndDraw and before the surface's
@@ -318,29 +315,42 @@ catch (...)
     return rect.right > rect.left && rect.bottom > rect.top && std::isfinite(rect.left) && std::isfinite(rect.top);
 }
 
-// The tree still shows the layer's owner (review H1, M5): a PopupLayer's child, visible through every ancestor up to this host's
-// current root, its extent meeting the view. Read from the tree at the end of every frame, never from whether Divert was
-// reached (a region frame that misses the layer, or a hidden ancestor, never reaches it).
-[[nodiscard]] bool ShownByTree(ControlHost& host, const Control* root, D2D1_SIZE_F viewPx, const CompositionLayer& layer) noexcept
+// Where a layer may be: its owner is a PopupLayer's child (slice 1).
+[[nodiscard]] bool InLayerPlace(const Control& owner) noexcept
+{
+    return dynamic_cast<const PopupLayer*>(ControlModelQueryAccess::LogicalParent(owner)) != nullptr;
+}
+
+// What the tree does with the layer's owner (review H1, M5), read from the tree at the end of every frame, never from whether
+// Divert was reached (a region frame that misses the layer, or a hidden ancestor, never reaches it). Gone: not visible through
+// every ancestor up to this host's current root, or its extent misses the view (nothing shows it, the layer goes at once).
+// Elsewhere: shown, but no longer where a layer may be (the main surface paints it; the layer leaves through the protocol).
+enum class TreeShows : uint8_t
+{
+    Layer,
+    Elsewhere,
+    Gone,
+};
+[[nodiscard]] TreeShows ShownByTree(ControlHost& host, const Control* root, D2D1_SIZE_F viewPx, const CompositionLayer& layer) noexcept
 {
     const Control& owner = *layer.owner;
-    if (dynamic_cast<const PopupLayer*>(ControlModelQueryAccess::LogicalParent(owner)) == nullptr)
-        return false;
     for (const Control* control = &owner;;)
     {
         if (! control->IsVisible())
-            return false;
+            return TreeShows::Gone;
         const Control* const parent = ControlModelQueryAccess::LogicalParent(*control);
         if (parent == nullptr)
         {
             if (control != root)
-                return false;
+                return TreeShows::Gone;
             break;
         }
         control = parent;
     }
     D2D1_RECT_F rect{};
-    return ViewRectPx(host, owner, layer.world, layer.scale, viewPx, rect);
+    if (! ViewRectPx(host, owner, layer.world, layer.scale, viewPx, rect))
+        return TreeShows::Gone;
+    return InLayerPlace(owner) ? TreeShows::Layer : TreeShows::Elsewhere;
 }
 } // namespace
 
@@ -354,28 +364,59 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     if (! found)
         return false;
     CompositionLayer& layer = *found;
+    // Round 2a (review finding 4): an owner that is no longer where a layer may be paints in the main surface from this pass on; the
+    // frame's end takes its layer out through the protocol.
+    const bool inPlace = InLayerPlace(child);
     // A verifier's reference paint reads: it draws no layer, and paints the subtree where the main surface does.
     if (Detail::VerifierPaintDropsRequests())
-        return layer.state == LayerState::Promoted;
+        return inPlace && layer.state == LayerState::Promoted;
     // Review M6: only the host's own frame, on the context it began with, paints a layer; a paint on another context (a PageHost
     // snapshot, any swapped context) or outside a frame paints the subtree where it is asked and touches no layer.
     if (! layers.frameBegun || host._d2dContext.get() != layers.frameContext)
         return false;
     // Review L3: a capture-only frame paints the main surface as the screen has it and leaves the layers as they are.
     if (layers.captureOnly)
-        return layer.state == LayerState::Promoted;
-    // Whether the main surface leaves the subtree to the layer (Promoted) or paints it too (design 3.4: Promoting, Demoting).
-    const auto leaveToLayer = [&layers](CompositionLayer& entry) noexcept
+        return inPlace && layer.state == LayerState::Promoted;
+    // Whether the main pass paints the subtree's whole extent: its paint area is unbounded or holds the extent (round 2a).
+    const auto mainPaintsWhole = [&host, &child]() noexcept
     {
-        if (entry.state == LayerState::Promoted)
+        if (! host._paintClipBounded)
+            return true;
+        ID2D1DeviceContext* const main = host._d2dContext.get();
+        if (! main)
+            return false;
+        D2D1_MATRIX_3X2_F transform{};
+        main->GetTransform(&transform);
+        float x = 96.0f;
+        float y = 96.0f;
+        main->GetDpi(&x, &y);
+        const D2D1_SIZE_F pixel = D2D1::SizeF(x / 96.0f, y / 96.0f);
+        D2D1_RECT_F extent{};
+        if (! ViewRectPx(
+                host, child, transform, pixel, D2D1::SizeF(static_cast<float>(host._swapChainWidthPx), static_cast<float>(host._swapChainHeightPx)), extent))
+            return true; // nothing of it in the view
+        const D2D1_RECT_F clip = host._paintClipDip;
+        constexpr float kSlack = 0.01f; // the clip is whole pixels divided by the scale
+        return clip.left * pixel.width <= extent.left + kSlack && clip.top * pixel.height <= extent.top + kSlack &&
+               clip.right * pixel.width >= extent.right - kSlack && clip.bottom * pixel.height >= extent.bottom - kSlack;
+    };
+    // Whether the main surface leaves the subtree to the layer (Promoted) or paints it too (design 3.4: Promoting, Demoting); a
+    // main pass that paints it whole is noted (round 2a: what a removal waits for).
+    const auto leaveToLayer = [&layers, inPlace, &mainPaintsWhole](CompositionLayer& entry) noexcept
+    {
+        if (entry.state == LayerState::Promoted && inPlace)
         {
             entry.divertFrame = layers.frame;
+            entry.mainWhole   = false;
+            ++entry.diverts;
             return true;
         }
         entry.mainFrame = layers.frame;
+        if (mainPaintsWhole())
+            entry.mainWhole = true;
         return false;
     };
-    if (layer.state == LayerState::Demoting || layer.paintedFrame == layers.frame)
+    if (layer.state == LayerState::Demoting || ! inPlace || layer.paintedFrame == layers.frame)
         return leaveToLayer(layer);
     ID2D1DeviceContext* const dc = host._d2dContext.get();
     if (! dc || ! host._dcompDevice || ! host._dcompVisual)
@@ -414,10 +455,14 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     }
     const auto widthPx  = static_cast<UINT>(right - left + padX);
     const auto heightPx = static_cast<UINT>(bottom - top + padY);
-    const auto demote   = [&]() noexcept
+    // Round 2a (review finding 4): a paint that cannot be made keeps the frame's decision (a Promoted layer stays out of the main
+    // surface in this frame, whose region may hold only part of it; its visual shows what it last committed) and the frame's end
+    // demotes the layer: its visual goes only once a presented frame has painted the subtree whole in the main surface.
+    const auto demote = [&]() noexcept
     {
-        RemoveLayer(layers, layer, host._dcompVisual.get());
-        return false; // painted in the main surface by the caller
+        layer.retiring     = true;
+        layer.paintedFrame = layers.frame; // no second paint of it in this frame
+        return leaveToLayer(layer);
     };
 
     // The surface and the visual, made or remade at a new size.
@@ -475,20 +520,16 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     wil::com_ptr_nothrow<IDXGISurface> drawSurface;
     if (FAILED(content->BeginDraw(nullptr, IID_PPV_ARGS(drawSurface.put()), &offset)) || ! drawSurface)
         return demote();
-    // Review M4: a paint that fails from here (the bitmap over the surface, Direct2D's EndDraw) ends both draws first, then takes
-    // the layer out before any commit (its visual never shows the surface as left), and has the whole view painted again at the
-    // next frame with the subtree in the main surface; a device-loss result goes to Render's loss handling (DeviceLoss).
+    // Review M4: a paint that fails from here (the bitmap over the surface, Direct2D's EndDraw) ends both draws first; the surface
+    // then holds an update not wholly drawn, which no commit publishes while the visual is in the tree (EndFrame), and the layer
+    // leaves through the protocol (round 2a, `demote`); a device-loss result goes to Render's loss handling (DeviceLoss).
     HRESULT failure                               = S_OK;
     const auto failed                             = wil::scope_exit([&]() noexcept
     {
         if (SUCCEEDED(failure))
             return;
-        if (host._compositionLayers.get() == &layers)
-        {
-            RemoveLayer(layers, layer, host._dcompVisual.get());
-            if (IsDeviceLossHResult(failure))
-                layers.lost = failure;
-        }
+        if (host._compositionLayers.get() == &layers && IsDeviceLossHResult(failure))
+            layers.lost = failure;
         host.Invalidate();
     });
     auto endSurface                               = wil::scope_exit([&]() noexcept { static_cast<void>(content->EndDraw()); });
@@ -515,7 +556,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     if (FAILED(made) || ! bitmap)
     {
         failure = FAILED(made) ? made : E_FAIL;
-        return false; // the main surface paints the subtree
+        return demote();
     }
 
     ID2D1DeviceContext& target = *context;
@@ -595,7 +636,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     if (FAILED(drawn))
     {
         failure = drawn;
-        return false; // the main surface paints the subtree
+        return demote();
     }
     if (t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);
@@ -634,11 +675,12 @@ HRESULT CompositionLayersAccess::LostPromoted(const ControlHost& host) noexcept
     return host._compositionLayers->lost;
 }
 
-void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly) noexcept
+void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole) noexcept
 {
     CompositionLayers& layers = *host._compositionLayers;
     layers.frameContext       = host._d2dContext.get();
     layers.captureOnly        = captureOnly;
+    layers.wholeFrame         = whole;
     layers.frameBegun         = true;
     layers.presentsAtBegin    = host._presentsSucceeded;
     layers.frameStartTicks    = Ticks();
@@ -654,22 +696,39 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     for (size_t index = layers.layers.size(); index-- > 0u;)
     {
         CompositionLayer& layer = *layers.layers[index];
-        if (layer.ownerLifetime.expired() || ! ShownByTree(host, host._root.get(), viewPx, layer))
+        const TreeShows shows   = layer.ownerLifetime.expired() ? TreeShows::Gone : ShownByTree(host, host._root.get(), viewPx, layer);
+        if (shows == TreeShows::Gone)
         {
             RemoveLayer(layers, index, host._dcompVisual.get());
             invalidate = true;
+            continue;
         }
-        else if (presented && layer.state == LayerState::Demoting && layer.mainShown != 0u && layer.mainShown < layers.frame)
-            RemoveLayer(layers, index, host._dcompVisual.get()); // a later frame than the one that put the subtree back has presented
-        else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainFrame == layers.frame)
+        // Round 2a (review finding 4): a layer whose paint failed, or whose owner left the PopupLayer, is demoted through the
+        // protocol; the whole view is painted again, so the main surface holds the whole subtree before its visual goes.
+        if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere) && layer.state != LayerState::Demoting)
         {
-            // The main surface holds the subtree from this present: the visual goes after the next presented frame, never in the same
-            // commit as this present (their order is not documented).
+            layer.state          = LayerState::Demoting;
+            layer.mainShown      = 0u;
+            layer.removalPending = false;
+            invalidate           = true;
+        }
+        // A presented whole frame holds every subtree it did not leave to a layer (an owner a PageHost paints never asks Divert).
+        if (presented && layers.wholeFrame && layer.divertFrame != layers.frame)
+            layer.mainWhole = true;
+        if (presented && layer.state == LayerState::Demoting && layer.mainShown != 0u && layer.mainShown < layers.frame)
+            RemoveLayer(layers, index, host._dcompVisual.get()); // a later frame than the one that put the subtree back has presented
+        else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainWhole)
+        {
+            // The main surface holds the whole subtree from this present: the visual goes after the next presented frame, never in the
+            // same commit as this present (their order is not documented).
             layer.mainShown = layers.frame;
             PaintExtentAccess::Invalidate(host, *layer.owner);
         }
     }
-    if (presented && layers.commitPending && host._dcompDevice)
+    // Round 2a: a surface update not wholly drawn (a failed paint) is never published: no commit while its visual is in the tree.
+    const bool undrawnShown =
+        std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->undrawn; });
+    if (presented && layers.commitPending && host._dcompDevice && ! undrawnShown)
     {
         CommitLayers(layers, *host._dcompDevice);
         // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; now committed, the
@@ -801,6 +860,8 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
                                             .drawMicroseconds = TicksToMicroseconds(layer->drawTicks),
                                             .record           = layer->record,
                                             .promoted         = layer->state == LayerState::Promoted,
+                                            .demoting         = layer->state == LayerState::Demoting,
+                                            .diverts          = layer->diverts,
                                             .promotionMicroseconds     = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionTicks) : 0.0,
                                             .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0});
         described.bytes += layer->bytes;
@@ -853,6 +914,12 @@ double CompositionLayersAccess::WaitForCommit(ControlHost& host) noexcept
     LARGE_INTEGER ended{};
     QueryPerformanceCounter(&ended);
     return TicksToMicroseconds(static_cast<uint64_t>(ended.QuadPart - started.QuadPart));
+}
+
+bool CompositionLayersAccess::PaintClip(const ControlHost& host, D2D1_RECT_F& clipDip) noexcept
+{
+    clipDip = host._paintClipDip;
+    return host._paintClipBounded;
 }
 
 bool CompositionLayersAccess::PaintElsewhere(
@@ -973,6 +1040,11 @@ void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr
 {
     t_failNextPaint   = failure;
     t_failNextPaintHr = SUCCEEDED(hr) ? E_FAIL : hr;
+}
+
+bool DebugPaintClipForTest(const ControlHost& host, D2D1_RECT_F& clipDip) noexcept
+{
+    return CompositionLayersAccess::PaintClip(host, clipDip);
 }
 
 uint64_t DebugLayerReleaseCommitsForTest() noexcept
