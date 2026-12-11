@@ -36,3 +36,7 @@ void TestCompositionLayerDemotedInItsOwnPaintOnWarp();
 // The promotion order of design 3.4: frame by frame through a promotion and a demotion, at each frame's present and after its
 // commit, the main surface or a shown layer holds the card (never neither).
 void TestCompositionLayerPromotionAndDemotionNeverLeaveAHoleOnWarp();
+// Review M4: a forced failure of a promoted layer's paint (the bitmap over the surface, Direct2D's EndDraw, a device-loss result) commits no surface that is
+// not wholly drawn, demotes the layer in that frame, leaves the host's paint context the main one, and the card is in the main surface by the next frame; a
+// device loss reaches the host's loss handling and the layers' release commits nothing on it.
+void TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp();

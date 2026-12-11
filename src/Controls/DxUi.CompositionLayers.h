@@ -38,6 +38,15 @@ struct CompositionLayersForTest final
     uint64_t bytes      = 0u;
     uint64_t commits    = 0u; // the layers' commits
     size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
+    // Commits made while a visual in the tree held a surface whose last update was not wholly drawn (review M4: never).
+    uint64_t undrawnCommits = 0u;
+};
+// The failure the next layer paint is forced into (DebugFailNextLayerPaintForTest).
+enum class LayerPaintFailureForTest : uint8_t
+{
+    None,
+    TargetBitmap, // the bitmap over the DirectComposition surface cannot be made after the surface's BeginDraw
+    EndDraw,      // Direct2D's EndDraw of the layer paint returns the given HRESULT
 };
 } // namespace Detail
 
@@ -63,6 +72,12 @@ struct CompositionLayersAccess final
         if (host._compositionLayers != nullptr)
             EndFramePromoted(host);
     }
+    // Render's device-loss check, after the present: a device-loss result a layer paint of the frame met (review M4), handled as
+    // the main surface's own; S_OK otherwise (one null test without layers).
+    [[nodiscard]] static HRESULT DeviceLoss(const ControlHost& host) noexcept
+    {
+        return host._compositionLayers != nullptr ? LostPromoted(host) : S_OK;
+    }
     // Every layer released, and the layers object with its device context (design section 5): the subtrees paint in the main
     // surface again. `commit` commits the removal of the visuals; false when the caller commits itself (the unseen release).
     static void ReleaseAll(ControlHost& host, bool commit) noexcept
@@ -79,6 +94,7 @@ struct CompositionLayersAccess final
 
 private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
+    [[nodiscard]] static HRESULT LostPromoted(const ControlHost& host) noexcept;
     static void BeginFramePromoted(ControlHost& host) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
@@ -110,5 +126,9 @@ void DebugSetPromotionWaitsForCommitForTest(bool wait) noexcept;
 [[nodiscard]] double DebugWaitForLayerCommitForTest(ControlHost& host) noexcept;
 // Layers alive in the process (LiveResource::CompositionLayer).
 [[nodiscard]] size_t DebugLiveCompositionLayersForTest() noexcept;
+// Forces the next layer paint on the calling thread (once) into `failure`; `hr` is what it reports (E_FAIL when S_OK).
+void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr) noexcept;
+// The commits the layers' releases made, in the process (review L2: none on a device reported lost).
+[[nodiscard]] uint64_t DebugLayerReleaseCommitsForTest() noexcept;
 } // namespace Detail
 } // namespace DxUi

@@ -7,6 +7,7 @@
 #include "Support.Tests.EmbeddedClock.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support.Tests.TestWindowActivationGuard.h"
+#include "Support/WorkCounters.h"
 
 #include <DxUi/Embedded.h>
 #include <dxgi1_4.h>
@@ -991,5 +992,104 @@ void TestCompositionLayerCostsAreMeasured()
                 }
         });
     }
+}
+
+void TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        using DxUi::Detail::LayerPaintFailureForTest;
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::None, S_OK);
+        });
+        // A control's Paint that throws is not among them: under the library's failure policy (Specs/Core/Core_FailureHandling.md)
+        // an exception raised inside the frame's failure scope ends the process at the throw, even when a frame above would catch
+        // it, so no frame goes on to commit what that paint left.
+        enum class Failure : uint8_t
+        {
+            TargetBitmap,
+            EndDraw,
+            DeviceLoss,
+        };
+        std::string failures;
+        for (const Failure failure : {Failure::TargetBitmap, Failure::EndDraw, Failure::DeviceLoss})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card's layer is promoted");
+            const char* name = "";
+            switch (failure)
+            {
+                case Failure::TargetBitmap:
+                    name = "the bitmap over the surface cannot be made";
+                    DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::TargetBitmap, E_OUTOFMEMORY);
+                    break;
+                case Failure::EndDraw:
+                    name = "Direct2D's EndDraw fails";
+                    DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::EndDraw, E_FAIL);
+                    break;
+                case Failure::DeviceLoss:
+                    name = "Direct2D's EndDraw reports a device loss";
+                    DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::EndDraw, D2DERR_RECREATE_TARGET);
+                    break;
+            }
+            std::string found;
+            const auto note               = [&found](const char* what) { found += std::format("{}{}", found.empty() ? "" : ", ", what); };
+            const uint64_t releaseCommits = DxUi::Detail::DebugLayerReleaseCommitsForTest();
+            const DxUi::Detail::WorkCounterScope work;
+            scene.card->Repaint();
+            Step(*window);
+            const auto after = Layers(host);
+            if (after.undrawnCommits != 0u)
+                note("a surface not wholly drawn was committed");
+            if (! after.layers.empty())
+                note("the failing frame did not demote the layer");
+            if (failure != Failure::DeviceLoss && host.GetDeviceContext() != t_mainContext)
+                note("the host's paint context is not the main one after the frame");
+            if (failure == Failure::DeviceLoss)
+            {
+                if (after.layersObject)
+                    note("the device loss did not reach the host's loss handling (the layers object remains)");
+                if (DxUi::Detail::DebugLayerReleaseCommitsForTest() != releaseCommits)
+                    note("the layers' release committed on a device reported lost");
+            }
+            PumpFrames(*window);
+            if (failure == Failure::DeviceLoss && work.Delta().frame.wholeFramesBufferReset == 0u)
+                note("no whole frame of a recovered swap chain followed the device loss");
+            if (host.GetDeviceContext() != t_mainContext)
+                note("the host's paint context is not the main one after the next frame");
+            if (! CardInMainSurface(*window))
+                note("the card is not in the main surface by the next frame");
+            const size_t differing = ComposedAgainstLayersOff(*window, "the composed read renders");
+            if (differing != 0u)
+                note("the composed read differs from the frame with layers off");
+            std::cerr << std::format("    [W5.9] failure: {}: {} undrawn commit(s), {} layer(s) after the frame, {} differing pixels afterwards{}{}\n",
+                                     name,
+                                     after.undrawnCommits,
+                                     after.layers.size(),
+                                     differing,
+                                     found.empty() ? "" : "; ",
+                                     found);
+            if (! found.empty())
+                failures += std::format("{}{} ({})", failures.empty() ? "" : "; ", name, found);
+            DxUi::Detail::DebugFailNextLayerPaintForTest(LayerPaintFailureForTest::None, S_OK);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a failed layer paint leaves something wrong: {}", failures).c_str());
+    });
 }
 #pragma warning(pop)

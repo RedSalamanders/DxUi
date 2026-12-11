@@ -10590,9 +10590,10 @@ try
         presentUs = frameClock.ElapsedUs(presentStartedAt, frameClock.Now());
     }
 
-    if (IsDeviceLossHResult(hrBatchFlush) || IsDeviceLossHResult(hrDraw) || IsDeviceLossHResult(hrPresent))
+    const HRESULT hrLayers = CompositionLayersAccess::DeviceLoss(*this); // W5.9: a layer paint's device loss (one null test without layers)
+    if (IsDeviceLossHResult(hrBatchFlush) || IsDeviceLossHResult(hrDraw) || IsDeviceLossHResult(hrPresent) || IsDeviceLossHResult(hrLayers))
     {
-        const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : hrPresent);
+        const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : (FAILED(hrPresent) ? hrPresent : hrLayers));
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
         EndFrameInFlight(); // the frame is over: its own discards below run now

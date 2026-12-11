@@ -1404,6 +1404,8 @@ struct safearray_deleter
 using unique_safearray = std::unique_ptr<SAFEARRAY, safearray_deleter>;
 
 [[nodiscard]] bool PointInRect(const D2D1_RECT_F& rect, const D2D1_POINT_2F& point) noexcept;
+// A result that means the Direct3D or Direct2D device is lost (DxUi.WindowHost.cpp; the compositor layers report one, W5.9).
+[[nodiscard]] bool IsDeviceLossHResult(HRESULT hr) noexcept;
 [[nodiscard]] D2D1_RECT_F InflateRect(const D2D1_RECT_F& rect, float amountX, float amountY) noexcept;
 [[nodiscard]] float SnapDipToPixel(const ControlHost& host, float dip) noexcept;
 [[nodiscard]] D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept;
