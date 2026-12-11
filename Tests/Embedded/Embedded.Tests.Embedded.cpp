@@ -119,7 +119,6 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
-#include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
@@ -147,6 +146,10 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Support.Tests.RichSemantic.h"
 #include "Support.Tests.RichSemanticEditor.h"
 #include "Support.Tests.RichSemanticGeometry.h"
+
+// After the Tree data path tests, whose allocation stacks it uses.
+#include "Embedded.Tests.PanelGlide.h"
+
 #if defined(DXUI_HAS_INTRINSIC_LAYOUT)
 #include "Embedded.Tests.FormLayoutBenchmark.h"
 #endif

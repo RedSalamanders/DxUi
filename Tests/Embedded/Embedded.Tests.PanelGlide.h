@@ -1,8 +1,8 @@
 #pragma once
 // Layout transitions of a panel's children (plan item W5.5, slice B1: the shared block and StackPanel; Specs/UI/
 // UI_ControlsAndLayout.md, "Layout transitions") on the embedded host, WARP, the clock driven by the test. Included once from
-// Embedded.Tests.Embedded.cpp after the render-effects tests; uses Check, Hr, StoppedTestClock, AnimationRequested and the
-// allocation instrument from there. The Embedded suite runs it, and alone with --test-panel-glide <name|all>.
+// Embedded.Tests.Embedded.cpp after the Tree data path tests; uses Check, Hr, StoppedTestClock, AnimationRequested, the
+// allocation instrument and the Tree glide tests' allocation stacks from there. The Embedded suite runs it, and alone with --test-panel-glide <name|all>.
 //
 // The scene: a StackPanel (vertical, gap 8, padding 0) at (20, 20) to (220, 260) DIP in a bare Panel root, holding three
 // ColorSwatch children of 40 DIP: red, green, blue. "The change" grows the red child to 80 DIP and lays out again, so the
@@ -259,10 +259,91 @@ inline void TestStackGlideHitsAndUiaUseTheFinalLayout(GraphicsFixture& gpu)
     Check(view.TickRequested(), "W5.5 B1 test 3: the checks leave the glide running");
 }
 
+// ---- 4. No layout, no allocation ------------------------------------------------------------------------------------------
+// From the change to the settle the layout counters do not move and no child's bounds change; no animated frame (its tick and
+// its preparation) allocates; and a second change of the same size allocates nothing more than the same change with the glide
+// off (the C++ allocation instrument of the Embedded suite, as the Tree's glide tests count).
+inline void TestStackGlideLaysOutNothingAndAllocatesNothing(GraphicsFixture& gpu)
+{
+    // The allocations of one ApplyLayout; their call stacks printed when there are any (the Tree glide tests' hook).
+    const auto applyAllocations = [](StackView& view, float extent)
+    {
+        view.stack->SetChildExtent(view.children[0], extent);
+        TreeDataPathTests::AllocationStacks stacks;
+        const bool counting                   = std::exchange(countAllocations, true);
+        const bool wasLive                    = std::exchange(countLiveBytes, true);
+        const auto wasObserver                = std::exchange(liveBlockObserver, &TreeDataPathTests::CaptureAllocationStack);
+        TreeDataPathTests::g_allocationStacks = &stacks;
+        const size_t before                   = allocations;
+        view.stack->ApplyLayout();
+        const size_t made                     = allocations - before;
+        TreeDataPathTests::g_allocationStacks = nullptr;
+        liveBlockObserver                     = wasObserver;
+        countLiveBytes                        = wasLive;
+        countAllocations                      = counting;
+        if (made != 0u)
+            static_cast<void>(TreeDataPathTests::PrintAllocationStacks(stacks));
+        return made;
+    };
+    StackView view(gpu, true);
+    StackView plain(gpu, false);
+    view.Grow();
+    std::vector<D2D1_RECT_F> bounds;
+    for (const DxUi::Control* child : view.children)
+        bounds.push_back(child->GetBounds());
+    DxUi::Detail::LayoutWork layout{};
+    size_t frames = 0u, allocatingFrames = 0u, frameAllocations = 0u, boundsChanged = 0u;
+    view.Frame();
+    while (view.TickRequested() && frames < 300u)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        const bool counting = std::exchange(countAllocations, true);
+        const size_t before = allocations;
+        view.Advance(16u);
+        const size_t made                      = allocations - before;
+        countAllocations                       = counting;
+        const DxUi::Detail::WorkCounters delta = scope.Delta();
+        layout.arrangedChildren += delta.layout.arrangedChildren;
+        layout.intrinsicArrangements += delta.layout.intrinsicArrangements;
+        layout.measureCacheMisses += delta.layout.measureCacheMisses;
+        layout.measureInvalidations += delta.layout.measureInvalidations;
+        frameAllocations += made;
+        allocatingFrames += made != 0u ? 1u : 0u;
+        for (size_t child = 0u; child < bounds.size(); ++child)
+        {
+            const D2D1_RECT_F now = view.children[child]->GetBounds();
+            boundsChanged += std::memcmp(&now, &bounds[child], sizeof(now)) != 0 ? 1u : 0u;
+        }
+        ++frames;
+    }
+    // A second change of the same size (the red child back to 40 DIP), against the same change with the glide off.
+    static_cast<void>(applyAllocations(plain, 80.0f));
+    const size_t glideSecond = applyAllocations(view, 40.0f);
+    const size_t plainSecond = applyAllocations(plain, 40.0f);
+    view.Advance(16u);
+    plain.Advance(16u);
+    const size_t glideThird = applyAllocations(view, 80.0f); // mid-glide: the panel's frame request is in place
+    const size_t plainThird = applyAllocations(plain, 80.0f);
+    std::cout << "W5.5 B1 test 4: a third change of the same size, mid-glide: " << glideThird << " allocations gliding, " << plainThird
+              << " with the glide off\n";
+    std::cout << "W5.5 B1 test 4: " << frames << " animated frames: layout counters arranged " << layout.arrangedChildren << ", intrinsic "
+              << layout.intrinsicArrangements << ", measure misses " << layout.measureCacheMisses << ", invalidations " << layout.measureInvalidations
+              << "; bounds changed " << boundsChanged << " times; " << frameAllocations << " allocations in " << allocatingFrames
+              << " frames; second change: " << glideSecond << " allocations gliding, " << plainSecond << " with the glide off; gliding again "
+              << view.TickRequested() << "\n";
+    Check(frames > 10u, "W5.5 B1 test 4: the glide takes frames");
+    Check(layout.arrangedChildren == 0u && layout.intrinsicArrangements == 0u && layout.measureCacheMisses == 0u && layout.measureInvalidations == 0u &&
+              boundsChanged == 0u,
+          "W5.5 B1 test 4: between the change and the settle nothing lays out and no child's bounds change");
+    Check(frameAllocations == 0u, "W5.5 B1 test 4: an animated frame allocates nothing");
+    Check(view.TickRequested() && glideSecond == plainSecond, "W5.5 B1 test 4: a second change of the same size glides and allocates nothing of its own");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
     {L"TestStackGlideHitsAndUiaUseTheFinalLayout", &TestStackGlideHitsAndUiaUseTheFinalLayout},
+    {L"TestStackGlideLaysOutNothingAndAllocatesNothing", &TestStackGlideLaysOutNothingAndAllocatesNothing},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

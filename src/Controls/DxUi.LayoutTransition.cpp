@@ -106,7 +106,10 @@ void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const La
     _itemSettleUs = 0u;
     try
     {
+        // W5.5 slice B1 (a panel's second change after its glide landed allocated): the two moving buffers trade places at
+        // every change, so both are sized at once; otherwise the second change of the same size grew the other one.
         _nextMoving.reserve(_after.size());
+        _moving.reserve(_after.size());
     }
     catch (const std::bad_alloc&)
     {
