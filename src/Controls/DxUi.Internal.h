@@ -1063,6 +1063,7 @@ struct RenderEffectsAccess final
         const ID2D1DeviceContext* outerDeviceScaleContext = nullptr;
         float outerDeviceScaleDpi                         = 0.0f;
         float outerDeviceScale                            = 0.0f;
+        const ControlHost* outerDeviceScaleHost           = nullptr; // the thread's host in the state before (round 4a)
         bool outerClipBounded                             = false;
         bool transform                                    = false; // the world transform was set
         bool dpi                                          = false; // entered the device-scale state: DPI 96, the pixel scale in the world transform (W5.13)
@@ -1182,6 +1183,10 @@ struct PaintExtentAccess final
     // The scale from DIPs to device pixels of the paint region and the cull: the embedded host's own float DPI (not the integer
     // GetDpi() rounds it to), the window host's DPI otherwise.
     [[nodiscard]] static float PixelScale(const ControlHost& host) noexcept;
+    // W5.13 round 4a: PixelScale of the host whose context `target` is while that context is painted at device scale (the host
+    // whose RenderEffectsAccess::Push entered the state last on this thread, its state not suspended); 0 for any other target,
+    // whose DPI is then the surface's. For a drawing helper handed a context and no host (DrawButtonChrome).
+    [[nodiscard]] static float TargetPixelScale(const ID2D1RenderTarget& target) noexcept;
     // A world transform read from the host's device context, as a map to the view's DIPs. Under a translated subtree painted at
     // 96 DPI with the pixel scale in the world transform (RenderEffectsAccess::Push, W5.13), the world maps to device pixels:
     // this takes the kept scale back out (ControlHost::_deviceScaleContext, the host's current context only). Unchanged

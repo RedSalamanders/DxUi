@@ -357,6 +357,75 @@ inline void TestEmbeddedRuleFollowingPaintIsUnchanged(GraphicsFixture& gpu)
                  "at 125, 150 and 175%\n";
 }
 
+// Round 4a, point 3 (re-review finding 3): an application control whose Paint calls the public DrawButtonChrome with the host's
+// context and no host (a red border of 1 DIP, square corners, a white fill, bounds off whole DIPs), in a Panel under a static
+// translation of 4 DIP at 125, 150 and 175%: the same pixels with the paint at device scale on and off (the border on whole
+// device pixels at full alpha, as without the paint at device scale).
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class ApplicationChromeControl final : public DxUi::Control
+{
+public:
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        wil::com_ptr_nothrow<ID2D1SolidColorBrush> brush;
+        if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f), brush.put())))
+            return;
+        DxUi::ButtonChromeCustomStyle style;
+        style.fill            = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+        style.border          = D2D1::ColorF(0.9f, 0.1f, 0.1f, 1.0f);
+        style.showBorder      = true;
+        style.cornerRadiusDip = 0.0f;
+        DxUi::ButtonChromeDrawSpec spec;
+        spec.bounds      = GetBounds();
+        spec.customStyle = style;
+        DxUi::DrawButtonChrome(dc, brush.get(), nullptr, nullptr, host.GetTheme(), spec);
+    }
+};
+#pragma warning(pop)
+
+inline void TestEmbeddedApplicationButtonChromeIsUnchanged(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const auto capture = [&](bool deviceScale)
+        {
+            DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+            const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+            EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+            scene.SetDpi(dpi);
+            scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
+            auto root   = std::make_unique<DxUi::Panel>();
+            auto* moved = root->AddChild<DxUi::Panel>();
+            moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 300.0f));
+            moved->AddChild<ApplicationChromeControl>()->SetBounds(D2D1::RectF(40.3f, 40.3f, 200.3f, 80.3f));
+            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+            scene.slots[0] = root.get();
+            scene.slots[1] = moved;
+            scene.SetRoot(std::move(root));
+            scene.Advance(16u);
+            return scene.Capture(false);
+        };
+        const IncrementalParity::ParityFrame now    = capture(true);
+        const IncrementalParity::ParityFrame before = capture(false);
+        const std::string difference                = IncrementalParity::FirstDifference(now, before);
+        std::cout << "  embedded W5.13 application DrawButtonChrome at " << dpi << " dpi: " << (difference.empty() ? "identical" : difference) << '\n';
+        if (! difference.empty())
+            failures.push_back(std::format("{} dpi: {}", dpi, difference));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 application DrawButtonChrome " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(
+            std::format("W5.13: DrawButtonChrome called without a host drew {} frame(s) differently with the paint at device scale", failures.size()));
+    std::cout << "PASS W5.13 embedded DrawButtonChrome called without a host draws the same pixels with the paint at device scale on and off at 125, "
+                 "150 and 175%\n";
+}
+
 // Point 2 (review L4): a context at 96 DPI for another reason is not mapped back. Directly: the view's context set to 96 DPI
 // at 150% maps a world unchanged. In a reduced snapshot (by reading DxUi.PageTransition.cpp, RenderSnapshotBody: the composite
 // of a retarget is painted, reduced to fit the snapshot budget, into a context at dpi * scale, with the page's subtree, a
@@ -1008,6 +1077,7 @@ inline void TestEmbeddedRigidMove(GraphicsFixture& gpu)
 
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedApplicationButtonChromeIsUnchanged(gpu);
     TestEmbeddedTransitionPageTakesTheKeptScale(gpu);
     TestEmbeddedTransitionStartedInTranslatedSubtree(gpu);
     TestEmbeddedRigidMove(gpu);

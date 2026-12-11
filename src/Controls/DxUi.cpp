@@ -4100,6 +4100,10 @@ thread_local bool g_translatedSubtreeAtDeviceScale = true;
 {
     return g_translatedSubtreeAtDeviceScale;
 }
+
+// W5.13 round 4a: the host whose Push entered the device-scale state last on this thread (Pushed::outerDeviceScaleHost puts the
+// one before it back), so a drawing helper handed a context and no host (DrawButtonChrome) recognises that host's context.
+thread_local const ControlHost* t_deviceScaleHost = nullptr;
 } // namespace
 
 namespace Detail
@@ -4109,6 +4113,15 @@ void SetTranslatedSubtreeAtDeviceScaleForTest(bool enabled) noexcept
     g_translatedSubtreeAtDeviceScale = enabled;
 }
 } // namespace Detail
+
+float PaintExtentAccess::TargetPixelScale(const ID2D1RenderTarget& target) noexcept
+{
+    const ControlHost* const host = t_deviceScaleHost;
+    if (! host || ! host->_deviceScaleContext || static_cast<const ID2D1RenderTarget*>(host->_deviceScaleContext) != &target ||
+        host->GetDeviceContext() != host->_deviceScaleContext)
+        return 0.0f;
+    return PixelScale(*host);
+}
 
 void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept
 {
@@ -4165,6 +4178,7 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
                 pushed.outerDeviceScaleContext = host._deviceScaleContext;
                 pushed.outerDeviceScaleDpi     = host._deviceScaleDpi;
                 pushed.outerDeviceScale        = host._deviceScale;
+                pushed.outerDeviceScaleHost    = std::exchange(t_deviceScaleHost, &host);
                 pushed.dpi                     = true;
                 host._deviceScaleContext       = dc;
                 host._deviceScaleDpi           = dpiX;
@@ -4263,6 +4277,7 @@ void RenderEffectsAccess::Pop(ControlHost& host, const Pushed& pushed) noexcept
         host._deviceScaleContext = pushed.outerDeviceScaleContext;
         host._deviceScaleDpi     = pushed.outerDeviceScaleDpi;
         host._deviceScale        = pushed.outerDeviceScale;
+        t_deviceScaleHost        = pushed.outerDeviceScaleHost;
     }
     if (pushed.clipNarrowed)
     {

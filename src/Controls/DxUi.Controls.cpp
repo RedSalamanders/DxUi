@@ -1167,10 +1167,13 @@ void DrawResolvedButtonChrome(ControlHost* host,
     const float borderStroke        = style.borderStrokeDip * scale;
     const bool drawBorder           = style.showBorder && borderStroke > 0.0f && style.border.a > 0.0f;
     // W5.13: the border is whole device pixels inside the snapped bounds (DrawRoundedRect's rule): the surface's scale with a
-    // host, the target's DPI without one.
+    // host, the target's DPI without one, unless the target is a host's context painted at device scale (96 DPI with the pixel
+    // scale in the world: round 4a), whose surface's scale it takes.
     float pixelScale = 1.0f;
     if (host)
         pixelScale = PaintExtentAccess::PixelScale(*host);
+    else if (const float kept = PaintExtentAccess::TargetPixelScale(*target); kept > 0.0f)
+        pixelScale = kept;
     else
     {
         float dpiX = 0.0f;
