@@ -839,6 +839,13 @@ inline void TestEmbeddedOverlaySurfacesInSlidingSubtree(GraphicsFixture& gpu)
     CrispMotion::RunOverlaySurfacesInSlidingSubtree<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
 }
 
+// Round 4a, point 1 (re-review finding 1): a PageHost transition that starts inside a translated subtree.
+inline void TestEmbeddedTransitionStartedInTranslatedSubtree(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    CrispMotion::RunTransitionStartedInTranslatedSubtree<EmbeddedParity::EmbeddedParityScene>(make, "embedded");
+}
+
 // Round 3b-2, point 3: the rigid move on the embedded host (grayscale text), Embedded.Tests.CrispMotion.h.
 inline void TestEmbeddedRigidMove(GraphicsFixture& gpu)
 {
@@ -848,6 +855,7 @@ inline void TestEmbeddedRigidMove(GraphicsFixture& gpu)
 
 inline void RunAll(GraphicsFixture& gpu)
 {
+    TestEmbeddedTransitionStartedInTranslatedSubtree(gpu);
     TestEmbeddedRigidMove(gpu);
     TestEmbeddedGridIconDelegateSeesTheSurfaceDpi(gpu);
     TestEmbeddedRuleFollowingPaintIsUnchanged(gpu);

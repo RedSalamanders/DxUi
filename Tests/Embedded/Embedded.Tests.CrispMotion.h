@@ -18,6 +18,7 @@
 // transform, so the translation DirectWrite adds is whole device pixels.
 #include <DxUi/DxUi.h>
 
+#include "Support.Tests.PageTransitions.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <algorithm>
@@ -861,6 +862,137 @@ template <typename Scene, typename MakeScene> void RunOverlaySurfacesInSlidingSu
               << " frames, "
               << (pixelsDiffer ? "pixels against the old path under a whole translation OPEN" : "and equal the old path's pixels under a whole translation")
               << (open.empty() ? "\n" : " (OPEN lines above)\n");
+}
+
+// W5.13 round 4a, point 1 (re-review finding 1): a PageHost transition that STARTS inside a translated subtree. The Panel
+// holding the PageHost is translated by 4 DIP down (whole device pixels at 125, 150 and 175%) before the page changes, so
+// the transition's snapshots are made while the subtree is painted at device scale; in the sliding case the Panel moves by
+// 4 DIP more each frame while the transition starts and runs. A plain transition, one with a connected element (its source
+// picture) and a retarget (a second change while the first runs: the composite). The first painted frame of the transition,
+// two later ones, the landing frame and the frame after it each equal the same frame painted the old way (the device-scale
+// paint switched off). 96 and 192 DPI are controls, where the paint at device scale is not entered.
+template <typename Scene, typename MakeScene> void RunTransitionStartedInTranslatedSubtree(MakeScene make, std::string_view host)
+{
+    enum class Kind
+    {
+        Plain,
+        Connected,
+        Retarget
+    };
+    constexpr std::array<std::string_view, 3u> kKindNames{"plain", "connected", "retarget"};
+    const D2D1_RECT_F kPagesDip = PageTransitionScript::kPageHostBounds;
+    std::vector<std::string> failures;
+    size_t compared = 0u;
+    for (const UINT dpi : {96u, 120u, 144u, 168u, 192u})
+    {
+        const float scale  = static_cast<float>(dpi) / 96.0f;
+        const bool control = dpi == 96u || dpi == 192u;
+        for (const bool sliding : {false, true})
+            for (const Kind kind : {Kind::Plain, Kind::Connected, Kind::Retarget})
+            {
+                if (control && kind != Kind::Plain)
+                    continue;
+                struct Shot final
+                {
+                    std::string name;
+                    ParityFrame frame;
+                    float dy = 0.0f;
+                };
+                const auto run = [&](bool deviceScale)
+                {
+                    DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+                    const auto restore           = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+                    std::unique_ptr<Scene> scene = make();
+                    if constexpr (requires { scene->ShowWithoutActivation(); })
+                        scene->ShowWithoutActivation();
+                    scene->SetDpi(dpi);
+                    DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+                    theme.reducedMotion      = false;
+                    scene->Host().SetTheme(theme);
+                    auto root   = std::make_unique<DxUi::Panel>();
+                    auto* moved = root->AddChild<DxUi::Panel>();
+                    moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+                    auto* pages = moved->AddChild<DxUi::PageHost>();
+                    pages->SetBounds(kPagesDip);
+                    pages->SetPage(PageTransitionScript::MakeParityPage(0u));
+                    float dy = 4.0f;
+                    moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, dy));
+                    scene->slots[0] = root.get();
+                    scene->slots[1] = moved;
+                    scene->SetRoot(std::move(root));
+                    scene->Advance(16u);
+                    static_cast<void>(scene->Capture(false));
+                    scene->Advance(16u);
+                    static_cast<void>(scene->Capture(false));
+                    // A frame: the Panel moves first in the sliding case (at most 7 moves: the transition's first frames).
+                    int moves       = 0;
+                    const auto step = [&]
+                    {
+                        if (sliding && moves < 7)
+                        {
+                            ++moves;
+                            dy += 4.0f;
+                            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, dy));
+                        }
+                        scene->Advance(16u);
+                        return scene->Capture(false);
+                    };
+                    std::vector<Shot> shots;
+                    if (kind == Kind::Retarget)
+                    {
+                        pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
+                        for (int frame = 0; frame < 4; ++frame)
+                            static_cast<void>(step());
+                    }
+                    pages->SetPage(PageTransitionScript::MakeParityPage(2u), kind == Kind::Connected ? L"hero" : L"");
+                    if (! pages->HasActiveTransition())
+                        Fail("W5.13 transition started in a translated subtree: the page change starts no transition");
+                    for (int frame = 0; frame < 6; ++frame)
+                    {
+                        ParityFrame captured = step();
+                        if (frame == 0 || frame == 2 || frame == 5)
+                            shots.push_back({std::format("transition frame {}", frame), std::move(captured), dy});
+                    }
+                    for (int frame = 0; frame < 400; ++frame)
+                    {
+                        ParityFrame captured = step();
+                        if (! pages->HasActiveTransition())
+                        {
+                            shots.push_back({"landing frame", std::move(captured), dy});
+                            break;
+                        }
+                    }
+                    if (pages->HasActiveTransition())
+                        Fail("W5.13 transition started in a translated subtree: the transition never landed");
+                    shots.push_back({"frame after landing", step(), dy});
+                    return shots;
+                };
+                const std::vector<Shot> now    = run(true);
+                const std::vector<Shot> before = run(false);
+                const std::string where =
+                    std::format("{} dpi, {} translation, {} transition", dpi, sliding ? "sliding" : "static 4 DIP", kKindNames[static_cast<size_t>(kind)]);
+                if (now.size() != before.size())
+                {
+                    failures.push_back(std::format("{}: {} frames against {} on the old path", where, now.size(), before.size()));
+                    continue;
+                }
+                for (size_t index = 0u; index < now.size(); ++index)
+                {
+                    ++compared;
+                    const IdentityResult result =
+                        ComparePixelIdentity(now[index].frame, before[index].frame, {{"PageHost", kPagesDip}}, scale, D2D1::Point2F(0.0f, now[index].dy));
+                    if (result.pixels != 0u)
+                        failures.push_back(std::format("{}, {}: {}", where, now[index].name, DescribeIdentity(result)));
+                }
+            }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 transition started translated " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format(
+            "W5.13: a PageHost transition started inside a translated subtree differs from the old path in {} frame(s) on the {} host", failures.size(), host));
+    std::cout << "PASS W5.13 " << host << " a PageHost transition started inside a translated subtree equals the old path in " << compared
+              << " frames (first, later, landing and at rest)\n";
 }
 
 // W5.13's gate (plan): a slow PageHost slide keeps the text-to-box offset constant in every frame, at 100, 125, 150 and 175%, on

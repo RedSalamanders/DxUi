@@ -823,6 +823,13 @@ struct PageTransitionAccess::Impl final
             bool clipBounded                                 = false;
             PageHost::SwapHostPaintContext(host, swapped, clipBounded);
             const auto swapBack = wil::scope_exit([&]() noexcept { PageHost::SwapHostPaintContext(host, swapped, clipBounded); });
+            // W5.13 round 4a: the snapshot's context is at the surface's DPI with a world in DIPs, so a page painted live into it
+            // takes Detail::PaintInSubtreeScale's plain path. The transition's scope belongs to the host's own context: taking it
+            // up and back here (a reset, then an emplace that finds the snapshot's context and suspends nothing) left that
+            // context at device scale while the transition went on as if at the surface's DPI, and the frame that made the
+            // snapshots drew its live page that much too large. A PageHost painted inside the snapshot sets its own scope.
+            std::optional<PaintExtentAccess::HostScaleScope>* const transitionScope = std::exchange(Detail::t_transitionHostScale, nullptr);
+            const auto restoreScope = wil::scope_exit([transitionScope]() noexcept { Detail::t_transitionHostScale = transitionScope; });
             paint(host, context);
         }
         endDraw.reset();
