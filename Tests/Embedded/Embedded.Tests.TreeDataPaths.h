@@ -1826,6 +1826,56 @@ inline void TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight()
     }
 }
 
+// Prints a glide's bands (the drawn offset, the fade) and its picture, for a test's log.
+inline void PrintTreeGlide(const char* when, const DxUi::TreeGlideGeometry& geometry)
+{
+    std::cout << "  " << when << ":";
+    for (size_t band = 0u; band < geometry.bandCount; ++band)
+        std::cout << " band [" << geometry.bands[band].from << ", " << geometry.bands[band].key << ") kind " << static_cast<int>(geometry.bands[band].kind)
+                  << " drawn " << geometry.bands[band].offset << " fraction " << geometry.bands[band].fraction << ";";
+    std::cout << " picture at " << geometry.ghostDest.top << " (segment " << geometry.ghostSegment << ")\n";
+}
+
+// Round 5, finding 1: H (6 entries, the last of them C, a folder) at row 0 above one tail row. (a) H expands; 120 ms later C
+// expands (3 leaves): the new key equals H's moved key. (b) C is open (2 leaves); H expands, and 50 ms later, H still more than
+// C's leaves from its place, C collapses: the run ends at H's key. Two bands of one key whose `from` differs were merged, so H's
+// entries jumped and lost their fade. The region below H's row (every row fits the viewport: nothing scrolls) in the second
+// toggle's first frame equals the frame before it; a collapse draws its picture. A failing frame differs by tens of levels.
+inline void TestTreeToggleOfTheLastRevealedChildKeepsTheRows()
+{
+    constexpr int kRounding = 3;
+    size_t failing          = 0u;
+    for (const bool expandC : {true, false})
+    {
+        FolderGlideView glide(
+            96.0f, std::vector<FolderGlideModel::Folder>{{.children = 6u, .subAt = 5u, .subChild = expandC ? 3u : 2u, .subExpanded = ! expandC}}, size_t{1u});
+        Check(glide.Tree().RequestExpandedState(0u, true), "finding 1: H expands");
+        glide.Frame();
+        PlayFor(glide, expandC ? 120u : 50u);
+        const DxUi::TreeGlideGeometry before = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+        Check(glide.Moving() && before.bandCount == 1u && (expandC || before.offsetDip[1] < -56.0f), "finding 1: H still glides, far enough from its place");
+        const std::optional<D2D1_RECT_F> folderRow = glide.Tree().GetVisibleItemHitRect(0u);
+        const D2D1_RECT_F bounds                   = glide.Tree().GetBounds();
+        Check(folderRow.has_value() && folderRow->bottom + (10.0f * 28.0f) <= bounds.bottom - 4.0f, "finding 1: H's rows fit the viewport");
+        const D2D1_RECT_F below         = D2D1::RectF(bounds.left, folderRow->bottom, bounds.right - 16.0f, folderRow->bottom + (10.0f * 28.0f));
+        const std::vector<uint8_t> want = glide.Pixels();
+        PrintTreeGlide("before", before);
+        Check(glide.Tree().RequestExpandedState(6u, expandC), "finding 1: C toggles");
+        glide.Frame();
+        PrintTreeGlide("after", DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs()));
+        const bool picture                = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u;
+        const RegionDifference difference = CompareRegion(want, glide.Pixels(), glide.Width(), below);
+        std::cout << "W5.5 r5 finding 1 " << (expandC ? "a (C expands)" : "b (C collapses)") << ": still gliding " << glide.Moving() << ", picture " << picture
+                  << ", largest channel difference " << difference.largest << ", " << difference.differing << " pixels differ below H";
+        if (difference.bottomPx != 0u)
+            std::cout << " (by more than 3 levels in x [" << difference.leftPx << ", " << difference.rightPx << "), y [" << difference.topPx << ", "
+                      << difference.bottomPx << "))";
+        std::cout << "\n";
+        failing += glide.Moving() && difference.largest <= kRounding && (expandC || picture) ? 0u : 1u;
+    }
+    Check(failing == 0u, "W5.5 r5 finding 1: toggling the last child of a folder still revealing draws every row where and as it was drawn");
+}
+
 // Round 3, point 3 (re-review finding 3): a collapse that makes the scroll offset clamp. 30 folders, then folder F of 5
 // entries (open), then 2 tail rows, scrolled to the end; F collapses (the offset clamps by its 140 DIP). (a) No row is drawn
 // at another place in the collapse's first frame than in the frame before: each row shown before and kept (the rows above F,
@@ -2715,6 +2765,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide", &TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide},
         {L"TestTreeReversedToggleKeepsTheFade", &TestTreeReversedToggleKeepsTheFade},
         {L"TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight", &TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight},
+        {L"TestTreeToggleOfTheLastRevealedChildKeepsTheRows", &TestTreeToggleOfTheLastRevealedChildKeepsTheRows},
         {L"TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces", &TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces},
         {L"TestTreeToggleWhileNotShownStartsNoGlide", &TestTreeToggleWhileNotShownStartsNoGlide},
     };

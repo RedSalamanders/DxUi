@@ -309,7 +309,6 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
     const uint64_t key = at + change.inserted;
     float value        = change.inserted != 0u ? -change.extent : change.extent;
     float velocity     = 0.0f;
-    uint64_t from      = at;
     // Round 4 (third review, finding 1): the shift is the one shift band, from item 0. A change of items and the shift it
     // made are one call, so the room the change's band needs is never made by landing the other.
     const float shift   = items ? change.shift : change.extent;
@@ -336,16 +335,19 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         band.key  = through(band.key);
         if (band.kind == LayoutBandKind::Ghost && items)
             band.kind = LayoutBandKind::Plain; // one picture at a time: the adopter released it (a shift keeps it)
-        if (! items || band.key != key)
+        // Round 5 (fourth review, finding 1): two bands merge only when they move the same shown items: the same key, and the
+        // earlier band from at or past the change (an insertion: the items [at, band.from) are the inserted ones, never drawn;
+        // a removal: band.from is `at`). An earlier band from before `at` moved the items [band.from, at) alone, and goes on
+        // moving them alone: it stays a band (its key moved through the change, so places and fades compose).
+        if (! items || band.key != key || band.from < at)
         {
             ++index;
             continue;
         }
-        // The same items from the same key: one band whose motion is the sum of both.
+        // The same items from the same key: one band from `at` whose motion is the sum of both.
         const MotionSample sample = SampleLayoutMotion(band.offset, band.settleUs, nowUs);
         value += sample.value;
         velocity += sample.velocity;
-        from = (std::min)(from, band.from);
         RemoveBand(index);
     }
     size_t itemBands = 0u;
@@ -393,7 +395,7 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
     if (items)
     {
         Band band{};
-        band.from   = from;
+        band.from   = at;
         band.key    = key;
         band.extent = change.extent;
         band.kind   = change.inserted != 0u ? LayoutBandKind::Reveal : (change.ghost ? LayoutBandKind::Ghost : LayoutBandKind::Plain);

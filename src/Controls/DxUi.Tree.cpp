@@ -1810,11 +1810,8 @@ void Tree::Paint(ControlHost& host) const
                 // The picture is at the host's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
                 const PaintExtentAccess::HostScaleScope hostScale(host);
                 if (clip.bottom > clip.top && ghostBitmap)
-                    PageTransitionAccess::DrawSnapshot(*dc,
-                                                       *ghostBitmap,
-                                                       D2D1::RectF(at.left, at.top, at.right, at.bottom),
-                                                       band->fraction * TreeRowOpacity(glide, segment - 1u, band->from),
-                                                       clip);
+                    PageTransitionAccess::DrawSnapshot(
+                        *dc, *ghostBitmap, D2D1::RectF(at.left, at.top, at.right, at.bottom), band->fraction * TreePictureOpacity(glide, segment - 1u), clip);
             }
         }
         if (segmentEnd > segmentBegin)

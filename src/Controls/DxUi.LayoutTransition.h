@@ -23,9 +23,12 @@
 //   O(log m); ChangeBands, SampleBands and BandOffsetAt are O(kMaxBands). Nothing samples a settle solve per frame (one solve
 //   per started motion, at the change), and no call after CommitChange or ChangeBands allocates.
 // - Retarget: a change mid-glide starts every motion from the item's current visual place and velocity: the place does not
-//   jump and the velocity is continuous (a spring is continued, never restarted from rest). Two bands that offset the same
-//   items from the same key are merged into one whose motion is their sum (the sum of two springs of one token is that spring
-//   from the summed state).
+//   jump and the velocity is continuous (a spring is continued, never restarted from rest). Two bands merge only when they
+//   offset the same shown items: an earlier band whose key, moved through the change, is the change's key and whose `from`,
+//   moved through it, is at or past the change's index (a removal: is that index; an insertion: the items between are the
+//   inserted ones, never drawn). The merged band starts at the change's index and its motion is their sum (the sum of two
+//   springs of one token is that spring from the summed state). Any other earlier band stays a band of its own, so after every
+//   change each item is drawn at the place, with the velocity and the fades it had just before it.
 // - Reduced motion: the motion contract has one level on this base ("remove", ThemePalette::reducedMotion): every change lands
 //   at once and nothing asks for a frame. W5.14 adds "reduce" (a cross-fade only); this recorder has no spatial motion to keep
 //   there and will land its offsets and keep only the fades.
@@ -156,7 +159,8 @@ public:
 
     // ---- Bands -----------------------------------------------------------------------------------------------------------
     // A structural change: existing bands' indices move through it, any Ghost band loses its picture (one picture at a time:
-    // the newest), and a band from the change on starts at the items' visual offset, merged with a band of the same key; its
+    // the newest), and a band from the change on starts at the items' visual offset, merged with a band of the same items (see
+    // "Retarget" above: the same key, and a `from` at or past the change); its
     // shift (or a change of no items) merges into the shift band. A fifth band of items lands the earlier band nearest its
     // rest first, never one the change makes. Under reduced motion every band lands. Returns whether a band moves after it.
     bool ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept;
@@ -280,6 +284,19 @@ struct TreeGlideGeometry
     float opacity = 1.0f;
     for (size_t band = firstBand; band < segment && band < geometry.bandCount; ++band)
         if (geometry.bands[band].kind == Detail::LayoutBandKind::Reveal && index < geometry.bands[band].key)
+            opacity *= geometry.bands[band].fraction;
+    return opacity;
+}
+
+// Round 5 (fourth review, finding 1): the opacity Paint gives a collapse's picture (the Ghost band `ghostBand`) besides its own
+// fade: the product of the fractions of the Reveal bands before it whose revealed range held the removed rows. The picture
+// holds only the fades of the bands inside the run (MakeCollapseGhost); an enclosing band whose range ended with the run is no
+// longer merged into the collapse's, and the removal moved its key to the picture's index: its range is [from, key], key in.
+[[nodiscard]] inline float TreePictureOpacity(const TreeGlideGeometry& geometry, size_t ghostBand) noexcept
+{
+    float opacity = 1.0f;
+    for (size_t band = 0u; band < ghostBand && band < geometry.bandCount; ++band)
+        if (geometry.bands[band].kind == Detail::LayoutBandKind::Reveal && geometry.bands[ghostBand].from <= geometry.bands[band].key)
             opacity *= geometry.bands[band].fraction;
     return opacity;
 }

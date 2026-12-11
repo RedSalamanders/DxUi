@@ -13,3 +13,6 @@ void TestLayoutTransitionReducedMotionLandsAtOnce();
 void TestLayoutTransitionBuffersAreReused();
 void TestLayoutTransitionBandsMoveAndMergeContinuously();
 void TestLayoutTransitionBandsSettleWithinHalfAPixel();
+void TestLayoutTransitionBandsInsertAtTheEndOfARevealedRange();
+void TestLayoutTransitionBandsRemoveARunThatEndsAtAnEnclosingKey();
+void TestLayoutTransitionBandsReversalsAndInnerBandsStillMerge();

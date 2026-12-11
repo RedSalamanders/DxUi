@@ -270,3 +270,141 @@ void TestLayoutTransitionBandsSettleWithinHalfAPixel()
                   << " ticks); the Tree's drawer is at its place after " << drawerTicks << " ticks (" << drawerTicks * kFrameUs / 1'000u << " ms)\n";
     }
 }
+
+namespace
+{
+// Round 5: an item as the bands place it at nowUs: the sum of the offsets and velocities of the bands from at or before it, and
+// the product of the fractions of the Reveal bands whose revealed range [from, key) holds it.
+struct BandItem
+{
+    float offset   = 0.0f;
+    float velocity = 0.0f;
+    float opacity  = 1.0f;
+};
+[[nodiscard]] BandItem BandItemAt(const LayoutTransitionRecorder& recorder, uint64_t index, uint64_t nowUs) noexcept
+{
+    std::array<LayoutBandSample, LayoutTransitionRecorder::kMaxBands> samples{};
+    const size_t count = recorder.SampleBands(nowUs, samples);
+    BandItem item;
+    for (size_t band = 0u; band < count && samples[band].from <= index; ++band)
+    {
+        item.offset += samples[band].offset;
+        item.velocity += samples[band].velocity;
+        if (samples[band].kind == LayoutBandKind::Reveal && index < samples[band].key)
+            item.opacity *= samples[band].fraction;
+    }
+    return item;
+}
+
+// Round 5: applies `change` at nowUs and requires every item [0, count) shown before it and kept by it to be drawn at the same
+// place, with the same velocity and the same opacity just after (its layout moved by the change's extent past it).
+void RequireNothingJumps(LayoutTransitionRecorder& recorder, const LayoutBandChange& change, uint64_t nowUs, uint64_t count, const char* what)
+{
+    std::array<BandItem, 64> before{};
+    Require(count <= before.size(), "the continuity check covers at most 64 items");
+    for (uint64_t index = 0u; index < count; ++index)
+        before[index] = BandItemAt(recorder, index, nowUs);
+    static_cast<void>(recorder.ChangeBands(change, nowUs, kAnimate));
+    bool same = true;
+    for (uint64_t index = 0u; index < count; ++index)
+    {
+        if (change.removed != 0u && index >= change.at && index < change.at + change.removed)
+            continue; // a removed item: the adopter's picture holds it
+        const bool moved     = change.removed != 0u ? index >= change.at + change.removed : index >= change.at;
+        const uint64_t next  = ! moved ? index : (change.removed != 0u ? index - change.removed : index + change.inserted);
+        const float layout   = ! moved ? 0.0f : (change.removed != 0u ? -change.extent : change.extent);
+        const BandItem after = BandItemAt(recorder, next, nowUs);
+        const bool place     = std::fabs((after.offset + layout) - before[index].offset) <= 1.0e-3f;
+        const bool velocity  = std::fabs(after.velocity - before[index].velocity) <= 1.0e-3f * (std::max)(1.0f, std::fabs(before[index].velocity));
+        const bool opacity   = std::fabs(after.opacity - before[index].opacity) <= 1.0e-4f;
+        if (place && velocity && opacity)
+            continue;
+        std::cout << "  " << what << ": item " << index << " (then " << next << ") drawn at " << before[index].offset << " -> " << (after.offset + layout)
+                  << " DIP from its old layout, velocity " << before[index].velocity << " -> " << after.velocity << ", opacity " << before[index].opacity
+                  << " -> " << after.opacity << "\n";
+        same = false;
+    }
+    Require(same, what);
+}
+} // namespace
+
+// Round 5, finding 1: two bands of one key whose `from` differs are not merged: the items between the two `from`s moved by the
+// earlier band only, and keep moving by it. (a) A panel: a child of 28 inserted at index 5, and 100 ms later one of 40 at
+// index 6 (two appends in a row: the earlier key 6 moves to 7, the new key). (b) The Tree: folder H (10 rows of 28 at row 1) is
+// expanded, and 120 ms later C, its last child (row 10), expands with 3 rows (the new key equals H's moved key).
+void TestLayoutTransitionBandsInsertAtTheEndOfARevealedRange()
+{
+    {
+        LayoutTransitionRecorder recorder;
+        Require(recorder.ChangeBands(LayoutBandChange{.at = 5u, .inserted = 1u, .extent = 28.0f}, kStartUs, kAnimate), "(a) the first append glides");
+        RequireNothingJumps(recorder,
+                            LayoutBandChange{.at = 6u, .inserted = 1u, .extent = 40.0f},
+                            kStartUs + Ms(100),
+                            12u,
+                            "W5.5 r5 finding 1 (a): a second append in mid-glide moves no shown item and keeps the first child's fade");
+        Require(BandItemAt(recorder, 6u, kStartUs + Ms(100)).opacity == 0.0f, "(a) the second child starts hidden");
+    }
+    {
+        LayoutTransitionRecorder recorder;
+        Require(recorder.ChangeBands(LayoutBandChange{.at = 1u, .inserted = 10u, .extent = 280.0f}, kStartUs, kAnimate), "(b) H expands");
+        RequireNothingJumps(recorder,
+                            LayoutBandChange{.at = 11u, .inserted = 3u, .extent = 84.0f},
+                            kStartUs + Ms(120),
+                            20u,
+                            "W5.5 r5 finding 1 (b): expanding the last child of a folder still revealing moves none of its rows and keeps their fade");
+        Require(BandItemAt(recorder, 11u, kStartUs + Ms(120)).opacity == 0.0f, "(b) C's rows start hidden");
+    }
+}
+
+// Round 5, finding 1: a removal whose run ends at an enclosing band's key. H's 12 rows (its last child C open with 2) are
+// revealed from row 1; 50 ms later, H still more than 56 DIP from its place, C collapses (2 rows at row 11, drawn from a
+// picture). H's rows keep their place and fade, the rows below keep theirs, and the picture starts at the fade it holds.
+void TestLayoutTransitionBandsRemoveARunThatEndsAtAnEnclosingKey()
+{
+    LayoutTransitionRecorder recorder;
+    Require(recorder.ChangeBands(LayoutBandChange{.at = 1u, .inserted = 12u, .extent = 336.0f}, kStartUs, kAnimate), "H expands");
+    const uint64_t collapseUs = kStartUs + Ms(50);
+    Require(BandItemAt(recorder, 13u, collapseUs).offset < -56.0f, "H is still more than C's rows from its place");
+    RequireNothingJumps(recorder,
+                        LayoutBandChange{.at = 11u, .removed = 2u, .extent = 56.0f, .ghost = true},
+                        collapseUs,
+                        24u,
+                        "W5.5 r5 finding 1 (collapse): collapsing the last child of a folder still revealing moves none of the shown rows");
+    std::array<LayoutBandSample, LayoutTransitionRecorder::kMaxBands> samples{};
+    const size_t count = recorder.SampleBands(collapseUs, samples);
+    bool picture       = false;
+    for (size_t band = 0u; band < count; ++band)
+        picture = picture || (samples[band].kind == LayoutBandKind::Ghost && samples[band].fraction == 1.0f && samples[band].offset > 0.0f);
+    Require(picture, "W5.5 r5 finding 1 (collapse): the picture of C's rows starts at the opacity it holds, below its place");
+}
+
+// Round 5, finding 1: the merges the rule keeps. A reversal (expand then collapse, collapse then expand) and a collapse whose
+// run holds inner bands still merge into one band, and nothing shown jumps.
+void TestLayoutTransitionBandsReversalsAndInnerBandsStillMerge()
+{
+    {
+        LayoutTransitionRecorder recorder;
+        static_cast<void>(recorder.ChangeBands(LayoutBandChange{.at = 5u, .inserted = 3u, .extent = 84.0f}, kStartUs, kAnimate));
+        RequireNothingJumps(
+            recorder, LayoutBandChange{.at = 5u, .removed = 3u, .extent = 84.0f, .ghost = true}, kStartUs + Ms(160), 16u, "expand then collapse");
+        Require(recorder.BandCount() == 1u, "a collapse that reverses an expansion merges with it");
+    }
+    {
+        LayoutTransitionRecorder recorder;
+        static_cast<void>(recorder.ChangeBands(LayoutBandChange{.at = 5u, .removed = 3u, .extent = 84.0f, .ghost = true}, kStartUs, kAnimate));
+        std::array<LayoutBandSample, LayoutTransitionRecorder::kMaxBands> samples{};
+        static_cast<void>(recorder.SampleBands(kStartUs + Ms(100), samples));
+        const float picture = samples[0].fraction;
+        RequireNothingJumps(recorder, LayoutBandChange{.at = 5u, .inserted = 3u, .extent = 84.0f}, kStartUs + Ms(100), 16u, "collapse then expand");
+        Require(recorder.BandCount() == 1u, "an expansion that reverses a collapse merges with it");
+        Require(std::fabs(BandItemAt(recorder, 5u, kStartUs + Ms(100)).opacity - picture) <= 1.0e-4f, "the rows come back at the picture's fade");
+    }
+    {
+        LayoutTransitionRecorder recorder;
+        static_cast<void>(recorder.ChangeBands(LayoutBandChange{.at = 1u, .inserted = 5u, .extent = 140.0f}, kStartUs, kAnimate));
+        static_cast<void>(recorder.ChangeBands(LayoutBandChange{.at = 3u, .inserted = 5u, .extent = 140.0f}, kStartUs + Ms(100), kAnimate));
+        RequireNothingJumps(
+            recorder, LayoutBandChange{.at = 1u, .removed = 10u, .extent = 280.0f, .ghost = true}, kStartUs + Ms(150), 20u, "a collapse over an inner band");
+        Require(recorder.BandCount() == 1u, "the bands inside a collapsed run merge into the collapse's");
+    }
+}
