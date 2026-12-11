@@ -2105,6 +2105,63 @@ inline void TestTreeHiddenMidCollapseHoldsNoPicture()
                   << " transition frames:" << seen << "; the frame after it landed: " << afterLanding << "\n";
         Check(! pages.HasActiveTransition() && afterLanding == 0u, "W5.5 r2b point 3 b: once the page change has landed, nothing holds the Tree's picture");
     }
+    // (c) Round 3, point 4: an ancestor of the Tree is hidden mid-collapse (the Tree itself stays visible).
+    {
+        BasicGlideView<SyntheticModel> glide(InParentPanel{}, 96.0f, size_t{1'000u});
+        Check(glide.Tree().RequestExpandedState(0u, false), "point 3 c: the folder collapses");
+        glide.Frame();
+        Check(glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u, "point 3 c: the collapse glides on its picture");
+        glide.Parent()->SetVisible(false);
+        static_cast<void>(glide.Advance(frameMs(1u)));
+        glide.Frame();
+        const uint64_t picture = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        const uint64_t stats   = glide.View().GetStatistics().pageSnapshotBytes;
+        std::cout << "W5.5 r3 point 4 (ancestor hidden mid-collapse): picture " << picture << " bytes, statistics " << stats << ", gliding " << glide.Moving()
+                  << "\n";
+        Check(picture == 0u && stats == 0u && ! glide.Moving(), "W5.5 r3 point 4: a Tree whose ancestor is hidden mid-collapse lands and holds no picture");
+    }
+}
+
+// Round 3, point 4 (re-review finding 4): a toggle while the Tree is not shown starts no glide and makes no picture: (a) the
+// Tree is hidden, (b) its parent is hidden, (c) it is the page a PageHost is changing away from (the outgoing page of a
+// page transition). The collapse holds 0 bytes (the view's statistics too, where no PageHost holds snapshots) and does not
+// glide; (a) and (b) shown again draw the rows at rest.
+inline void TestTreeToggleWhileNotShownStartsNoGlide()
+{
+    using SyntheticModel = PerformanceFixtures::Fx9::SyntheticTreeModel;
+    size_t failing       = 0u;
+    for (const bool ancestor : {false, true})
+    {
+        auto glide            = ancestor ? std::make_unique<BasicGlideView<SyntheticModel>>(InParentPanel{}, 96.0f, size_t{1'000u})
+                                         : std::make_unique<BasicGlideView<SyntheticModel>>(96.0f, size_t{1'000u});
+        DxUi::Control& hidden = ancestor ? static_cast<DxUi::Control&>(*glide->Parent()) : static_cast<DxUi::Control&>(glide->Tree());
+        hidden.SetVisible(false);
+        static_cast<void>(glide->Advance(16u));
+        glide->Frame();
+        Check(glide->Tree().RequestExpandedState(0u, false), "point 4: the hidden folder collapses");
+        const uint64_t picture = DxUi::TreeTransitionAccess::GhostBytes(glide->Tree());
+        const uint64_t stats   = glide->View().GetStatistics().pageSnapshotBytes;
+        const bool gliding     = glide->Moving();
+        hidden.SetVisible(true);
+        static_cast<void>(glide->Advance(16u));
+        glide->Frame();
+        std::cout << "W5.5 r3 point 4 " << (ancestor ? "b (parent hidden)" : "a (Tree hidden)") << ": picture " << picture << " bytes, statistics " << stats
+                  << ", gliding " << gliding << "; shown again: gliding " << glide->Moving() << "\n";
+        failing += picture == 0u && stats == 0u && ! gliding && ! glide->Moving() ? 0u : 1u;
+    }
+    {
+        BasicGlideView<SyntheticModel> glide(InPageHost{}, 96.0f, size_t{1'000u});
+        DxUi::PageHost& pages = *glide.Pages();
+        DxUi::Tree& tree      = glide.Tree();
+        pages.SetPage(std::make_unique<DxUi::Panel>());
+        Check(pages.HasActiveTransition() && pages.GetPage() != &tree, "point 4 c: the Tree is the outgoing page");
+        static_cast<void>(tree.RequestExpandedState(0u, false));
+        const uint64_t picture = DxUi::TreeTransitionAccess::GhostBytes(tree);
+        const bool gliding     = glide.Moving();
+        std::cout << "W5.5 r3 point 4 c (outgoing page): picture " << picture << " bytes, gliding " << gliding << "\n";
+        failing += picture == 0u && ! gliding ? 0u : 1u; // the Tree goes with the transition: not used after this
+    }
+    Check(failing == 0u, "W5.5 r3 point 4: a toggle while the Tree is not shown starts no glide and makes no picture");
 }
 
 // Round 2b, point 4: during a glide, a frame painted through the paint regions equals a whole frame. Two views of one folder
@@ -2344,6 +2401,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeReversedToggleKeepsTheFade", &TestTreeReversedToggleKeepsTheFade},
         {L"TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight", &TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight},
         {L"TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces", &TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces},
+        {L"TestTreeToggleWhileNotShownStartsNoGlide", &TestTreeToggleWhileNotShownStartsNoGlide},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)

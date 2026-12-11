@@ -121,6 +121,23 @@ constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
     return span;
 }
 
+// W5.5 round 3 (finding 4): whether a control is shown: it and every logical ancestor visible, and each page a PageHost holds
+// its current one (not the page it is changing away from). A hidden control is not ticked, so a glide started there would hold
+// its picture until shown again.
+[[nodiscard]] bool IsShownInHost(const Control& control) noexcept
+{
+    for (const Control* walk = &control; walk;)
+    {
+        if (! walk->IsVisible())
+            return false;
+        const Control* const parent = ControlModelQueryAccess::LogicalParent(*walk);
+        if (const auto* const pages = dynamic_cast<const PageHost*>(parent); pages && pages->GetPage() != walk)
+            return false;
+        walk = parent;
+    }
+    return true;
+}
+
 // W5.5: a glide offset as drawn, on whole device pixels, so a moving row's text keeps the pixel phase it has at rest.
 [[nodiscard]] float SnapToDevicePixels(float dip, float pixelsPerDip) noexcept
 {
@@ -1357,7 +1374,8 @@ try
     // since the model no longer has them after the change; after the change the rows below glide by the rows it inserted or
     // removed, on the shared recorder's band rule.
     ControlHost* const animationHost = GetHost();
-    const bool animate               = animationHost && ! animationHost->GetTheme().reducedMotion;
+    // Round 3 (finding 4): a Tree that is not shown starts no glide and makes no picture; shown again, its rows are at rest.
+    const bool animate = animationHost && ! animationHost->GetTheme().reducedMotion && IsShownInHost(*this);
     Detail::TreeCollapsePicture picture; // adopted only when the collapse glides (M1)
     if (animate && ! expanded)
     {
@@ -1417,7 +1435,9 @@ try
         }
     }
     // The rows glide only when the item kept its row and the count moved the way the toggle moves it; any other edit lands.
-    const bool glides = animate && currentIndex == std::optional<size_t>(visibleIndex) && (expanded ? afterCount > count : afterCount < count);
+    // A delegate that hid the Tree (or an ancestor) leaves nothing to glide either.
+    const bool glides =
+        animate && currentIndex == std::optional<size_t>(visibleIndex) && (expanded ? afterCount > count : afterCount < count) && IsShownInHost(*this);
     if (glides)
     {
         BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount, scrollBeforeToggle, &picture);

@@ -1513,7 +1513,9 @@ Tree expansion and collapse retain their model, selection, focus, delegate and a
 The rows move on the [layout transition](#layout-transitions) recorder's band rule, at any row count: no row is captured,
 copied or sorted, and there is no row limit. An expand or collapse glides only when the delegate published the change
 before it returned, the toggled item kept its row and the row count moved the way the toggle moves it; any other change,
-reduced motion included, appears at once. A toggle that does not glide and changes no row count (an empty folder, a
+reduced motion included, appears at once. So does a toggle while the tree is not shown (it or an ancestor hidden, or on
+the page a `PageHost` is changing away from): it starts no glide and makes no picture, and the tree shown again draws its
+rows at rest. A toggle that does not glide and changes no row count (an empty folder, a
 delegate that applies the edit later, a refused toggle) leaves a glide in flight and its picture as they are; one that
 changes the count another way lands it.
 
