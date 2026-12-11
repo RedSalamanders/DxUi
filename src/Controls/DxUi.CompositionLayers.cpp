@@ -187,6 +187,7 @@ struct CompositionLayer final
     bool retiring = false;
     // Round 2a (review finding 5): Promoting, committed, its commit not yet confirmed; when the last commit returned; the frames
     // asked for its confirmation; the presented frames counted when it was first committed, and from there to the take-out frame.
+    bool committed           = false; // a commit has shown its visual with painted content (review finding 8)
     bool confirmPending      = false;
     int64_t commitTicks      = 0;
     uint32_t confirmAsks     = 0u;
@@ -228,6 +229,7 @@ struct CompositionLayers final
     std::array<RECT, 8u> askedRects{};        // ControlHost::PaintRegion's rectangles (a private type: copied, sizes checked)
     uint8_t askedCount       = 0u;
     bool askedFull           = false;
+    uint64_t askedEpoch      = 0u; // the host's invalidation epoch then (W2.4): no invalidation since, the region is the asked one
     uint64_t presentedFrames = 0u;
     bool frameBegun          = false;
     uint64_t presentsAtBegin = 0u;
@@ -268,6 +270,8 @@ void CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device) noexc
     static_cast<void>(device.Commit());
     layers.commitPending = false;
     ++layers.commits;
+    for (const auto& layer : layers.layers)
+        layer->committed = layer->committed || (layer->visualAdded && layer->paints != 0u);
     layers.shownVisuals = static_cast<size_t>(
         std::count_if(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->paints != 0u; }));
     if (std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->undrawn; }))
@@ -489,9 +493,11 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     };
     if (layer.state == LayerState::Demoting || ! inPlace || layer.paintedFrame == layers.frame)
         return leaveToLayer(layer);
-    // Round 2a: a committed promotion awaiting its confirmation, in a frame that repaints only what the layers asked for, is
-    // current: it is not painted (or committed) again, which would restart its confirmation.
-    if (layers.quietFrame && layer.state == LayerState::Promoting && layer.confirmPending && layer.paints != 0u && ! layer.undrawn)
+    // Round 2a: in a frame that repaints only what the layers asked for, a committed promotion awaiting its confirmation, or the
+    // frame that takes the subtree out of the main surface (review finding 8), finds the layer current: it is not painted (or
+    // committed) again, which would restart the confirmation or double the promotion's paint.
+    if (layers.quietFrame && layer.paints != 0u && ! layer.undrawn &&
+        ((layer.state == LayerState::Promoting && layer.confirmPending) || (layer.state == LayerState::Promoted && layer.removalPending)))
         return leaveToLayer(layer);
     ID2D1DeviceContext* const dc = host._d2dContext.get();
     if (! dc || ! host._dcompDevice || ! host._dcompVisual)
@@ -766,9 +772,13 @@ void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool capture
         // A frame asked with nothing in the region repaints one pixel (ControlHost::InvalidatePaintRegion).
         const bool onePixel = layers.askedCount == 0u && region.count == 1u && region.rects[0].left == 0 && region.rects[0].top == 0 &&
                               region.rects[0].right == 1 && region.rects[0].bottom == 1;
-        layers.quietFrame =
-            std::exchange(layers.asked, false) && ! region.full && ! layers.askedFull &&
-            (onePixel || (region.count == layers.askedCount && std::all_of(layers.askedRects.begin(), layers.askedRects.begin() + layers.askedCount, holds)));
+        // No host invalidation since the end of the last frame either: a region the layers' asks made whole (above half the view,
+        // PaintExtentAccess::AddPx) is quiet only so.
+        const bool sameRegion =
+            (region.full && layers.askedFull) ||
+            (! region.full && ! layers.askedFull &&
+             (onePixel || (region.count == layers.askedCount && std::all_of(layers.askedRects.begin(), layers.askedRects.begin() + layers.askedCount, holds))));
+        layers.quietFrame = std::exchange(layers.asked, false) && host._frameInvalidationEpoch == layers.askedEpoch && sameRegion;
     }
     layers.frameContext    = host._d2dContext.get();
     layers.captureOnly     = captureOnly;
@@ -801,6 +811,13 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         // protocol; the whole view is painted again, so the main surface holds the whole subtree before its visual goes.
         if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere) && layer.state != LayerState::Demoting)
         {
+            if (! layer.committed)
+            {
+                // Review finding 8: no commit has shown it (a Promoting layer: the main surface holds the subtree): it goes at once.
+                RemoveLayer(layers, index, host._dcompVisual.get());
+                invalidate = true;
+                continue;
+            }
             layer.state          = LayerState::Demoting;
             layer.mainShown      = 0u;
             layer.removalPending = false;
@@ -913,6 +930,7 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     std::copy(host._paintRegion.rects.begin(), host._paintRegion.rects.end(), layers.askedRects.begin());
     layers.askedCount = host._paintRegion.count;
     layers.askedFull  = host._paintRegion.full;
+    layers.askedEpoch = host._frameInvalidationEpoch;
     layers.asked      = quietBefore;
     ++layers.frame;
 }
@@ -1007,6 +1025,18 @@ bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) 
     CompositionLayer* const layer = FindLayer(layers, control);
     if (! layer)
         return false;
+    // Review finding 8: a layer no commit has shown goes at once (a Promoting layer: the main surface has painted the subtree all
+    // along); its removal needs no frame and shows nothing. Inside the layer's own paint, Divert finds it gone (review L1).
+    if (! layer->committed)
+    {
+        for (size_t index = 0u; index < layers.layers.size(); ++index)
+            if (layers.layers[index].get() == layer)
+            {
+                RemoveLayer(layers, index, host._dcompVisual.get());
+                break;
+            }
+        return true;
+    }
     // Design 3.4, demotion: the main surface paints the subtree from the next frame; the visual goes a presented frame later.
     if (layer->state != LayerState::Demoting)
     {

@@ -129,7 +129,7 @@ public:
 };
 
 // The promoted child: a soft edge (rings of low alpha outside its bounds), a half-transparent rounded fill, a rounded border,
-// and a label. `flips`: the fill changes color at every paint (the oracle's negative control).
+// and a label. `flips`: the fill has another color in a layer than in the main surface (the oracle's negative control).
 class Card final : public DxUi::Panel
 {
 public:
@@ -177,7 +177,8 @@ public:
                     brush,
                     1.0f);
         }
-        const bool flipped = _flips && (++_paints % 2u) == 0u;
+        // Round 2a: by context, not by count (a promotion with nothing changing now paints its layer once, review finding 8).
+        const bool flipped = _flips && ! inMain;
         if (auto* brush = host.GetSolidBrush(Rgb(flipped ? 0xC03030u : 0x3060C0u, 0.5f)))
             dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 8.0f, 8.0f), brush);
         if (auto* brush = host.GetSolidBrush(Rgb(0x101010u)))
@@ -189,7 +190,6 @@ public:
 
 private:
     bool _flips;
-    mutable uint32_t _paints = 0u;
 };
 
 struct Scene final
@@ -926,20 +926,30 @@ namespace
 {
 // Steps frames one at a time while the window has something to paint and checks, at each frame's present (what the layers
 // showed as of their last commit before it) and after its commit, that the main surface or a shown layer holds the card. The main
-// surface holds it after a frame that painted it there, lacks it after one that painted it only into a layer, and keeps what it
-// had after one that did not reach it. Returns the failures, empty when none.
+// surface holds it after a frame that painted it there, lacks it after one that painted it only into a layer or left it to one, and
+// keeps what it had after one that did not reach it. Returns the failures, empty when none.
 [[nodiscard]] std::string StepNeverNeither(AttachedHostWindow& window, const Card& card, bool& mainHolds, const char* phase)
 {
     std::string failures;
+    const auto diverts = [&window, &card]
+    {
+        for (const auto& layer : Layers(window.Host()).layers)
+            if (layer.owner == &card)
+                return layer.diverts;
+        return uint64_t{0u};
+    };
     for (int frame = 0; frame < 16 && (GetUpdateRect(window.Hwnd(), nullptr, FALSE) != FALSE || window.Host().DebugGetFramePacerStateForTest().deferred);
          ++frame)
     {
-        const size_t shownBefore = Layers(window.Host()).shownVisuals;
+        const size_t shownBefore     = Layers(window.Host()).shownVisuals;
+        const uint64_t divertsBefore = diverts();
         Step(window);
         const bool inMain = PaintedInMain(&card);
         const bool inLayer =
             std::any_of(t_cardPaints.begin(), t_cardPaints.end(), [&card](const auto& paint) noexcept { return paint.first == &card && ! paint.second; });
-        mainHolds               = inMain || (! inLayer && mainHolds);
+        // Round 2a: a main pass may leave the card to a layer it does not paint again (its content current, review finding 8).
+        const bool diverted     = diverts() > divertsBefore;
+        mainHolds               = inMain || (! inLayer && ! diverted && mainHolds);
         const size_t shownAfter = Layers(window.Host()).shownVisuals;
         std::cerr << std::format("    [W5.9] {} frame {}: main {}, layer painted {}, shown layers {} at the present and {} after the commit\n",
                                  phase,
@@ -1759,6 +1769,68 @@ void TestCompositionLayerPromotionDuringDemotionReturnsOnWarp()
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         }
         Require(failures.empty(), std::format("a promotion during a demotion is lost: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerWastesNoWorkOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        std::string failures;
+        {
+            // (a) Nothing inside the card changes: its promotion paints the layer once (the frame that takes the card out of the
+            // main surface does not paint it again).
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            const ScreenModel model = PromoteObserved(*window, *scene.card);
+            const uint64_t paints   = Layers(host).layers.front().paints;
+            std::cerr << std::format("    [W5.9] the promotion painted the layer {} time(s)\n", paints);
+            if (paints != 1u)
+                failures += std::format("the promotion painted the layer {} times, nothing inside having changed", paints);
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            window.reset();
+        }
+        {
+            // (b) A layer demoted before any commit showed it (its subtree's own first paint into it demotes it) goes at once: no
+            // commit ever shows its visual, and the card stays whole in the main surface.
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            ScreenModel model         = StartModel(host);
+            scene.card->demoteInPaint = true;
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card is promoted");
+            size_t mostShown = 0u;
+            for (int frame = 0; frame < 8 && (GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE || host.DebugGetFramePacerStateForTest().deferred);
+                 ++frame)
+            {
+                Require(AwaitFrameCreditForTest(host), "a credit for the layer frame");
+                static_cast<void>(UpdateWindow(window->Hwnd()));
+                Observe(host, *scene.card, model, std::format("a layer demoted before its first commit, frame {}", frame));
+                mostShown = (std::max)(mostShown, Layers(host).shownVisuals);
+            }
+            scene.card->demoteInPaint = false;
+            if (mostShown != 0u)
+                failures +=
+                    std::format("{}a layer demoted before any commit showed it was committed shown ({} visual(s))", failures.empty() ? "" : "; ", mostShown);
+            if (! Layers(host).layers.empty() || DxUi::Detail::DebugLiveCompositionLayersForTest() != 0u || ! model.mainWhole)
+                failures +=
+                    std::format("{}the layer demoted before its first commit did not go with the card whole in the main surface", failures.empty() ? "" : "; ");
+            failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
+            window.reset();
+        }
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the windows close");
+        Require(failures.empty(), std::format("a layer wastes work: {}", failures).c_str());
     });
 }
 #pragma warning(pop)

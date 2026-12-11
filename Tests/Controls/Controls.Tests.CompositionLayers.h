@@ -64,3 +64,6 @@ void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp();
 // Round 2a, review finding 7: a promotion asked while the layer is demoting (before any frame of the demotion, and after its first)
 // returns the layer to Promoting: it is painted again, committed and confirmed, ends promoted and is not removed.
 void TestCompositionLayerPromotionDuringDemotionReturnsOnWarp();
+// Round 2a, review finding 8: a promotion with nothing changing inside paints its layer once; a layer demoted before any commit
+// showed it (in its subtree's first paint into it) goes at once, no commit showing its visual, the card whole in the main surface.
+void TestCompositionLayerWastesNoWorkOnWarp();
