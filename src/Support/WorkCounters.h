@@ -165,8 +165,13 @@
     X(lists, gridGroupWalks)           /* Grid walks over every ordered group: row extents for groups not the cached layout (W10.1). */                        \
     X(lists, gridGroupLayoutRebuilds)  /* Grid group-layout cache fills: one collection and its collapsed-row prefix. */                                       \
     X(lists, gridGroupsVisited)        /* Groups a Grid's visible-body walk (paint, hit test, metrics) stepped through, one per group (W5.7 review L-h). */    \
+    X(lists, gridPlaceholderCells)     /* Placeholder bars a Grid paint drew for the cells of rows its model has not got yet (W10.3). */                       \
+    X(lists, gridRowArrivals)          /* Grid::NotifyRowStatesChanged calls accepted: the current generation, on the owner thread (W10.3). */                 \
     X(lists, gridRowExtentsBuilds)     /* Builds of a Grid's cached row extents (W10.1): groups, row count or a height changed. */                             \
+    X(lists, gridRowRequests)          /* IGridRowAvailability::RequestRows calls a Grid made, empty wants included (W10.3). */                                \
+    X(lists, gridRowRuns)              /* IGridRowAvailability::GetRowRun calls a Grid paint made (W10.3). */                                                  \
     X(lists, gridSelectionCopies)      /* Copies of a Grid's whole ordered selection (Ctrl+C, a Ctrl+Shift range, data-path verification). */                  \
+    X(lists, gridStaleArrivals)        /* Grid::NotifyRowStatesChanged calls refused for another generation than the current one (W10.3). */                   \
     X(lists, listExtentsSteps)         /* Search steps of the list extents (W10.1): binary-search halvings over exceptions and boundary corrections. */        \
     X(lists, treeIdIndexBuilds)        /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                          \
     X(lists, treeItemReads)            /* ITreeModel::GetVisibleItem calls a Tree made outside Paint, ITreeModel's own FindVisibleItemById included. */        \

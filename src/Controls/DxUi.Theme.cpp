@@ -317,6 +317,22 @@ GridProgressVisualStyle ResolveGridProgressVisualStyle(const ThemePalette& theme
     return style;
 }
 
+GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
+    const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected, bool failed) noexcept
+{
+    GridPlaceholderVisualStyle style{};
+    if (theme.highContrast)
+    {
+        // System colours stay pure: no tint, an outline in the row's own role.
+        style.outline = failed ? theme.errorText : selected ? rowText : theme.disabledText;
+        return style;
+    }
+    const float amount = failed ? 0.20f : selected ? 0.25f : theme.dark ? 0.12f : 0.10f;
+    style.fill         = BlendColor(opaqueRowFill, failed ? theme.errorText : rowText, amount);
+    style.fill.a       = 1.0f;
+    return style;
+}
+
 ButtonVisualStyle ResolveButtonAppearanceVisualStyle(const ThemePalette& theme,
                                                      ButtonVisualStyle style,
                                                      ButtonAppearance appearance,

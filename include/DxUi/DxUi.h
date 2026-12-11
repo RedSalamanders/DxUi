@@ -1478,6 +1478,42 @@ public:
     [[nodiscard]] virtual std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept = 0;
 };
 
+// Header capability: ModelRowState, ModelRowRun, IGridRowAvailability and Grid::NotifyRowStatesChanged (W10.3).
+#define DXUI_HAS_ASYNC_MODELS 1
+
+enum class ModelRowState : uint8_t
+{
+    Ready,
+    Pending,
+    Failed,
+};
+
+// The run of rows from `first` that share one state: `count` is in [1, maxCount] (0 only when maxCount is 0).
+struct ModelRowRun
+{
+    ModelRowState state = ModelRowState::Ready;
+    size_t count        = 0u;
+};
+
+// Optional. A Grid model that also derives from this is asked which rows it has before their content is read: a row that
+// is not Ready keeps its identity (GetStableRowId, the counts, the groups and the columns are read as always) and the Grid
+// reads no GetCellData or GetRowStyle of it, drawing a placeholder instead. Owner thread only. Neither call may block,
+// throw or call back into the Grid. A row reported Ready stays readable until control returns to the application's message
+// loop, or until the model publishes a change.
+class IGridRowAvailability
+{
+public:
+    IGridRowAvailability()                                       = default;
+    IGridRowAvailability(const IGridRowAvailability&)            = default;
+    IGridRowAvailability& operator=(const IGridRowAvailability&) = default;
+    virtual ~IGridRowAvailability()                              = default;
+
+    [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept = 0;
+    // The rows the Grid wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer comes
+    // later through Grid::NotifyRowStatesChanged with this generation, never from inside this call.
+    virtual void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept = 0;
+};
+
 class Grid;
 class Tree;
 class NativeTextStoreTarget;
@@ -6557,6 +6593,18 @@ public:
     {
         return _modelAssignment;
     }
+    // W10.3, for a model that is also an IGridRowAvailability (found once by SetModel). Rows [firstRow, firstRow + count)
+    // changed state (arrived, failed, or evicted back to pending) for `generation`: repaints those of them in view and reads
+    // nothing. False, with nothing done, for another generation, a model that is not an IGridRowAvailability, or a call from
+    // another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
+    bool NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t generation) noexcept;
+    // The generation the Grid's row requests carry now: it moves with every model assignment and published data change.
+    [[nodiscard]] uint64_t GetRowRequestGeneration() const noexcept
+    {
+        return _modelRevision;
+    }
+    // Per-instance accessible status of pending rows; empty restores the English default "Loading".
+    void SetPendingStateText(std::wstring text);
 
     [[nodiscard]] GridSelectionModel& GetSelectionModel() noexcept;
     [[nodiscard]] const GridSelectionModel& GetSelectionModel() const noexcept;
@@ -6674,6 +6722,11 @@ public:
         std::optional<bool> animatedVisibleCells;
     };
     [[nodiscard]] GridDebugPaintBookkeeping DebugGetPaintBookkeeping() const noexcept;
+    // W10.3: the rows whose placeholders the paints drew (clipped to the body), kept without reading the model.
+    [[nodiscard]] std::span<const D2D1_RECT_F> DebugGetPlaceholderRowRects() const noexcept
+    {
+        return _placeholderRowRects;
+    }
     // W10.1 review L4: whether the cell whose buffers a paint or a pointer move reuses holds model data (any text, or an icon
     // bitmap reference) between them; false once each has returned it.
     [[nodiscard]] bool DebugHoldsCellData() const noexcept;
@@ -6966,7 +7019,59 @@ private:
     uint64_t _modelBindingRevision = 0u; // Model or delegate replaced: operations in progress stop.
     uint64_t _modelAssignment      = 0u; // Model assigned: UI Automation peers of the old rows retire.
     IGridModel* _model             = nullptr;
-    IGridDelegate* _delegate       = nullptr;
+    // W10.3: asynchronous rows. The want is one range of rows with its generation (count 0: none).
+    struct RowWant final
+    {
+        size_t first        = 0u;
+        size_t count        = 0u;
+        uint64_t generation = 0u;
+    };
+    // The pending episode: none; its first 150 ms, in which pending cells draw nothing; or shown, their placeholders drawn.
+    enum class PendingEpisode : uint8_t
+    {
+        None,
+        Grace,
+        Shown,
+    };
+    IGridRowAvailability* _rowAvailability  = nullptr; // _model as an availability, found once by SetModel
+    DWORD _rowOwnerThreadId                 = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
+    mutable PendingEpisode _pendingEpisode  = PendingEpisode::None;
+    mutable uint64_t _pendingEpisodeStartMs = 0u; // on the host's animation clock
+    mutable RowWant _rowWant;                     // the last want sent
+    mutable RowWant _deferredRowWant;             // a want held while the list moves fast, sent once it has rested 50 ms
+    mutable uint64_t _deferredRowWantAtMs    = 0u;
+    mutable double _deferredRowWantOffsetDip = 0.0; // the vertical offset the held want was made at
+    std::wstring _pendingStateText;
+    // The rows whose placeholders the paints drew, clipped to the body, each once: what a pulse repaints alone (W10.3).
+    mutable std::vector<D2D1_RECT_F> _placeholderRowRects;
+    // The placeholders' opacity, taken from this one place (a pulse is a later slice).
+    [[nodiscard]] static float PlaceholderOpacity() noexcept
+    {
+        return 1.0f;
+    }
+    // A pending or failed row's cells as Paint draws them: the column separators, and a placeholder per cell when showBars.
+    struct PlaceholderRow final
+    {
+        D2D1_RECT_F rowRect         = D2D1::RectF();
+        D2D1_RECT_F visibleItemRect = D2D1::RectF();
+        D2D1_RECT_F bodyRect        = D2D1::RectF();
+        uint64_t rowId              = 0u;
+        D2D1_COLOR_F opaqueFill     = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+        D2D1_COLOR_F text           = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+        D2D1_COLOR_F separator      = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+        size_t beginDisplay         = 0u;
+        size_t endDisplay           = 0u;
+        bool selected               = false;
+        bool failed                 = false;
+        bool showBars               = false;
+        bool record                 = false; // keep the row's rectangle among _placeholderRowRects
+    };
+    void PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) const;
+    void SendRowWant(const RowWant& want) const noexcept;
+    void CancelRowWant() const noexcept;
+    void InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t count) const;
+    void AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs);
+    IGridDelegate* _delegate = nullptr;
     mutable std::vector<std::wstring> _columnIds;
     mutable std::vector<float> _columnWidths;
     mutable std::vector<size_t> _columnDisplayOrder;

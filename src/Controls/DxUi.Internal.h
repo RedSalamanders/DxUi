@@ -2317,6 +2317,17 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                              float focusStrength) noexcept;
 [[nodiscard]] ComboBoxVisualStyle ResolveComboBoxVisualStyle(
     const ThemePalette& theme, ComboBoxVariant variant, bool enabled, bool hovered, bool popupOpen, bool focused, bool keyboardFocused) noexcept;
+// W10.3: the placeholder of a cell whose row the model has not got (Pending) or could not get (Failed), derived from the
+// row's opaque fill and its text: a tint in ordinary contrast (the text over the fill at 10 %, 12 % in dark, 25 % on a
+// selected row; errorText at 20 % for a failed row), a 1 DIP outline and no fill in High Contrast (GrayText, the selection
+// text on a selected row, errorText for a failed row).
+struct GridPlaceholderVisualStyle final
+{
+    D2D1_COLOR_F fill    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+    D2D1_COLOR_F outline = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+};
+[[nodiscard]] GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
+    const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected, bool failed) noexcept;
 
 // Resolve `target` by walking the live tree under `root`; `target` is never dereferenced unless it is found there,
 // so a removed (possibly destroyed) control is a safe argument. Interactive also requires every ancestor to be

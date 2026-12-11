@@ -1,7 +1,9 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.GridDataPaths.h"
 #include "Controls.Tests.GridMultilineFixtures.h"
+#include "Controls.Tests.RegionFrameProbe.h"
 #include "Support.Tests.FatalChildren.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <atomic>
 #include <cmath>
@@ -9,6 +11,7 @@
 #include <functional>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -6443,6 +6446,637 @@ void TestGridSetModelReleasesThePreviousBorrowedModelOnReturn()
 }
 
 #include "Controls.Tests.GridVirtualRows.h"
+
+// --- W10.3 slice 1: a model reports rows as pending (IGridRowAvailability); the Grid reads no content of them, draws a
+// placeholder bar per cell after a grace of 150 ms, asks for the rows it wants and repaints the rows that arrive.
+
+// Three columns: leading text (150 DIP), trailing text (150 DIP), checkboxes (60 DIP). Row r has the id 1000 + r.
+class PendingRowsGridModel final : public DxUi::IGridModel, public DxUi::IGridRowAvailability
+{
+public:
+    struct Request
+    {
+        size_t first        = 0u;
+        size_t count        = 0u;
+        uint64_t generation = 0u;
+    };
+    explicit PendingRowsGridModel(size_t rows) : _states(rows, DxUi::ModelRowState::Pending)
+    {
+        requests.reserve(64u);
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return _states.size();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 3u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        DxUi::GridColumnDesc desc;
+        desc.id            = std::to_wstring(column);
+        desc.title         = L"C" + desc.id;
+        desc.widthDip      = column == 2u ? 60.0f : 150.0f;
+        desc.multiline     = false;
+        desc.kind          = column == 2u ? DxUi::GridColumnKind::Checkbox : DxUi::GridColumnKind::Text;
+        desc.textAlignment = column == 1u ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
+        return desc;
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        ++cellReads;
+        if (_states.at(row) != DxUi::ModelRowState::Ready)
+            ++pendingCellReads;
+        rowsRead.insert(row);
+        if (onGetCellData)
+            onGetCellData(row);
+        if (column == 2u)
+        {
+            cell.kind    = DxUi::GridCellKind::Checkbox;
+            cell.checked = row % 2u == 0u;
+        }
+        else
+            cell.text = std::format(L"Row {} {}", row, column);
+    }
+    [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
+    {
+        ++styleReads;
+        if (_states.at(row) != DxUi::ModelRowState::Ready)
+            ++pendingStyleReads;
+        return {};
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return 1000u + row;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id >= 1000u && id - 1000u < _states.size() ? std::optional<size_t>(static_cast<size_t>(id - 1000u)) : std::nullopt;
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        ++runCalls;
+        if (maxCount == 0u || first >= _states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        size_t count = 1u;
+        while (count < maxCount && first + count < _states.size() && _states[first + count] == _states[first])
+            ++count;
+        return {_states[first], count};
+    }
+    void RequestRows(size_t first, size_t count, uint64_t generation) noexcept override
+    {
+        requests.push_back({first, count, generation});
+    }
+    void SetState(size_t first, size_t count, DxUi::ModelRowState state)
+    {
+        for (size_t row = first; row < first + count && row < _states.size(); ++row)
+            _states[row] = state;
+    }
+    void ResetCounts() noexcept
+    {
+        cellReads = pendingCellReads = styleReads = pendingStyleReads = runCalls = 0u;
+        rowsRead.clear();
+    }
+    mutable uint64_t cellReads         = 0u;
+    mutable uint64_t pendingCellReads  = 0u;
+    mutable uint64_t styleReads        = 0u;
+    mutable uint64_t pendingStyleReads = 0u;
+    mutable uint64_t runCalls          = 0u;
+    mutable std::set<size_t> rowsRead;
+    std::vector<Request> requests;
+    std::function<void(size_t)> onGetCellData;
+
+private:
+    std::vector<DxUi::ModelRowState> _states;
+};
+
+// A Grid of 400 x 200 DIP (24 DIP header and rows) on an attached, non-activating window, its clock frozen at 1,000 ms.
+// Paint() draws it whole (a capture, which presents nothing).
+class PendingGridWindow final
+{
+public:
+    explicit PendingGridWindow(size_t rows) : model(rows)
+    {
+        auto root = std::make_unique<DxUi::Panel>();
+        panel     = root.get();
+        grid      = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 200.0f)); // no horizontal scrollbar
+        grid->SetRowHeightDip(24.0f);
+        grid->SetHeaderHeightDip(24.0f);
+        grid->SetModel(&model);
+        window.Host().SetRoot(std::move(root));
+        window.Host().DebugSetAnimationClockForTest(nowMs);
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    }
+    ~PendingGridWindow()
+    {
+        window.Host().DebugSetAnimationClockForTest(std::nullopt);
+    }
+    PendingGridWindow(const PendingGridWindow&)            = delete;
+    PendingGridWindow& operator=(const PendingGridWindow&) = delete;
+    PendingGridWindow(PendingGridWindow&&)                 = delete;
+    PendingGridWindow& operator=(PendingGridWindow&&)      = delete;
+    void At(uint64_t ms)
+    {
+        nowMs = ms;
+        window.Host().DebugSetAnimationClockForTest(nowMs);
+    }
+    void Paint()
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture), "the pending Grid paints");
+    }
+    // The model rows the body shows, by hit testing its first and last pixel rows.
+    [[nodiscard]] std::pair<size_t, size_t> ViewRows() const
+    {
+        const std::optional<size_t> first = grid->FindRowAtPoint(DxUi::PointDip{10.0f, 25.0f});
+        const std::optional<size_t> last  = grid->FindRowAtPoint(DxUi::PointDip{10.0f, 197.0f});
+        Require(first.has_value() && last.has_value(), "the body shows rows");
+        return {*first, *last};
+    }
+    PendingRowsGridModel model;
+    AttachedHostWindow window;
+    DxUi::Panel* panel = nullptr;
+    DxUi::Grid* grid   = nullptr;
+    uint64_t nowMs     = 1'000u;
+};
+
+// Test 1: a pending row's content is never read; one GetRowRun covers a viewport of one state.
+void TestGridPendingRowsReadNoContent()
+{
+    std::cout << std::format("    [W10.3] sizeof(Grid) = {} bytes\n", sizeof(DxUi::Grid));
+    PendingGridWindow fixture(100u);
+    const DxUi::Detail::WorkCounterScope work;
+    fixture.Paint();
+    Require(fixture.model.pendingCellReads == 0u && fixture.model.pendingStyleReads == 0u,
+            std::format("a pending row's GetCellData and GetRowStyle are never called ({} cell reads, {} style reads)",
+                        fixture.model.pendingCellReads,
+                        fixture.model.pendingStyleReads)
+                .c_str());
+    Require(fixture.model.runCalls == 1u && work.Delta().lists.gridRowRuns == 1u,
+            std::format("a viewport of pending rows is one GetRowRun ({} calls)", fixture.model.runCalls).c_str());
+
+    fixture.model.SetState(0u, 4u, DxUi::ModelRowState::Ready);
+    fixture.model.ResetCounts();
+    fixture.Paint();
+    Require(fixture.model.pendingCellReads == 0u && fixture.model.pendingStyleReads == 0u, "still no content read of a pending row");
+    Require(fixture.model.cellReads > 0u && fixture.model.rowsRead == std::set<size_t>{0u, 1u, 2u, 3u}, "the ready rows are read, and only they");
+    Require(fixture.model.styleReads == 4u, "each ready row's style is read once");
+    Require(fixture.model.runCalls == 2u, std::format("a ready run and a pending run: two GetRowRun ({} calls)", fixture.model.runCalls).c_str());
+}
+
+// Test 2: one want for a resting viewport, with one viewport of overscan each side, replacing the previous one; none after an
+// arrival that covers it; a jump far away waits until the list rests 50 ms.
+void TestGridPendingRowsAreRequestedOnceWithOverscan()
+{
+    PendingGridWindow fixture(1'000u);
+    const DxUi::Detail::WorkCounterScope work;
+    fixture.Paint();
+    const auto [first, last] = fixture.ViewRows();
+    const size_t viewRows    = last - first + 1u;
+    Require(fixture.model.requests.size() == 1u && work.Delta().lists.gridRowRequests == 1u,
+            std::format("one RequestRows for a resting viewport ({} made)", fixture.model.requests.size()).c_str());
+    const PendingRowsGridModel::Request want = fixture.model.requests.back();
+    Require(want.first == 0u && want.count == last + 1u + viewRows && want.generation == fixture.grid->GetRowRequestGeneration(),
+            std::format("the want is the view [{}, {}] and one viewport after it (clipped at row 0): [{}, +{}) generation {}",
+                        first,
+                        last,
+                        want.first,
+                        want.count,
+                        want.generation)
+                .c_str());
+    fixture.Paint();
+    Require(fixture.model.requests.size() == 1u, "a repaint of the same view asks nothing more");
+
+    // A small scroll stays inside the want: nothing asked.
+    fixture.grid->DebugSetVerticalScrollOffset(24.0 * static_cast<double>(viewRows / 2u));
+    fixture.Paint();
+    Require(fixture.model.requests.size() == 1u, "a scroll inside the want asks nothing");
+
+    // A jump far away is outside the want: the request waits until the list has rested 50 ms, then replaces the want.
+    fixture.grid->DebugSetVerticalScrollOffset(24.0 * 500.0);
+    fixture.Paint();
+    Require(fixture.model.requests.size() == 1u, "a view outside the want asks nothing at once");
+    static_cast<void>(fixture.grid->Tick(fixture.window.Host(), fixture.nowMs + 49u));
+    Require(fixture.model.requests.size() == 1u, "nothing before the list has rested 50 ms");
+    fixture.At(fixture.nowMs + 50u);
+    static_cast<void>(fixture.window.Host().DebugAnimationTickForTest(fixture.nowMs));
+    const auto [farFirst, farLast] = fixture.ViewRows();
+    Require(fixture.model.requests.size() == 2u, "the resting list asks once, at the deadline the schedule ticks");
+    const PendingRowsGridModel::Request farWant = fixture.model.requests.back();
+    const size_t farRows                        = farLast - farFirst + 1u;
+    Require(farWant.first == farFirst - farRows && farWant.count == 3u * farRows,
+            std::format("the far want is the view [{}, {}] with one viewport each side: [{}, +{})", farFirst, farLast, farWant.first, farWant.count).c_str());
+
+    // The rows arrive: the paint that shows them asks nothing.
+    fixture.model.SetState(farWant.first, farWant.count, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(farWant.first, farWant.count, farWant.generation), "the arrival is accepted");
+    fixture.Paint();
+    Require(fixture.model.requests.size() == 2u, "no RequestRows after an arrival that covers the view");
+}
+
+// Test 3 and test 6: an arrival repaints only the arrived rows in view and reads nothing itself; an arrival made from inside
+// the Grid's own paint (a cell read) is neither lost nor recursive. Native region frames at 96 DPI; the model counts the reads.
+void TestGridRowArrivalRepaintsOnlyTheArrivedRows()
+{
+    const bool ran = RegionFrameProbe::RunOnProbeThread([]
+    {
+        PendingRowsGridModel model(200u);
+        AttachedHostWindow window;
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+        grid->SetRowHeightDip(24.0f);
+        grid->SetHeaderHeightDip(24.0f);
+        grid->SetModel(&model);
+        window.Host().SetRoot(std::move(root));
+        window.Host().DebugSetAnimationClockForTest(10'000u);
+        const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+        RegionFrameProbe::PlaceAt96Dpi(window, SIZE{320, 220});
+        // The shown window settles past the grace (the placeholders shown, no deadline of the Grid left): frames until a round
+        // of the schedule and the pump presents nothing.
+        for (const uint64_t nowMs : {10'000u, 10'200u})
+        {
+            window.Host().DebugSetAnimationClockForTest(nowMs);
+            for (int round = 0; round < 16; ++round)
+            {
+                const DxUi::Detail::WorkCounterScope settle;
+                static_cast<void>(window.Host().DebugAnimationTickForTest(nowMs));
+                RegionFrameProbe::PumpFrames(window);
+                if (settle.Delta().frame.presents == 0u)
+                    break;
+            }
+        }
+        Require(! grid->DebugGetPlaceholderRowRects().empty(), "past the grace, the pending rows show their placeholders");
+        const uint64_t generation = grid->GetRowRequestGeneration();
+
+        // Rows 2 and 3 arrive; row 150 (out of view) with them.
+        model.SetState(2u, 2u, DxUi::ModelRowState::Ready);
+        model.SetState(150u, 1u, DxUi::ModelRowState::Ready);
+        model.ResetCounts();
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            Require(grid->NotifyRowStatesChanged(2u, 2u, generation) && grid->NotifyRowStatesChanged(150u, 1u, generation), "the arrivals are accepted");
+            Require(model.runCalls == 0u && model.cellReads == 0u && model.styleReads == 0u, "an arrival reads no row of the model");
+            Require(work.Delta().lists.gridRowArrivals == 2u, "both arrivals are counted");
+            RegionFrameProbe::PumpFrames(window);
+            const auto frame = work.Delta().frame;
+            std::cout << std::format(
+                "    [W10.3] arrival of rows 2-3: {} present(s), {} partial, {} pixels\n", frame.presents, frame.presentsPartial, frame.presentPixels);
+            DxUi::Detail::ForEachWorkCounter(work.Delta(),
+                                             [](const char* group, const char* name, uint64_t value)
+            {
+                if (value != 0u && std::string_view(group) == "frame")
+                    std::cout << std::format("      {}.{} = {}\n", group, name, value);
+            });
+            Require(frame.presentsPartial >= 1u && frame.presentPixels > 0u && frame.presentPixels <= 304u * 52u,
+                    std::format("the arrival presents the two rows alone ({} pixels)", frame.presentPixels).c_str());
+            Require(model.rowsRead == std::set<size_t>{2u, 3u} && model.pendingCellReads == 0u, "the frame reads the arrived rows alone");
+        }
+
+        std::cout << "    [W10.3] the arrival's region frame is verified\n";
+        // Test 6: row 0 arrives from inside the paint, while row 4 (ready) is read: row 0 was already drawn pending.
+        model.SetState(4u, 1u, DxUi::ModelRowState::Ready);
+        bool inNotify       = false;
+        bool notified       = false;
+        uint64_t recursion  = 0u;
+        model.onGetCellData = [&](size_t row)
+        {
+            if (inNotify)
+                ++recursion;
+            if (row != 4u || notified)
+                return;
+            notified = true;
+            model.SetState(0u, 1u, DxUi::ModelRowState::Ready);
+            inNotify = true;
+            Require(grid->NotifyRowStatesChanged(0u, 1u, generation), "the arrival made during the paint is accepted");
+            inNotify = false;
+        };
+        // The model changes row 0 in the middle of row 4's region frame, so that frame ends with row 0 still drawn pending and
+        // its repaint asked of the next frame: the frame verifier, which compares each frame with a whole paint of the state at
+        // its end, would call that row stale. It is off for these frames; the reads below show the next frame repaints row 0.
+        const bool verifying = DxUi::Detail::GetPaintRegionVerificationForTest();
+        DxUi::Detail::SetPaintRegionVerificationForTest(false);
+        const auto restoreVerification = wil::scope_exit([verifying] { DxUi::Detail::SetPaintRegionVerificationForTest(verifying); });
+        static_cast<void>(grid->NotifyRowStatesChanged(4u, 1u, generation));
+        model.ResetCounts();
+        RegionFrameProbe::PumpFrames(window);
+        model.onGetCellData = nullptr;
+        Require(notified && recursion == 0u, "the arrival made during the paint paints nothing inside the call");
+        Require(model.rowsRead.contains(0u) && model.rowsRead.contains(4u), "the row that arrived during the paint is repainted by a later frame (not lost)");
+    });
+    if (! ran)
+        std::cout << "    [W10.3] no interactive window station: the region frames were not run\n";
+}
+
+// Test 4: a stale generation, a model that is not an availability and another thread are refused, and repaint nothing.
+void TestGridRowArrivalRefusals()
+{
+    PendingGridWindow fixture(100u);
+    fixture.Paint();
+    const uint64_t generation = fixture.grid->GetRowRequestGeneration();
+    fixture.grid->NotifyDataChanged();
+    Require(fixture.grid->GetRowRequestGeneration() != generation, "a published change moves the generation");
+    fixture.Paint();
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t invalidations = fixture.window.Host().DebugGetInvalidateCount();
+        Require(! fixture.grid->NotifyRowStatesChanged(0u, 4u, generation), "a stale generation is refused");
+        Require(work.Delta().lists.gridStaleArrivals == 1u && work.Delta().lists.gridRowArrivals == 0u, "the stale arrival is counted");
+        Require(work.Delta().frame.invalidations == 0u && fixture.window.Host().DebugGetInvalidateCount() == invalidations,
+                "the stale arrival repaints nothing");
+    }
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 4u, fixture.grid->GetRowRequestGeneration()), "the current generation is accepted");
+
+    DWORD refusal = 0u;
+    bool refused  = false;
+    std::thread foreign([&]
+    {
+        SetLastError(0u);
+        refused = ! fixture.grid->NotifyRowStatesChanged(0u, 1u, fixture.grid->GetRowRequestGeneration());
+        refusal = GetLastError();
+    });
+    foreign.join();
+    Require(refused && refusal == ERROR_INVALID_THREAD_ID, "an arrival from another thread is refused and reported");
+
+    ArithmeticGridModel plain(50u, {});
+    fixture.grid->SetModel(&plain);
+    Require(! fixture.grid->NotifyRowStatesChanged(0u, 1u, fixture.grid->GetRowRequestGeneration()), "a model that is not an availability is refused");
+    fixture.grid->SetModel(nullptr);
+}
+
+// Test 5: no bar before the pending episode is 150 ms old, the bar after; rows scrolled in later show theirs at once; data is
+// never delayed; the grace deadline keeps a request the Grid already holds.
+void TestGridPlaceholdersWaitForTheGrace()
+{
+    PendingGridWindow fixture(1'000u);
+    auto& host = fixture.window.Host();
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        fixture.Paint();
+        Require(work.Delta().lists.gridPlaceholderCells == 0u, "no bar at the start of the episode");
+    }
+    // Rows that arrive during the grace draw their content at once.
+    fixture.model.SetState(0u, 2u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 2u, fixture.grid->GetRowRequestGeneration()), "the early arrival is accepted");
+    fixture.At(1'100u);
+    fixture.model.ResetCounts();
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        fixture.Paint();
+        Require(work.Delta().lists.gridPlaceholderCells == 0u && fixture.model.rowsRead == std::set<size_t>{0u, 1u},
+                "100 ms in: the arrived rows draw their content, the pending ones nothing");
+    }
+    Require(host.DebugScheduleHoldsControlForTest(fixture.grid), "the Grid holds a tick for the end of the grace");
+    fixture.At(1'149u);
+    static_cast<void>(host.DebugAnimationTickForTest(1'149u));
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        fixture.Paint();
+        Require(work.Delta().lists.gridPlaceholderCells == 0u, "149 ms in: still no bar");
+    }
+    fixture.At(1'150u);
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        static_cast<void>(host.DebugAnimationTickForTest(1'150u));
+        Require(work.Delta().frame.tickCalls >= 1u, "the schedule ticks the Grid at the end of the grace");
+        fixture.Paint();
+        Require(work.Delta().lists.gridPlaceholderCells > 0u, "150 ms in: the pending cells draw their bars");
+    }
+    // Rows scrolled in during an episode older than 150 ms show their bars at once.
+    fixture.grid->DebugSetVerticalScrollOffset(24.0 * 3.0);
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        fixture.Paint();
+        Require(work.Delta().lists.gridPlaceholderCells > 0u, "rows scrolled in later show their bars at once");
+    }
+
+    // A Grid that already ticks every frame (a busy header) keeps doing so: the grace deadline does not replace it.
+    PendingGridWindow busy(100u);
+    busy.grid->SetHeaderBusy(true);
+    busy.Paint();
+    for (uint64_t frame = 1u; frame <= 3u; ++frame)
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        busy.At(1'000u + frame * 16u);
+        static_cast<void>(busy.window.Host().DebugAnimationTickForTest(busy.nowMs));
+        Require(work.Delta().frame.tickCalls >= 1u, std::format("the busy Grid is ticked at frame {} of the grace", frame).c_str());
+    }
+}
+
+// Test 7: hidden, and removed from its host: an empty want is sent once; nothing is sent to a replaced model.
+void TestGridPendingWantIsCancelledWhenHiddenOrRemoved()
+{
+    PendingGridWindow fixture(1'000u);
+    fixture.Paint();
+    Require(fixture.model.requests.size() == 1u && fixture.model.requests.back().count > 0u, "the shown Grid wants its rows");
+    fixture.grid->SetVisible(false);
+    Require(fixture.model.requests.size() == 2u && fixture.model.requests.back().count == 0u, "hiding the Grid sends an empty want");
+    fixture.grid->SetVisible(true);
+    fixture.grid->SetVisible(false);
+    Require(fixture.model.requests.size() == 2u, "the empty want is sent once");
+    fixture.grid->SetVisible(true);
+    fixture.Paint();
+    Require(fixture.model.requests.size() == 3u && fixture.model.requests.back().count > 0u, "shown again, the Grid wants its rows again");
+    std::unique_ptr<DxUi::Control> removed = fixture.panel->TakeChild(0u);
+    Require(removed.get() == fixture.grid, "the Grid is taken out of its host");
+    Require(fixture.model.requests.size() == 4u && fixture.model.requests.back().count == 0u, "removed from its host, the Grid sends an empty want");
+    removed.reset();
+    Require(fixture.model.requests.size() == 4u, "a destroyed Grid sends nothing");
+
+    // A replaced model hears nothing more.
+    PendingGridWindow replaced(1'000u);
+    replaced.Paint();
+    Require(replaced.model.requests.size() == 1u, "the first model is asked its rows");
+    PendingRowsGridModel next(10u);
+    next.SetState(0u, 10u, DxUi::ModelRowState::Ready);
+    replaced.grid->SetModel(&next);
+    replaced.grid->SetVisible(false);
+    Require(replaced.model.requests.size() == 1u && next.requests.empty(), "nothing is sent to a replaced model, nor a want the new one never had");
+}
+
+// Test 8: the bar itself, by pixels. Row 0 plain, row 1 alternate, row 2 selected, row 3 hovered; light, dark and High
+// Contrast at 96 and 144 DPI, and right to left. A bar lies in the cell's content rectangle (8 DIP sides, 3 DIP top and
+// bottom), centred, 8 DIP high, 40 to 85 % of the content width from the column's leading edge; a checkbox column has a
+// 12 DIP square. The same rows draw the same bars every time.
+void TestGridPlaceholderBarsByPixels()
+{
+    enum class Look : uint8_t
+    {
+        Light,
+        Dark,
+        HighContrast,
+    };
+    struct Case
+    {
+        Look look        = Look::Light;
+        UINT dpi         = 96u;
+        bool rtl         = false;
+        const char* name = "";
+    };
+    const std::array cases{Case{Look::Light, 96u, false, "light 96"},
+                           Case{Look::Dark, 96u, false, "dark 96"},
+                           Case{Look::HighContrast, 96u, false, "high contrast 96"},
+                           Case{Look::Light, 144u, false, "light 144"},
+                           Case{Look::Dark, 144u, false, "dark 144"},
+                           Case{Look::HighContrast, 144u, false, "high contrast 144"},
+                           Case{Look::Light, 96u, true, "light 96 right to left"}};
+    const bool ran = RegionFrameProbe::RunOnProbeThread([&]
+    {
+        for (const Case& test : cases)
+        {
+            const float scale = static_cast<float>(test.dpi) / 96.0f;
+            PendingRowsGridModel model(40u);
+            AttachedHostWindow window;
+            auto root  = std::make_unique<DxUi::Panel>();
+            auto* grid = root->AddChild<DxUi::Grid>();
+            grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 380.0f, 140.0f));
+            grid->SetRowHeightDip(24.0f);
+            grid->SetHeaderHeightDip(24.0f);
+            if (test.rtl)
+                grid->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+            grid->SetModel(&model);
+            DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(test.look == Look::Dark);
+            theme.reducedMotion      = true; // hover and selection land at once; the grace is not motion and still holds
+            if (test.look == Look::HighContrast)
+            {
+                theme.highContrast      = true;
+                theme.windowBackground  = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+                theme.surfaceBackground = D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+                theme.text              = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+                theme.disabledText      = D2D1::ColorF(0.0f, 1.0f, 0.0f, 1.0f);
+            }
+            window.Host().SetTheme(theme);
+            window.Host().SetRoot(std::move(root));
+            window.Host().DebugSetAnimationClockForTest(5'000u);
+            const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+            const SIZE clientPx{static_cast<LONG>(std::lround(400.0f * scale)), static_cast<LONG>(std::lround(160.0f * scale))};
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the bar window shows off-screen without activation");
+            RECT outer{};
+            GetWindowRect(window.Hwnd(), &outer);
+            bool handled = false;
+            static_cast<void>(
+                window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, MAKEWPARAM(test.dpi, test.dpi), reinterpret_cast<LPARAM>(&outer), handled));
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the bar window keeps its size");
+            Require(window.Host().GetDpi() == static_cast<float>(test.dpi), std::format("{}: the window paints at its DPI", test.name).c_str());
+            const uint64_t row2 = 1002u;
+            grid->SetSelectedRowIds(std::span<const uint64_t>(&row2, 1u));
+            const std::optional<D2D1_RECT_F> hoverCell = grid->GetVisibleCellRect(3u, 0u);
+            Require(hoverCell.has_value(), "row 3 is in view");
+            static_cast<void>(grid->OnMouseMove(window.Host(), D2D1::Point2F(hoverCell->left + 4.0f, (hoverCell->top + hoverCell->bottom) * 0.5f), 0u));
+
+            DxUi::WindowHostBitmapCapture grace;
+            Require(window.Host().DebugCaptureBitmap(grace), "the grace frame paints");
+            window.Host().DebugSetAnimationClockForTest(5'200u);
+            DxUi::WindowHostBitmapCapture bars;
+            Require(window.Host().DebugCaptureBitmap(bars), "the bar frame paints");
+            DxUi::WindowHostBitmapCapture again;
+            Require(window.Host().DebugCaptureBitmap(again), "the bars paint again");
+            Require(again.bgraPixels == bars.bgraPixels, std::format("{}: the same rows draw the same bars", test.name).c_str());
+            Require(grace.widthPx == bars.widthPx && grace.heightPx == bars.heightPx, "the captures have one size");
+
+            const auto pixel = [&](const DxUi::WindowHostBitmapCapture& image, LONG x, LONG y)
+            {
+                const size_t offset = (static_cast<size_t>(y) * image.widthPx + static_cast<size_t>(x)) * 4u;
+                return std::array<int, 3>{image.bgraPixels[offset + 2u], image.bgraPixels[offset + 1u], image.bgraPixels[offset]};
+            };
+            const auto differs = [&](LONG x, LONG y)
+            {
+                const auto a = pixel(grace, x, y);
+                const auto b = pixel(bars, x, y);
+                return std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]) > 6;
+            };
+            for (size_t row = 0u; row < 4u; ++row)
+            {
+                for (size_t column = 0u; column < 3u; ++column)
+                {
+                    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, column);
+                    Require(cell.has_value(), "the cell is in view");
+                    const D2D1_RECT_F content = D2D1::RectF(cell->left + 8.0f, cell->top + 3.0f, cell->right - 8.0f, cell->bottom - 3.0f);
+                    const float centreY       = (content.top + content.bottom) * 0.5f;
+                    const LONG yPx            = static_cast<LONG>(std::floor(centreY * scale));
+                    LONG minX = LONG_MAX, maxX = -1;
+                    for (LONG x = static_cast<LONG>(std::floor(cell->left * scale)); x < static_cast<LONG>(std::ceil(cell->right * scale)); ++x)
+                        if (differs(x, yPx))
+                        {
+                            minX = (std::min)(minX, x);
+                            maxX = (std::max)(maxX, x);
+                        }
+                    const std::string where = std::format("{}: row {} column {}", test.name, row, column);
+                    Require(maxX >= 0, std::format("{} draws a placeholder", where).c_str());
+                    const LONG midX = (minX + maxX) / 2;
+                    LONG minY = LONG_MAX, maxY = -1;
+                    for (LONG y = static_cast<LONG>(std::floor(cell->top * scale)); y < static_cast<LONG>(std::ceil(cell->bottom * scale)); ++y)
+                        if (differs(midX, y))
+                        {
+                            minY = (std::min)(minY, y);
+                            maxY = (std::max)(maxY, y);
+                        }
+                    const float widthDip       = static_cast<float>(maxX - minX + 1) / scale;
+                    const float heightDip      = static_cast<float>(maxY - minY + 1) / scale;
+                    const float tolerance      = 1.5f / scale + 0.5f;
+                    const bool checkbox        = column == 2u;
+                    const float expectedHeight = checkbox ? 12.0f : 8.0f;
+                    Require(
+                        std::abs(heightDip - expectedHeight) <= tolerance &&
+                            std::abs(static_cast<float>(minY + maxY + 1) * 0.5f / scale - centreY) <= tolerance,
+                        std::format("{}: the placeholder is {} DIP high, centred (found {:.2f} DIP at {}-{} px)", where, expectedHeight, heightDip, minY, maxY)
+                            .c_str());
+                    const float contentWidth = content.right - content.left;
+                    if (checkbox)
+                        Require(std::abs(widthDip - 12.0f) <= tolerance,
+                                std::format("{}: the checkbox placeholder is a 12 DIP square ({:.2f})", where, widthDip).c_str());
+                    else
+                        Require(widthDip >= 0.40f * contentWidth - tolerance && widthDip <= 0.85f * contentWidth + tolerance,
+                                std::format("{}: the bar is 40 to 85 % of the content width ({:.2f} of {:.2f} DIP)", where, widthDip, contentWidth).c_str());
+                    // Leading edge: column 1 is trailing-aligned; right to left mirrors both.
+                    const bool startsLeft   = (column == 1u) == test.rtl;
+                    const float edgeDip     = startsLeft ? static_cast<float>(minX) / scale : static_cast<float>(maxX + 1) / scale;
+                    const float expectedDip = startsLeft ? content.left : content.right;
+                    Require(std::abs(edgeDip - expectedDip) <= tolerance,
+                            std::format("{}: the placeholder starts at the column's leading edge ({:.2f} against {:.2f} DIP)", where, edgeDip, expectedDip)
+                                .c_str());
+                    // Colour: a tint of the row's fill in light and dark; hollow (the fill inside, an outline) in High Contrast.
+                    const auto fill   = pixel(grace, midX, yPx);
+                    const auto centre = pixel(bars, midX, yPx);
+                    if (test.look == Look::HighContrast)
+                    {
+                        Require(std::abs(fill[0] - centre[0]) + std::abs(fill[1] - centre[1]) + std::abs(fill[2] - centre[2]) <= 6,
+                                std::format("{}: the High Contrast placeholder is hollow", where).c_str());
+                        if (row != 2u)
+                        {
+                            const auto top    = pixel(bars, midX, minY);
+                            const auto inside = pixel(bars, midX, minY + 1);
+                            const auto edge   = top[1] >= inside[1] ? top : inside;
+                            Require(edge[1] > edge[0] + 40 && edge[1] > edge[2] + 40,
+                                    std::format("{}: the High Contrast outline is GrayText ({},{},{})", where, edge[0], edge[1], edge[2]).c_str());
+                        }
+                    }
+                    else if (row != 2u)
+                    {
+                        const float amount = test.look == Look::Dark ? 0.12f : 0.10f;
+                        for (size_t channel = 0u; channel < 3u; ++channel)
+                        {
+                            const float ink      = channel == 0u ? theme.text.r : channel == 1u ? theme.text.g : theme.text.b;
+                            const float expected = static_cast<float>(fill[channel]) + (ink * 255.0f - static_cast<float>(fill[channel])) * amount;
+                            Require(std::abs(static_cast<float>(centre[channel]) - expected) <= 4.0f,
+                                    std::format("{}: the bar is the text over the row fill at {:.0f} % (channel {}: {} against {:.1f})",
+                                                where,
+                                                amount * 100.0f,
+                                                channel,
+                                                centre[channel],
+                                                expected)
+                                        .c_str());
+                        }
+                    }
+                }
+            }
+        }
+    });
+    if (! ran)
+        std::cout << "    [W10.3] no interactive window station: the placeholder pixels were not checked\n";
+}
 } // namespace
 
 void RunGridTests()
@@ -6453,6 +7087,13 @@ void RunGridTests()
     DxUi::Grid::DebugSetDataPathVerification(DxUi::Grid::DataPathVerification::Fatal);
     const auto stopVerifying = wil::scope_exit([] { DxUi::Grid::DebugSetDataPathVerification(DxUi::Grid::DataPathVerification::Off); });
 #endif
+    DXUI_RUN_TEST(TestGridPendingRowsReadNoContent);
+    DXUI_RUN_TEST(TestGridPendingRowsAreRequestedOnceWithOverscan);
+    DXUI_RUN_TEST(TestGridRowArrivalRepaintsOnlyTheArrivedRows);
+    DXUI_RUN_TEST(TestGridRowArrivalRefusals);
+    DXUI_RUN_TEST(TestGridPlaceholdersWaitForTheGrace);
+    DXUI_RUN_TEST(TestGridPendingWantIsCancelledWhenHiddenOrRemoved);
+    DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
