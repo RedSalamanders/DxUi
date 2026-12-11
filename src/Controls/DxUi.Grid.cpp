@@ -6230,17 +6230,10 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
     if (! guard.IsCurrent())
         return;
     // W10.1 review L6: resolving the groups may ask the model (a cache miss): a model call of a pointer event, made as the others
-    // are (TryControlCallback). Should it not complete, the whole Grid repaints, as every hover change did before slice E.
+    // are (TryControlCallback). A getter that throws is fatal at the getter (the failure policy ends the process there), and
+    // TryControlCallback reports completion only, so nothing follows a call that did not complete.
     std::span<const GridGroupDesc> groups;
-    if (! TryControlCallback([&] { groups = ResolveOrderedGroups(); }))
-    {
-        if (guard.IsCurrent())
-        {
-            const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
-            PaintExtentAccess::Invalidate(host, *this);
-        }
-        return;
-    }
+    static_cast<void>(TryControlCallback([&] { groups = ResolveOrderedGroups(); }));
     if (! guard.IsCurrent())
         return;
     const D2D1_RECT_F bodyRect = GetContentRect(groups);
