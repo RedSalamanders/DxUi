@@ -4752,8 +4752,6 @@ void Grid::Paint(ControlHost& host) const
         // no text generation, no sweep, no animated-cells flag and no paint statistics, whatever they cover.
         const bool verifierPaint = Detail::VerifierPaintDropsRequests();
         const bool wholePaint    = ! regionPaint && ! verifierPaint;
-        bool regionSkippedItem   = false;
-        bool drewAnimatedCell    = false;
         if (wholePaint)
         {
             ++_cellTextPaintGeneration;
@@ -5031,7 +5029,6 @@ void Grid::Paint(ControlHost& host) const
             // paint's clip misses is skipped before any model call for it.
             if (regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
-                regionSkippedItem = true;
                 continue;
             }
 
@@ -5165,8 +5162,7 @@ void Grid::Paint(ControlHost& host) const
                     const bool cellAnimates = ! reducedMotion;
                     if (! verifierPaint)
                         _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
-                    drewAnimatedCell = drewAnimatedCell || cellAnimates;
-                    needsAnimation   = needsAnimation || cellAnimates;
+                    needsAnimation = needsAnimation || cellAnimates;
                     std::wstring displayText;
                     const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
                     if (cellData.text.empty())
@@ -5195,7 +5191,6 @@ void Grid::Paint(ControlHost& host) const
                     const bool cellAnimates = ! reducedMotion && cellData.progress <= 0.0f;
                     if (! verifierPaint)
                         _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
-                    drewAnimatedCell            = drewAnimatedCell || cellAnimates;
                     needsAnimation              = needsAnimation || cellAnimates;
                     const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
                     if (trackRect.right > trackRect.left && trackRect.bottom > trackRect.top)
@@ -5403,12 +5398,10 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popBodyClip.release();
 
-        // W10.1 review H2: a region paint that skipped a body item and drew no animated cell cannot know whether one is still
-        // shown: the flag becomes unknown, and the next tick asks the model (HasAnimatedVisibleCells).
-        if (regionPaint && ! verifierPaint && regionSkippedItem && ! drewAnimatedCell)
-        {
-            _animatedVisibleCells.reset();
-        }
+        // W10.1 review H2, re-review finding 2: a region paint that skipped a body item only adds to the flag (a drawn animated
+        // cell sets it): it keeps a known answer and leaves an unknown one unknown, so the next tick asks the model
+        // (HasAnimatedVisibleCells) only when no paint or tick has found the answer. A scroll of the Grid or of its viewport is a
+        // whole paint, which sets the flag afresh, so a region paint can never take an animated cell out of view.
         // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
         // found (spinners, busy header, sort glyph) goes on.
         if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))

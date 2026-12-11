@@ -2362,11 +2362,71 @@ __declspec(noinline) inline void TestGridHoverCountsBetweenPixels(GraphicsFixtur
     std::cout << "PASS W10.1 a Grid hover change between pixel rows asks only for the rows its snapped region meets (120 and 144 DPI)\n";
 }
 
+// W10.1 re-review finding 2: a hover's partial paint skips the spinner's row, and a Grid whose last whole paint drew the spinner
+// knows that one is shown: the paint keeps that answer (it only adds to it). Were it forgotten, the next tick would ask the
+// model about the visible cells, one by one, until it met the spinner (HasAnimatedVisibleCells), and allocate their list.
+// The spinner is in row 3; the pointer moves over rows 8 to 12, and after each move the tick of the next frame asks the model no
+// more than a tick with no hover before it does (the control measured first). Before the correction it also read the rows above
+// the spinner's, one cell after the other.
+__declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    EmbeddedParityScene scene(gpu.device.get());
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.reducedMotion      = false;
+    theme.scrollEdgeFadeDip  = 0.0f;
+    scene.Host().SetTheme(theme);
+    CountingHoverGridModel model;
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+    grid->SetModel(&model);
+    scene.SetRoot(std::move(root));
+    Frame(scene);
+    Check(grid->DebugGetPaintBookkeeping().animatedVisibleCells == std::optional<bool>{true},
+          "the whole paint that draws the spinner knows an animated cell is shown");
+    const size_t columns = grid->GetVisibleColumnCount();
+    const auto moveTo    = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, 0u);
+        Check(cell.has_value(), "the hovered cell is visible");
+        scene.Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+        Frame(scene);
+    };
+    // The control: a tick and its frame with no hover before them (the flag is known from the whole paint). What the frame asks of
+    // the model is whatever the spinner's animation repaints; a tick that also had to find the answer asks more than that.
+    model.cellCalls = 0u;
+    scene.Advance(16u);
+    Frame(scene);
+    const size_t baseline = model.cellCalls;
+    Check(baseline != 0u, "a tick of the motion loop repaints the spinner's cells (the control asks the model)");
+    moveTo(8u);
+    size_t most = 0u;
+    for (size_t row = 9u; row <= 12u; ++row)
+    {
+        moveTo(row);
+        const std::optional<bool> answer = grid->DebugGetPaintBookkeeping().animatedVisibleCells;
+        model.cellCalls                  = 0u;
+        scene.Advance(16u);
+        Frame(scene); // the tick of the motion loop, then the spinner's repaint
+        std::cout << "  hover onto row " << row << ": animated cells answer " << (answer ? (*answer ? "true" : "false") : "unknown")
+                  << ", the next tick and frame asked " << model.cellCalls << " cells (" << baseline << " with no hover before it, " << columns
+                  << " columns)\n";
+        Check(model.cellCalls <= baseline, "after a hover's partial paint the next tick asks the model no more than a tick with no hover before it");
+        most = (std::max)(most, model.cellCalls);
+    }
+    std::cout << "PASS W10.1 a hover's partial paint keeps a Grid's known animated-cells answer (the next tick asks at most " << most << " cells)\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
     TestVerifierLeavesGridBookkeeping(gpu);
     TestGridHoverCountsBetweenPixels(gpu);
+    TestGridHoverKeepsTheAnimatedCellsAnswer(gpu);
 }
 } // namespace GridCutRegions
 

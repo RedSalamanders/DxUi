@@ -1849,8 +1849,10 @@ snapped outward to device pixels: with rows on whole pixels it meets the two row
 between pixels (120 or 150 %, or a fractional scroll offset) also a neighbour on each side that shares a pixel row with
 them, so such a hover asks for at most the columns in view times four rows, plus the move's own queries of the hovered
 cell. The bookkeeping of the last whole paint stands until the next one: such a paint keeps every retained cell layout
-and glyph run and emits no paint statistics of its own, and it keeps the motion loop going until the next tick, which
-asks the model whether an animated cell is still shown when the paint skipped rows without drawing one. A whole paint
+and glyph run and emits no paint statistics of its own, and it keeps the motion loop going until the next tick. It keeps
+the Grid's answer whether an animated cell is shown and only adds to it (a drawn animated cell sets it; no scroll of the
+Grid or of its viewport is a region paint, so none takes an animated cell out of view): the tick asks the model about the
+visible cells only when no paint or tick has found the answer yet. A whole paint
 starts a text generation, sweeps and counts the animated cells as before. The frame verifier's reference paint and its
 repaint of a differing frame do none of this bookkeeping, whatever they cover.
 
