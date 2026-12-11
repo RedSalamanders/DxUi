@@ -3,6 +3,7 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls/DxUi.LayoutTransition.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -205,7 +206,18 @@ void TestLayoutTransitionBandsMoveAndMergeContinuously()
     // Row 8 before is row 5 after: its place is unchanged (layout moved it up by 84, the offset grew by 84).
     Require(std::fabs((after.offset - 84.0f) - before.offset) <= 0.5f, "the rows below keep their place through the retarget");
     Require(std::fabs(after.velocity - before.velocity) <= 1.0e-3f * (std::max)(1.0f, std::fabs(before.velocity)), "the rows below keep their velocity");
-    Require(std::fabs(after.fraction - before.fraction) <= 1.0e-4f, "the leaving rows' opacity continues from the revealed rows'");
+    // Round 4 (third review, finding 3): the adopter's picture holds the leaving rows at the revealed rows' fade, so the Ghost
+    // band's fade starts at 1 and follows its offset from where it started: the rows' opacity continues from before.fraction.
+    Require(after.fraction == 1.0f, "the picture of the leaving rows starts at the opacity they were drawn with");
+    // Later the rows' opacity is their offset over the extent, as before round 4, except that it never rises above the fade
+    // they had (the reversal's velocity first carries the offset past where it started; before, the picture brightened then).
+    for (const uint64_t laterUs : {retargetUs + Ms(40), retargetUs + Ms(200)})
+    {
+        static_cast<void>(recorder.SampleBands(laterUs, samples));
+        const float expected = (std::clamp)((std::min)(before.fraction, samples[0].offset / 84.0f), 0.0f, 1.0f);
+        Require(std::fabs((before.fraction * samples[0].fraction) - expected) <= 1.0e-4f,
+                "the leaving rows' opacity continues from the revealed rows' (their offset over the extent, at most their fade)");
+    }
     Require(recorder.HasGhostBand(), "a removal drawn from a picture is a Ghost band");
 
     // A second change elsewhere drops the picture (one at a time) and moves the band's indices through it.

@@ -4466,10 +4466,11 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     { return TreeRowTopDip(contentRect.top, rows, index, _verticalScrollDip) + glide.offsetDip[segmentOf(offsetIndex)]; };
     // M2: below the toggled row as drawn and below the clip of every band that encloses the run (a collapse inside another
     // band's revealed range keeps that band's clip). The bands that start after `row` are inside the run: their rows are drawn
-    // into the picture with their own clips; the enclosing bands' fades apply when the picture is drawn (Paint). Round 3
-    // (finding 1): the fades drawn into the picture are those of the bands from `row + 2` on. A band at `row + 1` is the toggled
-    // folder's own expansion: the collapse merges with it (the same key), and the merged band's fraction continues its fade, so
-    // drawn into the picture too it would be applied twice (p squared against p).
+    // into the picture with their own clips; the enclosing bands' fades apply when the picture is drawn (Paint). Round 4 (third
+    // review, finding 3): every fade inside the run is drawn into the picture, the toggled folder's own expansion (a band at
+    // `row + 1`) included, so the picture holds the rows as they were drawn. Those bands merge into the collapse's (their keys
+    // fall in the removed range), and the Ghost band's fade starts at 1 (its fraction is relative to its start value), so no
+    // fade is applied twice and none is averaged.
     const size_t runSegment = segmentOf(row + 1u);
     const size_t innerBand  = segmentOf(row);
     const float clipTop     = (std::max)((std::max)(contentRect.top, rowTop(row + 1u, row)), innerBand > 0u ? glide.clipTopDip[innerBand] : contentRect.top);
@@ -4501,7 +4502,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         D2D1_RECT_F contentRect{};
         const Detail::ListExtents* rows  = nullptr;
         const TreeGlideGeometry* glide   = nullptr;
-        size_t innerBand                 = 0u; // the first band whose fades are drawn into the picture (round 3: from row + 2)
+        size_t innerBand                 = 0u; // the first band whose fades are drawn into the picture (round 4: from row + 1)
         const TreeModelQueryGuard* guard = nullptr;
         TreeItemData* item               = nullptr; // the record the paint reads each row into
     };
@@ -4510,7 +4511,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     // allocates the same whatever ran before it on the thread (a record kept per thread grew on the first collapse only,
     // which made FX11's first collapse in a process allocate more than the next).
     TreeItemData scratch;
-    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, runSegment, &guard, &scratch};
+    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand, &guard, &scratch};
     const double rowDip = rows.DefaultExtent();
     size_t end          = itemCount; // the run's end, once a row read ends it
     bool ended          = false;
@@ -4557,8 +4558,9 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     const float clipBottom = ended ? (std::min)(contentRect.bottom, rowTop(end, end - 1u)) : contentRect.bottom;
     if (clipBottom <= clipTop)
         return false;
-    // The removed rows the picture shows (paint.ranges) as Paint draws them now, opaque (the Ghost band's opacity continues
-    // from what they showed), at their places moved by the glide in flight (each range's segment offset, taken above).
+    // The removed rows the picture shows (paint.ranges) as Paint draws them now, at the fades of the bands inside the run (the
+    // Ghost band's opacity starts at 1 and fades the picture from there), at their places moved by the glide in flight (each
+    // range's segment offset, taken above).
     const auto paintRows = [](ControlHost& paintHost, const void* context)
     {
         const auto& ghost                   = *static_cast<const GhostPaint*>(context);

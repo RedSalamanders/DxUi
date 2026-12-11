@@ -89,12 +89,14 @@ enum class LayoutBandKind : uint8_t
 // One band's state at an instant: every item at index >= from is offset by `offset` along the main axis.
 struct LayoutBandSample
 {
-    uint64_t from       = 0u;
-    uint64_t key        = 0u;
-    float offset        = 0.0f;
-    float velocity      = 0.0f;
-    float extent        = 0.0f; // the main-axis extent of the inserted or removed items
-    float fraction      = 1.0f; // Reveal: how far the revealed items are shown (their opacity); Ghost: the ghost's opacity
+    uint64_t from  = 0u;
+    uint64_t key   = 0u;
+    float offset   = 0.0f;
+    float velocity = 0.0f;
+    float extent   = 0.0f; // the main-axis extent of the inserted or removed items
+    // Reveal: how far the revealed items are shown (their opacity). Ghost: the picture's opacity, 1 when the band starts (the
+    // picture holds the removed items as they were drawn, fades included) and 0 at rest: its offset over its start offset.
+    float fraction      = 1.0f;
     LayoutBandKind kind = LayoutBandKind::Plain;
 };
 
@@ -220,6 +222,7 @@ private:
         LayoutBandKind kind = LayoutBandKind::Plain;
         MotionValue offset{0.0f, MotionToken::SpringSpatial};
         uint64_t settleUs = 0u;    // solved once, when the band starts
+        float startValue  = 0.0f;  // the offset it started from (a Ghost band's fade is relative to it)
         bool shift        = false; // the shift band: from item 0, holds no items, indices never move it
     };
 

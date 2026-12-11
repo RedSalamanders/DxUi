@@ -374,6 +374,7 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         settle.settleEpsilon = change.settleDistance;
     const auto start = [&](Band band, float startValue, float startVelocity) noexcept
     {
+        band.startValue = startValue;
         band.offset.Launch(startValue, startVelocity, 0.0f, nowUs, policy, MotionToken::SpringSpatial);
         band.settleUs = band.offset.IsAtRest() ? 0u : band.offset.SettleUs(settle);
         if (band.settleUs <= nowUs)
@@ -426,8 +427,13 @@ size_t LayoutTransitionRecorder::SampleBands(uint64_t nowUs, std::span<LayoutBan
         result.fraction           = 1.0f;
         if (band.extent > 0.0f && band.kind == LayoutBandKind::Reveal)
             result.fraction = ClampUnit(1.0f + (sample.value / band.extent));
-        else if (band.extent > 0.0f && band.kind == LayoutBandKind::Ghost)
-            result.fraction = ClampUnit(sample.value / band.extent);
+        else if (band.kind == LayoutBandKind::Ghost)
+        {
+            // Round 4 (third review, finding 3): relative to where it started, not to the extent. A band merged from a reversed
+            // reveal or from inner reveals starts at the fades its picture already holds, so its first frame draws them as
+            // they were; for a simple reversal this is the round-3 curve (pF * value / (pF * extent)).
+            result.fraction = band.startValue > 0.0f ? ClampUnit(sample.value / band.startValue) : 0.0f;
+        }
     }
     return _bandCount;
 }

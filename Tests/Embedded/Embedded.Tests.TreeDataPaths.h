@@ -1629,6 +1629,42 @@ inline void TestTreeReversedToggleKeepsTheFade()
         failing += difference.largest <= kRounding && (! expandFirst || picture) ? 0u : 1u;
     }
     Check(failing == 0u, "W5.5 r3 point 1: a toggle that reverses its folder's toggle in flight draws its rows at the alpha they had");
+    // (c) Round 4, point 3 (third review, finding 3): F (5 entries, the second of them G, a folder of 5) expands; 100 ms later
+    // G expands; 50 ms later, both still fading in, F collapses. G's band merges into the collapse's too, so a fraction taken
+    // from the extent draws the picture at the rows' weighted mean fade (F's entries dimmer, G's leaves dimmer still). The
+    // region below F's row (all of its 10 rows fit the viewport: nothing scrolls) in the collapse's first frame equals the
+    // frame before it. Each band's fade is printed; a failing frame differs by tens of levels.
+    {
+        FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 5u, .subAt = 1u, .subChild = 5u}}, size_t{0u});
+        Check(glide.Tree().RequestExpandedState(0u, true), "point 3: F expands");
+        glide.Frame();
+        PlayFor(glide, 100u);
+        Check(glide.Tree().RequestExpandedState(2u, true), "point 3: G expands inside F's revealed range");
+        glide.Frame();
+        PlayFor(glide, 50u);
+        const DxUi::TreeGlideGeometry before = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+        Check(glide.Moving() && before.bandCount == 2u, "point 3: both expansions still glide");
+        const std::optional<D2D1_RECT_F> folderRow = glide.Tree().GetVisibleItemHitRect(0u);
+        const D2D1_RECT_F bounds                   = glide.Tree().GetBounds();
+        Check(folderRow.has_value() && folderRow->bottom + (10.0f * 28.0f) <= bounds.bottom - 4.0f, "point 3: F's rows fit the viewport");
+        const D2D1_RECT_F below         = D2D1::RectF(bounds.left, folderRow->bottom, bounds.right - 16.0f, folderRow->bottom + (10.0f * 28.0f));
+        const std::vector<uint8_t> want = glide.Pixels();
+        Check(glide.Tree().RequestExpandedState(0u, false), "point 3: F collapses");
+        glide.Frame();
+        const DxUi::TreeGlideGeometry after = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+        const bool picture                  = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u;
+        const RegionDifference difference   = CompareRegion(want, glide.Pixels(), glide.Width(), below);
+        std::cout << "W5.5 r4 point 3 (nested): before, F's fade " << before.bands[0].fraction << " and G's " << before.bands[1].fraction << " (G's leaves at "
+                  << before.bands[0].fraction * before.bands[1].fraction << "); after, " << after.bandCount << " band(s), the picture's fade "
+                  << (after.bandCount > 0u ? after.bands[0].fraction : 0.0f) << "; picture " << picture << ", largest channel difference " << difference.largest
+                  << ", " << difference.differing << " pixels differ below F";
+        if (difference.bottomPx != 0u)
+            std::cout << " (by more than 3 levels in x [" << difference.leftPx << ", " << difference.rightPx << "), y [" << difference.topPx << ", "
+                      << difference.bottomPx << "))";
+        std::cout << "\n";
+        Check(picture && difference.largest <= kRounding,
+              "W5.5 r4 point 3: collapsing a folder still opening with an inner folder still opening keeps every row's alpha");
+    }
 }
 
 // L4: the picture's paint reads the model; a read that publishes a change of another count ends the glide in flight during
