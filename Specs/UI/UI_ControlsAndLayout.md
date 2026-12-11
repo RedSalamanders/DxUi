@@ -1590,9 +1590,16 @@ accordion delegate that collapses another folder of as many rows).
   ([page transition snapshots](../Core/Core_PerformanceAndResources.md#page-transition-snapshots)).
 
 A toggle reads the toggled item, finds it again after the change through the [lookup](#tree-item-lookup-and-model-notifications)
-and reads it at its row; a collapse that makes a picture reads the removed rows the viewport shows, each into one scratch
-record, once to find where the run ends and once more to draw them. Nothing else is read for the motion: the rows it moves come from the model as the tree
+and reads it at its row; an animated toggle (or one while a glide is in flight) also reads the row after the item once before
+the change, and an animated expansion that would glide reads the row after the item once more at the row the inserted rows
+move it to. A delegate may change other rows in the same publication (an accordion that collapses another folder, a "one always
+open" list that opens another): an expansion glides only when the row after the item moved down by exactly the change of the row
+count, and a toggle that leaves the row count equal keeps a glide in flight only when the item showed no row of its own and the
+same row follows it; any other publication lands the glide. A collapse that makes a picture reads the removed rows the viewport
+shows, each into one scratch record, once to find where the run ends and once more to draw them; no other removed row is read. Nothing else is read for the motion: the rows it moves come from the model as the tree
 paints them, and a row that comes into view during the glide is read and laid out as one scrolled into view would be.
+Limit: a collapse cannot know before the change how many rows it removes, so a collapse whose publication also changes rows
+below by another count (it opens another folder) still glides as a plain removal of the rows the count lost.
 
 ### TextField supplementary character input
 

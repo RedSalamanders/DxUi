@@ -33,6 +33,8 @@
   - A folder expanded again while its collapse still slides, whose delegate reloads fewer rows, no longer makes the rows
     below jump up and shows the reloaded rows at the collapse picture's fade instead of at once: each band is drawn on
     the side it started from.
+  - A toggle whose delegate also changes other rows (an accordion, a list that keeps one folder open) lands the glide
+    instead of sliding the wrong rows; it reads the row after the item once before and, on an expansion, once after.
   - `Tree::DebugGetExpansionRecords` now always returns an empty span, and `Tree::DebugGetExpansionProgress` reports
     how far the rows have travelled. A collapse requested at the very instant of the expand it reverses (before any
     frame moved the rows) no longer animates, since the rows are already where the collapse leaves them.
