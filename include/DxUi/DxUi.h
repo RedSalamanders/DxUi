@@ -7051,6 +7051,9 @@ private:
         std::vector<D2D1_RECT_F> placeholderRowRects;
     };
     std::unique_ptr<RowAvailabilityState> _rowState;
+    // Whether the model reports the row Pending or Failed (one GetRowRun); false at once, with no call, for a model that is not
+    // an availability. A pending row's content is never read (W10.3).
+    [[nodiscard]] bool IsRowContentPending(size_t rowIndex) const;
     // The model's availability, or null: the one test of every reader that walks rows.
     [[nodiscard]] IGridRowAvailability* RowAvailability() const noexcept
     {

@@ -291,6 +291,28 @@ struct RowAvailabilityPaint final
     size_t pendingHigh = 0u;
 };
 
+// The state of rows asked in ascending order by one GetRowRun per run of rows sharing a state (never one per row).
+struct RowRunCursor final
+{
+    IGridRowAvailability* availability = nullptr;
+    size_t lastRow                     = 0u; // the run is asked no further than this row
+    size_t runFirst                    = 0u;
+    ModelRowRun run{};
+
+    [[nodiscard]] bool IsPending(size_t row)
+    {
+        if (row < runFirst || row - runFirst >= run.count)
+        {
+            const size_t maxCount = lastRow >= row ? lastRow - row + 1u : 1u;
+            ++Detail::Work().lists.gridRowRuns;
+            run       = availability->GetRowRun(row, maxCount);
+            run.count = std::clamp(run.count, size_t{1u}, maxCount);
+            runFirst  = row;
+        }
+        return run.state != ModelRowState::Ready;
+    }
+};
+
 // The width of a cell's placeholder bar, 40 to 85 % of its content in eight steps, by a hash of the row id and the column:
 // the same row always draws the same bars, and a column of them reads as ragged text rather than a striped fill.
 [[nodiscard]] float PlaceholderWidthFraction(uint64_t rowId, size_t columnIndex) noexcept
@@ -1988,6 +2010,15 @@ void Grid::CancelRowWant() const noexcept
     _rowState->placeholderRowRects.clear();
     if (_rowState->availability && _rowState->want.count != 0u)
         SendRowWant(RowWant{0u, 0u, _modelRevision}); // once: the empty want leaves none to cancel
+}
+
+bool Grid::IsRowContentPending(size_t rowIndex) const
+{
+    IGridRowAvailability* const availability = RowAvailability();
+    if (! availability)
+        return false;
+    ++Detail::Work().lists.gridRowRuns;
+    return availability->GetRowRun(rowIndex, 1u).state != ModelRowState::Ready;
 }
 
 void Grid::SendRowWant(const RowWant& want) const noexcept
@@ -6106,6 +6137,27 @@ bool Grid::HasAnimatedVisibleCells() const
             return false;
         }
         const VisibleColumnSpan visibleColumns = ComputeVisibleColumnSpan(bodyRect.right);
+        // W10.3: a pending row is no spinner and its content is not read. Without an availability this is the one test.
+        std::vector<bool> pendingItems;
+        if (IGridRowAvailability* const availability = RowAvailability())
+        {
+            RowRunCursor cursor{.availability = availability};
+            for (const VisibleBodyItem& item : visibleBodyItems)
+            {
+                if (item.kind == VisibleBodyItem::Kind::Row)
+                    cursor.lastRow = (std::max)(cursor.lastRow, item.rowIndex);
+            }
+            pendingItems.assign(visibleBodyItems.size(), false);
+            for (size_t itemIndex = 0u; itemIndex < visibleBodyItems.size(); ++itemIndex)
+            {
+                if (visibleBodyItems[itemIndex].kind == VisibleBodyItem::Kind::Row)
+                    pendingItems[itemIndex] = cursor.IsPending(visibleBodyItems[itemIndex].rowIndex);
+            }
+            if (! guard.IsCurrent())
+            {
+                return false;
+            }
+        }
         GridCellData cellData;
         for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
         {
@@ -6114,9 +6166,10 @@ bool Grid::HasAnimatedVisibleCells() const
             {
                 return false;
             }
-            for (const VisibleBodyItem& item : visibleBodyItems)
+            for (size_t itemIndex = 0u; itemIndex < visibleBodyItems.size(); ++itemIndex)
             {
-                if (item.kind != VisibleBodyItem::Kind::Row)
+                const VisibleBodyItem& item = visibleBodyItems[itemIndex];
+                if (item.kind != VisibleBodyItem::Kind::Row || (! pendingItems.empty() && pendingItems[itemIndex]))
                 {
                     continue;
                 }

@@ -6491,7 +6491,9 @@ public:
         rowsRead.insert(row);
         if (onGetCellData)
             onGetCellData(row);
-        if (column == 2u)
+        if (spinners && column == 0u)
+            cell.kind = DxUi::GridCellKind::Spinner;
+        else if (column == 2u)
         {
             cell.kind    = DxUi::GridCellKind::Checkbox;
             cell.checked = row % 2u == 0u;
@@ -6546,6 +6548,7 @@ public:
     mutable std::set<size_t> rowsRead;
     std::vector<Request> requests;
     std::function<void(size_t)> onGetCellData;
+    bool spinners = false; // column 0 of every row is a spinner (W10.3 slice 2)
 
 private:
     std::vector<DxUi::ModelRowState> _states;
@@ -7079,6 +7082,29 @@ void TestGridPlaceholderBarsByPixels()
 }
 } // namespace
 
+// --- W10.3 slice 2: the Grid's other readers leave a pending row alone.
+
+// Step 1: the animation probe skips pending runs; a Grid resting on pending rows asks for no frame because of them.
+void TestGridAnimationProbeSkipsPendingRows()
+{
+    PendingGridWindow fixture(100u);
+    fixture.model.spinners = true;
+    fixture.model.ResetCounts();
+    // SetModel left the probe's answer unknown, so this tick asks the model about the visible cells.
+    Require(! fixture.grid->Tick(fixture.window.Host(), fixture.nowMs), "a Grid resting on pending rows asks for no frame because of them");
+    Require(fixture.model.pendingCellReads == 0u,
+            std::format("the animation probe reads no cell of a pending row ({} reads)", fixture.model.pendingCellReads).c_str());
+    Require(fixture.model.runCalls == 1u, std::format("one GetRowRun covers the pending rows in view ({} calls)", fixture.model.runCalls).c_str());
+
+    fixture.model.SetState(0u, 2u, DxUi::ModelRowState::Ready);
+    fixture.grid->NotifyDataChanged(); // the probe's answer is unknown again
+    fixture.model.ResetCounts();
+    Require(fixture.grid->Tick(fixture.window.Host(), fixture.nowMs), "a ready row with a spinner still asks for frames");
+    Require(fixture.model.pendingCellReads == 0u && ! fixture.model.rowsRead.empty() && *fixture.model.rowsRead.rbegin() < 2u,
+            "the probe reads ready rows only");
+    Require(fixture.model.runCalls == 2u, std::format("a ready run and a pending run: two GetRowRun ({} calls)", fixture.model.runCalls).c_str());
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7094,6 +7120,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholdersWaitForTheGrace);
     DXUI_RUN_TEST(TestGridPendingWantIsCancelledWhenHiddenOrRemoved);
     DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
+    DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
