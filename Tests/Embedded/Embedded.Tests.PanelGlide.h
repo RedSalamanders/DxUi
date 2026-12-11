@@ -379,12 +379,73 @@ inline void TestStackGlideRetargetKeepsPlaceAndVelocity(GraphicsFixture& gpu)
     std::cout << "W5.5 B1 test 5: settled " << frames << " frames after the second change\n";
 }
 
+// ---- 6. Appear and remove -------------------------------------------------------------------------------------------------
+// A child added before ApplyLayout fades in and grows from 0.92 at its place (the others stay); a child removed is gone at once
+// and the others glide from where they were drawn.
+inline void TestStackGlideAppearsAndRemoves(GraphicsFixture& gpu)
+{
+    constexpr uint32_t kYellow = 0xFFE0C020u;
+    {
+        StackView view(gpu, true);
+        DxUi::Control* added = view.stack->AddChild<DxUi::ColorSwatch>(kYellow);
+        view.stack->SetChildExtent(added, 40.0f);
+        view.children.push_back(added);
+        view.stack->ApplyLayout();
+        view.Frame();
+        DxUi::RenderEffectsAccess::Sample first{};
+        const bool appears      = DxUi::PaintExtentAccess::LayoutGlideSample(*added, first);
+        std::vector<uint8_t> px = view.Pixels();
+        const uint32_t atFirst  = view.PixelAt(px, 120.0f, view.CenterY(3));
+        float midOpacity = 0.0f, midScale = 0.0f;
+        for (size_t frame = 0u; frame < 60u; ++frame)
+        {
+            view.Advance(16u);
+            DxUi::RenderEffectsAccess::Sample sample{};
+            if (DxUi::PaintExtentAccess::LayoutGlideSample(*added, sample) && sample.opacity > 0.3f && sample.opacity < 0.7f)
+            {
+                midOpacity = sample.opacity;
+                midScale   = sample.transformed ? sample.matrix._11 : 1.0f;
+                break;
+            }
+        }
+        const bool othersStill = view.DrawnDy(0) == 0.0f && view.DrawnDy(1) == 0.0f && view.DrawnDy(2) == 0.0f;
+        view.Settle();
+        px                   = view.Pixels();
+        const uint32_t atEnd = view.PixelAt(px, 120.0f, view.CenterY(3));
+        std::cout << "W5.5 B1 test 6 (appear): first frame opacity " << first.opacity << " scale " << (first.transformed ? first.matrix._11 : 1.0f) << " pixel "
+                  << Hex(atFirst) << "; mid-fade opacity " << midOpacity << " scale " << midScale << "; settled pixel " << Hex(atEnd) << "\n";
+        Check(appears && first.opacity <= 0.01f && std::fabs(first.matrix._11 - 0.92f) <= 0.005f && ! Near(atFirst, kYellow),
+              "W5.5 B1 test 6: an added child starts transparent at 0.92 of its size");
+        Check(midOpacity > 0.0f && midScale > 0.92f && midScale < 1.0f && othersStill, "W5.5 B1 test 6: it fades in and grows at its place, the others stay");
+        Check(Near(atEnd, kYellow) && ! view.TickRequested(), "W5.5 B1 test 6: it ends opaque at its layout");
+    }
+    {
+        StackView view(gpu, true);
+        const float redCenter               = view.CenterY(0);
+        const float greenBefore             = view.children[1]->GetBounds().top;
+        std::unique_ptr<DxUi::Control> gone = view.stack->TakeChild(0u);
+        static_cast<void>(view.stack->CompactChildren());
+        view.stack->ApplyLayout();
+        view.Frame();
+        const std::vector<uint8_t> px = view.Pixels();
+        const uint32_t atRed          = view.PixelAt(px, 120.0f, redCenter);
+        const float greenDy           = view.DrawnDy(1);
+        const float greenAfter        = view.children[1]->GetBounds().top;
+        std::cout << "W5.5 B1 test 6 (remove): the removed child's place " << Hex(atRed) << "; green from " << greenBefore << " to " << greenAfter << " drawn "
+                  << greenDy << " DIP from its layout\n";
+        Check(gone && ! Near(atRed, kRed), "W5.5 B1 test 6: a removed child is gone at once");
+        Check(greenAfter == greenBefore - 48.0f && greenDy == 48.0f && view.TickRequested(), "W5.5 B1 test 6: the others glide from where they were drawn");
+        view.Settle();
+    }
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
     {L"TestStackGlideHitsAndUiaUseTheFinalLayout", &TestStackGlideHitsAndUiaUseTheFinalLayout},
     {L"TestStackGlideLaysOutNothingAndAllocatesNothing", &TestStackGlideLaysOutNothingAndAllocatesNothing},
     {L"TestStackGlideRetargetKeepsPlaceAndVelocity", &TestStackGlideRetargetKeepsPlaceAndVelocity},
+    {L"TestStackGlideAppearsAndRemoves", &TestStackGlideAppearsAndRemoves},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
