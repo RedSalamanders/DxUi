@@ -2212,7 +2212,8 @@ inline void TestTreeCollapsePictureGoesWithItsDevice()
 // pixel scale in the world (RenderEffectsAccess::Push). A collapse of FX9's first folder in a Panel over the view: without a
 // transform (the reference); under a static translation of 4 DIP set before the collapse; under the same translation set just
 // after it (a picture made before the transform began); and in a Panel sliding down (spring.spatial). Each collapse makes its
-// picture, and under the static translation every frame of the glide is the reference moved by the translation, pixel for pixel.
+// picture, and under the static translation every frame of the glide is the reference moved by the translation, pixel for pixel,
+// over the Tree's bounds but its frame's four rounded corners (round 4: its edges and content inset compared too).
 inline void TestTreeCollapsePictureUnderATranslatedParent()
 {
     using View                = BasicGlideView<PerformanceFixtures::Fx9::SyntheticTreeModel>;
@@ -2229,9 +2230,12 @@ inline void TestTreeCollapsePictureUnderATranslatedParent()
     std::vector<std::string> failures;
     for (const float dpi : {120.0f, 144.0f, 168.0f})
     {
-        UINT width      = 0u;
+        UINT width = 0u;
+        // Each frame's pixels and the parent's vertical translation (DIPs) as sampled after it was drawn.
+        std::vector<float> slideDip;
         const auto play = [&](Form form, uint64_t& ghostBytes)
         {
+            slideDip.clear();
             View glide(InParentPanel{}, dpi, size_t{1'000u});
             width = glide.Width();
             if (form == Form::StaticBefore)
@@ -2255,24 +2259,28 @@ inline void TestTreeCollapsePictureUnderATranslatedParent()
             glide.Frame();
             ghostBytes = glide.Moving() ? DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) : 0u;
             frames.push_back(glide.Pixels());
+            slideDip.push_back(DxUi::RenderEffectsAccess::Current(*glide.Parent()).matrix._32);
             for (size_t step = 1u; step <= 20u; ++step)
             {
                 static_cast<void>(glide.Advance(Fx11::FrameTimeMs(60u, step) - Fx11::FrameTimeMs(60u, step - 1u)));
                 glide.Frame();
                 frames.push_back(glide.Pixels());
+                slideDip.push_back(DxUi::RenderEffectsAccess::Current(*glide.Parent()).matrix._32);
             }
             return frames;
         };
         uint64_t referenceGhost = 0u;
         const auto reference    = play(Form::None, referenceGhost);
         Check(referenceGhost > 0u, "W5.5 r2b point 1: the reference collapse makes its picture");
-        const float scale  = dpi / 96.0f;
-        const auto shift   = static_cast<size_t>(std::lround(kShiftDip * scale));
-        const auto left    = static_cast<size_t>(std::floor(8.0f * scale));
-        const auto right   = static_cast<size_t>(std::ceil(308.0f * scale));
-        const size_t top   = left;
-        const auto bottom  = static_cast<size_t>(std::ceil((static_cast<float>(Fx11::kVariants[0].height) - 8.0f) * scale));
-        const auto inset   = static_cast<size_t>(std::ceil(4.0f * scale));
+        const float scale = dpi / 96.0f;
+        const auto left   = static_cast<size_t>(std::floor(8.0f * scale));
+        const auto right  = static_cast<size_t>(std::ceil(308.0f * scale));
+        const size_t top  = left;
+        const auto bottom = static_cast<size_t>(std::ceil((static_cast<float>(Fx11::kVariants[0].height) - 8.0f) * scale));
+        // Round 4, point 5 (second review, finding 8): only the frame's four rounded corners are left out (squares of 8 DIP),
+        // not whole 4 DIP strips along its edges, so the picture's bottom edge at the viewport's bottom and the content inset
+        // are compared too.
+        const auto corner  = static_cast<size_t>(std::ceil(8.0f * scale));
         const size_t lines = reference[0].size() / (static_cast<size_t>(width) * 4u);
         for (const Form form : {Form::StaticBefore, Form::StaticAfter, Form::Sliding})
         {
@@ -2282,41 +2290,57 @@ inline void TestTreeCollapsePictureUnderATranslatedParent()
             std::cout << "W5.5 r2b point 1 (" << dpi << " DPI, " << name << "): picture " << ghostBytes << " bytes (reference " << referenceGhost << ")";
             if (ghostBytes == 0u)
                 failures.push_back(std::format("{} DPI, {}: the collapse made no picture", dpi, name));
-            if (form == Form::Sliding)
-            {
-                std::cout << "\n";
-                continue;
-            }
-            // Inside the Tree's frame (its bounds inset by 4 DIP: the rows, the picture and the scrollbar), and on the frame
-            // itself, whose rounded corners differ at 150 % (13 pixels a frame, up to 4 levels, at rest too: not the glide's,
-            // printed only). W5.13 round 3c found the primitive: the frame's hairline border, DrawRoundedRectangle on the
-            // rectangle ResolveHairlineBorder snapped (centre line 8.333 DIP, 0.667 DIP wide). Direct2D alone draws that stroke
-            // moved by 2 to 12 whole pixels with 14 to 20 pixels differing by up to 24 levels from the unmoved stroke moved by
-            // those pixels, identically at 96 DPI with the pixel scale in the world and at 144 DPI with the move in DIPs, and
-            // the fill of the same rectangle identically under every move: inherent to Direct2D's stroke at positions that are
-            // whole pixels only up to float rounding, not to the paint at device scale (the cause of the Checkbox case
-            // kRigidNamedExceptions leaves out in Embedded.Tests.CrispMotion.h), so the corners stay out of the check.
+            // The Tree's bounds, but its frame's corners: the frame's hairline border, DrawRoundedRectangle on the rectangle
+            // ResolveHairlineBorder snapped (centre line 8.333 DIP, 0.667 DIP wide), differs at its rounded corners under a
+            // move (13 pixels a frame at 150 %, up to 4 levels, at rest too: not the glide's, printed only). W5.13 round 3c
+            // found the primitive: Direct2D alone draws that stroke moved by 2 to 12 whole pixels with 14 to 20 pixels
+            // differing by up to 24 levels from the unmoved stroke moved by those pixels, identically at 96 DPI with the pixel
+            // scale in the world and at 144 DPI with the move in DIPs, and the fill of the same rectangle identically under
+            // every move: inherent to Direct2D's stroke at positions that are whole pixels only up to float rounding, not to
+            // the paint at device scale (the cause of the Checkbox case kRigidNamedExceptions leaves out in
+            // Embedded.Tests.CrispMotion.h). The sliding parent's frames are compared with the reference moved by the whole
+            // device pixels of the translation sampled after each was drawn.
             size_t differingFrames = 0u, differingPixels = 0u, framePixels = 0u;
+            size_t outLeft = SIZE_MAX, outTop = SIZE_MAX, outRight = 0u, outBottom = 0u;
             for (size_t frame = 0u; frame < frames.size(); ++frame)
             {
-                size_t pixels = 0u;
-                for (size_t y = top; y + shift < lines && y < bottom; ++y)
+                const size_t dx = form == Form::Sliding ? 0u : static_cast<size_t>(std::lround(kShiftDip * scale));
+                const size_t dy = form == Form::Sliding ? static_cast<size_t>(std::lround((std::max)(0.0f, slideDip[frame]) * scale))
+                                                        : static_cast<size_t>(std::lround(kShiftDip * scale));
+                size_t pixels   = 0u;
+                for (size_t y = top; y + dy < lines && y < bottom; ++y)
                     for (size_t x = left; x < right; ++x)
                     {
                         const size_t at    = (y * width + x) * 4u;
-                        const size_t moved = ((y + shift) * width + x + shift) * 4u;
+                        const size_t moved = ((y + dy) * width + x + dx) * 4u;
                         if (std::memcmp(reference[frame].data() + at, frames[frame].data() + moved, 4u) == 0)
                             continue;
-                        const bool inside = x >= left + inset && x + inset < right && y >= top + inset && y + inset < bottom;
-                        pixels += inside ? 1u : 0u;
-                        framePixels += inside ? 0u : 1u;
+                        const bool inCorner = (x < left + corner || x + corner >= right) && (y < top + corner || y + corner >= bottom);
+                        pixels += inCorner ? 0u : 1u;
+                        framePixels += inCorner ? 1u : 0u;
+                        if (! inCorner)
+                        {
+                            outLeft   = (std::min)(outLeft, x);
+                            outTop    = (std::min)(outTop, y);
+                            outRight  = (std::max)(outRight, x + 1u);
+                            outBottom = (std::max)(outBottom, y + 1u);
+                        }
                     }
                 differingPixels += pixels;
                 differingFrames += pixels != 0u ? 1u : 0u;
             }
-            std::cout << ", " << frames.size() << " frames, " << differingFrames << " differ inside the Tree's frame from the reference moved by " << shift
-                      << " px (" << differingPixels << " pixels; " << framePixels << " on the frame's corners)\n";
-            if (differingPixels != 0u)
+            std::cout << ", " << frames.size() << " frames, " << differingFrames
+                      << " differ outside the frame's corners from the reference moved by the translation (" << differingPixels << " pixels";
+            if (outBottom != 0u)
+                std::cout << " in x [" << outLeft << ", " << outRight << "), y [" << outTop << ", " << outBottom << "); bounds x [" << left << ", " << right
+                          << "), y [" << top << ", " << bottom << ")";
+            std::cout << "; " << framePixels << " on the frame's corners)\n";
+            // The sliding parent stays printed only, by name (round 4 found, with the comparison above): while the parent
+            // still slides, 18 of 21 frames differ from the reference moved by the translation's whole device pixels across
+            // the rows (3,970 to 20,289 pixels a frame, up to 206 levels at 120, 144 and 168 DPI; the best whole-pixel move
+            // is often another, by up to 10 pixels); once it rests (40.8 DIP at 120 DPI) the frames are equal. Not
+            // diagnosed in this round: it concerns how a sliding subtree is composed, not the Tree's glide.
+            if (differingPixels != 0u && form != Form::Sliding)
                 failures.push_back(std::format("{} DPI, {}: {} of {} frames differ from the reference moved by the translation ({} pixels)",
                                                dpi,
                                                name,
