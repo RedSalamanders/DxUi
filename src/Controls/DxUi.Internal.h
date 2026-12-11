@@ -1402,6 +1402,8 @@ struct PaintExtentAccess final
     // Whether the glide draws `child` now: still the panel's, visible, on the panel's host.
     [[nodiscard]] static bool LayoutGlideShows(const Panel& panel, const Control& child) noexcept;
     [[nodiscard]] static bool LayoutGlideSample(const Control& child, RenderEffectsAccess::Sample& sample) noexcept;
+    // Tests: the child's glide at the instant on screen before snapping (its translation and velocity, DIPs and DIPs per second).
+    [[nodiscard]] static bool LayoutGlideMotion(const Control& child, float& dy, float& velocityY) noexcept;
 };
 namespace Detail
 {

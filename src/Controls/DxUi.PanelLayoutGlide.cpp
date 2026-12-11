@@ -136,6 +136,23 @@ bool PaintExtentAccess::LayoutGlideSample(const Control& child, RenderEffectsAcc
     return glide && glide->Visual(*host, child, glide->shownUs, sample);
 }
 
+bool PaintExtentAccess::LayoutGlideMotion(const Control& child, float& dy, float& velocityY) noexcept
+{
+    const Control* const parent   = child._parent;
+    const ControlHost* const host = child._host;
+    const PaintKind kind          = parent ? Kind(*parent) : PaintKind::Unresolved;
+    if (! host || (kind != PaintKind::Panel && kind != PaintKind::ScrollPanel))
+        return false;
+    const LayoutGlide* const glide        = PaintedLayoutGlide(*host, static_cast<const Panel&>(*parent));
+    const LayoutGlide::Entry* const entry = glide ? glide->Find(child) : nullptr;
+    if (! entry)
+        return false;
+    const Detail::LayoutItemVisual visual = glide->recorder.ItemVisual(entry->id, glide->shownUs);
+    dy                                    = visual.dy;
+    velocityY                             = visual.velocityY;
+    return true;
+}
+
 bool PaintExtentAccess::BeginLayoutGlide(Panel& panel, bool enabled) noexcept
 {
     ControlHost* const host = panel._host;

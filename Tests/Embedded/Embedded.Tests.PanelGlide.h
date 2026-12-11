@@ -339,11 +339,52 @@ inline void TestStackGlideLaysOutNothingAndAllocatesNothing(GraphicsFixture& gpu
     Check(view.TickRequested() && glideSecond == plainSecond, "W5.5 B1 test 4: a second change of the same size glides and allocates nothing of its own");
 }
 
+// ---- 5. Retarget ----------------------------------------------------------------------------------------------------------
+// A second ApplyLayout mid-glide (the red child grows again, to 120 DIP) continues each moved child from where it is drawn:
+// its drawn place (its new layout plus its offset) and its velocity are those it had just before.
+inline void TestStackGlideRetargetKeepsPlaceAndVelocity(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    view.Grow();
+    view.Frame();
+    for (size_t frame = 0u; frame < 6u; ++frame)
+        view.Advance(16u);
+    std::vector<std::string> failures;
+    std::vector<std::pair<float, float>> before;
+    for (const size_t child : {size_t{1u}, size_t{2u}})
+    {
+        float dy = 0.0f, velocity = 0.0f;
+        Check(DxUi::PaintExtentAccess::LayoutGlideMotion(*view.children[child], dy, velocity), "W5.5 B1 test 5: the child glides mid-way");
+        before.emplace_back(view.children[child]->GetBounds().top + dy, velocity);
+    }
+    view.Grow(120.0f);
+    for (size_t index = 0u; index < 2u; ++index)
+    {
+        const size_t child = index + 1u;
+        float dy = 0.0f, velocity = 0.0f;
+        const bool glides = DxUi::PaintExtentAccess::LayoutGlideMotion(*view.children[child], dy, velocity);
+        const float place = view.children[child]->GetBounds().top + dy;
+        std::cout << "W5.5 B1 test 5: child " << child << " drawn at " << before[index].first << " DIP moving " << before[index].second
+                  << " DIP/s before the second change, at " << place << " moving " << velocity << " after it (layout top "
+                  << view.children[child]->GetBounds().top << ")\n";
+        if (! glides || std::fabs(place - before[index].first) > 1.0e-3f ||
+            std::fabs(velocity - before[index].second) > 1.0e-3f * std::fabs(before[index].second) + 1.0e-3f)
+            failures.push_back(std::format("child {} jumped or changed speed", child));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B1 test 5: " << failure << '\n';
+    Check(failures.empty(), "W5.5 B1 test 5: a second layout mid-glide continues each child from its drawn place with its velocity");
+    const size_t frames = view.Settle();
+    Check(! view.TickRequested() && view.DrawnDy(1) == 0.0f, "W5.5 B1 test 5: the retargeted glide settles");
+    std::cout << "W5.5 B1 test 5: settled " << frames << " frames after the second change\n";
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
     {L"TestStackGlideHitsAndUiaUseTheFinalLayout", &TestStackGlideHitsAndUiaUseTheFinalLayout},
     {L"TestStackGlideLaysOutNothingAndAllocatesNothing", &TestStackGlideLaysOutNothingAndAllocatesNothing},
+    {L"TestStackGlideRetargetKeepsPlaceAndVelocity", &TestStackGlideRetargetKeepsPlaceAndVelocity},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
