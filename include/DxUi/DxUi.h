@@ -6672,6 +6672,8 @@ public:
     // W10.1 review L4: whether the cell whose buffers a paint or a pointer move reuses holds model data (any text, or an icon
     // bitmap reference) between them; false once each has returned it.
     [[nodiscard]] bool DebugHoldsCellData() const noexcept;
+    // W10.1 re-review finding 8: the capacity, in characters, of the cell's four strings that the Grid keeps between uses.
+    [[nodiscard]] size_t DebugCellDataCapacity() const noexcept;
     // Test seam for this thread's grids (W9.4): false draws single-line cells from their retained layouts, as before the
     // glyph-run cells, so a test compares both draws in one binary. Set it before the grids paint; true by default.
     static void DebugSetGlyphRunCellsEnabled(bool enabled) noexcept;
@@ -6934,6 +6936,7 @@ private:
     // capacity, never their text, and its icon bitmap is released).
     mutable std::vector<VisibleBodyItem> _paintBodyItems;
     mutable GridCellData _scratchCellData;
+    mutable uint32_t _cellDataReleases        = 0u; // counts the releases of the scratch cell: a use that saw one ends without giving back
     mutable bool _paintBodyItemsLent          = false;
     mutable uint64_t _cellTextPaintGeneration = 1u;
     mutable wil::com_ptr<IDWriteTextFormat> _cellEllipsisFormat;

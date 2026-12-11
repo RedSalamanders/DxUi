@@ -139,13 +139,19 @@ static_assert(std::is_nothrow_swappable_v<GridCellData>);
 class GridCellDataLoan final
 {
 public:
-    GridCellDataLoan(GridCellData& member, const std::weak_ptr<int>& lifetime) noexcept : _member(member), _lifetime(lifetime)
+    GridCellDataLoan(GridCellData& member, const uint32_t& releases, const std::weak_ptr<int>& lifetime) noexcept
+        : _member(member),
+          _releases(releases),
+          _releasesAtStart(releases),
+          _lifetime(lifetime)
     {
         std::swap(_cell, member);
     }
     ~GridCellDataLoan()
     {
-        if (_lifetime.expired())
+        // A release during the use (the model's callback hid the Grid, removed it from its host or set another model) found the
+        // scratch cell empty: the buffers the use grew are not given back to a Grid that has just let its buffers go.
+        if (_lifetime.expired() || _releases != _releasesAtStart)
             return;
         ResetGridCellData(_cell); // keeps no model data: the text is cleared and the icon bitmap released
         std::swap(_cell, _member);
@@ -161,6 +167,8 @@ public:
 
 private:
     GridCellData& _member;
+    const uint32_t& _releases;
+    const uint32_t _releasesAtStart;
     const std::weak_ptr<int>& _lifetime;
     GridCellData _cell;
 };
@@ -1893,10 +1901,11 @@ void Grid::ReleaseCellTextResources() noexcept
     _cellEllipsisFormat.reset();
     // W10.1: the paint's and the pointer's scratch storage too, unless a paint is using the visible items. A cell in use
     // holds its buffers on its caller's stack (GridCellDataLoan): the empty scratch cell is released here, and the cell's
-    // buffers come back to it when that use ends.
+    // buffers are freed when that use ends (the count below tells it), not given back.
     if (! _paintBodyItemsLent)
         std::vector<VisibleBodyItem>().swap(_paintBodyItems);
     _scratchCellData = GridCellData{};
+    ++_cellDataReleases; // a use in progress (GridCellDataLoan) then ends without giving its buffers back
 }
 
 void Grid::PropagateHost(ControlHost* host) noexcept
@@ -5015,7 +5024,7 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popHeaderClip.release();
 
-        GridCellDataLoan cellDataLoan(_scratchCellData, lifetime); // W10.1
+        GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
         GridCellData& cellData = *cellDataLoan;
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
@@ -5523,6 +5532,12 @@ bool Grid::DebugHoldsCellData() const noexcept
 {
     const GridCellData& cell = _scratchCellData;
     return ! cell.text.empty() || ! cell.iconText.empty() || cell.iconBitmap || ! cell.badgeText.empty() || ! cell.tooltipText.empty();
+}
+
+size_t Grid::DebugCellDataCapacity() const noexcept
+{
+    const GridCellData& cell = _scratchCellData;
+    return cell.text.capacity() + cell.iconText.capacity() + cell.badgeText.capacity() + cell.tooltipText.capacity();
 }
 
 void Grid::DebugSetTextLayoutEntryLimit(size_t maxEntries) noexcept
@@ -6113,7 +6128,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     {
         _hoveredRow    = hit.rowIndex;
         _hoveredColumn = hit.columnIndex;
-        GridCellDataLoan cellDataLoan(_scratchCellData, lifetime); // W10.1
+        GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
         GridCellData& cellData             = *cellDataLoan;
         const GridColumnDesc* cachedColumn = nullptr;
         if (! model || ! TryControlCallback([&] { model->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent() ||

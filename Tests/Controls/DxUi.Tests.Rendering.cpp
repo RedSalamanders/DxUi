@@ -2518,6 +2518,65 @@ void TestGridKeepsNoCellDataAfterPaintAndMove()
     grid->SetModel(nullptr);
 }
 
+// W10.1 re-review finding 8: "hiding the Grid releases the cell buffers" also holds when the hide happens inside the model's own
+// GetCellData, during a pointer move that has lent those buffers to the cell: the use gives nothing back to a hidden Grid.
+void TestGridKeepsNoBuffersWhenAModelCallbackHidesIt()
+{
+    using namespace DxUi;
+
+    class HidingModel final : public IGridModel
+    {
+    public:
+        Grid* grid = nullptr;
+        mutable bool hideNext{};
+        [[nodiscard]] size_t GetRowCount() const noexcept override
+        {
+            return 20u;
+        }
+        [[nodiscard]] size_t GetColumnCount() const noexcept override
+        {
+            return 1u;
+        }
+        [[nodiscard]] GridColumnDesc GetColumn(size_t) const override
+        {
+            return GridColumnDesc{.id = L"value", .title = L"Value", .widthDip = 200.0f};
+        }
+        void GetCellData(size_t, size_t, GridCellData& outCell) const override
+        {
+            outCell.iconText.assign(2000u, L'x'); // grows a buffer that no tooltip takes away
+            if (hideNext)
+            {
+                hideNext = false;
+                grid->SetVisible(false);
+            }
+        }
+        [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+        {
+            return rowId < 20u ? std::optional<size_t>{static_cast<size_t>(rowId)} : std::nullopt;
+        }
+    } model;
+
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Grid>();
+    auto* grid = root.get();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    window.Host().SetRoot(std::move(root));
+    model.grid = grid;
+    grid->SetModel(&model);
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(2u, 0u);
+    Require(cell.has_value(), "the hovered cell is visible");
+    const D2D1_POINT_2F point = D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f);
+    static_cast<void>(grid->OnMouseMove(window.Host(), point, 0u));
+    Require(grid->DebugCellDataCapacity() >= 2000u, "the control: a pointer move gives the buffers it grew back to a Grid that stays shown");
+    model.hideNext = true;
+    static_cast<void>(grid->OnMouseMove(window.Host(), point, 0u));
+    Require(! model.hideNext, "the model's callback hid the Grid");
+    Require(grid->DebugCellDataCapacity() < 2000u, "a Grid hidden by a model callback during a pointer move keeps none of the buffers the move grew");
+    grid->SetModel(nullptr);
+}
+
 void TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll()
 {
     using namespace DxUi;
@@ -3737,6 +3796,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestAttachedLargeGridVisibleWorkStaysBoundedAfterScroll);
     DXUI_RUN_TEST(TestAttachedLargeGridPaintReusesCellDataStringStorage);
     DXUI_RUN_TEST(TestGridKeepsNoCellDataAfterPaintAndMove);
+    DXUI_RUN_TEST(TestGridKeepsNoBuffersWhenAModelCallbackHidesIt);
     DXUI_RUN_TEST(TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll);
     DXUI_RUN_TEST(TestAttachedGridBottomScrollKeepsFirstVisibleRowFlushWithHeader);
     DXUI_RUN_TEST(TestAttachedLargeGridLongRunScrollingStaysBoundedWithoutResizeChurn);
