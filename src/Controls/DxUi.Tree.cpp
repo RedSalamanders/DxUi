@@ -146,13 +146,13 @@ constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
 
 // W5.5: a band's offset as the Tree draws it: a drawer stops at its place. The spring's overshoot past rest (about 2 % of
 // the distance with spring.spatial) is not drawn: inserted rows would part from the row above them, and the rows below a
-// removal would slide under the row above. Insertions move the rows below from above their place (offset <= 0), removals
-// from below it (>= 0); a merged band keeps the sign of its newest change. The scroll band (round 3: no rows; round 4: its
-// extent is its signed start, merged scrolls summed) moves the rows from where the scroll took them: from above (extent < 0,
-// a clamp) or below.
+// removal would slide under the row above. Round 5 (fourth review, finding 3): every band is drawn on the side of its start
+// (LayoutBandSample::start), as round 4 drew the scroll band: an insertion moves the rows below from above their place, a
+// removal from below it, and a merged band from where its sum started (an expansion that reverses a collapse of more rows
+// starts below its place; a band of the kind's side drew it at 0, and the rows below jumped).
 [[nodiscard]] float DrawnBandOffset(const Detail::LayoutBandSample& sample) noexcept
 {
-    const bool fromAbove = sample.kind == Detail::LayoutBandKind::Reveal || sample.extent < 0.0f;
+    const bool fromAbove = sample.start < 0.0f;
     return fromAbove ? (std::min)(sample.offset, 0.0f) : (std::max)(sample.offset, 0.0f);
 }
 

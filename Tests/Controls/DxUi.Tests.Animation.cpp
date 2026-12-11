@@ -2139,6 +2139,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestLayoutTransitionBandsInsertAtTheEndOfARevealedRange);
     DXUI_RUN_TEST(TestLayoutTransitionBandsRemoveARunThatEndsAtAnEnclosingKey);
     DXUI_RUN_TEST(TestLayoutTransitionBandsReversalsAndInnerBandsStillMerge);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsRevealFromBelowItsPlace);
     DXUI_RUN_TEST(TestScrollWheelNotchesAccumulateAndRetargetWithContinuousVelocity);
     DXUI_RUN_TEST(TestScrollFractionalWheelDeltasMoveByTheirSum);
     DXUI_RUN_TEST(TestScrollReleaseVelocityIsTheLeastSquaresSlope);

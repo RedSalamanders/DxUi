@@ -305,10 +305,11 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         }
         return index >= at ? index + change.inserted : index;
     };
-    const bool items   = change.inserted != 0u || change.removed != 0u;
-    const uint64_t key = at + change.inserted;
-    float value        = change.inserted != 0u ? -change.extent : change.extent;
-    float velocity     = 0.0f;
+    const bool items      = change.inserted != 0u || change.removed != 0u;
+    const uint64_t key    = at + change.inserted;
+    float value           = change.inserted != 0u ? -change.extent : change.extent;
+    float velocity        = 0.0f;
+    float pictureFraction = 0.0f; // no picture merged: the items a band started below its place reveals start hidden
     // Round 4 (third review, finding 1): the shift is the one shift band, from item 0. A change of items and the shift it
     // made are one call, so the room the change's band needs is never made by landing the other.
     const float shift   = items ? change.shift : change.extent;
@@ -331,8 +332,9 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
             RemoveBand(index);
             continue;
         }
-        band.from = through(band.from);
-        band.key  = through(band.key);
+        band.from             = through(band.from);
+        band.key              = through(band.key);
+        const bool hadPicture = band.kind == LayoutBandKind::Ghost;
         if (band.kind == LayoutBandKind::Ghost && items)
             band.kind = LayoutBandKind::Plain; // one picture at a time: the adopter released it (a shift keeps it)
         // Round 5 (fourth review, finding 1): two bands merge only when they move the same shown items: the same key, and the
@@ -348,6 +350,9 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         const MotionSample sample = SampleLayoutMotion(band.offset, band.settleUs, nowUs);
         value += sample.value;
         velocity += sample.velocity;
+        // Round 5 (fourth review, finding 3): the fade of the picture an insertion replaces (its items are drawn there now).
+        if (hadPicture && band.startValue > 0.0f)
+            pictureFraction = ClampUnit(sample.value / band.startValue);
         RemoveBand(index);
     }
     size_t itemBands = 0u;
@@ -395,10 +400,11 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
     if (items)
     {
         Band band{};
-        band.from   = at;
-        band.key    = key;
-        band.extent = change.extent;
-        band.kind   = change.inserted != 0u ? LayoutBandKind::Reveal : (change.ghost ? LayoutBandKind::Ghost : LayoutBandKind::Plain);
+        band.from          = at;
+        band.key           = key;
+        band.extent        = change.extent;
+        band.kind          = change.inserted != 0u ? LayoutBandKind::Reveal : (change.ghost ? LayoutBandKind::Ghost : LayoutBandKind::Plain);
+        band.startFraction = pictureFraction;
         start(band, value, velocity);
     }
     if (shifts)
@@ -426,9 +432,17 @@ size_t LayoutTransitionRecorder::SampleBands(uint64_t nowUs, std::span<LayoutBan
         result.offset             = sample.value;
         result.velocity           = sample.velocity;
         result.extent             = band.extent;
+        result.start              = band.startValue;
         result.kind               = band.kind;
         result.fraction           = 1.0f;
-        if (band.extent > 0.0f && band.kind == LayoutBandKind::Reveal)
+        if (band.kind == LayoutBandKind::Reveal && band.startValue > 0.0f)
+        {
+            // Round 5 (fourth review, finding 3): started below its place (a reveal that reverses a collapse of more items):
+            // from the fade of the picture it replaces to 1 at rest. The same curve as below for a band started above its
+            // place, whose start fade is 1 + startValue / extent: 1 - (1 - startFade) * offset / startValue.
+            result.fraction = ClampUnit(1.0f - ((1.0f - band.startFraction) * (sample.value / band.startValue)));
+        }
+        else if (band.extent > 0.0f && band.kind == LayoutBandKind::Reveal)
             result.fraction = ClampUnit(1.0f + (sample.value / band.extent));
         else if (band.kind == LayoutBandKind::Ghost)
         {

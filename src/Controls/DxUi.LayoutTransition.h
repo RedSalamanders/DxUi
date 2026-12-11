@@ -97,7 +97,13 @@ struct LayoutBandSample
     float offset   = 0.0f;
     float velocity = 0.0f;
     float extent   = 0.0f; // the main-axis extent of the inserted or removed items
-    // Reveal: how far the revealed items are shown (their opacity). Ghost: the picture's opacity, 1 when the band starts (the
+    // Round 5 (fourth review, finding 3): the offset the band started from. The offset goes from it to 0, so an adopter that
+    // draws no overshoot draws every band on the side of its start: min(offset, 0) when start < 0, else max(offset, 0). A
+    // band's kind does not give that side: a reveal merged with a collapse still below its place starts above 0.
+    float start = 0.0f;
+    // Reveal: how far the revealed items are shown (their opacity): 1 + offset / extent for a band that starts above its
+    // place (start < 0); one that starts below it (start > 0: a reveal that reverses a collapse of more items) goes from the
+    // fade of the picture it replaces to 1 as its offset goes to 0. Ghost: the picture's opacity, 1 when the band starts (the
     // picture holds the removed items as they were drawn, fades included) and 0 at rest: its offset over its start offset.
     float fraction      = 1.0f;
     LayoutBandKind kind = LayoutBandKind::Plain;
@@ -225,9 +231,10 @@ private:
         float extent        = 0.0f;
         LayoutBandKind kind = LayoutBandKind::Plain;
         MotionValue offset{0.0f, MotionToken::SpringSpatial};
-        uint64_t settleUs = 0u;    // solved once, when the band starts
-        float startValue  = 0.0f;  // the offset it started from (a Ghost band's fade is relative to it)
-        bool shift        = false; // the shift band: from item 0, holds no items, indices never move it
+        uint64_t settleUs   = 0u;    // solved once, when the band starts
+        float startValue    = 0.0f;  // the offset it started from (a Ghost band's fade is relative to it)
+        float startFraction = 0.0f;  // round 5: a Reveal band started below its place (startValue > 0): its fade then
+        bool shift          = false; // the shift band: from item 0, holds no items, indices never move it
     };
 
     [[nodiscard]] const Moving* FindMoving(uint64_t id) const noexcept;

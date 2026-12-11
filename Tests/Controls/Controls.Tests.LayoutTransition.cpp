@@ -408,3 +408,35 @@ void TestLayoutTransitionBandsReversalsAndInnerBandsStillMerge()
         Require(recorder.BandCount() == 1u, "the bands inside a collapsed run merge into the collapse's");
     }
 }
+
+// Round 5, finding 3: a reveal that starts below its place. A lazily loading delegate: F's 10 rows (280 DIP) collapse at t = 0
+// and its picture fades; at 100 ms F expands again and the reload gives 2 rows. The merged band starts above 0 (the rows below
+// are still below their place): its rows appear in the picture's place at the picture's fade, not at full opacity at once.
+void TestLayoutTransitionBandsRevealFromBelowItsPlace()
+{
+    LayoutTransitionRecorder recorder;
+    Require(recorder.ChangeBands(LayoutBandChange{.at = 1u, .removed = 10u, .extent = 280.0f, .ghost = true}, kStartUs, kAnimate), "F collapses");
+    const uint64_t reloadUs = kStartUs + Ms(100);
+    std::array<LayoutBandSample, LayoutTransitionRecorder::kMaxBands> samples{};
+    Require(recorder.SampleBands(reloadUs, samples) == 1u && samples[0].offset > 56.0f, "the picture is still more than the reload's rows from rest");
+    const LayoutBandSample picture = samples[0];
+    RequireNothingJumps(recorder, LayoutBandChange{.at = 1u, .inserted = 2u, .extent = 56.0f}, reloadUs, 16u, "W5.5 r5 finding 3: the reload moves no row");
+    Require(recorder.SampleBands(reloadUs, samples) == 1u && samples[0].kind == LayoutBandKind::Reveal, "one Reveal band");
+    std::cout << "W5.5 r5 finding 3: the picture at offset " << picture.offset << " and fade " << picture.fraction << "; the reload's band at offset "
+              << samples[0].offset << " and fade " << samples[0].fraction << "\n";
+    Require(std::fabs(samples[0].fraction - picture.fraction) <= 1.0e-4f, "W5.5 r5 finding 3: the reloaded rows start at the fade the picture had");
+    // The adopter draws a band on the side of its start: this one from below its place, where the rows below are drawn.
+    Require(samples[0].start == samples[0].offset && samples[0].start > 0.0f && picture.start == 280.0f, "W5.5 r5 finding 3: each band reports its start");
+    float previous = samples[0].fraction;
+    for (uint64_t laterUs = reloadUs + Ms(16); laterUs < recorder.SettleUs(); laterUs += Ms(16))
+    {
+        // Up to the band's first arrival: past it the spring's overshoot and return are not drawn (the adopter lands it there).
+        if (recorder.SampleBands(laterUs, samples) == 0u || samples[0].offset <= 0.0f)
+            break;
+        if (samples[0].fraction + 1.0e-5f < previous)
+            std::cout << "  at " << (laterUs - reloadUs) / 1'000u << " ms: offset " << samples[0].offset << ", fade " << previous << " -> "
+                      << samples[0].fraction << "\n";
+        Require(samples[0].fraction + 1.0e-5f >= previous, "W5.5 r5 finding 3: the reloaded rows' fade only rises");
+        previous = samples[0].fraction;
+    }
+}

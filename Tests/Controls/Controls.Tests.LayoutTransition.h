@@ -16,3 +16,4 @@ void TestLayoutTransitionBandsSettleWithinHalfAPixel();
 void TestLayoutTransitionBandsInsertAtTheEndOfARevealedRange();
 void TestLayoutTransitionBandsRemoveARunThatEndsAtAnEnclosingKey();
 void TestLayoutTransitionBandsReversalsAndInnerBandsStillMerge();
+void TestLayoutTransitionBandsRevealFromBelowItsPlace();

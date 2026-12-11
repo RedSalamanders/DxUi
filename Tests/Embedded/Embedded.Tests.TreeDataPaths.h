@@ -1345,6 +1345,12 @@ public:
         if (_tree)
             _tree->NotifyDataChanged();
     }
+    // Round 5: a delegate that loads a folder's rows again: from now on the folder has `children` rows (applied while it is
+    // collapsed, so nothing shown changes and nothing is published).
+    void SetChildren(size_t folder, size_t children) noexcept
+    {
+        _folders[folder].children = children;
+    }
     [[nodiscard]] static constexpr uint64_t FolderId(size_t folder) noexcept
     {
         return static_cast<uint64_t>(folder + 1u) << 32u;
@@ -1874,6 +1880,40 @@ inline void TestTreeToggleOfTheLastRevealedChildKeepsTheRows()
         failing += glide.Moving() && difference.largest <= kRounding && (expandC || picture) ? 0u : 1u;
     }
     Check(failing == 0u, "W5.5 r5 finding 1: toggling the last child of a folder still revealing draws every row where and as it was drawn");
+}
+
+// Round 5, finding 3: a lazily loading delegate. F (10 entries, 280 DIP) above one tail row collapses; 100 ms later (its
+// picture about 200 DIP from rest) F expands again and the reload gives 2 entries. The merged band starts below its place: it
+// is drawn from that side (a band drawn from its kind's side was drawn at 0: the tail row jumped up and the entries showed at
+// once at full opacity). The tail row is drawn where it was, and the entries start at the picture's fade.
+inline void TestTreeLazyReloadRevealsFromBelowItsPlace()
+{
+    constexpr int kRounding = 3;
+    FolderGlideView glide(96.0f, std::vector<FolderGlideModel::Folder>{{.children = 10u, .expanded = true}}, size_t{1u});
+    FolderGlideModel& model = glide.GetModel();
+    Check(glide.Tree().RequestExpandedState(0u, false), "finding 3: F collapses");
+    glide.Frame();
+    PlayFor(glide, 100u);
+    const DxUi::TreeGlideGeometry before = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+    Check(glide.Moving() && before.bandCount == 1u && before.ghostSegment == 1u && before.offsetDip[1] > 56.0f,
+          "finding 3: the collapse still glides on its picture, more than the reload's rows from rest");
+    const D2D1_RECT_F bounds = glide.Tree().GetBounds();
+    const D2D1_RECT_F tail   = D2D1::RectF(bounds.left, before.ghostRowsBelowTop, bounds.right - 16.0f, before.ghostRowsBelowTop + 28.0f);
+    Check(tail.bottom <= bounds.bottom - 4.0f, "finding 3: the tail row is in the viewport");
+    const std::vector<uint8_t> want = glide.Pixels();
+    PrintTreeGlide("before", before);
+    model.SetChildren(0u, 2u);
+    Check(glide.Tree().RequestExpandedState(0u, true), "finding 3: F expands again");
+    glide.Frame();
+    const DxUi::TreeGlideGeometry after = DxUi::TreeTransitionAccess::Geometry(glide.Tree(), glide.NowUs());
+    PrintTreeGlide("after", after);
+    const RegionDifference difference = CompareRegion(want, glide.Pixels(), glide.Width(), tail);
+    const float entries               = after.bandCount == 1u ? DxUi::TreeRowOpacity(after, 1u, 1u) : 1.0f;
+    std::cout << "W5.5 r5 finding 3: picture's fade " << before.bands[0].fraction << ", the reloaded entries' " << entries
+              << "; tail row largest channel difference " << difference.largest << ", " << difference.differing << " pixels differ\n";
+    Check(glide.Moving() && after.bandCount == 1u && after.offsetDip[1] > 0.0f && difference.largest <= kRounding,
+          "W5.5 r5 finding 3: a reveal that starts below its place is drawn from there: the rows below do not jump");
+    Check(std::fabs(entries - before.bands[0].fraction) <= 1.0e-3f, "W5.5 r5 finding 3: the reloaded entries start at the fade the picture had");
 }
 
 // Round 3, point 3 (re-review finding 3): a collapse that makes the scroll offset clamp. 30 folders, then folder F of 5
@@ -2766,6 +2806,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeReversedToggleKeepsTheFade", &TestTreeReversedToggleKeepsTheFade},
         {L"TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight", &TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight},
         {L"TestTreeToggleOfTheLastRevealedChildKeepsTheRows", &TestTreeToggleOfTheLastRevealedChildKeepsTheRows},
+        {L"TestTreeLazyReloadRevealsFromBelowItsPlace", &TestTreeLazyReloadRevealsFromBelowItsPlace},
         {L"TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces", &TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces},
         {L"TestTreeToggleWhileNotShownStartsNoGlide", &TestTreeToggleWhileNotShownStartsNoGlide},
     };
