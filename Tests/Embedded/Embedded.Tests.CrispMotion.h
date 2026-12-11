@@ -1023,14 +1023,34 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
 // W5.13 round 3b-2, point 3: the rigid move. The scene of BuildIdentityScene in a Panel under a static translation of k device
 // pixels (kx, ky; drawn as k / scale DIP, between DIPs) against the same Panel without a transform: inside the Panel's box, the
 // translated frame's pixel (x, y) equals the untransformed frame's pixel (x - kx, y - ky), at 125, 150 and 175%. Colour emoji
-// may differ by at most kRigidEmojiLevels a channel (measured W5.13 round 3b-1 between the two paints); every other element is
-// identical. kEnforceRigidMove: what differs is printed per element as OPEN; enforced once the claim holds. Measured W5.13
-// round 3b-2 on the embedded host (grayscale): every text, the icon glyphs and the Tree are identical; a Checkbox differs by up
-// to 5 levels at 125% (7 px down, and the diagonal), and the diagonal moves (X between DIPs) differ in the TextField (up to 24
-// levels), the icon Button (20), the Toggle and the TabControl at 150 and 175%: not enforced. The window host with ClearType
-// differs in the same elements (icon Button at most 1 level there).
-inline constexpr bool kEnforceRigidMove = false;
+// may differ by at most kRigidEmojiLevels a channel (measured W5.13 round 3b-1 between the two paints; asserted below, per move,
+// on the element named "Colour emoji"); every other element is identical, except the cases kRigidNamedExceptions names, each
+// within its own measured bound. Enforced on both hosts since W5.13 round 3c (kEnforceRigidMove), after the world's X was made
+// exact (MakeEffectsSample composed a pure translation about the bounds' centre as m + c - c, 0.8 + 330 - 330 = 0.7999878 DIP:
+// a move of 1 px landed 0.0000153 px short and moved anti-aliased edges in the TextField, the icon Button, the Toggle, the
+// TabControl and the Checkbox on every diagonal move).
+inline constexpr bool kEnforceRigidMove = true;
 inline constexpr int kRigidEmojiLevels  = 4;
+
+// A difference left out of the claim by name (W5.13 round 3c, point 2), with its own measured bound in levels a channel.
+struct RigidException final
+{
+    std::string_view element;
+    UINT dpi;
+    int kx;
+    int ky;
+    int levels;
+};
+// The Checkbox at 125%, 7 px down: two pixels of its indicator's bottom-right corner, 1 level (embedded) and 2 (native). The
+// primitive is the indicator's hairline border, DrawRoundedRectangle on the rectangle ResolveHairlineBorder snapped in DIPs
+// (centre line 367.6, 10.8 - 382.8, 26.0 DIP, radius 3.6, 0.8 DIP wide). Direct2D alone (WARP, one primitive per frame) draws
+// that stroke moved by 3 to 12 whole pixels with up to 10 pixels differing by up to 24 levels from the unmoved stroke moved by
+// those pixels, identically at 96 DPI with the pixel scale in the world and at 120 DPI with the move in DIPs (the old path):
+// its snapped edges are whole pixels only up to float rounding (10.8 DIP is not exact), and where the rounding lands depends
+// on the absolute position. The same stroke at 100% on exact half-pixel coordinates, and the fills of both rounded
+// rectangles, are identical under every move. Inherent to Direct2D's stroke, not to the paint at device scale; harmless here
+// because the Checkbox's border is its fill blended 8% towards the selection text, so a flipped edge sample moves a level or two.
+inline constexpr std::array<RigidException, 1u> kRigidNamedExceptions{RigidException{"Checkbox", 120u, 0, 7, 2}};
 
 // W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
 class RigidWorldProbe final : public DxUi::Control
@@ -1061,7 +1081,7 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
 {
     std::vector<std::string> failures;
     std::vector<std::string> open;
-    size_t identical = 0u, emojiOnly = 0u, cases = 0u;
+    size_t identical = 0u, emojiOnly = 0u, namedCases = 0u, cases = 0u;
     for (const UINT dpi : {120u, 144u, 168u})
     {
         const float scale = static_cast<float>(dpi) / 96.0f;
@@ -1210,18 +1230,30 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                 }
             std::string text = std::format("{} pixels differ, largest channel difference {}", pixels, largest);
             bool holds       = true;
+            bool namedOnly   = false; // a case of kRigidNamedExceptions differs (within its bound)
             for (size_t index = 0u; index < counts.size(); ++index)
             {
                 if (counts[index] == 0u)
                     continue;
                 const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
                 text += std::format("; {} {} (largest {})", name, counts[index], largestOf[index]);
-                if (name != "Colour emoji" || largestOf[index] > kRigidEmojiLevels)
+                const auto named = std::find_if(kRigidNamedExceptions.begin(), kRigidNamedExceptions.end(), [&](const RigidException& e) {
+                    return e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
+                });
+                if (named != kRigidNamedExceptions.end())
+                {
+                    namedOnly = true;
+                    if (largestOf[index] > named->levels)
+                        holds = false;
+                }
+                else if (name != "Colour emoji" || largestOf[index] > kRigidEmojiLevels)
                     holds = false;
             }
             std::cout << "  " << host << " W5.13 rigid move " << where << ": " << text << '\n';
             if (pixels == 0u)
                 ++identical;
+            else if (holds && namedOnly)
+                ++namedCases;
             else if (holds)
                 ++emojiOnly;
             else
@@ -1239,6 +1271,6 @@ template <typename Scene, typename MakeScene> void RunRigidMove(MakeScene make, 
                   << " translations by whole device pixels differ outside colour emoji from the untransformed frame moved by those pixels\n";
     std::cout << "PASS W5.13 " << host << " rigid move: of " << cases << " translations by whole device pixels, " << identical
               << " draw the untransformed frame moved by those pixels, " << emojiOnly << " differ only in colour emoji (at most " << kRigidEmojiLevels
-              << " levels), " << open.size() << " OPEN\n";
+              << " levels), " << namedCases << " differ in a case left out by name within its bound (kRigidNamedExceptions), " << open.size() << " OPEN\n";
 }
 } // namespace CrispMotion
