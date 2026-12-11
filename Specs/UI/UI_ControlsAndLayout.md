@@ -408,7 +408,12 @@ form-presentation pointer, which now lives beside it).
   the context is at 96 DPI with the scale in its world. Measured on both hosts (W5.13 round
   3b-1), the window host with ClearType: under a translation drawn at whole DIPs both ways of painting give the same
   pixels, colour emoji excepted (at most 4 levels a channel at 150 and 175%); under one the snap draws between DIPs
-  every text differs, since the old paint put it off its row. A `ScrollPanel`'s offset is not a render transform:
+  every text differs, since the old paint put it off its row. Under a translation by whole device pixels a subtree draws
+  its untranslated pixels moved by them, static or sliding, except (measured, W5.13 rounds 3c to 4b): a hairline stroke
+  at positions that are whole pixels only up to float rounding (a few pixels by up to 24 levels in Direct2D alone; in the
+  library's controls up to 10 pixels by 1 or 2 levels on a `Checkbox` indicator and 5 by 16 on a `TextField` border), and
+  on the window host at 175% with ClearType the colour fringes of text whose device start lies on a quarter pixel, which
+  change at one position in seven of a horizontal move (inherent to Direct2D's ClearType glyph placement). A `ScrollPanel`'s offset is not a render transform:
   content scrolled by an offset that is not whole DIPs can still draw its text one device pixel off its box at 125 and
   150% (open), and a translated control there moves its text against its box on the frame it takes a transform (one
   row down at 125%, one up at 175%, none at 150%, by three device pixels of scroll).

@@ -43,3 +43,6 @@
   - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
     inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
     cover part of the separator above them.
+  - The `Grid`'s scrollbar thumbs stay inside its outline: each is kept one border width plus its inset from the
+    outline's outer edge, so a thumb is one border width narrower (or shorter) than before at every scale, 100% and
+    200% included.
