@@ -18,3 +18,8 @@
   anything from outside the view, such as the desktop behind the window; and a `TransientSurfaceBackdrop` without a
   capture, which used to draw no backdrop at all, now blurs the view behind the surface. An application that fills the
   capture fields itself keeps its picture. New design tokens `material-*` give each material's blur and backdrop opacity.
+  - Moving the pointer from one control to another inside the same `ScrollPanel` now repaints both at once; before, the
+    old control kept its hover colour until something else asked for a frame.
+  - A right-to-left `TextField` no longer moves its text a little further at every repaint, so the text no longer
+    shifts when the field turns left-to-right again or is moved into another panel.
+  - A hidden page of a `PageHost` is no longer drawn: before, its controls showed where the page had last been laid out.
