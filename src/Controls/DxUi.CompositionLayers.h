@@ -25,8 +25,10 @@ enum class LayerRefusalForTest : uint8_t
     // Round 2c: a blurred or acrylic pane in the subtree (SurfaceBackdropAccess::Prepare): it reads the main surface beneath it,
     // which a layer cannot; on the layer's target it is the Solid fill.
     BackdropPane,
-    AncestorTransform, // the world at the owner is not an axis-aligned translation at unit scale (an ancestor's scale or rotation)
-    OpenPaintLayer,    // a Direct2D layer the library pushed is open on the main target when the owner is reached
+    // The world at the owner is not a translation at unit scale: an ancestor's rotation or skew, and since round 2d its scale (an
+    // animated scale is not held within K1).
+    AncestorTransform,
+    OpenPaintLayer, // a Direct2D layer the library pushed is open on the main target when the owner is reached
     // Round 2d: a popup material surface in the subtree (PaintPopupMaterialSurface): its stack of translucent fills, gradients,
     // borders and shadow, drawn on the layer's transparent surface and then composed, lands up to 2 levels from the same stack
     // drawn over the main surface (8-bit premultiplied rounding at each step), beyond K1.

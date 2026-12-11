@@ -582,20 +582,22 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2b (review finding 3): reached under W5.13's device-scale state (the frame's context at 96 DPI with the pixel scale in
     // the world): the state does not follow the paint onto the layers' context, so the subtree stays in the main surface.
     // Round 2c (point 2): a library layer open on the main target (today only a PageHost's fade reaches an owner so, refused above
-    // as a transition); an ancestor's rotation or skew, whose antialiased edges the layer does not reproduce within K1 (a scale
-    // does, measured at 96 and 144 DPI, and stays held).
-    const auto rotated = [&host]() noexcept
+    // as a transition); an ancestor's rotation or skew, whose antialiased edges the layer does not reproduce within K1.
+    // Round 2d: an ancestor's scale too (any world that is not a translation at unit scale): a static scale of 1.25 was shown once,
+    // but a scale animated from 1.0 to 1.25 and back showed single pixels up to 21 levels off in the layer's opaque pixels, in
+    // frames that changed from run to run, at 96 and 144 DPI.
+    const auto transformed = [&host]() noexcept
     {
         D2D1_MATRIX_3X2_F world{};
         host._d2dContext->GetTransform(&world);
-        return world._12 != 0.0f || world._21 != 0.0f;
+        return world._12 != 0.0f || world._21 != 0.0f || world._11 != 1.0f || world._22 != 1.0f;
     };
     const Detail::LayerRefusalForTest refusal = InPageTransition(child) ? Detail::LayerRefusalForTest::PageTransition
                                                 : host._deviceScaleContext != nullptr && host._deviceScaleContext == host._d2dContext.get()
                                                     ? Detail::LayerRefusalForTest::DeviceScale
-                                                : host._paintLayersOpen != 0u   ? Detail::LayerRefusalForTest::OpenPaintLayer
-                                                : host._d2dContext && rotated() ? Detail::LayerRefusalForTest::AncestorTransform
-                                                                                : Detail::LayerRefusalForTest::None;
+                                                : host._paintLayersOpen != 0u       ? Detail::LayerRefusalForTest::OpenPaintLayer
+                                                : host._d2dContext && transformed() ? Detail::LayerRefusalForTest::AncestorTransform
+                                                                                    : Detail::LayerRefusalForTest::None;
     const bool refused                        = refusal != Detail::LayerRefusalForTest::None;
     if (refused)
     {

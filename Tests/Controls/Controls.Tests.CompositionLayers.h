@@ -81,12 +81,19 @@ void TestCompositionLayerUnderTheDeviceScaleStateOnWarp();
 // (round 2d: a popup material surface is refused, pane or not).
 void TestCompositionLayerRefusesABackdropPaneOnWarp();
 // Round 2c, point 2: the card's PopupLayer under an ancestor scaled by 1.25, and one rotated by 10 degrees, at 96 and 144 DPI:
-// every frame from the promotion on shows the card once and the composed read at rest is within K1 of the main surface alone.
+// every frame from the promotion on shows the card once and the composed read at rest is within K1 of the main surface alone; both
+// are refused, Describe naming the ancestor's transform (round 2d: the scale too).
 void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp();
 // Round 2d, point 1: a card painting itself with the Solid popup material (its shadow over content, no backdrop pane), asked into
 // a layer near the right and bottom edges of a 480x320 view, in a 240x160 view, away from the edges, and at 144 DPI: every frame
 // shows the card once, no layer holds it at rest (Describe names the popup material) and the composed read is the main surface's.
 void TestCompositionLayerRefusesAPopupMaterialCardOnWarp();
+// Round 2d, point 3: a promoted card's ancestor scaled from 1.0 to 1.25 over ten frames, then back, at 96 and 144 DPI: the scale's
+// first frame refuses the layer (Describe names the ancestor's transform), which leaves through the protocol; every frame without
+// a demoting layer shows the card once (the demoting frames are printed, not judged: the visual shows the unscaled card it last
+// committed), and at rest at both ends the composed read is within K1 of the main surface alone; the layer's size and its bytes
+// held and at their peak are printed per frame.
+void TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp();
 // Round 2d, point 1: a popup material surface painted under an ancestor translated by whole DIPs has the pixels of the same
 // surface painted in place within 2 levels (the blur's rounding), its shadow included, at its first paint and from what it kept,
 // at 96 and 144 DPI.

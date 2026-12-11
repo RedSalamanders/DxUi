@@ -1888,10 +1888,11 @@ namespace
     const OracleCounts counts = CompareByLayerAlpha(composed, reference, layers.layers.front());
     if (counts.alphaZero == 0u && counts.alphaOpaque == 0u)
         return {};
-    return std::format("{}: {} pixels outside the layer and {} opaque layer pixels differ from the main surface alone (layer {})",
+    return std::format("{}: {} pixels outside the layer and {} opaque layer pixels differ from the main surface alone, largest {} levels (layer {})",
                        what,
                        counts.alphaZero,
                        counts.alphaOpaque,
+                       counts.largest,
                        layers.layers.front().promoted ? "promoted" : (layers.layers.front().demoting ? "demoting" : "promoting"));
 }
 
@@ -2284,16 +2285,115 @@ void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp()
                 const auto layers = Layers(host);
                 std::cerr << std::format(
                     "    [W5.9] {}: {} layer(s) at rest, last refusal {}\n", phase, layers.layers.size(), static_cast<int>(layers.lastRefusal));
-                // A rotation is refused (its antialiased edges are not reproduced within K1); a scale is held (it is).
-                const bool rotation = entry.transform._12 != 0.0f;
-                if (rotation && (! layers.layers.empty() || layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::AncestorTransform))
-                    found += std::format("{}the rotated card is not refused with the ancestor's transform named", found.empty() ? "" : "; ");
+                // A rotation is refused (its antialiased edges are not reproduced within K1); since round 2d a scale too (an animated
+                // scale is not held within K1, TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp).
+                if (! layers.layers.empty() || layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::AncestorTransform)
+                    found += std::format("{}the card is not refused with the ancestor's transform named", found.empty() ? "" : "; ");
                 if (! found.empty())
                     failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", phase, found);
                 window.reset();
                 Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
             }
         Require(failures.empty(), std::format("a layer under an ancestor's scale or rotation: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        std::string failures;
+        for (const UINT dpi : {96u, 144u})
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            auto root              = std::make_unique<DxUi::Panel>();
+            auto* stripes          = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* holder = root->AddChild<DxUi::Panel>();
+            Require(holder != nullptr, "the scaled ancestor is added");
+            holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* popup = holder->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            Card* card = popup->AddChild<Card>(false);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(D2D1::RectF(30.0f, 20.0f, 150.0f, 100.0f));
+            auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+            Require(label != nullptr, "the card's label is added");
+            label->SetBounds(D2D1::RectF(42.0f, 40.0f, 138.0f, 64.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, dpi);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card is promoted before the scale moves");
+            std::string found;
+            std::string overlap;
+            if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += "at rest at 1.0 the composed read is beyond K1 of the main surface alone";
+            // 1.0 to 1.25 over ten frames, at rest, and back over ten frames: one change of the scale per frame.
+            const auto animate = [&](float from, float to, const char* phase)
+            {
+                for (int step = 1; step <= 10; ++step)
+                {
+                    const float scale = from + ((to - from) * static_cast<float>(step) / 10.0f);
+                    holder->SetRenderTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+                    Step(*window);
+                    const std::string shown = CardShownOnce(*window, std::format("{} at {} DPI, scale {:.3f}", phase, dpi, scale));
+                    const auto layers       = Layers(host);
+                    std::cerr << std::format("    [W5.9] {} at {} DPI, scale {:.3f}: {}, held {} B, peak {} B{}\n",
+                                             phase,
+                                             dpi,
+                                             scale,
+                                             layers.layers.empty() ? std::string("no layer")
+                                                                   : std::format("layer {}x{} ({})",
+                                                                                 layers.layers.front().sizePx.cx,
+                                                                                 layers.layers.front().sizePx.cy,
+                                                                                 layers.layers.front().promoted   ? "promoted"
+                                                                                 : layers.layers.front().demoting ? "demoting"
+                                                                                                                  : "promoting"),
+                                             layers.bytes,
+                                             layers.peakBytes,
+                                             shown.empty() ? ", the card shown once" : "");
+                    // The layer refused by the scale leaves through the protocol: while it is demoting its visual shows the card
+                    // it last committed (unscaled) above the main surface's scaled card (round 2d's report, not judged here).
+                    const bool demoting = ! layers.layers.empty() && layers.layers.front().demoting;
+                    if (! shown.empty())
+                        (demoting ? overlap : found) += std::format("{}{}", (demoting ? overlap : found).empty() ? "" : "; ", shown);
+                }
+                bool sawDemoting    = false;
+                int framesWithLayer = 0;
+                StepShownOnce(*window, phase, found, sawDemoting, framesWithLayer);
+                if (! ComposedWithinK1(*window, "the composed read renders"))
+                    found += std::format("{}at rest after {} the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ", phase);
+            };
+            animate(1.0f, 1.25f, "up");
+            animate(1.25f, 1.0f, "down");
+            const auto layers = Layers(host);
+            std::cerr << std::format("    [W5.9] the animated scale at {} DPI: {} layer(s) at rest, last refusal {}, peak {} B; while demoting: {}\n",
+                                     dpi,
+                                     layers.layers.size(),
+                                     static_cast<int>(layers.lastRefusal),
+                                     layers.peakBytes,
+                                     overlap.empty() ? "the card shown once" : overlap);
+            // Round 2d: an ancestor's scale that is not 1 is refused (measured: single opaque pixels up to 21 levels off while it moved).
+            if (! layers.layers.empty() || layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::AncestorTransform)
+                found += std::format("{}the card under a moving scale is not refused with the ancestor's transform named", found.empty() ? "" : "; ");
+            if (! found.empty())
+                failures += std::format("{}{} DPI: {}", failures.empty() ? "" : "; ", dpi, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer under an ancestor's animated scale: {}", failures).c_str());
     });
 }
 
