@@ -2208,6 +2208,10 @@ void PageHost::Paint(ControlHost& host) const
 
     if (! _transition.active)
     {
+        // W5.12: a hidden page paints nothing, as a panel's hidden child. Hidden, it is not arranged at the page host's
+        // bounds either, so what it would draw stands where it was, outside this control's extent.
+        if (! current->IsVisible())
+            return;
         Detail::NotePaintDispatch();
         // W4.10: a page paints under its own painting scope, as a panel's child does: below an undeclared page nothing is culled.
         const PaintExtentAccess::PaintingScope painting(host, *current);
@@ -2242,6 +2246,8 @@ void PageHost::PaintOverlay(ControlHost& host) const
 
     if (! _transition.active)
     {
+        if (! current->IsVisible()) // W5.12: as Paint
+            return;
         const PaintExtentAccess::OverlayScope overlay(host, *current);
         current->PaintOverlay(host);
         return;

@@ -1475,6 +1475,61 @@ __declspec(noinline) inline void TestScrollPanelInnerHoverAsksForAFrame(Graphics
     std::cout << "PASS W5.12 a hover that moves between two children of one ScrollPanel repaints both, 0 differences\n";
 }
 
+// --- W5.12 (seed 0x5EED100A of layout-scopes): a hidden row becomes a PageHost's page. Hidden, it was never arranged at its
+// new bounds, so its children still stand where the row was. A whole frame must not paint the hidden page either: a region
+// frame culls the PageHost by its own extent and never reaches those children.
+inline void BuildHiddenPage(EmbeddedParityScene& scene)
+{
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* column = root->AddChild<DxUi::FlexPanel>();
+    auto* row    = column->AddChild<DxUi::FlexPanel>();
+    static_cast<void>(row->SetOrientation(DxUi::StackOrientation::Horizontal));
+    row->AddChild<DxUi::Label>(L"Row");
+    row->AddChild<DxUi::Button>(L"Go");
+    column->SetBounds(D2D1::RectF(20, 20, 400, 60));
+    auto* pages = root->AddChild<DxUi::PageHost>();
+    pages->SetBounds(D2D1::RectF(20, 100, 400, 140));
+    auto* probe = root->AddChild<DxUi::Label>(L"Probe");
+    probe->SetBounds(D2D1::RectF(20, 20, 400, 60));
+    scene.slots[0] = column;
+    scene.slots[1] = row;
+    scene.slots[2] = pages;
+    scene.slots[3] = probe;
+    scene.SetRoot(std::move(root));
+}
+inline void StepHiddenPage(EmbeddedParityScene& scene, Rng&, size_t step)
+{
+    switch (step)
+    {
+        case 1u:
+            NoteStep("the row hides");
+            scene.slots[1]->SetVisible(false);
+            break;
+        case 2u:
+        {
+            NoteStep("the hidden row becomes the PageHost's page");
+            auto* column                       = static_cast<DxUi::FlexPanel*>(scene.slots[0]);
+            std::unique_ptr<DxUi::Control> row = column->TakeChild(0u);
+            static_cast<void>(column->CompactChildren());
+            static_cast<DxUi::PageHost*>(scene.slots[2])->SetPage(std::move(row));
+            break;
+        }
+        default:
+            NoteStep("a Label where the row stood changes");
+            static_cast<DxUi::Label*>(scene.slots[3])->SetText(std::format(L"Probe {}", step));
+            break;
+    }
+}
+
+__declspec(noinline) inline void TestHiddenPageIsNotPainted(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
+    using Script    = IncrementalParity::ParityScript<EmbeddedParityScene>;
+    RunParityScript(Script{"hidden-page", kSeed, 4u, &BuildHiddenPage, &StepHiddenPage}, make, "embedded", kReplay);
+    std::cout << "PASS W5.12 a hidden PageHost page paints nothing, in region and whole frames, 0 differences\n";
+}
+
 __declspec(noinline) inline void TestRoundTwoScripts(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
@@ -2028,6 +2083,7 @@ inline void Run(GraphicsFixture& gpu)
 {
     TestRoundTwoScripts(gpu);
     TestScrollPanelInnerHoverAsksForAFrame(gpu);
+    TestHiddenPageIsNotPainted(gpu);
     TestParityScenesShareTheirClock(gpu);
     TestGridHoverScripts(gpu);
     TestPageHostCulling(gpu);
