@@ -244,6 +244,7 @@ struct CompositionLayers final
     uint64_t undrawnCommits                 = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
     HRESULT lost                            = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
     Detail::LayerRefusalForTest lastRefusal = Detail::LayerRefusalForTest::None; // diagnostics (Describe, round 2b)
+    uint64_t backdropPanes                  = 0u;                                // round 2c: panes SurfaceBackdropAccess::Prepare met (NoteBackdropPane)
 };
 
 namespace Detail
@@ -477,10 +478,21 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // layer back through the protocol (or drops it at once when no commit has shown it).
     // Round 2b (review finding 3): reached under W5.13's device-scale state (the frame's context at 96 DPI with the pixel scale in
     // the world): the state does not follow the paint onto the layers' context, so the subtree stays in the main surface.
+    // Round 2c (point 2): a library layer open on the main target (today only a PageHost's fade reaches an owner so, refused above
+    // as a transition); an ancestor's rotation or skew, whose antialiased edges the layer does not reproduce within K1 (a scale
+    // does, measured at 96 and 144 DPI, and stays held).
+    const auto rotated = [&host]() noexcept
+    {
+        D2D1_MATRIX_3X2_F world{};
+        host._d2dContext->GetTransform(&world);
+        return world._12 != 0.0f || world._21 != 0.0f;
+    };
     const Detail::LayerRefusalForTest refusal = InPageTransition(child) ? Detail::LayerRefusalForTest::PageTransition
                                                 : host._deviceScaleContext != nullptr && host._deviceScaleContext == host._d2dContext.get()
                                                     ? Detail::LayerRefusalForTest::DeviceScale
-                                                    : Detail::LayerRefusalForTest::None;
+                                                : host._paintLayersOpen != 0u   ? Detail::LayerRefusalForTest::OpenPaintLayer
+                                                : host._d2dContext && rotated() ? Detail::LayerRefusalForTest::AncestorTransform
+                                                                                : Detail::LayerRefusalForTest::None;
     const bool refused                        = refusal != Detail::LayerRefusalForTest::None;
     if (refused)
     {
@@ -720,6 +732,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     target.Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     target.SetTransform(*D2D1::Matrix3x2F::ReinterpretBaseType(&world) *
                         D2D1::Matrix3x2F::Translation((static_cast<float>(offset.x) - left) / sx, (static_cast<float>(offset.y) - top) / sy));
+    // Round 2c: a pane met by this paint (it would read the main surface beneath the layer, which a layer cannot).
+    const uint64_t panesBefore = layers.backdropPanes;
     {
         // The subtree paints on the layers' context with an unbounded paint clip (the whole layer), as PageHost's snapshots do.
         std::swap(host._d2dContext, context);
@@ -764,6 +778,14 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         failure = drawn;
         return demote();
     }
+    // Round 2c: the subtree holds a blurred or acrylic pane, which the layer showed as its Solid fill: its surface is never
+    // published (it stays undrawn, as after a failed paint), and the layer leaves through the protocol (a Promoting one at once).
+    if (layers.backdropPanes != panesBefore)
+    {
+        painted->refusedFrame = layers.frame;
+        layers.lastRefusal    = Detail::LayerRefusalForTest::BackdropPane;
+        return demote();
+    }
     if (t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);
     if (FAILED(drawSurface->GetDesc(&painted->described)))
@@ -799,6 +821,11 @@ bool CompositionLayersAccess::DivertOverlayPromoted(const ControlHost& host, con
 HRESULT CompositionLayersAccess::LostPromoted(const ControlHost& host) noexcept
 {
     return host._compositionLayers->lost;
+}
+
+void CompositionLayersAccess::NoteBackdropPanePromoted(const ControlHost& host) noexcept
+{
+    ++host._compositionLayers->backdropPanes;
 }
 
 void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept

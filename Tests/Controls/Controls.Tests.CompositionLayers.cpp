@@ -3,6 +3,7 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls/DxUi.CompositionLayers.h"
+#include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.PageTransition.h"
 #include "GraphicsFixture.h"
 #include "Support.Tests.EmbeddedClock.h"
@@ -2103,4 +2104,379 @@ void TestCompositionLayerUnderTheDeviceScaleStateOnWarp()
         Require(failures.empty(), std::format("a layer under the device-scale state: {}", failures).c_str());
     });
 }
+namespace
+{
+// Round 2c, point 1: a card whose surface is popup material reading the view's own surface behind it (W5.12), as an in-window
+// popup paints it; `backdrop` false paints the Solid material (no pane).
+class BackdropCard final : public DxUi::Panel
+{
+public:
+    BackdropCard(const DxUi::PopupMaterialStyle& material, const DxUi::PopupMaterialStyle& solid) noexcept : _material(material), _solid(solid)
+    {
+        DeclarePaintOverhang();
+    }
+    [[nodiscard]] DxUi::PaintOverhang GetPaintOverhang(const DxUi::ControlHost&) const noexcept override
+    {
+        return DxUi::PaintOverhang{48.0f, 48.0f, 48.0f, 48.0f}; // the surface's shadow
+    }
+    void SetBackdrop(bool backdrop) noexcept
+    {
+        _backdrop = backdrop;
+        RequestInvalidate();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        DxUi::PaintPopupMaterialSurface(host,
+                                        _cache,
+                                        nullptr,
+                                        GetBounds(),
+                                        DxUi::kPopupRoundSmallCornerRadiusDip,
+                                        _backdrop ? _material : _solid,
+                                        DxUi::PopupShadowTarget::OverContent,
+                                        _backdrop,
+                                        &_solid);
+        Panel::Paint(host);
+    }
+
+private:
+    DxUi::PopupMaterialStyle _material;
+    DxUi::PopupMaterialStyle _solid;
+    mutable DxUi::PopupSurfaceCache _cache;
+    bool _backdrop = true;
+};
+} // namespace
+
+void TestCompositionLayerRefusesABackdropPaneOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff                   = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        DxUi::ThemePalette acrylic              = DxUi::MakeDefaultThemePalette(false);
+        acrylic.reducedMotion                   = true;
+        acrylic.overlayMaterial                 = DxUi::OverlayMaterial::Acrylic;
+        DxUi::ThemePalette solid                = acrylic;
+        solid.overlayMaterial                   = DxUi::OverlayMaterial::Solid;
+        const DxUi::PopupMaterialStyle material = DxUi::ResolveMenuPopupMaterialForTest(acrylic);
+        const DxUi::PopupMaterialStyle opaque   = DxUi::ResolveMenuPopupMaterialForTest(solid);
+        Require(material.backdropBlurDip > 0.0f && material.backdropOpacity > 0.0f, "the Acrylic popup material blurs what is behind it");
+        std::string failures;
+        // (A) the pane is there when the promotion is asked; (B) the card is promoted with the Solid material and its pane appears
+        // once it is promoted.
+        for (const bool later : {false, true})
+        {
+            const char* name       = later ? "(B) a pane appearing in a promoted card" : "(A) a card with a pane promoted";
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            host.SetTheme(acrylic);
+            auto root     = std::make_unique<DxUi::Panel>();
+            auto* stripes = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* popup = root->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* card = popup->AddChild<BackdropCard>(material, opaque);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(kCardDip);
+            card->SetBackdrop(! later);
+            auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+            Require(label != nullptr, "the card's label is added");
+            label->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 30.0f, kCardDip.right - 12.0f, kCardDip.top + 54.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, 96u);
+            std::string found;
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            const bool asked    = DxUi::Detail::DebugPromoteForTest(host, *card);
+            std::cerr << std::format("    [W5.9] {}: the promotion asked returned {}\n", name, asked);
+            if (! later)
+                StepShownOnce(*window, name, found, sawDemoting, framesWithLayer);
+            else
+            {
+                Require(asked, "the card without a pane is promoted");
+                PumpFrames(*window);
+                Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card without a pane is promoted");
+                card->SetBackdrop(true);
+                // The frame that meets the pane keeps its decision (the main surface leaves the card to the layer, which shows
+                // what it last committed, the card before its pane: one frame late, as any change of a promoted card whose
+                // layer paint fails); from the next frame the main surface paints the card and the layer leaves.
+                Step(*window);
+                const std::string first = CardShownOnce(*window, std::format("{}, the frame that meets the pane", name));
+                std::cerr << std::format("    [W5.9] {}: the frame that meets the pane: {}\n", name, first.empty() ? "the card shown once" : first);
+                const auto met = Layers(host);
+                sawDemoting    = ! met.layers.empty() && met.layers.front().demoting;
+                if (! sawDemoting)
+                    found += "the frame that meets the pane does not demote the layer";
+                StepShownOnce(*window, name, found, sawDemoting, framesWithLayer);
+            }
+            const auto layers = Layers(host);
+            if (! layers.layers.empty())
+                found += std::format("{}a layer still holds the card with its pane", found.empty() ? "" : "; ");
+            if (later && ! sawDemoting)
+                found += std::format("{}the promoted layer went without a demotion through the protocol", found.empty() ? "" : "; ");
+            if (layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::BackdropPane)
+                found += std::format("{}Describe does not name the backdrop pane", found.empty() ? "" : "; ");
+            if (layers.undrawnCommits != 0u)
+                found += std::format("{}a surface not wholly drawn was committed", found.empty() ? "" : "; ");
+            if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += std::format("{}at rest the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ");
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", name, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer holds a backdrop pane: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        std::string failures;
+        struct Case final
+        {
+            const char* name;
+            D2D1_MATRIX_3X2_F transform;
+        };
+        const Case cases[] = {{"a scale of 1.25", D2D1::Matrix3x2F::Scale(1.25f, 1.25f)},
+                              {"a rotation of 10 degrees", D2D1::Matrix3x2F::Rotation(10.0f, D2D1::Point2F(120.0f, 80.0f))}};
+        for (const UINT dpi : {96u, 144u})
+            for (const Case& entry : cases)
+            {
+                auto window            = CompositionWindow();
+                DxUi::WindowHost& host = window->Host();
+                auto root              = std::make_unique<DxUi::Panel>();
+                auto* stripes          = root->AddChild<Stripes>();
+                Require(stripes != nullptr, "the stripes are added");
+                stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+                auto* holder = root->AddChild<DxUi::Panel>();
+                Require(holder != nullptr, "the transformed ancestor is added");
+                holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+                holder->SetRenderTransform(entry.transform);
+                auto* popup = holder->AddChild<DxUi::PopupLayer>();
+                Require(popup != nullptr, "the popup layer is added");
+                popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+                Card* card = popup->AddChild<Card>(false);
+                Require(card != nullptr, "the card is added");
+                card->SetBounds(D2D1::RectF(30.0f, 20.0f, 150.0f, 100.0f));
+                auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+                Require(label != nullptr, "the card's label is added");
+                label->SetBounds(D2D1::RectF(42.0f, 40.0f, 138.0f, 64.0f));
+                host.SetRoot(std::move(root));
+                Place(*window, dpi);
+                Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+                std::string found;
+                bool sawDemoting        = false;
+                int framesWithLayer     = 0;
+                const std::string phase = std::format("{} at {} DPI", entry.name, dpi);
+                StepShownOnce(*window, phase.c_str(), found, sawDemoting, framesWithLayer);
+                if (! ComposedWithinK1(*window, "the composed read renders"))
+                    found += std::format("{}at rest the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ");
+                const auto layers = Layers(host);
+                std::cerr << std::format(
+                    "    [W5.9] {}: {} layer(s) at rest, last refusal {}\n", phase, layers.layers.size(), static_cast<int>(layers.lastRefusal));
+                // A rotation is refused (its antialiased edges are not reproduced within K1); a scale is held (it is).
+                const bool rotation = entry.transform._12 != 0.0f;
+                if (rotation && (! layers.layers.empty() || layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::AncestorTransform))
+                    found += std::format("{}the rotated card is not refused with the ancestor's transform named", found.empty() ? "" : "; ");
+                if (! found.empty())
+                    failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", phase, found);
+                window.reset();
+                Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+            }
+        Require(failures.empty(), std::format("a layer under an ancestor's scale or rotation: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        // A wide view with the card in its lower right part, so that the card's places in its layer's surface (the view's places
+        // moved by the surface offset less the layer's origin) lie far from where the view shows it.
+        constexpr D2D1_SIZE_F kWide{480.0f, 320.0f};
+        constexpr D2D1_RECT_F kFarCard{300.0f, 200.0f, 440.0f, 290.0f};
+        constexpr D2D1_RECT_F kFarLabel{312.0f, 230.0f, 428.0f, 254.0f};
+        constexpr float kReach = 8.0f; // the card's declared overhang
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        auto root              = std::make_unique<DxUi::Panel>();
+        auto* stripes          = root->AddChild<Stripes>();
+        Require(stripes != nullptr, "the stripes are added");
+        stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kWide.width, kWide.height));
+        auto* swatch = root->AddChild<Swatch>();
+        Require(swatch != nullptr, "the swatch is added");
+        auto* popup = root->AddChild<DxUi::PopupLayer>();
+        Require(popup != nullptr, "the popup layer is added");
+        popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kWide.width, kWide.height));
+        // A card whose label's string is retained (W9.5). (A Solid popup-material card was tried first: at a surface offset of
+        // (231,1) its layer's record lacked the surface where the main surface shows it; reported, not this point.)
+        Card* card = popup->AddChild<Card>(false);
+        Require(card != nullptr, "the card is added");
+        card->SetBounds(kFarCard);
+        auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+        Require(label != nullptr, "the card's label is added");
+        label->SetBounds(kFarLabel);
+        host.SetRoot(std::move(root));
+        Place(*window, 96u, kWide);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+        PumpFrames(*window);
+        // A whole frame once promoted: what the main surface keeps of the card's drawings (clip-dependent extents, the string's
+        // places) is renewed from this frame's paints alone, the layer's.
+        host.Invalidate();
+        PumpFrames(*window);
+        const auto layers = Layers(host);
+        Require(layers.layers.size() == 1u && layers.layers.front().promoted, "the card is promoted");
+        const auto& layer = layers.layers.front();
+        const LONG dx     = layer.surfaceOffsetPx.x - layer.originPx.x;
+        const LONG dy     = layer.surfaceOffsetPx.y - layer.originPx.y;
+        // The swatch encloses where the label's string lies in the layer's surface, and meets where the card lies there.
+        const D2D1_RECT_F place = D2D1::RectF(kFarLabel.left + static_cast<float>(dx) - 4.0f,
+                                              kFarLabel.top + static_cast<float>(dy) - 4.0f,
+                                              kFarLabel.right + static_cast<float>(dx) + 4.0f,
+                                              kFarLabel.bottom + static_cast<float>(dy) + 4.0f);
+        const bool apart        = place.left >= 0.0f && place.top >= 0.0f && (place.right <= kFarCard.left - kReach || place.bottom <= kFarCard.top - kReach);
+        std::cerr << std::format("    [W5.9] the layer at ({},{}), its surface offset ({},{}): the swatch at ({},{})-({},{}){}\n",
+                                 layer.originPx.x,
+                                 layer.originPx.y,
+                                 layer.surfaceOffsetPx.x,
+                                 layer.surfaceOffsetPx.y,
+                                 place.left,
+                                 place.top,
+                                 place.right,
+                                 place.bottom,
+                                 apart ? "" : " (it meets the card: not exercised)");
+        if (! apart)
+            return;
+        const uint64_t paintsBefore = layer.paints;
+        const DxUi::Detail::WorkCounterScope work;
+        swatch->SetBounds(place);
+        PumpFrames(*window);
+        const auto delta    = work.Delta();
+        const auto swatchPx = static_cast<uint64_t>((place.right - place.left) * (place.bottom - place.top));
+        const auto after    = Layers(host);
+        std::cerr << std::format("    [W5.9] the swatch's region frame: {} pixels painted (the swatch {}), {} retained string(s) released, "
+                                 "{} layer paint(s)\n",
+                                 delta.frame.pixelsPainted,
+                                 swatchPx,
+                                 delta.text.textLayoutCacheRegionReleases,
+                                 after.layers.empty() ? 0u : after.layers.front().paints - paintsBefore);
+        std::string found;
+        if (delta.frame.pixelsPainted > swatchPx + 4u * static_cast<uint64_t>(place.right - place.left + place.bottom - place.top))
+            found += std::format("the swatch's region frame painted {} pixels for a swatch of {}", delta.frame.pixelsPainted, swatchPx);
+        if (delta.text.textLayoutCacheRegionReleases != 0u)
+            found += std::format("{}the swatch's region frame released {} retained string(s) the layer still shows",
+                                 found.empty() ? "" : "; ",
+                                 delta.text.textLayoutCacheRegionReleases);
+        const std::string shown = CardShownOnce(*window, "after the swatch's frame");
+        if (! shown.empty())
+            found += (found.empty() ? "" : "; ") + shown;
+        window.reset();
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        Require(found.empty(), std::format("a layer paint's notes reach the main surface: {}", found).c_str());
+    });
+}
+
+namespace
+{
+// Round 2c, point 5: a panel that lays its one child out itself (intrinsic layout), the child's height its own field.
+class GrowingStack final : public DxUi::Panel
+{
+public:
+    GrowingStack() noexcept
+    {
+        EnableIntrinsicLayout();
+    }
+    void Grow(float height) noexcept
+    {
+        _height = height;
+        InvalidateMeasure();
+    }
+    DxUi::Control* child = nullptr;
+
+protected:
+    HRESULT PrepareIntrinsicLayout(const DxUi::MeasureContext&) noexcept override
+    {
+        const D2D1_RECT_F bounds = GetBounds();
+        if (child)
+            child->SetBounds(D2D1::RectF(bounds.left, bounds.top, bounds.right, bounds.top + _height));
+        return S_OK;
+    }
+
+private:
+    float _height = 10.0f;
+};
+} // namespace
+
+void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto restore     = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugSetCompositorIdleForTest(false);
+        });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        auto* stack            = scene.card->AddChild<GrowingStack>();
+        Require(stack != nullptr, "the laid-out panel is added");
+        stack->SetBounds(D2D1::RectF(kCardDip.left + 16.0f, kCardDip.top + 60.0f, kCardDip.left + 60.0f, kCardDip.top + 96.0f));
+        auto* swatch = stack->AddChild<Swatch>();
+        Require(swatch != nullptr, "the swatch is added");
+        stack->child = swatch;
+        stack->Grow(30.0f);
+        Place(*window, 96u);
+        // The compositor taken as idle: the promotion's commit is never confirmed, so the layer stays Promoting and asks frames.
+        DxUi::Detail::DebugSetCompositorIdleForTest(true);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+        for (int frame = 0; frame < 4 && (Layers(host).layers.empty() || Layers(host).layers.front().paints == 0u); ++frame)
+            Step(*window);
+        const auto waiting = Layers(host);
+        Require(waiting.layers.size() == 1u && ! waiting.layers.front().promoted && waiting.layers.front().paints != 0u,
+                "the layer is painted and waits for its confirmation");
+        // A change of the swatch's size through layout alone: the next frames must show it in the layer.
+        stack->Grow(6.0f);
+        std::string found;
+        bool sawDemoting    = false;
+        int framesWithLayer = 0;
+        StepShownOnce(*window, "the layout change while the promotion waits", found, sawDemoting, framesWithLayer);
+        window.reset();
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        Require(found.empty(), std::format("a quiet frame hides a layout change: {}", found).c_str());
+    });
+}
+
 #pragma warning(pop)

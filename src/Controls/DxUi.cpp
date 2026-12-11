@@ -1,5 +1,6 @@
 #include <DxUi/Failure.h>
 
+#include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
 #include "DxUi.RenderEffects.h"
 #include "DxUi.ScrollMotion.h"
@@ -822,6 +823,8 @@ void SurfaceBackdropAccess::Prepare(ControlHost& host, ID2D1DeviceContext& dc, c
     // High Contrast draws the solid themed fill: nothing behind a surface shows through it.
     if (host.GetTheme().highContrast || ! (blurDip > 0.0f) || host._widthPx == 0u || host._heightPx == 0u)
         return;
+    // W5.9: a compositor layer that paints this pane cannot read the main surface beneath it, and refuses its subtree.
+    CompositionLayersAccess::NoteBackdropPane(host);
     // A layer the library pushed, open on the target, keeps what was drawn inside it out of the target until it closes, so a
     // copy would miss it: the pane is the Solid surface (reviews M4 and N2; a layer pushed by application code is not seen).
     if (host._paintLayersOpen != 0u)

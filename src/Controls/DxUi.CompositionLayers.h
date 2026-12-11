@@ -22,6 +22,11 @@ enum class LayerRefusalForTest : uint8_t
     None,
     PageTransition, // an ancestor PageHost has a transition in flight (snapshot, fade, clip and offset; review finding 1)
     DeviceScale,    // the owner is painted under W5.13's device-scale state (96 DPI, the pixel scale in the world; finding 3)
+    // Round 2c: a blurred or acrylic pane in the subtree (SurfaceBackdropAccess::Prepare): it reads the main surface beneath it,
+    // which a layer cannot; on the layer's target it is the Solid fill.
+    BackdropPane,
+    AncestorTransform, // the world at the owner is not an axis-aligned translation at unit scale (an ancestor's scale or rotation)
+    OpenPaintLayer,    // a Direct2D layer the library pushed is open on the main target when the owner is reached
 };
 struct CompositionLayerForTest final
 {
@@ -128,6 +133,13 @@ struct CompositionLayersAccess final
         if (host._compositionLayers != nullptr)
             DemoteAllPromoted(host);
     }
+    // Round 2c: SurfaceBackdropAccess::Prepare, for a pane that would blur what is behind it: counted, so that a layer paint that
+    // meets one is refused (a layer cannot read the main surface beneath it). One null test without a layers object.
+    static void NoteBackdropPane(const ControlHost& host) noexcept
+    {
+        if (host._compositionLayers != nullptr)
+            NoteBackdropPanePromoted(host);
+    }
     // The test hooks' bodies (Detail::DebugPromoteForTest and the others below).
     [[nodiscard]] static bool Promote(ControlHost& host, const Control& control) noexcept;
     static bool Demote(ControlHost& host, const Control& control) noexcept;
@@ -146,6 +158,7 @@ private:
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
     static void DemoteAllPromoted(ControlHost& host) noexcept;
+    static void NoteBackdropPanePromoted(const ControlHost& host) noexcept;
 };
 
 namespace Detail
