@@ -203,15 +203,24 @@ before fit and pan.
   straight and the two inner links retain their crossing. The measured F01, F03 and F04 routes
   passed the comparison. [Completed routing slice](../Done/F02AndDenseJoinRouting_2026-12-09.md)
 
-- [ ] **Add a bounded orthogonal search for blocked local candidates.** Generate a sparse visibility graph
-  from legal ports, corridor intersections and expanded obstacle corners. Carry the incoming axis in
-  each search state so a bend is charged explicitly. Use Manhattan distance as the lower bound for
-  remaining length. Search within the edge's rank span plus the adjacent free lanes. Expand to the
-  nearest usable exterior when the local region cannot fit the path and label. Count candidate ports,
-  vertices, segment probes, expansions and repair passes. Set hard ceilings from the native graph
-  limits and measured Release budget. Slice the work across existing layout turns, preallocate scratch,
-  and provide deterministic bounded fallback on exhaustion. Publish only validated geometry.
+- [x] **Implement the first bounded orthogonal search.** In cyclic LR and RL flowcharts, two directional
+  sweeps per row of selected orthogonal tracks keep the incoming axis and charge bends.
+  The Manhattan lower bound prunes paths that exceed the incumbent travel allowance. The search
+  uses the original ports and includes the incumbent corridor plus nearby outside tracks.
+  One row consumes one layout event. Cap the work at 16 candidate links, 32 tracks on each axis,
+  64 measured obstacles, 192 peer legs and 120,000 collision checks per link. Publish at most eight
+  vertices when the candidate improves crossing count or route cost and its geometry and caption
+  clear the obstacles. The incumbent supplies a deterministic fallback. Native DirectWrite geometry
+  comparisons reduced F02 from ten crossings to seven and F03 from six to two. The F01 and F04
+  guards and dense joins passed. The grouped F03 variant retained nine crossings and its original
+  extent. The capacity probe retained all 256 nodes and 512 links across one-event and batched runs.
+  The paired performance and producer qualification gates remain under section C.
   [Orthogonal visibility routing reference](https://users.monash.edu/~mwybrow/papers/marriott-diagrams-2014.pdf) · [ELK fixed-node routing](https://eclipse.dev/elk/reference/algorithms/org-eclipse-elk-alg-libavoid.html)
+- [ ] **Extend routing across subgraph boundaries.** Use explicit entry and exit ports and reserve
+  enough space at group boundaries for labels and bends. Review clustered F03 separately from the
+  ungrouped gallery source. Compare a bounded local reroute of neighboring links when one route
+  cannot resolve a crossing. Exercise mixed membership, nesting and diagrams that exhaust the
+  local search before adopting a wider search region.
 - [ ] **Improve ranks when collision comes from placement.** Use F02, grouped F03 and the dense joins to
   distinguish a routing problem from a bad order. Compare deterministic DFS and bounded greedy feedback-edge
   selection while preserving the main forward chain and authored directions. Carry long forward edges through

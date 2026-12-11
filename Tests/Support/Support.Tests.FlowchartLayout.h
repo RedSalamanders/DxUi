@@ -881,10 +881,13 @@ template <typename Check> inline void Corpus(Check&& check)
                   "budget choice preserves every authored group envelope");
         }
         for (std::size_t index = 0u; index < first->edges.size(); ++index)
+        {
+            check(first->edges[index].path.size() == batched->edges[index].path.size(), "budget choice preserves route vertex counts");
             for (std::size_t point = 0u; point < first->edges[index].path.size(); ++point)
                 check(Near(first->edges[index].path[point].x, batched->edges[index].path[point].x) &&
                           Near(first->edges[index].path[point].y, batched->edges[index].path[point].y),
                       "budget choice cannot change edge routing");
+        }
         ++admitted;
     }
     check(admitted == 41u, "geometry covers every admitted original reference graph");

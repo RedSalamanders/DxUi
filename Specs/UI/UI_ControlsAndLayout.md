@@ -2958,6 +2958,17 @@ sibling connector. Dense adjacent joins can align nearly coincident attachment c
 the clearance of their neighboring ports. Keep the rounded turns and separate crossing paths for
 the remaining nonaligned links.
 
+Long links in plain cyclic LR and RL flowcharts can take several clear corridors at fixed node
+geometry. After the local routes, search monotone orthogonal tracks between the original attachment
+stubs. The tracks come from the attachment positions, the existing route and measured obstacle corners. Charge
+each bend, keep a deterministic order for ties and prefer fewer crossings before a shorter route.
+Keep routes inside their shared subgraph and outside unrelated subgraphs. Reject paths through
+nodes or captions, overlapping segments and touches at unrelated connector ends. Keep the
+existing route when a candidate fails geometry or caption validation, exceeds the bounded search
+region or reaches the work limits. A retained connector has at most eight vertices and shares the
+prepared drawing path across paint, print and export. The search processes one grid row per
+layout event and uses reusable scratch reserved at admission.
+
 On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
 diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
 SVG export writes self-contained vector ink, including glyph outlines. PNG export produces bounded RGBA

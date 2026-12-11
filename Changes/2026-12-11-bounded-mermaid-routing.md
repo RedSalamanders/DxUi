@@ -1,0 +1,1 @@
+- Route long Mermaid connectors through measured clear corridors while keeping their authored endpoints and labels. Exercise F01–F04, grouped lifecycle and dense joins in native geometry tests.

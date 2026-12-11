@@ -858,15 +858,19 @@ void TestNativeDiagramOmitsCodeBackdrop()
 void TestNativeFlowchartFeedbackCorridors()
 {
     using namespace DxUi::RichText::Detail;
-    const auto write   = PreparedFlowchartTests::WriteFactory();
-    const auto drawing = PreparedFlowchartTests::DrawingFactory();
+    const auto write      = PreparedFlowchartTests::WriteFactory();
+    const auto drawing    = PreparedFlowchartTests::DrawingFactory();
+    const auto lifecycle  = SemanticDiagramTests::DiagramFitBody(2u);
+    auto groupedLifecycle = std::wstring{L"flowchart RL\nsubgraph Lifecycle[Lifecycle]\n"};
+    groupedLifecycle.append(lifecycle.substr(lifecycle.find(L'\n') + 1u)).append(L"\nend\n");
     const std::array sources{
         SemanticDiagramTests::DiagramFitBody(0u),
         SemanticDiagramTests::DiagramFitBody(1u),
-        SemanticDiagramTests::DiagramFitBody(2u),
+        lifecycle,
         SemanticDiagramTests::dependencyOrderingBody,
-        std::wstring_view{L"flowchart TD\nDraft -->|review| Summary\nNotes -->|check| Preview\nDraft -->|preview| Preview\nNotes -->|summarize| Summary"}};
-    constexpr std::array<std::size_t, 5u> nodeCounts{20u, 14u, 8u, 9u, 4u}, edgeCounts{26u, 20u, 12u, 10u, 4u};
+        std::wstring_view{L"flowchart TD\nDraft -->|review| Summary\nNotes -->|check| Preview\nDraft -->|preview| Preview\nNotes -->|summarize| Summary"},
+        std::wstring_view{groupedLifecycle}};
+    constexpr std::array<std::size_t, 6u> nodeCounts{20u, 14u, 8u, 9u, 4u, 8u}, edgeCounts{26u, 20u, 12u, 10u, 4u, 12u};
     for (std::size_t sample = 0u; sample < sources.size(); ++sample)
     {
         const auto graph = FlowchartLayoutTests::Graph(sources[sample]);
@@ -909,14 +913,54 @@ void TestNativeFlowchartFeedbackCorridors()
         }
         if (sample == 1u)
         {
-            Require(crossingCount <= 12u, "F02's fixed topology avoids at least four of the original sixteen crossings");
+            Require(crossingCount <= 7u, "F02 removes at least three crossings from the ten-crossing measured baseline");
             const auto backoff = std::ranges::find_if(
                 graph->edges, [&](const auto& model) { return graph->nodes[model.from].key == L"Backoff" && graph->nodes[model.to].key == L"Queue"; });
             Require(backoff != graph->edges.end(), "the authored retry returns to the bounded queue");
             const auto& retry = plan->edges[static_cast<std::size_t>(backoff - graph->edges.begin())];
+            double retryLength{};
+            for (std::size_t leg = 1u; leg < retry.path.size(); ++leg)
+                retryLength += std::abs(retry.path[leg].x - retry.path[leg - 1u].x) + std::abs(retry.path[leg].y - retry.path[leg - 1u].y);
+            const auto [low, high] = std::minmax(retry.path.front().y, retry.path.back().y);
             Require(retry.route == FlowchartRoute::Back && retry.hasArrow && retry.arrow[1u].x > retry.arrow[0u].x &&
-                        std::abs(retry.path[2u].y - retry.path.front().y) < 225.0 && std::abs(retry.path[3u].y - retry.path.back().y) < 225.0,
+                        std::ranges::all_of(retry.path, [&](auto point) { return point.y > low - 225.0 && point.y < high + 225.0; }),
                     "F02's leftward retry uses a closer measured lane");
+            Require(retryLength < 1200.0 && retry.hasLabel == ! backoff->label.empty() && FlowchartLayoutTests::Near(retry.arrow[0u].x, retry.path.back().x) &&
+                        FlowchartLayoutTests::Near(retry.arrow[0u].y, retry.path.back().y),
+                    "the shorter retry keeps its authored caption ownership and attachment");
+
+            PreparedFlowchart batched;
+            batched.Begin(write.get(), drawing.get(), graph, {}, {1u, 1u});
+            for (std::size_t turn = 0u; batched.Pending(); ++turn)
+            {
+                Require(turn < 20000u, "large preparation turns finish the bounded search");
+                batched.Advance({16u, 256u});
+            }
+            const auto other = batched.Geometry();
+            Require(batched.Ready() && other && other->edges.size() == plan->edges.size(), "batched search publishes the same authored routes");
+            for (std::size_t edge = 0u; edge < plan->edges.size(); ++edge)
+                Require(std::ranges::equal(plan->edges[edge].path, other->edges[edge].path, [](auto a, auto b) { return a.x == b.x && a.y == b.y; }),
+                        "every vertex is deterministic across small and large preparation turns");
+        }
+        if (sample == 2u)
+            Require(crossingCount <= 2u, "F03 uses clear turns to remove at least four of its six measured crossings");
+        if (sample == 3u)
+        {
+            const auto found = std::ranges::find_if(
+                graph->edges, [&](const auto& model) { return graph->nodes[model.from].key == L"Geometry" && graph->nodes[model.to].key == L"Paint"; });
+            Require(found != graph->edges.end(), "the authored central dependency remains in F04");
+            const auto& straight = plan->edges[static_cast<std::size_t>(found - graph->edges.begin())];
+            Require(crossingCount == 0u && std::ranges::all_of(straight.path, [&](auto point) { return point.x == straight.path.front().x; }),
+                    "F04's straight Geometry to Paint link and crossing-free branches remain clear");
+        }
+        if (sample == 5u)
+        {
+            Require(plan->groups.size() == 1u && crossingCount <= 9u, "grouped F03 retains its enclosure, topology and crossing budget");
+            const auto box = plan->groups.front().bounds;
+            for (const auto& node : plan->nodes)
+                Require(node.bounds.x >= box.x && node.bounds.y >= box.y && node.bounds.x + node.bounds.width <= box.x + box.width &&
+                            node.bounds.y + node.bounds.height <= box.y + box.height,
+                        "the grouped fixture keeps every node inside its measured subgraph");
         }
         if (sample == 4u)
         {
@@ -933,6 +977,7 @@ void TestNativeFlowchartFeedbackCorridors()
         }
         if (sample != 0u)
             continue;
+        Require(crossingCount == 0u, "the simple F01 corridors stay crossing-free");
 
         const auto connection = [&](std::wstring_view from, std::wstring_view to) -> const FlowchartPlacedEdge&
         {

@@ -404,9 +404,13 @@ The measured F01–F04 flowchart regression checks the authored topology and pub
 In F01, the save-declined return uses its own right-side ports, and the retry return is straight.
 Require each return to preserve its label and upward arrow, take the direct Manhattan length between
 its selected ports, and avoid crossing or sharing segments with other paths.
-In F02, require fewer proper crossings, a closer leftward retry and label rectangles clear of
-foreign connector segments. The exact dense-join sample keeps four links and its single proper
-crossing. Its two outer links run straight with their arrowheads at the corresponding ports.
+In F02, require at most seven proper crossings, a shorter leftward retry, unchanged attachment
+and arrow direction, and label rectangles clear of foreign connector segments. Compare every
+vertex across small and large work budgets. F03 must have at most two proper crossings. Its
+separate grouped variant preserves the measured enclosure and has at most nine crossings.
+F04 checks its straight central dependency and zero crossings. The exact dense-join sample
+keeps four links and its single proper crossing. Its two outer links run straight with their
+arrowheads at the corresponding ports.
 
 The math corpus executes all 1,135 rows of the pinned KaTeX 0.16.11 support
 table. It uses each row's original rendered math sample when present (995 rows)
