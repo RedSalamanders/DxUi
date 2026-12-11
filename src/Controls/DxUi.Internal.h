@@ -1200,6 +1200,11 @@ struct PaintExtentAccess final
         HostScaleScope& operator=(const HostScaleScope&) = delete;
         HostScaleScope(HostScaleScope&&)                 = delete;
         HostScaleScope& operator=(HostScaleScope&&)      = delete;
+        // The scale the state it suspended kept (device pixels per DIP), 0 when it suspended nothing (W5.13 round 4a).
+        [[nodiscard]] float SuspendedScale() const noexcept
+        {
+            return _host ? _scale : 0.0f;
+        }
 
     private:
         ControlHost* _host      = nullptr; // set while the scope suspended the state

@@ -113,11 +113,14 @@ thread_local std::optional<PaintExtentAccess::HostScaleScope>* t_transitionHostS
 
 // Sets `dipWorld` (a world in DIPs, as the transition draws in) and runs `paint`. Where the transition's scope suspended a
 // paint at device scale, `paint` runs in it again: at the DPI the subtree had and with `dipWorld` scaled to device pixels by
-// the scale it kept (PaintExtentAccess::DipWorld maps it back); the scope is taken up again afterwards.
+// the scale it kept (PaintExtentAccess::DipWorld maps it back); the scope is taken up again afterwards. Round 4a: that scale is
+// the one the scope suspended (never derived from the world, whose _11 is 0 under a quarter turn), and the composed Y is
+// rounded onto whole device pixels as RenderEffectsAccess::Push rounds it (31 / 1.75 * 1.75 is 30.999998 in float).
 template <typename Paint> void PaintInSubtreeScale(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_MATRIX_3X2_F& dipWorld, Paint&& paint)
 {
     std::optional<PaintExtentAccess::HostScaleScope>* const scope = t_transitionHostScale;
-    if (! scope || ! scope->has_value())
+    const float scale                                             = scope && scope->has_value() ? (*scope)->SuspendedScale() : 0.0f;
+    if (! (scale > 0.0f))
     {
         dc.SetTransform(dipWorld);
         paint();
@@ -126,9 +129,10 @@ template <typename Paint> void PaintInSubtreeScale(ControlHost& host, ID2D1Devic
     scope->reset(); // the subtree's state and world as they were before the transition's scope
     D2D1_MATRIX_3X2_F entry{};
     dc.GetTransform(&entry);
-    const D2D1_MATRIX_3X2_F entryDip = PaintExtentAccess::DipWorld(host, entry);
-    const float scale                = entryDip._11 != 0.0f ? entry._11 / entryDip._11 : 1.0f;
-    dc.SetTransform(*D2D1::Matrix3x2F::ReinterpretBaseType(&dipWorld) * D2D1::Matrix3x2F::Scale(scale, scale));
+    D2D1_MATRIX_3X2_F world = *D2D1::Matrix3x2F::ReinterpretBaseType(&dipWorld) * D2D1::Matrix3x2F::Scale(scale, scale);
+    if (const float whole = std::round(world._32); world._12 == 0.0f && world._21 == 0.0f && std::abs(world._32 - whole) <= 1.0f / 1024.0f)
+        world._32 = whole;
+    dc.SetTransform(world);
     paint();
     dc.SetTransform(entry);
     scope->emplace(host);
