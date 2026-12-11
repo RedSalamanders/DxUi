@@ -91,6 +91,11 @@ void TestCompositionLayerRefusesAPopupMaterialCardOnWarp();
 // surface painted in place within 2 levels (the blur's rounding), its shadow included, at its first paint and from what it kept,
 // at 96 and 144 DPI.
 void TestPopupMaterialShadowFollowsATranslatedWorldOnWarp();
+// Round 2d, point 2: two composition windows share one DirectComposition device; window A changes its promoted card's layer
+// ((ii) a new size whose paint fails, (i) a new place in a frame that does not present), then window B commits a change of its
+// own layer: nothing of A's visual tree that A has not committed is on the device then, and A's card is shown once before, after
+// and in A's following frames.
+void TestCompositionLayerAnotherWindowsCommitPublishesNoPendingTreeOnWarp();
 // Round 2c, point 4: a promoted card with a label, far from the view's origin, after a whole frame; a region frame elsewhere that
 // meets where the card and its string lie in the layer's surface paints only its own rectangle and releases no retained string.
 void TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp();

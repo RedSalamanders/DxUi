@@ -8314,6 +8314,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerRefusesAPopupMaterialCardOnWarp);
     DXUI_RUN_TEST(TestPopupMaterialShadowFollowsATranslatedWorldOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerAnotherWindowsCommitPublishesNoPendingTreeOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);

@@ -67,6 +67,9 @@ struct CompositionLayersForTest final
     uint64_t undrawnCommits = 0u;
     // Round 2b: the last refusal (a promotion refused, or a layer sent back to the main surface), None if there was none.
     LayerRefusalForTest lastRefusal = LayerRefusalForTest::None;
+    // Round 2d: the layers whose part of the visual tree (content, offset, the visual's place) is on the shared composition device
+    // and not as this host last committed it, and the committed visuals taken out since: what another host's commit would publish.
+    size_t treeChangesOnDevice = 0u;
 };
 // How a promotion's commit is confirmed before the next frame takes the subtree out of the main surface (DebugSetPromotionConfirmForTest).
 enum class PromotionConfirmForTest : uint8_t

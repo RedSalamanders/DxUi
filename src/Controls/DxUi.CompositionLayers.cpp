@@ -206,6 +206,18 @@ struct CompositionLayer final
     // still meets the view.
     D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Identity();
     D2D1_SIZE_F scale{1.0f, 1.0f};
+    // Round 2d (diagnostics, Describe): the layer's part of the visual tree as made on the shared device (the content's size, the
+    // offset, the visual in the tree) and as this host last committed it; a difference is what another host's commit publishes.
+    SIZE deviceContentPx{};
+    POINT deviceOffsetPx{};
+    bool deviceInTree = false;
+    SIZE committedContentPx{};
+    POINT committedOffsetPx{};
+    bool committedInTree = false;
+    // Round 2d: the surface that is the visual's content on the device (ApplyTree), and the offset still to be made there.
+    wil::com_ptr_nothrow<IDCompositionSurface> shown;
+    D2D1_POINT_2F offsetPx{};
+    bool offsetPending = false;
     Detail::LiveResourceCount live;
     WindowHostBitmapCapture record;
 };
@@ -246,6 +258,10 @@ struct CompositionLayers final
     Detail::LayerRefusalForTest lastRefusal = Detail::LayerRefusalForTest::None; // diagnostics (Describe, round 2b)
     uint64_t backdropPanes                  = 0u;                                // round 2c: panes SurfaceBackdropAccess::Prepare met (NoteBackdropPane)
     uint64_t popupSurfaces                  = 0u;                                // round 2d: popup material surfaces painted (NotePopupMaterial)
+    size_t removalsOnDevice                 = 0u; // round 2d (Describe): committed visuals taken out of the tree on the device, not yet committed
+    // Round 2d: the visuals of dropped layers still in the tree, taken out right before this host's next commit (ApplyTree); its
+    // capacity holds every layer (Promote reserves), so RemoveLayer never allocates.
+    std::vector<wil::com_ptr_nothrow<IDCompositionVisual2>> removals;
 };
 
 namespace Detail
@@ -258,32 +274,118 @@ void CompositionLayersDeleter::operator()(CompositionLayers* layers) const noexc
 
 namespace
 {
-// Takes the layer's visual out of the root visual (the commit is the caller's) and drops it.
+// Drops the layer; its visual, if in the tree, is taken out of the root visual right before this host's next commit (ApplyTree).
 void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* root) noexcept
 {
     CompositionLayer& layer = *layers.layers[index];
     if (layer.visual)
     {
-        if (layer.visualAdded && root)
+        // Never allocates: Promote reserved room for every layer it made (a removal is never lost: at once otherwise).
+        if (layer.visualAdded && layers.removals.size() < layers.removals.capacity())
+            layers.removals.push_back(std::move(layer.visual));
+        else if (layer.visualAdded && root)
+        {
             static_cast<void>(root->RemoveVisual(layer.visual.get()));
-        static_cast<void>(layer.visual->SetContent(nullptr));
+            ++layers.removalsOnDevice;
+        }
         layers.commitPending = true;
     }
     layers.heldBytes -= layer.bytes;
     layers.layers.erase(layers.layers.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
-// Commits what the layers changed on the device, and notes what the compositor then shows.
-void CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device) noexcept
+// The surface a paint made and did not wholly draw never becomes the visual's content: it is dropped with its pending place, and
+// the visual keeps what it showed (round 2d).
+void DropUnshown(CompositionLayers& layers, CompositionLayer& layer) noexcept
 {
+    if (layer.content != layer.shown)
+    {
+        layers.heldBytes -= layer.bytes;
+        layer.content = layer.shown;
+        layer.sizePx  = layer.shown ? layer.deviceContentPx : SIZE{};
+        layer.bytes   = static_cast<uint64_t>(layer.sizePx.cx) * static_cast<uint64_t>(layer.sizePx.cy) * 4u;
+        layers.heldBytes += layer.bytes;
+        layer.undrawn = false; // the shown surface was not drawn in this paint
+    }
+    if (layer.offsetPending && layer.deviceInTree)
+    {
+        layer.offsetPending = false;
+        layer.originPx      = layer.deviceOffsetPx;
+    }
+}
+
+// Round 2d: the changes of the layers' visual tree (a visual's content, its offset, its place in the root visual) are made on the
+// shared composition device only here, right before this host's own commit, so that another host's commit on the device never
+// publishes them first. A surface not wholly drawn is never set as content. A change that fails retires its layer (EndFrame).
+// Accepted: a repaint of a surface that is already a shown visual's content (its BeginDraw and EndDraw, a failed one included) is
+// published by whichever commit on the device comes first; it matters only while this host's own frame did not present. There is
+// no second surface per layer.
+void ApplyTree(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
+{
+    for (auto& visual : layers.removals)
+    {
+        if (root)
+            static_cast<void>(root->RemoveVisual(visual.get()));
+        static_cast<void>(visual->SetContent(nullptr));
+        ++layers.removalsOnDevice;
+    }
+    layers.removals.clear();
+    for (const auto& entry : layers.layers)
+    {
+        CompositionLayer& layer = *entry;
+        if (! layer.visual)
+            continue;
+        if (layer.content && layer.content != layer.shown && ! layer.undrawn)
+        {
+            if (FAILED(layer.visual->SetContent(layer.content.get())))
+            {
+                layer.retiring = true;
+                continue;
+            }
+            layer.shown           = layer.content;
+            layer.deviceContentPx = layer.sizePx;
+        }
+        if (layer.offsetPending)
+        {
+            static_cast<void>(layer.visual->SetOffsetX(layer.offsetPx.x));
+            static_cast<void>(layer.visual->SetOffsetY(layer.offsetPx.y));
+            layer.offsetPending  = false;
+            layer.deviceOffsetPx = POINT{static_cast<LONG>(layer.offsetPx.x), static_cast<LONG>(layer.offsetPx.y)};
+        }
+        if (! layer.visualAdded && layer.shown && root)
+        {
+            // Above the root visual's content and every sibling (FALSE, no reference visual).
+            if (FAILED(root->AddVisual(layer.visual.get(), FALSE, nullptr)))
+            {
+                layer.retiring = true;
+                continue;
+            }
+            layer.visualAdded  = true;
+            layer.deviceInTree = true;
+        }
+    }
+}
+
+// Commits what the layers changed on the device (made there first, ApplyTree), and notes what the compositor then shows.
+void CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device, IDCompositionVisual2* root) noexcept
+{
+    ApplyTree(layers, root);
     static_cast<void>(device.Commit());
     layers.commitPending = false;
     ++layers.commits;
+    layers.removalsOnDevice = 0u;
     for (const auto& layer : layers.layers)
-        layer->committed = layer->committed || (layer->visualAdded && layer->paints != 0u);
+    {
+        layer->committed          = layer->committed || (layer->visualAdded && layer->paints != 0u);
+        layer->committedContentPx = layer->deviceContentPx;
+        layer->committedOffsetPx  = layer->deviceOffsetPx;
+        layer->committedInTree    = layer->deviceInTree;
+    }
     layers.shownVisuals = static_cast<size_t>(
         std::count_if(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->paints != 0u; }));
-    if (std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->undrawn; }))
+    if (std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept {
+        return layer->visualAdded && layer->undrawn && layer->content == layer->shown;
+    }))
         ++layers.undrawnCommits;
 }
 
@@ -595,12 +697,14 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // demotes the layer: its visual goes only once a presented frame has painted the subtree whole in the main surface.
     const auto demote = [&]() noexcept
     {
+        DropUnshown(layers, layer); // round 2d: the visual keeps what it showed
         layer.retiring     = true;
         layer.paintedFrame = layers.frame; // no second paint of it in this frame
         return leaveToLayer(layer);
     };
 
-    // The surface and the visual, made or remade at a new size.
+    // The surface and the visual, made or remade at a new size. Round 2d: the surface becomes the visual's content, and the visual
+    // enters the root visual, only right before this host's own commit (ApplyTree), once the surface is wholly drawn.
     if (! layer.content || layer.sizePx.cx != static_cast<LONG>(widthPx) || layer.sizePx.cy != static_cast<LONG>(heightPx))
     {
         wil::com_ptr_nothrow<IDCompositionSurface> surface;
@@ -610,15 +714,6 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         {
             if (FAILED(host._dcompDevice->CreateVisual(layer.visual.put())) || ! layer.visual)
                 return demote();
-        }
-        if (FAILED(layer.visual->SetContent(surface.get())))
-            return demote();
-        if (! layer.visualAdded)
-        {
-            // Above the root visual's content and every sibling (FALSE, no reference visual).
-            if (FAILED(host._dcompVisual->AddVisual(layer.visual.get(), FALSE, nullptr)))
-                return demote();
-            layer.visualAdded = true;
         }
         layer.content = std::move(surface);
         layer.sizePx  = SIZE{static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
@@ -680,8 +775,9 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     const POINT origin{static_cast<LONG>(left), static_cast<LONG>(top)};
     if (origin.x != layer.originPx.x || origin.y != layer.originPx.y || layer.paints == 0u)
     {
-        static_cast<void>(layer.visual->SetOffsetX(left));
-        static_cast<void>(layer.visual->SetOffsetY(top));
+        // Round 2d: made on the visual right before this host's own commit (ApplyTree).
+        layer.offsetPx       = D2D1::Point2F(left, top);
+        layer.offsetPending  = true;
         layer.originPx       = origin;
         layers.commitPending = true;
     }
@@ -923,13 +1019,15 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         }
     }
     // Round 2a: a surface update not wholly drawn (a failed paint) is never published: no commit while its visual is in the tree.
-    const bool undrawnShown =
-        std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept { return layer->visualAdded && layer->undrawn; });
+    // Round 2d: only a shown surface's (a new surface whose paint failed is dropped, DropUnshown).
+    const bool undrawnShown = std::any_of(layers.layers.begin(), layers.layers.end(), [](const auto& layer) noexcept {
+        return layer->visualAdded && layer->undrawn && layer->content == layer->shown;
+    });
     if (presented)
         ++layers.presentedFrames;
     if (presented && layers.commitPending && host._dcompDevice && ! undrawnShown)
     {
-        CommitLayers(layers, *host._dcompDevice);
+        CommitLayers(layers, *host._dcompDevice, host._dcompVisual.get());
         // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; the subtree leaves the
         // main surface once this commit is confirmed (below). The time the commit returned is what the compositor's frames are
         // counted from (variant c); a later commit of a layer still promoting (its content changed) restarts the count.
@@ -937,7 +1035,8 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         for (const auto& entry : layers.layers)
         {
             CompositionLayer& layer = *entry;
-            if (layer.state != LayerState::Promoting || layer.paintedFrame != layers.frame)
+            // Round 2d: a layer whose tree change failed right before the commit (ApplyTree) is not confirmed; it leaves next frame.
+            if (layer.state != LayerState::Promoting || layer.paintedFrame != layers.frame || layer.retiring)
                 continue;
             if (! layer.confirmPending)
             {
@@ -1030,6 +1129,8 @@ void CompositionLayersAccess::ReleasePromoted(ControlHost& host, bool commit) no
         removed = removed || layers->layers.back()->visual != nullptr;
         RemoveLayer(*layers, layers->layers.size() - 1u, host._dcompVisual.get());
     }
+    // Round 2d: the visuals in the tree are taken out now (this release's own commit follows; without one, the next commit does).
+    ApplyTree(*layers, host._dcompVisual.get());
     // Review L2: no commit on a device reported lost (by a layer paint or by the device itself).
     const bool lost = FAILED(layers->lost) || (host._d3dDevice && FAILED(host._d3dDevice->GetDeviceRemovedReason()));
     layers.reset();
@@ -1100,6 +1201,7 @@ try
     auto layer           = std::make_unique<CompositionLayer>();
     layer->owner         = &control;
     layer->ownerLifetime = GetControlLifetimeToken(control);
+    layers.removals.reserve(layers.removals.size() + layers.layers.size() + 1u); // round 2d: RemoveLayer never allocates
     layers.layers.push_back(std::move(layer));
     host.Invalidate();
     return true;
@@ -1172,6 +1274,13 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
     }
     described.bytes     = host._compositionLayers->heldBytes;
     described.peakBytes = host._compositionLayers->peakBytes;
+    // Round 2d: what of the layers' visual tree is on the shared device and not yet committed by this host.
+    described.treeChangesOnDevice = host._compositionLayers->removalsOnDevice;
+    for (const auto& layer : host._compositionLayers->layers)
+        if (layer->deviceInTree != layer->committedInTree || layer->deviceContentPx.cx != layer->committedContentPx.cx ||
+            layer->deviceContentPx.cy != layer->committedContentPx.cy || layer->deviceOffsetPx.x != layer->committedOffsetPx.x ||
+            layer->deviceOffsetPx.y != layer->committedOffsetPx.y)
+            ++described.treeChangesOnDevice;
     return described;
 }
 

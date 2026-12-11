@@ -9,6 +9,7 @@
 #include "Support.Tests.EmbeddedClock.h"
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support.Tests.TestWindowActivationGuard.h"
+#include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include <DxUi/Embedded.h>
@@ -2453,6 +2454,96 @@ void TestPopupMaterialShadowFollowsATranslatedWorldOnWarp()
                                             largest);
             }
         Require(failures.empty(), std::format("a popup material surface under a translated ancestor differs from it painted in place: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerAnotherWindowsCommitPublishesNoPendingTreeOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer windows are per-monitor DPI aware");
+        const auto seamsOff = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugFailNextLayerPaintForTest(DxUi::Detail::LayerPaintFailureForTest::None, S_OK);
+            DxUi::Detail::SetNextPresentResultForTest(S_OK);
+        });
+        std::string failures;
+        // (ii) A's card grows (a new surface) and that paint fails; (i) A's card moves (a new offset) in a frame that does not present.
+        for (const bool notPresented : {false, true})
+        {
+            const char* name = notPresented ? "(i) a frame that did not present" : "(ii) a paint that failed";
+            auto a           = CompositionWindow();
+            auto b           = CompositionWindow();
+            const Scene sa   = BuildScene(a->Host());
+            const Scene sb   = BuildScene(b->Host());
+            Place(*a, 96u);
+            Place(*b, 96u);
+            Require(DxUi::Detail::DebugPromoteForTest(a->Host(), *sa.card), "A's promotion is asked");
+            Require(DxUi::Detail::DebugPromoteForTest(b->Host(), *sb.card), "B's promotion is asked");
+            PumpFrames(*a);
+            PumpFrames(*b);
+            Require(Layers(a->Host()).layers.size() == 1u && Layers(a->Host()).layers.front().promoted, "A's card is promoted");
+            Require(Layers(b->Host()).layers.size() == 1u && Layers(b->Host()).layers.front().promoted, "B's card is promoted");
+            Require(Layers(a->Host()).treeChangesOnDevice == 0u, "A's committed layer leaves nothing pending on the device");
+            std::string found;
+            if (notPresented)
+            {
+                sa.card->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 7.0f, kCardDip.right + 12.0f, kCardDip.bottom + 7.0f));
+                DxUi::Detail::SetNextPresentResultForTest(DXGI_STATUS_OCCLUDED);
+            }
+            else
+            {
+                sa.card->SetBounds(D2D1::RectF(kCardDip.left, kCardDip.top, kCardDip.right + 10.0f, kCardDip.bottom + 6.0f));
+                DxUi::Detail::DebugFailNextLayerPaintForTest(DxUi::Detail::LayerPaintFailureForTest::EndDraw, E_FAIL);
+            }
+            Step(*a);
+            const auto changed = Layers(a->Host());
+            // (ii) A failed paint demotes the layer, whose visual shows its last committed (smaller) card above the main surface's grown
+            // card until it goes (the protocol's demotion, round 2d's report): the composed read is judged in (i) only, logged in (ii).
+            std::string shownFindings;
+            if (const std::string shown = CardShownOnce(*a, "A before B's commit"); ! shown.empty())
+                shownFindings += shown;
+            // B commits a change of its own layer on the shared device.
+            const uint64_t commitsBefore = Layers(b->Host()).commits;
+            sb.card->Repaint();
+            Step(*b);
+            Require(Layers(b->Host()).commits > commitsBefore, "B commits its layer's change");
+            const auto atB = Layers(a->Host());
+            std::cerr << std::format("    [W5.9] {}: A's tree changes on the device after its frame {}, when B commits {} (layer {}, {} commits)\n",
+                                     name,
+                                     changed.treeChangesOnDevice,
+                                     atB.treeChangesOnDevice,
+                                     atB.layers.empty() ? "gone"
+                                                        : (atB.layers.front().demoting ? "demoting" : (atB.layers.front().promoted ? "promoted" : "promoting")),
+                                     atB.commits);
+            if (atB.treeChangesOnDevice != 0u)
+                found += std::format(
+                    "{}B's commit publishes {} change(s) of A's visual tree that A has not committed", found.empty() ? "" : "; ", atB.treeChangesOnDevice);
+            if (const std::string shown = CardShownOnce(*a, "A after B's commit"); ! shown.empty())
+                shownFindings += std::format("{}{}", shownFindings.empty() ? "" : "; ", shown);
+            // A's own frames then show its change.
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            StepShownOnce(*a, name, shownFindings, sawDemoting, framesWithLayer);
+            std::cerr << std::format("    [W5.9] {}: the composed read of A: {}\n", name, shownFindings.empty() ? "the card shown once" : shownFindings);
+            if (notPresented && ! shownFindings.empty())
+                found += std::format("{}{}", found.empty() ? "" : "; ", shownFindings);
+            if (Layers(a->Host()).undrawnCommits != 0u)
+                found += std::format("{}A committed a surface not wholly drawn", found.empty() ? "" : "; ");
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", name, found);
+            a.reset();
+            b.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the windows close");
+        }
+        Require(failures.empty(), std::format("another window's commit on the shared device: {}", failures).c_str());
     });
 }
 
