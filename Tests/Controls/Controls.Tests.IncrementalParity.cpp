@@ -580,6 +580,19 @@ void TestNativeSlidingParentMovesRigidly()
     const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
     CrispMotion::RunSlidingParentMovesRigidly<NativeParityScene>(MakeNativeScene, "native");
 }
+// W5.13 round 4b, point 2: the window-host twins of round 4a's transition tests and the page slide inside a translated Panel.
+void TestNativeTransitionStartedInTranslatedSubtree()
+{
+    CrispMotion::RunTransitionStartedInTranslatedSubtree<NativeParityScene>(MakeNativeScene, "native");
+}
+void TestNativeTransitionPageTakesTheKeptScale()
+{
+    CrispMotion::RunTransitionPageTakesTheKeptScale<NativeParityScene>(MakeNativeScene, "native");
+}
+void TestNativePageSlideInTranslatedPanelKeepsTextRows()
+{
+    CrispMotion::RunPageSlideKeepsTextRows<NativeParityScene>(MakeNativeScene, "native", 3.3f);
+}
 
 // W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
 void TestNativeRootAtOpacityZeroPaintsNothing()
@@ -1204,6 +1217,9 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeTranslatedPixelIdentity);
     DXUI_RUN_TEST(TestNativeRigidMove);
     DXUI_RUN_TEST(TestNativeSlidingParentMovesRigidly);
+    DXUI_RUN_TEST(TestNativeTransitionStartedInTranslatedSubtree);
+    DXUI_RUN_TEST(TestNativeTransitionPageTakesTheKeptScale);
+    DXUI_RUN_TEST(TestNativePageSlideInTranslatedPanelKeepsTextRows);
     DXUI_RUN_TEST(TestNativeNestedSlidingCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeScrolledCardKeepsTextOnItsBorder);
     DXUI_RUN_TEST(TestNativeOverlaySurfacesInSlidingSubtree);

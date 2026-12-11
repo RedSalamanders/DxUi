@@ -42,6 +42,31 @@ using namespace IncrementalParity;
 // moves its text by whole device pixels at every scale.
 inline constexpr bool kEnforceScrolledTextRowsAtFractionalScales = false;
 
+// W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
+class RigidWorldProbe final : public DxUi::Control
+{
+public:
+    RigidWorldProbe()                                  = default;
+    RigidWorldProbe(const RigidWorldProbe&)            = delete;
+    RigidWorldProbe& operator=(const RigidWorldProbe&) = delete;
+    RigidWorldProbe(RigidWorldProbe&&)                 = delete;
+    RigidWorldProbe& operator=(RigidWorldProbe&&)      = delete;
+    ~RigidWorldProbe() override                        = default;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+        {
+            dc->GetTransform(&world);
+            float dpiY = 0.0f;
+            dc->GetDpi(&dpi, &dpiY);
+            ++paints;
+        }
+    }
+    mutable D2D1_MATRIX_3X2_F world{};
+    mutable float dpi     = 0.0f;
+    mutable size_t paints = 0u;
+};
+
 struct CardRows final
 {
     int border = -1; // the first row of the top border (the first row under the card's top that differs from the outside)
@@ -889,102 +914,110 @@ template <typename Scene, typename MakeScene> void RunTransitionStartedInTransla
         const bool control = dpi == 96u || dpi == 192u;
         for (const bool sliding : {false, true})
             for (const Kind kind : {Kind::Plain, Kind::Connected, Kind::Retarget})
-            {
-                if (control && kind != Kind::Plain)
-                    continue;
-                struct Shot final
+                for (const bool late : {false, true})
                 {
-                    std::string name;
-                    ParityFrame frame;
-                    float dy = 0.0f;
-                };
-                const auto run = [&](bool deviceScale)
-                {
-                    DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
-                    const auto restore           = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
-                    std::unique_ptr<Scene> scene = make();
-                    if constexpr (requires { scene->ShowWithoutActivation(); })
-                        scene->ShowWithoutActivation();
-                    scene->SetDpi(dpi);
-                    DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
-                    theme.reducedMotion      = false;
-                    scene->Host().SetTheme(theme);
-                    auto root   = std::make_unique<DxUi::Panel>();
-                    auto* moved = root->AddChild<DxUi::Panel>();
-                    moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
-                    auto* pages = moved->AddChild<DxUi::PageHost>();
-                    pages->SetBounds(kPagesDip);
-                    pages->SetPage(PageTransitionScript::MakeParityPage(0u));
-                    float dy = 4.0f;
-                    moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, dy));
-                    scene->slots[0] = root.get();
-                    scene->slots[1] = moved;
-                    scene->SetRoot(std::move(root));
-                    scene->Advance(16u);
-                    static_cast<void>(scene->Capture(false));
-                    scene->Advance(16u);
-                    static_cast<void>(scene->Capture(false));
-                    // A frame: the Panel moves first in the sliding case (at most 7 moves: the transition's first frames).
-                    int moves       = 0;
-                    const auto step = [&]
+                    // Round 4b, point 2: late, the clock moves on 48 ms after the page change before the transition's first frame is
+                    // painted, so the incoming page already shows in it (its opacity is past 0), plain and connected.
+                    if ((control && kind != Kind::Plain) || (late && (control || kind == Kind::Retarget)))
+                        continue;
+                    struct Shot final
                     {
-                        if (sliding && moves < 7)
-                        {
-                            ++moves;
-                            dy += 4.0f;
-                            moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, dy));
-                        }
-                        scene->Advance(16u);
-                        return scene->Capture(false);
+                        std::string name;
+                        ParityFrame frame;
+                        float dy = 0.0f;
                     };
-                    std::vector<Shot> shots;
-                    if (kind == Kind::Retarget)
+                    const auto run = [&](bool deviceScale)
                     {
-                        pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
-                        for (int frame = 0; frame < 4; ++frame)
-                            static_cast<void>(step());
-                    }
-                    pages->SetPage(PageTransitionScript::MakeParityPage(2u), kind == Kind::Connected ? L"hero" : L"");
-                    if (! pages->HasActiveTransition())
-                        Fail("W5.13 transition started in a translated subtree: the page change starts no transition");
-                    for (int frame = 0; frame < 6; ++frame)
-                    {
-                        ParityFrame captured = step();
-                        if (frame == 0 || frame == 2 || frame == 5)
-                            shots.push_back({std::format("transition frame {}", frame), std::move(captured), dy});
-                    }
-                    for (int frame = 0; frame < 400; ++frame)
-                    {
-                        ParityFrame captured = step();
-                        if (! pages->HasActiveTransition())
+                        DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+                        const auto restore           = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+                        std::unique_ptr<Scene> scene = make();
+                        if constexpr (requires { scene->ShowWithoutActivation(); })
+                            scene->ShowWithoutActivation();
+                        scene->SetDpi(dpi);
+                        DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+                        theme.reducedMotion      = false;
+                        scene->Host().SetTheme(theme);
+                        auto root   = std::make_unique<DxUi::Panel>();
+                        auto* moved = root->AddChild<DxUi::Panel>();
+                        moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+                        auto* pages = moved->AddChild<DxUi::PageHost>();
+                        pages->SetBounds(kPagesDip);
+                        pages->SetPage(PageTransitionScript::MakeParityPage(0u));
+                        float dy = 4.0f;
+                        moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, dy));
+                        scene->slots[0] = root.get();
+                        scene->slots[1] = moved;
+                        scene->SetRoot(std::move(root));
+                        scene->Advance(16u);
+                        static_cast<void>(scene->Capture(false));
+                        scene->Advance(16u);
+                        static_cast<void>(scene->Capture(false));
+                        // A frame: the Panel moves first in the sliding case (at most 7 moves: the transition's first frames).
+                        int moves       = 0;
+                        const auto step = [&]
                         {
-                            shots.push_back({"landing frame", std::move(captured), dy});
-                            break;
+                            if (sliding && moves < 7)
+                            {
+                                ++moves;
+                                dy += 4.0f;
+                                moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, dy));
+                            }
+                            scene->Advance(16u);
+                            return scene->Capture(false);
+                        };
+                        std::vector<Shot> shots;
+                        if (kind == Kind::Retarget)
+                        {
+                            pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
+                            for (int frame = 0; frame < 4; ++frame)
+                                static_cast<void>(step());
                         }
+                        pages->SetPage(PageTransitionScript::MakeParityPage(2u), kind == Kind::Connected ? L"hero" : L"");
+                        if (! pages->HasActiveTransition())
+                            Fail("W5.13 transition started in a translated subtree: the page change starts no transition");
+                        if (late)
+                            scene->Advance(48u);
+                        for (int frame = 0; frame < 6; ++frame)
+                        {
+                            ParityFrame captured = step();
+                            if (frame == 0 || frame == 2 || frame == 5)
+                                shots.push_back({std::format("transition frame {}", frame), std::move(captured), dy});
+                        }
+                        for (int frame = 0; frame < 400; ++frame)
+                        {
+                            ParityFrame captured = step();
+                            if (! pages->HasActiveTransition())
+                            {
+                                shots.push_back({"landing frame", std::move(captured), dy});
+                                break;
+                            }
+                        }
+                        if (pages->HasActiveTransition())
+                            Fail("W5.13 transition started in a translated subtree: the transition never landed");
+                        shots.push_back({"frame after landing", step(), dy});
+                        return shots;
+                    };
+                    const std::vector<Shot> now    = run(true);
+                    const std::vector<Shot> before = run(false);
+                    const std::string where        = std::format("{} dpi, {} translation, {} transition{}",
+                                                                 dpi,
+                                                                 sliding ? "sliding" : "static 4 DIP",
+                                                                 kKindNames[static_cast<size_t>(kind)],
+                                                                 late ? ", its first frame painted 48 ms late" : "");
+                    if (now.size() != before.size())
+                    {
+                        failures.push_back(std::format("{}: {} frames against {} on the old path", where, now.size(), before.size()));
+                        continue;
                     }
-                    if (pages->HasActiveTransition())
-                        Fail("W5.13 transition started in a translated subtree: the transition never landed");
-                    shots.push_back({"frame after landing", step(), dy});
-                    return shots;
-                };
-                const std::vector<Shot> now    = run(true);
-                const std::vector<Shot> before = run(false);
-                const std::string where =
-                    std::format("{} dpi, {} translation, {} transition", dpi, sliding ? "sliding" : "static 4 DIP", kKindNames[static_cast<size_t>(kind)]);
-                if (now.size() != before.size())
-                {
-                    failures.push_back(std::format("{}: {} frames against {} on the old path", where, now.size(), before.size()));
-                    continue;
+                    for (size_t index = 0u; index < now.size(); ++index)
+                    {
+                        ++compared;
+                        const IdentityResult result =
+                            ComparePixelIdentity(now[index].frame, before[index].frame, {{"PageHost", kPagesDip}}, scale, D2D1::Point2F(0.0f, now[index].dy));
+                        if (result.pixels != 0u)
+                            failures.push_back(std::format("{}, {}: {}", where, now[index].name, DescribeIdentity(result)));
+                    }
                 }
-                for (size_t index = 0u; index < now.size(); ++index)
-                {
-                    ++compared;
-                    const IdentityResult result =
-                        ComparePixelIdentity(now[index].frame, before[index].frame, {{"PageHost", kPagesDip}}, scale, D2D1::Point2F(0.0f, now[index].dy));
-                    if (result.pixels != 0u)
-                        failures.push_back(std::format("{}, {}: {}", where, now[index].name, DescribeIdentity(result)));
-                }
-            }
     }
     for (const std::string& failure : failures)
         std::cerr << "  " << host << " W5.13 transition started translated " << failure << '\n';
@@ -1004,7 +1037,10 @@ template <typename Scene, typename MakeScene> void RunTransitionStartedInTransla
 // in X only), so rows cannot move in it: this proves the slide keeps its rows and its fade does not change which rows hold ink.
 // The ink's first row is the first that differs at all from the box's fill: the slide fades the page in while it shifts it,
 // and both change how dark a faint row is, never which rows hold ink.
-template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(MakeScene make, std::string_view host)
+// Round 4b, point 2: with holderDy, the CardPanel and the PageHost are in a Panel translated by holderDy DIP (3.3 is 4.125,
+// 4.95 and 5.775 device pixels at 125, 150 and 175%, snapped to whole ones), so the slide runs inside a subtree painted at device
+// scale (a probe in that Panel asserts the context at 96 DPI there), and the same rows are measured, moved by the snapped pixels.
+template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(MakeScene make, std::string_view host, float holderDy = 0.0f)
 {
     const D2D1_RECT_F bounds = D2D1::RectF(8.0f, 8.0f, 232.0f, 168.0f); // FX11's PageHost
     // The box spans less than half the page, so it shows whole however far the slide has shifted the page.
@@ -1026,9 +1062,22 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
         DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(true);
         theme.reducedMotion      = false;
         scene->Host().SetTheme(theme);
-        auto root = std::make_unique<DxUi::Panel>();
-        root->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(2.0f, 2.0f, 4000.0f, 4000.0f));
-        auto* pages = root->AddChild<DxUi::PageHost>();
+        auto root              = std::make_unique<DxUi::Panel>();
+        DxUi::Panel* holder    = root.get();
+        RigidWorldProbe* probe = nullptr;
+        if (holderDy != 0.0f)
+        {
+            holder = root->AddChild<DxUi::Panel>();
+            holder->SetBounds(D2D1::RectF(0.0f, 0.0f, 4000.0f, 4000.0f));
+            holder->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, holderDy));
+        }
+        holder->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(2.0f, 2.0f, 4000.0f, 4000.0f));
+        auto* pages = holder->AddChild<DxUi::PageHost>();
+        if (holderDy != 0.0f)
+        {
+            probe = holder->AddChild<RigidWorldProbe>();
+            probe->SetBounds(D2D1::RectF(300.0f, 4.0f, 302.0f, 6.0f));
+        }
         pages->SetBounds(bounds);
         pages->SetPage(std::make_unique<DxUi::Panel>());
         scene->slots[0] = root.get();
@@ -1058,10 +1107,17 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
                 largest = (std::max)(largest, std::abs(static_cast<int>((a >> shift) & 0xFFu) - static_cast<int>((b >> shift) & 0xFFu)));
             return static_cast<uint64_t>(largest);
         };
-        const auto hostLeft   = static_cast<LONG>(std::ceil(bounds.left * scale));
-        const auto hostRight  = static_cast<LONG>(std::floor(bounds.right * scale));
-        const auto hostTop    = static_cast<LONG>(std::ceil(bounds.top * scale));
-        const auto hostBottom = static_cast<LONG>(std::floor(bounds.bottom * scale));
+        const auto hostLeft  = static_cast<LONG>(std::ceil(bounds.left * scale));
+        const auto hostRight = static_cast<LONG>(std::floor(bounds.right * scale));
+        // The holder's translation as the subtree was painted (whole device pixels), and whether it was painted at device scale.
+        const LONG holderPx = probe ? std::lround(probe->world._32 * probe->dpi / 96.0f) : 0;
+        if (probe && (probe->paints == 0u || (dpi != 96u && probe->dpi != 96.0f) || probe->world._32 * probe->dpi / 96.0f != static_cast<float>(holderPx)))
+            failures.push_back(std::format("{} dpi: the PageHost's translated Panel is not painted at device scale on whole pixels ({} dpi, Y {:.7f})",
+                                           dpi,
+                                           probe->dpi,
+                                           probe->world._32));
+        const auto hostTop    = static_cast<LONG>(std::ceil(bounds.top * scale)) + holderPx;
+        const auto hostBottom = static_cast<LONG>(std::floor(bounds.bottom * scale)) + holderPx;
         // The fill row the ink is measured against: two DIPs under the border's first row (a hairline is at most 2 pixels here).
         const LONG reference = std::lround(2.0f * scale);
         // Ink is summed this far in from the ends of the border row, clear of the box's rounded corners and side borders.
@@ -1131,14 +1187,14 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
             if (rows.ink - rows.border != restGap)
             {
                 if (apart < 5u)
-                    std::cout << "  " << host << " W5.13 page slide at " << dpi << " dpi: border row " << rows.border << ", first ink row " << rows.ink
-                              << " (at rest " << restGap << " rows apart)\n";
+                    std::cout << "  " << host << " W5.13 page slide" << (holderDy != 0.0f ? " in a translated Panel" : "") << " at " << dpi
+                              << " dpi: border row " << rows.border << ", first ink row " << rows.ink << " (at rest " << restGap << " rows apart)\n";
                 ++apart;
             }
         }
-        std::cout << "  " << host << " W5.13 page slide at " << dpi << " dpi: " << drawn << " frames drawn, " << whole
-                  << " show the whole box; at rest the text's ink starts " << restGap << " rows under the border row (" << rest->border << "); " << apart
-                  << " frames differ\n";
+        std::cout << "  " << host << " W5.13 page slide" << (holderDy != 0.0f ? " in a translated Panel" : "") << " at " << dpi << " dpi: " << drawn
+                  << " frames drawn, " << whole << " show the whole box; at rest the text's ink starts " << restGap << " rows under the border row ("
+                  << rest->border << "); " << apart << " frames differ\n";
         if (whole <= 20u)
             failures.push_back(std::format("{} dpi: only {} frames show the whole box", dpi, whole));
         if (apart != 0u)
@@ -1149,7 +1205,8 @@ template <typename Scene, typename MakeScene> void RunPageSlideKeepsTextRows(Mak
         std::cerr << "  " << host << " W5.13 page slide " << failure << '\n';
     if (! failures.empty())
         Fail(std::format("W5.13: a slow PageHost slide on the {} host moved its text against its box ({} finding(s))", host, failures.size()));
-    std::cout << "PASS W5.13 " << host << " a slow PageHost slide keeps the text's rows against its box in every frame, at 100, 125, 150 and 175%\n";
+    std::cout << "PASS W5.13 " << host << " a slow PageHost slide" << (holderDy != 0.0f ? " in a Panel translated at device scale" : "")
+              << " keeps the text's rows against its box in every frame, at 100, 125, 150 and 175%\n";
 }
 
 // W5.13 round 3b-2, point 3: the rigid move. The scene of BuildIdentityScene in a Panel under a static translation of k device
@@ -1213,30 +1270,44 @@ inline constexpr std::array<RigidException, 15u> kRigidNamedExceptions{RigidExce
                                                                        RigidException{"native", "Checkbox", 168u, 13, 9, 58},
                                                                        RigidException{"native", "Toggle", 168u, 13, 9, 52}};
 
-// W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
-class RigidWorldProbe final : public DxUi::Control
+// W5.13 round 3b-1, point 2: what a control painted inside a translated subtree finds, per paint: the context's DPI and the
+// world's scale, the world DipWorld maps back, and the DPI a HostScaleScope opened there sets.
+// Controls derived from library controls delete their copy and move members, as their bases do.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class DeviceScaleProbe final : public DxUi::Control
 {
 public:
-    RigidWorldProbe()                                  = default;
-    RigidWorldProbe(const RigidWorldProbe&)            = delete;
-    RigidWorldProbe& operator=(const RigidWorldProbe&) = delete;
-    RigidWorldProbe(RigidWorldProbe&&)                 = delete;
-    RigidWorldProbe& operator=(RigidWorldProbe&&)      = delete;
-    ~RigidWorldProbe() override                        = default;
+    struct Record final
+    {
+        float dpi        = 0.0f;
+        float world11    = 0.0f;
+        float world32    = 0.0f;
+        float dipWorld11 = 0.0f;
+        float scopeDpi   = 0.0f;
+    };
+    mutable std::vector<Record> records;
     void Paint(DxUi::ControlHost& host) const override
     {
-        if (ID2D1DeviceContext* const dc = host.GetDeviceContext())
+        ID2D1DeviceContext* const dc = host.GetDeviceContext();
+        if (! dc)
+            return;
+        Record record;
+        float dpiY = 0.0f;
+        dc->GetDpi(&record.dpi, &dpiY);
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
+        record.world11    = world._11;
+        record.world32    = world._32;
+        record.dipWorld11 = DxUi::PaintExtentAccess::DipWorld(host, world)._11;
         {
-            dc->GetTransform(&world);
-            float dpiY = 0.0f;
-            dc->GetDpi(&dpi, &dpiY);
-            ++paints;
+            const DxUi::PaintExtentAccess::HostScaleScope scope(host);
+            dc->GetDpi(&record.scopeDpi, &dpiY);
         }
+        records.push_back(record);
     }
-    mutable D2D1_MATRIX_3X2_F world{};
-    mutable float dpi     = 0.0f;
-    mutable size_t paints = 0u;
 };
+#pragma warning(pop)
 
 // The frame `now` against `reference` moved by kx columns and ky rows, inside the moved Panel's box (660 x 480 DIP): per element
 // of the scene the pixels that differ and the largest channel difference (the last entry: outside every element).
@@ -1654,4 +1725,163 @@ template <typename Scene, typename MakeScene> void RunSlidingParentMovesRigidly(
               << " in a case left out by name, " << hairlineFrames << " only in the Checkbox or the TabControl within 2 levels (OPEN); " << sampledApart
               << " sampled after the frame at another row than the probe's\n";
 }
+// Round 4a, point 2 (re-review finding 4): a page a transition paints live inside a translated subtree takes the scale the host
+// keeps, not one derived from the world, and its world's Y lands on whole device pixels as RenderEffectsAccess::Push rounds it.
+// (a) A PageHost below a child rotated by exactly 90 degrees (its world's _11 is 0) below a Panel translated by 4 DIP, at 144
+// DPI, its transition frozen at its end (the incoming page painted live, at full opacity): the box the page is drawn in (every
+// pixel that differs from the clear colour) has the size it has on the old path (no pixel identity under a rotation).
+// (b) A PageHost in a Panel translated by k whole device pixels (k / scale DIP, k = 1 to 64) at 120, 144 and 168 DPI, its
+// transition frozen at its end: a probe in the incoming page finds its world's Y whole at device scale (31 / 1.75 * 1.75 is
+// 30.999998 in float), and the page's pixels equal those of the same page at rest (no transition) at the same k.
+template <typename Scene, typename MakeScene> void RunTransitionPageTakesTheKeptScale(MakeScene make, std::string_view host)
+{
+    std::vector<std::string> failures;
+    const D2D1_RECT_F kPagesDip = PageTransitionScript::kPageHostBounds;
+    // (a) The rotated subtree: the drawn box on the new path and on the old one.
+    const auto drawnBox = [&](bool deviceScale)
+    {
+        DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
+        const auto restore          = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
+        std::unique_ptr<Scene> made = make();
+        Scene& scene                = *made;
+        if constexpr (requires { scene.ShowWithoutActivation(); })
+            scene.ShowWithoutActivation();
+        scene.SetDpi(144u);
+        DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+        theme.reducedMotion      = false;
+        scene.Host().SetTheme(theme);
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* moved = root->AddChild<DxUi::Panel>();
+        moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+        moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+        auto* rotated = moved->AddChild<DxUi::Panel>();
+        rotated->SetBounds(D2D1::RectF(0.0f, 0.0f, 600.0f, 600.0f));
+        rotated->SetRenderTransform(D2D1::Matrix3x2F(0.0f, 1.0f, -1.0f, 0.0f, 0.0f, 0.0f)); // 90 degrees about its centre, exactly
+        auto* pages = rotated->AddChild<DxUi::PageHost>();
+        pages->SetBounds(kPagesDip);
+        pages->SetPage(PageTransitionScript::MakeParityPage(0u));
+        scene.SetRoot(std::move(root));
+        static_cast<void>(scene.Capture(false));
+        pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
+        if (! pages->HasActiveTransition())
+            Fail("W5.13 kept scale: the page change starts no transition");
+        pages->DebugFreezeTransitionProgress(1.0f);
+        scene.Advance(16u);
+        const ParityFrame frame = scene.Capture(false);
+        RECT box{INT_MAX, INT_MAX, INT_MIN, INT_MIN};
+        const uint32_t clear = CrispGeometry::PixelOf(frame, 0, 0);
+        for (int y = 0; y < static_cast<int>(frame.heightPx); ++y)
+            for (int x = 0; x < static_cast<int>(frame.widthPx); ++x)
+                if (CrispGeometry::PixelOf(frame, x, y) != clear)
+                {
+                    box.left   = (std::min)(box.left, static_cast<LONG>(x));
+                    box.top    = (std::min)(box.top, static_cast<LONG>(y));
+                    box.right  = (std::max)(box.right, static_cast<LONG>(x) + 1);
+                    box.bottom = (std::max)(box.bottom, static_cast<LONG>(y) + 1);
+                }
+        return box;
+    };
+    const RECT now    = drawnBox(true);
+    const RECT before = drawnBox(false);
+    std::cout << std::format("  {} W5.13 kept scale, 144 dpi under a 90 degree rotation: drawn box {}x{} px, {}x{} on the old path\n",
+                             host,
+                             now.right - now.left,
+                             now.bottom - now.top,
+                             before.right - before.left,
+                             before.bottom - before.top);
+    if (std::abs((now.right - now.left) - (before.right - before.left)) > 1 || std::abs((now.bottom - now.top) - (before.bottom - before.top)) > 1)
+        failures.push_back(std::format("144 dpi under a 90 degree rotation: the transition's live page is drawn in a box of {}x{} px, {}x{} on the old path",
+                                       now.right - now.left,
+                                       now.bottom - now.top,
+                                       before.right - before.left,
+                                       before.bottom - before.top));
+    // (b) The composed Y: a probe in the incoming page, and the page's pixels against the same page at rest.
+    size_t checked = 0u;
+    for (const UINT dpi : {120u, 144u, 168u})
+    {
+        const float scale       = static_cast<float>(dpi) / 96.0f;
+        DeviceScaleProbe* probe = nullptr;
+        const auto makePage     = [&](DeviceScaleProbe** made)
+        {
+            auto page = std::make_unique<DxUi::Panel>();
+            page->AddChild<DxUi::CardPanel>()->SetBounds(
+                D2D1::RectF(kPagesDip.left + 6.0f, kPagesDip.top + 6.0f, kPagesDip.right - 6.0f, kPagesDip.bottom - 6.0f));
+            page->AddChild<DxUi::Label>(L"Page caption gyp")
+                ->SetBounds(D2D1::RectF(kPagesDip.left + 16.0f, kPagesDip.top + 14.4f, kPagesDip.left + 260.0f, kPagesDip.top + 40.0f));
+            auto* added = page->AddChild<DeviceScaleProbe>();
+            added->SetBounds(D2D1::RectF(kPagesDip.left + 300.0f, kPagesDip.top + 20.0f, kPagesDip.left + 340.0f, kPagesDip.top + 40.0f));
+            if (made)
+                *made = added;
+            return page;
+        };
+        // The same page at rest in one view, behind a transition frozen at its end in the other.
+        std::array<std::unique_ptr<Scene>, 2u> scenes;
+        std::array<DxUi::Panel*, 2u> moved{};
+        for (size_t index = 0u; index < scenes.size(); ++index)
+        {
+            scenes[index] = make();
+            Scene& scene  = *scenes[index];
+            if constexpr (requires { scene.ShowWithoutActivation(); })
+                scene.ShowWithoutActivation();
+            scene.SetDpi(dpi);
+            DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+            theme.reducedMotion      = false;
+            scene.Host().SetTheme(theme);
+            auto root    = std::make_unique<DxUi::Panel>();
+            moved[index] = root->AddChild<DxUi::Panel>();
+            moved[index]->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+            moved[index]->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
+            auto* pages = moved[index]->AddChild<DxUi::PageHost>();
+            pages->SetBounds(kPagesDip);
+            pages->SetPage(index == 0u ? makePage(nullptr) : PageTransitionScript::MakeParityPage(0u));
+            scene.SetRoot(std::move(root));
+            static_cast<void>(scene.Capture(false));
+            if (index == 1u)
+            {
+                pages->SetPage(makePage(&probe), L"");
+                if (! pages->HasActiveTransition())
+                    Fail("W5.13 kept scale: the page change starts no transition");
+                pages->DebugFreezeTransitionProgress(1.0f);
+                scene.Advance(16u);
+                static_cast<void>(scene.Capture(false));
+            }
+        }
+        size_t differing = 0u;
+        std::string firstDiffering;
+        for (int k = 1; k <= 64; ++k)
+        {
+            std::array<ParityFrame, 2u> frames;
+            for (size_t index = 0u; index < scenes.size(); ++index)
+            {
+                moved[index]->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, static_cast<float>(k) / scale));
+                scenes[index]->Advance(16u);
+                frames[index] = scenes[index]->Capture(false);
+            }
+            const IdentityResult result =
+                ComparePixelIdentity(frames[1], frames[0], {{"PageHost", kPagesDip}}, scale, D2D1::Point2F(0.0f, static_cast<float>(k) / scale));
+            if (result.pixels != 0u && ++differing == 1u)
+                firstDiffering = std::format("k = {}: {}", k, DescribeIdentity(result));
+        }
+        if (differing != 0u)
+            failures.push_back(
+                std::format("{} dpi: in {} of 64 moves the transition's live page differs from the page at rest; first: {}", dpi, differing, firstDiffering));
+        for (const DeviceScaleProbe::Record& record : probe->records)
+        {
+            if (record.dpi != 96.0f)
+                continue;
+            ++checked;
+            if (record.world32 != std::round(record.world32))
+                failures.push_back(std::format("{} dpi: the transition's live page paints with its world's Y at {:.9g} device pixels", dpi, record.world32));
+        }
+    }
+    if (checked == 0u)
+        failures.push_back("the probe in the transition's live page was never painted at device scale");
+    for (const std::string& failure : failures)
+        std::cerr << "  " << host << " W5.13 kept scale " << failure << '\n';
+    if (! failures.empty())
+        Fail(std::format("W5.13: a transition's live page did not take the kept scale in {} way(s)", failures.size()));
+    std::cout << "PASS W5.13 " << host << " a transition's live page takes the kept scale under a rotation and composes a whole Y in " << checked
+              << " paints at device scale, its pixels equal to the page at rest\n";
+}
+
 } // namespace CrispMotion
