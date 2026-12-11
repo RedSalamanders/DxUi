@@ -29,6 +29,13 @@
     `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside a sliding
     subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35 of 40
     frames at 175%).
+  - A `PageHost` transition that starts inside a translated subtree at 125%, 150% or 175% now draws its first frame
+    like the next ones: before, the frame that made the transition's pictures could show the incoming page enlarged
+    by the display scale, seen when a page change interrupted a running transition.
+  - Inside such a subtree a page a `PageHost` transition paints live keeps its size below a rotated parent (before,
+    it was drawn the display scale too small under a quarter turn) and its text on the row it has at rest.
+  - `DrawButtonChrome` called by an application's paint code without a host now draws its border on whole device
+    pixels inside a translated subtree too (before, it blurred over two pixels there at 125%, 150% and 175%).
   - A render transform that is a pure translation now moves its subtree by exactly its value also when it is composed
     about the control's centre: before, at 125%, 150% and 175% a move of one pixel landed up to 0.000023 pixels off
     horizontally, so rounded corners, the caret and a toggle's knob differed by a level or two from the same control at
