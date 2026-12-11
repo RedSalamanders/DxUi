@@ -1766,10 +1766,14 @@ void Tree::Paint(ControlHost& host) const
         animateTreeExpansion
             ? SampleTreeGlide(*_layoutTransition, rows, contentRect.top, _verticalScrollDip, host.DipsToPixels(1.0f), Detail::AnimationClockUs(nowTickMs))
             : TreeGlideGeometry{};
-    const size_t bandCount  = glide.bandCount;
-    const float viewportDip = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    uint64_t segmentBegin   = 0u;
-    bool painted            = true;
+    // Round 3 (finding 5): the picture this paint draws, held for the paint. A row's model read below can end the glide (a
+    // toggle that lands it, which bumps no revision the guard checks); the paint then still draws what it sampled, and never
+    // reads the released glide.
+    const wil::com_ptr_nothrow<ID2D1Bitmap1> ghostBitmap = glide.ghostSegment != 0u ? _layoutTransition->ghost.bitmap : nullptr;
+    const size_t bandCount                               = glide.bandCount;
+    const float viewportDip                              = (std::max)(1.0f, contentRect.bottom - contentRect.top);
+    uint64_t segmentBegin                                = 0u;
+    bool painted                                         = true;
     for (size_t segment = 0u; painted && segment <= bandCount; ++segment)
     {
         const uint64_t segmentEnd                  = segment < bandCount ? (std::min)(glide.bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
@@ -1789,9 +1793,9 @@ void Tree::Paint(ControlHost& host) const
                 const D2D1_RECT_F clip = D2D1::RectF(contentRect.left, clipTop, contentRect.right, (std::min)(contentRect.bottom, glide.ghostRowsBelowTop));
                 // The picture is at the host's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
                 const PaintExtentAccess::HostScaleScope hostScale(host);
-                if (clip.bottom > clip.top)
+                if (clip.bottom > clip.top && ghostBitmap)
                     PageTransitionAccess::DrawSnapshot(*dc,
-                                                       *_layoutTransition->ghost.bitmap,
+                                                       *ghostBitmap,
                                                        D2D1::RectF(at.left, at.top, at.right, at.bottom),
                                                        band->fraction * TreeRowOpacity(glide, segment - 1u, band->from),
                                                        clip);
