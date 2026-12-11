@@ -329,7 +329,9 @@ void TestGridNoexceptGeometryContainsThrowingGroupGetter()
 }
 // W10.1 review L6: the pointer leaving a hovered row repaints that row (Grid::InvalidateHoverRows), which resolves the groups and
 // may ask the model for them. A group getter that throws there goes through the failure policy as every other model call of
-// the pointer events does (its owned child ends as a fatal failure at the getter), never out of OnMouseLeave.
+// the pointer events does (its owned child ends as a fatal failure at the getter), never out of OnMouseLeave. Re-review finding 7:
+// this test guards that end, not the guard itself: the Failure::Scope that InvalidateHoverRows opens makes the same fatal end
+// (the same record, origin symbol and exit code) with the model call made directly, so no check can tell the two apart.
 void GridHoverGroupGetterFixture(bool fatalChild)
 {
     using namespace DxUi;
