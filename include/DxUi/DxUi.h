@@ -6348,8 +6348,13 @@ private:
     // collapse's ghost is one picture of its visible removed rows, made before the model changes (MakeCollapseGhost) into
     // `picture`, which the glide adopts only when the collapse glides.
     [[nodiscard]] bool MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Detail::TreeCollapsePicture& picture);
-    void BeginTreeExpansionAnimation(
-        ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter, Detail::TreeCollapsePicture* picture) noexcept;
+    void BeginTreeExpansionAnimation(ControlHost& host,
+                                     uint64_t itemId,
+                                     size_t row,
+                                     size_t countBefore,
+                                     size_t countAfter,
+                                     double scrollBeforeDip,
+                                     Detail::TreeCollapsePicture* picture) noexcept;
     void ClearTreeExpansionAnimation() noexcept;
     [[nodiscard]] bool HasActiveTreeExpansionAnimation() const noexcept;
     [[nodiscard]] float GetTreeExpansionProgress(uint64_t nowTickMs) const noexcept;

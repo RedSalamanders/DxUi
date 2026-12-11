@@ -99,7 +99,9 @@ struct LayoutBandSample
 };
 
 // A structural change of an adopter's indexed items: `inserted` items at `at`, or `removed` items [at, at + removed), whose
-// main-axis extent is `extent`. The items after the change moved by +extent (inserted) or -extent (removed).
+// main-axis extent is `extent`. The items after the change moved by +extent (inserted) or -extent (removed). A change of no
+// items is a shift: the items from `at` on moved by -extent (signed; an adopter's scroll that the change moved, as a clamp
+// does). It starts a Plain band from its key `at` and keeps the Ghost band's picture.
 struct LayoutBandChange
 {
     uint64_t at       = 0u;

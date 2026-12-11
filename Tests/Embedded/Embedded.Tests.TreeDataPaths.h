@@ -1662,6 +1662,81 @@ inline void TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight()
     Check(failing == 0u, "W5.5 r3 point 2: a toggle that does not glide leaves the glide in flight and its picture as they are");
 }
 
+// Round 3, point 3 (re-review finding 3): a collapse that makes the scroll offset clamp. 30 folders, then folder F of 5
+// entries (open), then 2 tail rows, scrolled to the end; F collapses (the offset clamps by its 140 DIP). (a) No row is drawn
+// at another place in the collapse's first frame than in the frame before: each row shown before and kept (the rows above F,
+// F, the rows below it) is drawn where it was (its rest place after the change moved by its segment's offset), and the
+// picture of F's entries starts where they were. (b) The same with 200 entries: the clamp is larger than the viewport, so
+// nothing of the old picture would stay in view; the collapse lands at once and holds no picture.
+inline void TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces()
+{
+    constexpr size_t kFolders = 30u;
+    // (a)
+    {
+        std::vector<FolderGlideModel::Folder> folders(kFolders, FolderGlideModel::Folder{.children = 1u});
+        folders.push_back({.children = 5u, .expanded = true});
+        FolderGlideView glide(96.0f, folders, size_t{2u});
+        DxUi::Tree& tree = glide.Tree();
+        tree.DebugSetVerticalScrollOffset(1.0e9);
+        static_cast<void>(glide.Advance(16u));
+        glide.Frame();
+        const double scrollBefore = tree.DebugGetVerticalScrollOffsetDip();
+        const size_t count        = glide.GetModel().GetVisibleItemCount();
+        std::vector<std::optional<float>> before(count);
+        for (size_t row = 0u; row < count; ++row)
+            if (const std::optional<D2D1_RECT_F> rect = tree.GetVisibleItemHitRect(row))
+                before[row] = rect->top;
+        Check(before[kFolders].has_value() && before[kFolders + 1u].has_value(), "point 3 a: F and its first entry are shown");
+        Check(tree.RequestExpandedState(kFolders, false), "point 3 a: F collapses");
+        glide.Frame();
+        const double scrollAfter               = tree.DebugGetVerticalScrollOffsetDip();
+        const DxUi::TreeGlideGeometry geometry = DxUi::TreeTransitionAccess::Geometry(tree, glide.NowUs());
+        size_t moved = 0u, compared = 0u;
+        float largest = 0.0f;
+        std::string places;
+        for (size_t row = 0u; row < count; ++row)
+        {
+            if (! before[row] || (row > kFolders && row <= kFolders + 5u))
+                continue;
+            const size_t now                         = row > kFolders ? row - 5u : row;
+            const std::optional<D2D1_RECT_F> restNow = tree.GetVisibleItemHitRect(now);
+            if (! restNow)
+                continue;
+            const float drawn = DrawnTop(geometry, now, restNow->top);
+            ++compared;
+            largest = (std::max)(largest, std::abs(drawn - *before[row]));
+            moved += std::abs(drawn - *before[row]) > 0.5f ? 1u : 0u;
+            places += std::format(" {}:{}->{}", row, *before[row], drawn);
+        }
+        const bool picture      = geometry.ghostSegment != 0u;
+        const float pictureFrom = before[kFolders + 1u].value();
+        std::cout << "W5.5 r3 point 3 a: scroll " << scrollBefore << " -> " << scrollAfter << " DIP; " << moved << " of " << compared
+                  << " kept rows drawn elsewhere (largest " << largest << " DIP); picture " << picture << " at " << geometry.ghostDest.top
+                  << " (entries were at " << pictureFrom << "); row:before->drawn" << places << "\n";
+        Check(compared > 0u && moved == 0u && picture && std::abs(geometry.ghostDest.top - pictureFrom) <= 0.5f,
+              "W5.5 r3 point 3 a: a collapse that clamps the scroll offset draws every row where it was in its first frame");
+        PlayFor(glide, 1'000u);
+        Check(! glide.Moving() && ! glide.TickRequested() && DxUi::TreeTransitionAccess::GhostBytes(tree) == 0u, "point 3 a: the glide lands");
+    }
+    // (b)
+    {
+        std::vector<FolderGlideModel::Folder> folders(kFolders, FolderGlideModel::Folder{.children = 1u});
+        folders.push_back({.children = 200u, .expanded = true});
+        FolderGlideView glide(96.0f, folders, size_t{2u});
+        glide.Tree().DebugSetVerticalScrollOffset(1.0e9);
+        static_cast<void>(glide.Advance(16u));
+        glide.Frame();
+        const double scrollBefore = glide.Tree().DebugGetVerticalScrollOffsetDip();
+        Check(glide.Tree().RequestExpandedState(kFolders, false), "point 3 b: F collapses");
+        glide.Frame();
+        const uint64_t picture = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
+        std::cout << "W5.5 r3 point 3 b: scroll " << scrollBefore << " -> " << glide.Tree().DebugGetVerticalScrollOffsetDip() << " DIP; gliding "
+                  << glide.Moving() << ", picture " << picture << " bytes, statistics " << glide.View().GetStatistics().pageSnapshotBytes << " bytes\n";
+        Check(! glide.Moving() && picture == 0u && glide.View().GetStatistics().pageSnapshotBytes == 0u,
+              "W5.5 r3 point 3 b: a collapse whose clamp exceeds the viewport lands at once and holds no picture");
+    }
+}
+
 // M1 b, c: a collapse that does not glide keeps nothing: refused (published unchanged) or failed (the item is gone after the
 // delegate's publication), with no glide in flight. No picture is held (on the embedded host's statistics too) and no tick is
 // asked. A delegate that throws ends the process (Core_FailureHandling.md: a callback exception is fatal), so it leaves no
@@ -2268,6 +2343,7 @@ inline int RunCorrection(std::wstring_view name)
         {L"TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide", &TestTreeHitsAndUiaUseTheFinalLayoutDuringAGlide},
         {L"TestTreeReversedToggleKeepsTheFade", &TestTreeReversedToggleKeepsTheFade},
         {L"TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight", &TestTreeToggleThatDoesNotGlideLeavesTheGlideInFlight},
+        {L"TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces", &TestTreeCollapseThatClampsTheScrollKeepsTheDrawnPlaces},
     };
     bool found = false;
     for (const auto& [testName, test] : tests)

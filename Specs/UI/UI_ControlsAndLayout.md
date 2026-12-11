@@ -1528,7 +1528,10 @@ changes the count another way lands it.
   band) whatever the run's size, wherever the toggled row is scrolled; a run that ended above those rows, which only the
   published change tells, has no picture. The glide takes the picture only when the collapse glides: a collapse the
   delegate refuses, does not publish or that fails keeps nothing, and a glide in flight keeps its own picture. Without a picture (no painted frame yet, no device, the snapshot budget) the
-  leaving rows go at once and the rows below still glide.
+  leaving rows go at once and the rows below still glide. A collapse near the content's end that makes the scroll offset
+  clamp moves every row on screen by the clamp: that scroll is part of the change, so in its first frame every row and the
+  picture are drawn where they were, and all glide to their places. Exception: a clamp larger than the viewport (nothing of
+  the old picture would stay in view) lands the change at once, with no picture.
 - **Timing.** `spring.spatial`, drawn as a drawer that stops at its place: the spring's overshoot past rest (about 2 % of
   the distance) is not drawn, so expanded rows never part from the row above them and the rows below a collapse never
   slide under it. The spring's first arrival at a band's place (within half a device pixel) does not depend on the

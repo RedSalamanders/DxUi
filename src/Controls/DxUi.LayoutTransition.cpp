@@ -314,8 +314,8 @@ bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint6
         Band& band = _bands[index];
         band.from  = through(band.from);
         band.key   = through(band.key);
-        if (band.kind == LayoutBandKind::Ghost)
-            band.kind = LayoutBandKind::Plain; // one picture at a time: the adopter released it
+        if (band.kind == LayoutBandKind::Ghost && (change.inserted != 0u || change.removed != 0u))
+            band.kind = LayoutBandKind::Plain; // one picture at a time: the adopter released it (a shift keeps it)
         if (band.key != key)
         {
             ++index;

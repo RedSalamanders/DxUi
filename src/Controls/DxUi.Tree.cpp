@@ -130,10 +130,12 @@ constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
 // W5.5: a band's offset as the Tree draws it: a drawer stops at its place. The spring's overshoot past rest (about 2 % of
 // the distance with spring.spatial) is not drawn: inserted rows would part from the row above them, and the rows below a
 // removal would slide under the row above. Insertions move the rows below from above their place (offset <= 0), removals
-// from below it (>= 0); a merged band keeps the sign of its newest change.
+// from below it (>= 0); a merged band keeps the sign of its newest change. A scroll band (round 3: no rows; its extent is
+// the signed scroll) moves the rows from where the scroll took them: from above (a clamp, extent < 0) or below.
 [[nodiscard]] float DrawnBandOffset(const Detail::LayoutBandSample& sample) noexcept
 {
-    return sample.kind == Detail::LayoutBandKind::Reveal ? (std::min)(sample.offset, 0.0f) : (std::max)(sample.offset, 0.0f);
+    const bool fromAbove = sample.kind == Detail::LayoutBandKind::Reveal || sample.extent < 0.0f;
+    return fromAbove ? (std::min)(sample.offset, 0.0f) : (std::max)(sample.offset, 0.0f);
 }
 
 // The drawn offset of row `index` at nowUs, on whole device pixels: what Paint (SampleTreeGlide) moves it by.
@@ -1378,6 +1380,7 @@ try
     _scrollAnchor.reset();
     ITreeDelegate* const delegate       = _delegate;
     const uint64_t revisionBeforeToggle = _modelRevision;
+    const double scrollBeforeToggle     = _verticalScrollDip; // round 3: a clamp by the publication is part of the change
     if (_layoutTransition)
         _layoutTransition->toggling = true;
     const bool toggled = TryControlCallback([&] { delegate->OnTreeToggleExpanded(item.id, expanded); });
@@ -1417,7 +1420,7 @@ try
     const bool glides = animate && currentIndex == std::optional<size_t>(visibleIndex) && (expanded ? afterCount > count : afterCount < count);
     if (glides)
     {
-        BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount, &picture);
+        BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount, scrollBeforeToggle, &picture);
         if (selfLifetime.expired() || ! guard.IsCurrent())
             return false;
     }
@@ -4601,11 +4604,25 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
     return true;
 }
 
-void Tree::BeginTreeExpansionAnimation(
-    ControlHost& host, uint64_t itemId, size_t row, size_t countBefore, size_t countAfter, Detail::TreeCollapsePicture* picture) noexcept
+void Tree::BeginTreeExpansionAnimation(ControlHost& host,
+                                       uint64_t itemId,
+                                       size_t row,
+                                       size_t countBefore,
+                                       size_t countAfter,
+                                       double scrollBeforeDip,
+                                       Detail::TreeCollapsePicture* picture) noexcept
 {
     const bool inserted    = countAfter > countBefore;
     const uint64_t changed = inserted ? countAfter - countBefore : countBefore - countAfter;
+    // Round 3 (finding 3): the offset the change scrolled the rows by (a collapse near the content's end clamps it). Every row
+    // moves by it on screen, so it is part of the change: the rows start from where they were drawn and glide by it too. A
+    // scroll of more than the viewport leaves nothing of the old picture in view: the change lands at once.
+    const double scrolledDip = _verticalScrollDip - scrollBeforeDip;
+    if (const D2D1_RECT_F viewport = GetContentRect(); std::abs(scrolledDip) > static_cast<double>((std::max)(1.0f, viewport.bottom - viewport.top)))
+    {
+        ClearTreeExpansionAnimation();
+        return;
+    }
     if (_layoutTransition && ! _layoutTransition->recorder.IsAtRest() && _layoutTransition->rowCount != countBefore)
         _layoutTransition->recorder.Land(); // the model moved on unseen: what was gliding lands
     if (! _layoutTransition)
@@ -4658,6 +4675,12 @@ void Tree::BeginTreeExpansionAnimation(
                                                                                .settleDistance = host.PixelsToDip(0.5f)},
                                                       nowUs,
                                                       Detail::HostMotionPolicy(host)));
+    // The scroll as a band from row 0 that holds no rows: every row starts moved back by it (DrawnBandOffset keeps its sign).
+    if (scrolledDip != 0.0)
+        static_cast<void>(transition.recorder.ChangeBands(
+            Detail::LayoutBandChange{.at = 0u, .extent = static_cast<float>(scrolledDip), .settleDistance = host.PixelsToDip(0.5f)},
+            nowUs,
+            Detail::HostMotionPolicy(host)));
     transition.itemId   = itemId;
     transition.rowCount = countAfter;
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -4668,8 +4691,9 @@ void Tree::BeginTreeExpansionAnimation(
     if (geometry.ghostSegment != 0u)
     {
         // In content coordinates (scroll 0): the picture keeps its distance to the rows below as Paint draws them now, so it
-        // starts exactly where it was made and then moves with them by whole device pixels.
-        transition.ghostDeltaDip = transition.ghostContentTopDip - geometry.ghostRowsBelowTop;
+        // starts exactly where it was made and then moves with them by whole device pixels. It was made at the scroll offset
+        // before the change: the scroll the change made (in the rows' offsets, the band above) moves it back there.
+        transition.ghostDeltaDip = transition.ghostContentTopDip + static_cast<float>(scrolledDip) - geometry.ghostRowsBelowTop;
     }
     else
         transition.ghost = Detail::PageSnapshot{};
