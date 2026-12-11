@@ -3174,7 +3174,9 @@ bool MotionScheduleAccess::IsSeen(const ControlHost& host, const Control& contro
     if (IsInvertedExtent(rect))
         return false;
     const float scale = PaintExtentAccess::PixelScale(host);
-    return std::floor(rect.left * scale) < std::ceil(rect.right * scale) && std::floor(rect.top * scale) < std::ceil(rect.bottom * scale);
+    const auto low    = [scale](float dip) noexcept { return std::floor(dip * scale + 1.0f / 1024.0f); };
+    const auto high   = [scale](float dip) noexcept { return std::ceil(dip * scale - 1.0f / 1024.0f); };
+    return low(rect.left) < high(rect.right) && low(rect.top) < high(rect.bottom);
 }
 
 namespace Detail
@@ -3656,10 +3658,12 @@ bool PaintExtentAccess::MissesClip(const ControlHost& host, const D2D1_MATRIX_3X
     // W5.12: compared in whole device pixels, each rounded outward. A viewport's antialiased clip with a fractional edge covers
     // its edge pixel partly, and a control whose box ends on that same line covers the other part: their intersection is
     // empty, but Direct2D multiplies the two coverages and inks the pixel (a whole frame did, by a level, where the cull
-    // skipped the control). A control misses the clip only when no pixel holds a part of both.
+    // skipped the control). A control misses the clip only when no pixel holds a part of both. An edge within 1/1024 pixel of
+    // a pixel boundary is on it (float rounding of a DIP edge at a fractional scale, as ClipEnclosedBy reads the clip).
     const float scale = PixelScale(host);
-    return ! (std::floor(box.left * scale) < std::ceil(clip.right * scale) && std::floor(clip.left * scale) < std::ceil(box.right * scale) &&
-              std::floor(box.top * scale) < std::ceil(clip.bottom * scale) && std::floor(clip.top * scale) < std::ceil(box.bottom * scale));
+    const auto low    = [scale](float dip) noexcept { return std::floor(dip * scale + 1.0f / 1024.0f); };
+    const auto high   = [scale](float dip) noexcept { return std::ceil(dip * scale - 1.0f / 1024.0f); };
+    return ! (low(box.left) < high(clip.right) && low(clip.left) < high(box.right) && low(box.top) < high(clip.bottom) && low(clip.top) < high(box.bottom));
 }
 
 bool PaintExtentAccess::PaintsPartOf(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept
