@@ -4,6 +4,8 @@
 #include "Support.Tests.CountingWriteFactory.h"
 #include "Support.Tests.FlowchartLayout.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <utility>
 #include <wil/resource.h>
@@ -261,6 +263,82 @@ template <typename Check> inline void BorrowedTargets(Check&& check, void (*obse
                   "device replacement and DPI reuse prepared labels/paths with visible actual pixels and zero hidden SDK layouts");
         }
 }
+template <typename Check> inline void StateSampleBridgeRasterOracle(Check&& check, IWICImagingFactory* imaging, ID2D1Factory* drawing, IDWriteFactory* write)
+{
+    const auto source = SemanticDiagramTests::DiagramFitBody(3u);
+    const auto graph  = FlowchartLayoutTests::Graph(source);
+    check(graph && graph->outcome == FlowchartOutcome::Prepared && graph->nodes.size() == 11u && graph->edges.size() == 20u,
+          "the exact S01 upload lifecycle sample is available for bridge raster verification");
+    PreparedFlowchart prepared;
+    prepared.Begin(write, drawing, graph, {}, {1u, 1u});
+    Complete(prepared, check);
+    const auto plan = prepared.Geometry();
+    check(prepared.Ready() && plan && plan->edges.size() == graph->edges.size(), "S01 bridge source has complete prepared geometry");
+
+    constexpr float originDip = 24.0f;
+    constexpr UINT margin     = 48u;
+    const auto width          = static_cast<UINT>(std::ceil(plan->extent.width + margin));
+    const auto height         = static_cast<UINT>(std::ceil(plan->extent.height + margin));
+    check(width < 8192u && height < 8192u, "S01 bridge raster stays within the bounded WIC target");
+    if (width >= 8192u || height >= 8192u)
+        return;
+    wil::com_ptr<IWICBitmap> bitmap;
+    THROW_IF_FAILED(imaging->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+    wil::com_ptr<ID2D1RenderTarget> target;
+    const auto properties =
+        D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), properties, target.put()));
+    wil::com_ptr<ID2D1SolidColorBrush> text, stroke, fill;
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), text.put()));
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), stroke.put()));
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(.04f, .04f, .04f), fill.put()));
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(.04f, .04f, .04f));
+    check(prepared.Draw(target.get(), text.get(), stroke.get(), fill.get(), D2D1::Point2F(originDip, originDip)),
+          "prepared S01 diagram submits to the real WIC backed Direct2D target");
+    THROW_IF_FAILED(target->EndDraw());
+    const auto stride = width * 4u;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(stride) * height);
+    THROW_IF_FAILED(bitmap->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data()));
+    const auto hasInk = [&](double x, double y, int radius)
+    {
+        const auto centerX = static_cast<int>(std::lround(x + originDip));
+        const auto centerY = static_cast<int>(std::lround(y + originDip));
+        for (int dy = -radius; dy <= radius; ++dy)
+            for (int dx = -radius; dx <= radius; ++dx)
+            {
+                const auto px = centerX + dx, py = centerY + dy;
+                if (px < 0 || py < 0 || px >= static_cast<int>(width) || py >= static_cast<int>(height))
+                    continue;
+                const auto offset = static_cast<std::size_t>(py) * stride + static_cast<std::size_t>(px) * 4u;
+                if (pixels[offset + 3u] > 200u && pixels[offset] > 80u)
+                    return true;
+            }
+        return false;
+    };
+    std::size_t crossings{};
+    for (const auto& horizontal : plan->edges)
+        for (std::size_t h = 1u; h < horizontal.path.size(); ++h)
+        {
+            const auto a = horizontal.path[h - 1u], b = horizontal.path[h];
+            if (a.y != b.y)
+                continue;
+            for (const auto& vertical : plan->edges)
+                for (std::size_t v = 1u; v < vertical.path.size(); ++v)
+                {
+                    const auto c = vertical.path[v - 1u], d = vertical.path[v];
+                    if (&horizontal == &vertical || ! FlowchartLayoutTests::ProperIntersection(a, b, c, d))
+                        continue;
+                    ++crossings;
+                    const double x = c.x, y = a.y;
+                    check(hasInk(x, y - 6.0, 1) && ! hasInk(x, y, 2), "S01 shows a raised bridge with an empty center, never a junction");
+                    check(! hasInk(x, y + 5.0, 1) && hasInk(x, y + 10.0, 1) && hasInk(x, y - 10.0, 1),
+                          "the vertical underpass has a short transparent interruption");
+                    check(hasInk(x - 10.0, y, 1) && hasInk(x + 10.0, y, 1), "both sides of the bridge remain visible beyond the label backdrops");
+                }
+        }
+    check(crossings == 2u, "both cancellation crossings in the S01 raster fixture were inspected");
+}
 template <typename Check> inline void RasterOracle(Check&& check)
 {
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -400,6 +478,7 @@ template <typename Check> inline void RasterOracle(Check&& check)
                 THROW_IF_FAILED(otherTarget->EndDraw());
             }
         }
+    StateSampleBridgeRasterOracle(check, imaging.get(), drawing.get(), write.get());
 }
 template <typename Check> inline void EdgeLabelRasterOracle(Check&& check)
 {

@@ -229,6 +229,19 @@ before fit and pan.
   and detour checks improve. Try longest-path slack and Brandes–Köpf-style alignment for siblings and vertical
   chains before evaluating a different ranker. Reserve measured label, port and lane widths before final
   compaction, including space for cross-group endpoints.
+- [x] **Order flat state and class diagrams together with their long links.** The bounded native
+  route uses normalized barycenter and endpoint seeds, insertion sweeps, two-sided compaction,
+  measured label bands and separate ordered ports. The exact RedTilde S01, S02 and C01 examples
+  have 2/0/0 proper crossings and 46/20/22 turns. In the 2026-12-12 Mermaid Live comparison
+  (v12.4.1, dark, ELK), the same sources had 5/1/0 crossings and 60/26/24 turns. Count strict
+  intersections of orthogonal centerlines, replacing bridge arcs by straight runs and rounded
+  elbows by their corners. This compares the rendered examples with their respective typography.
+  The controlled equal-box experiment below remains open.
+- [ ] **Refine the remaining cancellation crossings.** Try a bounded joint reroute of the two digest
+  paths and the crossing cancellation path. Search a visibility graph with incoming direction in
+  each state to charge for each bend. Reject regressions in label clearance, shared tracks, balance
+  and total bends. For small planar regions, compare minimum-bend flow on a fixed embedding.
+  Prefer the prior order when a small edit admits equally readable results.
 - [ ] **Compare independent references.** Feed the same authored IDs, measured boxes, labels and group
   constraints into a pinned offline elkjs run. Compare its crossing, detour and bend metrics at the same
   input dimensions. Use OGDF for independent rank and ordering comparisons. Freeze the reference versions,

@@ -1041,6 +1041,148 @@ void TestNativeFlowchartFeedbackCorridors()
         }
     }
 }
+void TestNativeStateAndClassRoutingSamples()
+{
+    using namespace DxUi::RichText::Detail;
+    const auto write   = PreparedFlowchartTests::WriteFactory();
+    const auto drawing = PreparedFlowchartTests::DrawingFactory();
+    // These are the exact S01, S02 and C01 samples in
+    // RedTilde/docs/examples/complex-state-and-class-diagrams.md.
+    constexpr std::array<std::size_t, 3u> sampleIndexes{3u, 4u, 5u};
+    constexpr std::array<std::size_t, 3u> nodeCounts{11u, 6u, 10u};
+    constexpr std::array<std::size_t, 3u> edgeCounts{20u, 10u, 12u};
+    // Count logical intersections even where paint separates the two paths.
+    // The pinned gallery formerly had 86, 9 and 20 proper intersections.
+    constexpr std::array<std::size_t, 3u> crossingLimits{2u, 0u, 0u};
+    constexpr std::array<std::size_t, 3u> bendLimits{48u, 20u, 22u};
+
+    const auto overlap = [](double a, double b, double c, double d)
+    { return std::max(std::min(a, b), std::min(c, d)) < std::min(std::max(a, b), std::max(c, d)); };
+    const auto samePoint = [](FlowchartPoint first, FlowchartPoint last)
+    { return FlowchartLayoutTests::Near(first.x, last.x) && FlowchartLayoutTests::Near(first.y, last.y); };
+    const auto sharedTrack = [&](const FlowchartPlacedEdge& first, const FlowchartPlacedEdge& second)
+    {
+        for (std::size_t a = 1u; a < first.path.size(); ++a)
+        {
+            const auto a0 = first.path[a - 1u], a1 = first.path[a];
+            if (samePoint(a0, a1))
+                continue;
+            for (std::size_t b = 1u; b < second.path.size(); ++b)
+            {
+                const auto b0 = second.path[b - 1u], b1 = second.path[b];
+                if (samePoint(b0, b1))
+                    continue;
+                const bool verticalA = FlowchartLayoutTests::Near(a0.x, a1.x);
+                const bool verticalB = FlowchartLayoutTests::Near(b0.x, b1.x);
+                if (verticalA && verticalB && FlowchartLayoutTests::Near(a0.x, b0.x) && overlap(a0.y, a1.y, b0.y, b1.y))
+                    return true;
+                if (! verticalA && ! verticalB && FlowchartLayoutTests::Near(a0.y, b0.y) && overlap(a0.x, a1.x, b0.x, b1.x))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    for (std::size_t sample = 0u; sample < sampleIndexes.size(); ++sample)
+    {
+        for (const bool reverse : {false, true})
+        {
+            std::wstring source(SemanticDiagramTests::DiagramFitBody(sampleIndexes[sample]));
+            if (reverse)
+                source.replace(source.find(L"direction ") + 10u, 2u, sample == 1u ? L"BT" : L"RL");
+            const auto graph = FlowchartLayoutTests::Graph(source);
+            Require(graph && graph->outcome == FlowchartOutcome::Prepared && graph->nodes.size() == nodeCounts[sample] &&
+                        graph->edges.size() == edgeCounts[sample],
+                    std::format("state/class sample {} retains its exact authored topology", sample + 1u).c_str());
+
+            PreparedFlowchart prepared;
+            prepared.Begin(write.get(), drawing.get(), graph, {}, {1u, 1u});
+            PreparedFlowchartTests::Complete(prepared, Require);
+            const auto plan = prepared.Geometry();
+            Require(prepared.Ready() && plan && plan->nodes.size() == nodeCounts[sample] && plan->edges.size() == edgeCounts[sample],
+                    std::format("state/class sample {} publishes complete measured geometry", sample + 1u).c_str());
+            FlowchartLayoutTests::Invariants(*plan, Require);
+
+            const auto crossings = FlowchartLayoutTests::ProperRouteCrossings(plan->edges);
+            Require(crossings <= crossingLimits[sample],
+                    std::format("state/class sample {} stays within its independent proper-crossing budget", sample + 1u).c_str());
+
+            // Every node-side incidence receives a different geometric port. A
+            // self-transition contributes both its entry and exit port.
+            std::size_t bends{};
+            std::vector<std::vector<FlowchartPoint>> ports(plan->nodes.size());
+            for (std::size_t edge = 0u; edge < plan->edges.size(); ++edge)
+            {
+                const auto& route = plan->edges[edge];
+                Require(route.path.size() >= 2u, "every state/class relationship has a visible route");
+                ports[graph->edges[edge].from].push_back(route.path.front());
+                ports[graph->edges[edge].to].push_back(route.path.back());
+                bool vertical{}, started{};
+                for (std::size_t leg = 1u; leg < route.path.size(); ++leg)
+                {
+                    const auto a = route.path[leg - 1u], b = route.path[leg];
+                    if (samePoint(a, b))
+                        continue;
+                    const bool next = FlowchartLayoutTests::Near(a.x, b.x);
+                    Require(next || FlowchartLayoutTests::Near(a.y, b.y), "state/class routes are orthogonal");
+                    Require(std::abs(a.x - b.x) + std::abs(a.y - b.y) >= 10.0, "avoid a short jog between two corners");
+                    bends += started && next != vertical;
+                    vertical = next;
+                    started  = true;
+                }
+            }
+            Require(bends <= bendLimits[sample], "state/class routes retain the gallery bend budget");
+            if (sample == 1u)
+            {
+                for (const auto i : {0u, 8u, 9u})
+                {
+                    const auto& path = plan->edges[i].path;
+                    Require(std::ranges::all_of(path, [&](auto point) { return FlowchartLayoutTests::Near(point.x, path.front().x); }),
+                            "S02 entry, direct shutdown and exit stay on their respective axes");
+                }
+                const auto& quiet = plan->edges[3u];
+                Require(quiet.hasLabel && FlowchartLayoutTests::Near(quiet.label.x + quiet.label.width / 2.0, quiet.path.back().x) &&
+                            FlowchartLayoutTests::Near(quiet.path[2u].x, quiet.path.back().x),
+                        "S02 quiet interval runs straight from its caption into the probe");
+            }
+            for (const auto& nodePorts : ports)
+                for (std::size_t first = 0u; first < nodePorts.size(); ++first)
+                    for (std::size_t second = first + 1u; second < nodePorts.size(); ++second)
+                        Require(! samePoint(nodePorts[first], nodePorts[second]), "state/class transitions use separate ports on each node");
+
+            // Overlapping collinear tracks hide one or both transitions even when
+            // the route counter does not call that overlap a proper crossing.
+            for (std::size_t first = 0u; first < plan->edges.size(); ++first)
+                for (std::size_t second = first + 1u; second < plan->edges.size(); ++second)
+                    Require(! sharedTrack(plan->edges[first], plan->edges[second]), "different state/class transitions never share a visible track");
+
+            // Keep captions readable by preventing unrelated routes from running
+            // through their measured rectangles.
+            for (std::size_t labeledIndex = 0u; labeledIndex < plan->edges.size(); ++labeledIndex)
+            {
+                const auto& labeled = plan->edges[labeledIndex];
+                if (! labeled.hasLabel)
+                    continue;
+                for (std::size_t routeIndex = 0u; routeIndex < plan->edges.size(); ++routeIndex)
+                {
+                    if (routeIndex == labeledIndex)
+                        continue;
+                    const auto& route = plan->edges[routeIndex];
+                    for (std::size_t leg = 1u; leg < route.path.size(); ++leg)
+                    {
+                        const auto first = route.path[leg - 1u], last = route.path[leg];
+                        const auto& box   = labeled.label;
+                        const bool covers = (FlowchartLayoutTests::Near(first.x, last.x) && box.x < first.x && first.x < box.x + box.width &&
+                                             overlap(first.y, last.y, box.y, box.y + box.height)) ||
+                                            (FlowchartLayoutTests::Near(first.y, last.y) && box.y < first.y && first.y < box.y + box.height &&
+                                             overlap(first.x, last.x, box.x, box.x + box.width));
+                        Require(! covers, "an unrelated transition stays clear of each measured state/class label");
+                    }
+                }
+            }
+        }
+    }
+}
 void TestNativeDiagramLabelBackdrops()
 {
     using namespace DxUi::RichText;
@@ -1588,6 +1730,7 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestNativeDiagramLabelBrushRetirement);
     DXUI_RUN_TEST(TestNativeDiagramOmitsCodeBackdrop);
     DXUI_RUN_TEST(TestNativeFlowchartFeedbackCorridors);
+    DXUI_RUN_TEST(TestNativeStateAndClassRoutingSamples);
     DXUI_RUN_TEST(TestNativeDiagramLabelBackdrops);
     DXUI_RUN_TEST(TestRichSemanticDocumentHeadingMarginsAndIndentation);
     DXUI_RUN_TEST(TestRichSemanticGeometryAtomicNavigationAndCancellation);

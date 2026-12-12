@@ -412,6 +412,13 @@ F04 checks its straight central dependency and zero crossings. The exact dense-j
 keeps four links and its single proper crossing. Its two outer links run straight with their
 arrowheads at the corresponding ports.
 
+For S01, S02 and C01, test both the authored and reflected directions with measured labels.
+Require at most 2, 0 and 0 proper intersections and 48, 20 and 22 orthogonal turns respectively.
+Count crossings before paint. Reject coincident ports, shared runs, short jogs and unrelated
+strokes through captions. In S02 check the straight entry, shutdown from the probe, exit and
+final approach under the quiet-interval caption. Inspect the actual Direct2D pixels at both S01
+crossings, including the upper arc, open center, short interruption and four continuing strokes.
+
 The math corpus executes all 1,135 rows of the pinned KaTeX 0.16.11 support
 table. It uses each row's original rendered math sample when present (995 rows)
 and otherwise its unescaped command label (140 rows, explicitly marked as

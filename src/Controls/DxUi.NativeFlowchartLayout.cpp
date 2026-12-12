@@ -1,4 +1,5 @@
 #include "DxUi.NativeFlowchartLayout.h"
+#include "DxUi.NativeFlowchartLayers.h"
 #include <DxUi/Failure.h>
 #include <algorithm>
 #include <bitset>
@@ -339,6 +340,10 @@ struct NativeFlowchartLayout::Preparation
         RankEdges,
         BalanceChoose,
         BalanceEdges,
+        LayerOrder,
+        LayerPorts,
+        LayerAlign,
+        LayerBends,
         OrderInitialize,
         OrderAccumulate,
         OrderSort,
@@ -375,6 +380,7 @@ struct NativeFlowchartLayout::Preparation
     std::shared_ptr<const FlowchartModel> graph;
     std::shared_ptr<FlowchartLayoutPlan> plan;
     std::unique_ptr<OrthogonalSearch> routeSearch;
+    std::unique_ptr<FlowchartLayers> layers;
     std::size_t searchedRoutes{};
     OrthogonalSearch::Score incumbentRoute{};
     bool searchingRoute{};
@@ -464,7 +470,8 @@ struct NativeFlowchartLayout::Preparation
         const auto distance = std::min(std::abs(offset), halfCross);
         if (shape == FlowchartShape::Diamond)
             return halfDepth * (distance / halfCross);
-        if (shape == FlowchartShape::Circle || shape == FlowchartShape::DoubleCircle || shape == FlowchartShape::Ellipse)
+        if (shape == FlowchartShape::Circle || shape == FlowchartShape::DoubleCircle || shape == FlowchartShape::Ellipse ||
+            shape == FlowchartShape::StateInitial || shape == FlowchartShape::StateFinal)
         {
             const auto proportion = distance / halfCross;
             return halfDepth * (1.0 - std::sqrt(1.0 - proportion * proportion));
@@ -505,10 +512,26 @@ struct NativeFlowchartLayout::Preparation
         for (const auto& node : graph->nodes)
             hasNotes = hasNotes || node.shape == FlowchartShape::Note;
         horizontal = graph->direction == FlowchartDirection::LeftRight || graph->direction == FlowchartDirection::RightLeft;
+        if (CanUseLayers())
+            layers = std::make_unique<FlowchartLayers>();
         if (horizontal && graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && edges.size() >= 3u && nodes.size() >= 3u)
             routeSearch = std::make_unique_for_overwrite<OrthogonalSearch>();
         if (hasCardinality || (graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() && ! hasNotes && edges.size() > 1u))
             relationshipAttachments.emplace(graph->nodes.size(), graph->edges.size());
+    }
+    bool CanUseLayers() const noexcept
+    {
+        if ((graph->family != NativeDiagramFamily::State && graph->family != NativeDiagramFamily::Class) || ! graph->groups.empty() || hasNotes ||
+            hasCardinality || graph->edges.size() < 2u || graph->edges.size() + graph->nodes.size() > FlowchartLayers::Limit)
+            return false;
+        // The side pocket holds one state transition. Preserve the general
+        // relationship layout for nested loops and class marker semantics.
+        std::array<bool, FlowchartLayers::Limit> used{};
+        for (const auto& edge : graph->edges)
+            if (edge.from == edge.to &&
+                (graph->family != NativeDiagramFamily::State || ! SupportsSeparatePorts(graph->nodes[edge.from].shape) || std::exchange(used[edge.from], true)))
+                return false;
+        return true;
     }
     void Fail(FlowchartLayoutIssue issue) noexcept
     {
@@ -1018,11 +1041,16 @@ struct NativeFlowchartLayout::Preparation
         {
             if (rankedCount == graph->nodes.size())
             {
-                if (! ranksBalanced && graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() && ! hasNotes &&
+                if (! ranksBalanced && (graph->family == NativeDiagramFamily::Flowchart || layers) && graph->groups.empty() && ! hasNotes &&
                     std::ranges::all_of(plan->edges, [](const auto& edge) { return edge.route == FlowchartRoute::Forward; }))
                 {
                     balanceRemaining = rankedCount;
                     Then(Stage::BalanceChoose);
+                    return;
+                }
+                if (layers)
+                {
+                    BeginLayers();
                     return;
                 }
                 compactRouting = ranksBalanced && std::ranges::all_of(graph->edges, [](const auto& edge) { return edge.label.empty(); }) &&
@@ -1116,6 +1144,194 @@ struct NativeFlowchartLayout::Preparation
         }
         rank[to] = std::max(rank[to], rank[active] + length);
         --indegree[to];
+    }
+    void BeginLayers() noexcept
+    {
+        auto& work = *layers;
+        work.nodes = work.count = graph->nodes.size();
+        work.edgeCount          = graph->edges.size();
+        routeCycles             = true;
+        for (std::size_t n = 0u; n < work.nodes; ++n)
+        {
+            work.items[n].first = work.items[n].last = rank[n] * 2u;
+            maximumRank                              = std::max(maximumRank, rank[n]);
+            rowLabelGap[rank[n]]                     = RankGap;
+        }
+        for (std::size_t i = 0u; i < work.edgeCount; ++i)
+        {
+            const auto& edge = graph->edges[i];
+            if (edge.from == edge.to)
+            {
+                startPort[i]         = ++loopCount[edge.from];
+                laneOffset[i]        = loopWidth[edge.from] + 20.0;
+                loopWidth[edge.from] = laneOffset[i] + Cross(edgeLabels[i]) + Margin;
+                continue;
+            }
+            auto& link  = work.links[i];
+            link.top    = rank[edge.from] < rank[edge.to] ? edge.from : edge.to;
+            link.bottom = link.top == edge.from ? edge.to : edge.from;
+            link.track  = work.count++;
+            auto& track = work.items[link.track];
+            track.first = rank[link.top] * 2u + 1u;
+            track.last  = rank[link.bottom] * 2u - 1u;
+            track.left = track.right = Cross(edgeLabels[i]) / 2.0;
+            const auto gap           = (rank[link.top] + rank[link.bottom] - 1u) / 2u;
+            // A bridge can occupy the last elbow before the label band.
+            // Preserve a visible stretch of stroke past the caption backing.
+            if (! edge.label.empty())
+                rowLabelGap[gap] = std::max(rowLabelGap[gap], Major(edgeLabels[i]) + 2.0 * PortGap);
+        }
+        Then(Stage::LayerOrder);
+    }
+    void LayerPorts(std::size_t node) noexcept
+    {
+        auto& work          = *layers;
+        auto& bounds        = plan->nodes[node].bounds;
+        const auto shape    = plan->nodes[node].shape;
+        const bool terminal = shape == FlowchartShape::StateInitial || shape == FlowchartShape::StateFinal;
+        for (bool top : {true, false})
+        {
+            std::size_t count{};
+            for (const auto& link : std::span(work.links).first(work.edgeCount))
+                count += link.track && (top ? link.top : link.bottom) == node;
+            if (! count)
+                continue;
+            const auto pitch = terminal ? std::min(10.0, bounds.width / static_cast<double>(count)) : 14.0;
+            const auto half  = static_cast<double>(count - 1u) / 2.0;
+            if (! terminal)
+                bounds.width = std::max(bounds.width, 2.0 * (half * pitch + 10.0));
+            for (auto& link : std::span(work.links).first(work.edgeCount))
+            {
+                if (! link.track || (top ? link.top : link.bottom) != node)
+                    continue;
+                std::size_t preceding{};
+                for (const auto& peer : std::span(work.links).first(work.edgeCount))
+                    preceding += peer.track && (top ? peer.top : peer.bottom) == node && work.position[peer.track] < work.position[link.track];
+                (top ? link.topPort : link.bottomPort) = (static_cast<double>(preceding) - half) * pitch;
+            }
+        }
+        if (loopCount[node])
+            bounds.height = std::max(bounds.height, 2.0 * (static_cast<double>(loopCount[node]) * 9.0 + Margin));
+        work.items[node].left  = bounds.width / 2.0;
+        work.items[node].right = bounds.width / 2.0 + loopWidth[node];
+        rowHeight[rank[node]]  = std::max(rowHeight[rank[node]], bounds.height);
+        for (std::size_t i = 0u; i < work.edgeCount; ++i)
+            if (! work.links[i].track && graph->edges[i].from == node)
+                rowHeight[rank[node]] = std::max(rowHeight[rank[node]], Major(edgeLabels[i]));
+    }
+
+    // Project the ordered tracks onto a flat face. Reserve room for all
+    // neighbors before snapping, so one alignment cannot mask another port.
+    void AlignLayerPorts(std::size_t node, bool top) noexcept
+    {
+        const auto shape = plan->nodes[node].shape;
+        if (! FlatAttachmentSide(shape))
+            return;
+        auto& work        = *layers;
+        const auto face   = [&](const auto& link) { return link.track && (top ? link.top : link.bottom) == node; };
+        const auto ports  = std::span(work.links).first(work.edgeCount);
+        const auto half   = plan->nodes[node].bounds.width / 2.0 - 9.0;
+        const auto center = work.items[node].x;
+        const auto count  = static_cast<std::size_t>(std::ranges::count_if(ports, face));
+        for (auto& link : ports)
+        {
+            if (! face(link))
+                continue;
+            auto& offset     = top ? link.topPort : link.bottomPort;
+            const auto ideal = work.items[link.track].x - center;
+            if (count == 1u)
+            {
+                if (std::abs(ideal) <= half)
+                    offset = ideal;
+                continue;
+            }
+            const auto prior = static_cast<std::size_t>(
+                std::ranges::count_if(ports, [&](const auto& peer) { return face(peer) && work.position[peer.track] < work.position[link.track]; }));
+            const auto reach = std::min(half, 32.0 * static_cast<double>(count - 1u));
+            offset           = std::clamp(ideal, -reach + 14.0 * static_cast<double>(prior), reach - 14.0 * static_cast<double>(count - prior - 1u));
+        }
+    }
+
+    // Peel outer turns first at either face of a rank. Overlapping spans
+    // use different bend levels. Disjoint spans share the same clear band.
+    void LayerBends(std::size_t row, bool top) noexcept
+    {
+        auto& work       = *layers;
+        const auto node  = [&](std::size_t i) { return top ? work.links[i].top : work.links[i].bottom; };
+        const auto port  = [&](std::size_t i) { return work.items[node(i)].x + (top ? work.links[i].topPort : work.links[i].bottomPort); };
+        const auto track = [&](std::size_t i) { return work.items[work.links[i].track].x; };
+        FlowchartLayers::Order turns{};
+        std::size_t count{};
+        for (std::size_t i = 0u; i < work.edgeCount; ++i)
+            if (work.links[i].track && rank[node(i)] == row)
+                turns[count++] = i;
+        auto ordered        = std::span(turns).first(count);
+        const auto priority = [&](std::size_t i)
+        {
+            const bool left = track(i) < port(i);
+            return std::pair{! left, left ? port(i) : -port(i)};
+        };
+        std::ranges::sort(ordered, [&](auto a, auto b) { return priority(a) < priority(b); });
+        for (std::size_t i = 0u; i < count; ++i)
+        {
+            const auto current = turns[i];
+            auto& link         = work.links[current];
+            auto& level        = top ? link.topLevel : link.bottomLevel;
+            level              = 1u;
+            for (std::size_t j = 0u; j < i; ++j)
+            {
+                const auto prior = turns[j];
+                if (port(prior) == track(prior) || port(current) == track(current))
+                    continue;
+                if (std::max(std::min(port(prior), track(prior)), std::min(port(current), track(current))) <=
+                    std::min(std::max(port(prior), track(prior)), std::max(port(current), track(current))) + Margin)
+                    level = std::max(level, 1u + (top ? work.links[prior].topLevel : work.links[prior].bottomLevel));
+            }
+            auto& depthAtFace                                                                     = top ? after[row] : before[row];
+            depthAtFace                                                                           = std::max(depthAtFace, level);
+            (graph->edges[current].from == node(current) ? startPort[current] : endPort[current]) = level;
+        }
+    }
+    void AdvanceLayers() noexcept
+    {
+        auto& work = *layers;
+        if (stage == Stage::LayerOrder)
+        {
+            if (work.AdvanceOrder(cursor))
+                Then(Stage::LayerPorts);
+            else
+                cursor = (cursor + 1u) % work.count;
+        }
+        else if (stage == Stage::LayerPorts)
+        {
+            LayerPorts(cursor++);
+            if (cursor == work.nodes)
+            {
+                work.Compact();
+                Then(Stage::LayerAlign);
+            }
+        }
+        else if (stage == Stage::LayerAlign)
+        {
+            const auto pass = cursor / work.count;
+            const auto slot = cursor % work.count;
+            work.Align(slot, pass);
+            if (++cursor == work.count * 10u)
+                Then(Stage::LayerBends);
+        }
+        else
+        {
+            for (std::size_t n = 0u; n < work.nodes; ++n)
+                if (rank[n] == cursor)
+                {
+                    AlignLayerPorts(n, true);
+                    AlignLayerPorts(n, false);
+                }
+            LayerBends(cursor, true);
+            LayerBends(cursor, false);
+            if (++cursor > maximumRank)
+                Then(Stage::RowPositions);
+        }
     }
     // Two stable adjacent-rank barycenter sweeps are evaluated against the
     // original rank order. Each event handles one node or edge; bounded inner
@@ -1496,7 +1712,7 @@ struct NativeFlowchartLayout::Preparation
                     originalX[index] += plan->nodes[prior].bounds.width + loopWidth[prior] + nodeGap;
         }
         node.rank     = rank[index];
-        node.bounds.x = rowCursor[node.rank];
+        node.bounds.x = layers ? layers->items[index].x - node.bounds.width / 2.0 : rowCursor[node.rank];
         node.bounds.y = rowTop[node.rank] + (rowHeight[node.rank] - node.bounds.height) / 2.0;
         rowCursor[node.rank] += (alignedGroups ? groupColumnWidth[position % graph->groups.size()] : node.bounds.width + loopWidth[index]) + nodeGap;
         node.label = {node.bounds.x + (node.bounds.width - Cross(nodeLabels[index])) / 2.0,
@@ -1649,7 +1865,7 @@ struct NativeFlowchartLayout::Preparation
     {
         if (cursor == plan->edges.size())
         {
-            Then(useOrdering && ! restoringRoutes ? Stage::RouteCompare : AfterRouting());
+            Then(layers ? Stage::TransformNodes : useOrdering && ! restoringRoutes ? Stage::RouteCompare : AfterRouting());
             return;
         }
         const auto index       = cursor++;
@@ -1728,8 +1944,14 @@ struct NativeFlowchartLayout::Preparation
             }
             return node.bounds.x + (side.count > 1u ? (node.bounds.width - side.width) / 2.0 + offset : node.bounds.width / 2.0);
         };
-        auto fromX               = attachment(from, edge.from, back ? 0u : 1u, true);
-        auto toX                 = attachment(to, edge.to, back ? 1u : 0u, false);
+        auto fromX = attachment(from, edge.from, back ? 0u : 1u, true);
+        auto toX   = attachment(to, edge.to, back ? 1u : 0u, false);
+        if (layers)
+        {
+            const auto& link = layers->links[index];
+            fromX += back ? link.bottomPort : link.topPort;
+            toX += back ? link.topPort : link.bottomPort;
+        }
         const bool mayStraighten = ! placed.separateCrossings || (routeCycles && edge.label.empty());
         if ((compactRouting || routeCycles) && direct[index] && relationshipAttachments && mayStraighten)
         {
@@ -1753,7 +1975,8 @@ struct NativeFlowchartLayout::Preparation
             routeCycles ? AttachmentInset(to.shape, to.bounds.width / 2.0, to.bounds.height / 2.0, toX - (to.bounds.x + to.bounds.width / 2.0)) : 0.0;
         const auto start       = back ? from.bounds.y + fromInset : from.bounds.y + from.bounds.height - fromInset;
         const auto end         = back ? to.bounds.y + to.bounds.height - toInset : to.bounds.y + toInset;
-        const auto cross       = direct[index]      ? toX
+        const auto cross       = layers             ? layers->items[layers->links[index].track].x
+                                 : direct[index]    ? toX
                                  : leftRoute[index] ? Margin + leftWidth - laneOffset[index] - laneWidth[index]
                                                     : bandLeft + bandWidth + Margin + laneOffset[index];
         placed.path            = {{{{fromX, start}, {fromX, first}, {cross, first}, {cross, last}, {toX, last}, {toX, end}}}};
@@ -1816,6 +2039,13 @@ struct NativeFlowchartLayout::Preparation
                                   labelMiddle - Major(edgeLabels[index]) / 2.0,
                                   Cross(edgeLabels[index]),
                                   Major(edgeLabels[index])};
+        if (layers)
+        {
+            const auto& link = layers->links[index];
+            const auto row   = (rank[link.top] + rank[link.bottom] - 1u) / 2u;
+            placed.label.x   = cross - placed.label.width / 2.0;
+            placed.label.y   = rowTop[row] + rowHeight[row] + static_cast<double>(after[row]) * PortGap + (rowLabelGap[row] - placed.label.height) / 2.0;
+        }
         const auto fromSize = fromCardinalities[index], toSize = toCardinalities[index];
         placed.fromCardinality = {fromX + 4.0, start + (back ? -Major(fromSize) - 2.0 : 2.0), Cross(fromSize), Major(fromSize)};
         placed.toCardinality   = {toX + 4.0, end + (back ? 2.0 : -Major(toSize) - 2.0), Cross(toSize), Major(toSize)};
@@ -2831,6 +3061,10 @@ struct NativeFlowchartLayout::Preparation
             case Stage::RankEdges:
             case Stage::BalanceChoose:
             case Stage::BalanceEdges: Rank(); break;
+            case Stage::LayerOrder:
+            case Stage::LayerPorts:
+            case Stage::LayerAlign:
+            case Stage::LayerBends: AdvanceLayers(); break;
             case Stage::OrderInitialize:
             case Stage::OrderAccumulate:
             case Stage::OrderSort:

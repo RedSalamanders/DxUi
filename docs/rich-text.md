@@ -1865,6 +1865,10 @@ straight. Horizontal cyclic diagrams also look for clear lanes for longer return
 A straight branch can place its label farther along the line to leave a neighboring path clear.
 Dense joins align nearby ports when the straight route has room.
 State diagrams use a compact dot for entry and a ringed dot for exit.
+Small, flat state and class diagrams order the nodes and long connectors together.
+Each incoming arrow has its own attachment point. A state can loop back on one side,
+leaving its other transitions clear. A small raised arc over a gap means the two lines cross
+without connecting.
 The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.
 
 Math accents sit close to the visible letters with a remaining gap; dots stay visible and a wide-tilde

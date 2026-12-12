@@ -588,7 +588,8 @@ inline bool ShapeOutlineApproach(const FlowchartPlacedNode& node, FlowchartPoint
     const auto u = x / halfWidth, v = y / halfHeight;
     if (node.shape == FlowchartShape::Diamond)
         return Near(std::abs(u) + std::abs(v), 1.0);
-    if (node.shape == FlowchartShape::Ellipse || node.shape == FlowchartShape::Circle || node.shape == FlowchartShape::DoubleCircle)
+    if (node.shape == FlowchartShape::Ellipse || node.shape == FlowchartShape::Circle || node.shape == FlowchartShape::DoubleCircle ||
+        node.shape == FlowchartShape::StateInitial || node.shape == FlowchartShape::StateFinal)
         return Near(u * u + v * v, 1.0);
     if (node.shape != FlowchartShape::Stadium && node.shape != FlowchartShape::Rounded)
         return false;

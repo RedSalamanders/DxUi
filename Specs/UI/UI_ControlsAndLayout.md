@@ -3755,6 +3755,14 @@ corridors. Long dependencies choose the outer side nearest their endpoints. Dens
 labels, groups, curved/sloping shared boundaries and cycles retain their bounded separate-lane routes;
 compaction must not merge unrelated lines or shrink measured label clearance. Cooperative work budgets
 and deterministic results across chunk sizes remain mandatory.
+Flat state and class diagrams with at least two links and at most 64 total nodes plus links
+use a common layered order. Keep the authored direction and marker end, including for feedback
+links. Order long links alongside the nodes they pass. Reserve the measured caption span, assign
+separate ports in track order and align a clear approach when the shape and adjacent ports permit.
+An ordinary state self-transition occupies its own side pocket. Groups, notes, multiplicities,
+repeated loops on one node, class loops and larger diagrams retain general routing.
+Where two solid paths cross with room for a bridge, the horizontal stroke rises over a short
+transparent break in the vertical stroke. Keep the bridge clear of the caption background.
 Invisible edge labels remain unsupported. Other flowchart grammar and source-provenance rules remain unchanged.
 
 Aligned rows alternate right-aligned left operands and left-aligned right operands at each ampersand pair. Cases use left-aligned expression/condition columns (at most two); ordinary matrices center their columns. Gathered rows have one column. Geometry tests compare the actual cached glyph positions consumed by drawing.
