@@ -3900,6 +3900,9 @@ public:
     // Borrowed rendered code text is valid only during the owner-thread callback.
     void SetOnCodeCopyRequested(std::function<void(std::wstring_view)> callback, std::wstring accessibleName = L"Copy code");
     [[nodiscard]] RichText::SourceResult TrySetOnCodeCopyRequested(std::function<void(std::wstring_view)> callback, std::wstring accessibleName = L"Copy code");
+    // Native hover action for Subtle code blocks. Copies code only, with
+    // confirmation after the host's Unicode clipboard write. Empty disables it.
+    [[nodiscard]] RichText::SourceResult TrySetNativeCodeCopy(std::wstring accessibleName);
     // Optional application converter: borrowed validated CF_HTML fragment to Markdown source.
     void SetHtmlPasteConverter(std::function<std::optional<std::wstring>(std::wstring_view)> converter);
     // Receives borrowed validated DIB bytes outside clipboard ownership; return
@@ -4241,7 +4244,9 @@ private:
     bool ReplaceTableCellRange(std::wstring_view tsv);
     bool ClearTableCellRange() noexcept;
     std::optional<bool> ErasePendingMarkdownBackwardJoin(ControlHost& host, RichText::Selection selection);
-    std::optional<bool> ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards);
+    std::optional<bool> ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards, bool byWord);
+    [[nodiscard]] RichText::SourceResult ConfigureCodeCopy(std::function<void(std::wstring_view)> callback, std::wstring accessibleName, bool native);
+    std::size_t CodeCopyElementAt(const ControlHost& host, D2D1_POINT_2F point) const noexcept;
     bool Erase(ControlHost& host, bool backwards, bool byWord, bool coalesceHistory = false);
     [[nodiscard]] size_t HitSource(ControlHost& host, D2D1_POINT_2F point) const;
     [[nodiscard]] std::optional<RichText::MarkdownRange> CaretLinkDisplayRange() const noexcept;

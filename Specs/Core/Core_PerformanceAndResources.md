@@ -65,6 +65,12 @@ that need neither relationship slots nor compact fan routing avoid that allocati
 sizing remain bounded by existing node/edge/extent limits. Clean/hidden
 frames, warm drawing and code-chrome foreground selection add no workers, timers, allocation or measurement.
 
+Flat state/class layout admits one temporary ordering workspace for at most 64 combined nodes and
+edges. Represent a long edge by one rank interval. Three seeds each receive four ordering sweeps.
+One insertion scores all slots by crossing deltas and travel in quadratic work within this cap.
+Charge a preparation step per insertion, port assignment per node, alignment per item or turn
+assignment per rank. Retire this workspace with preparation. Draw uses the prepared paths.
+
 Bulk Grid and Tree selection builds a staged visible-order list with membership in an ascending copy of the requested
 IDs behind a table of bits (`SelectedIdFilter`, one load rules out most visible IDs) and a fixed-width radix-sorted
 membership copy. Its work is linear in visible IDs plus a sort of the requested IDs, including reverse-ordered IDs;

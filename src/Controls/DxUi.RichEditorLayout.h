@@ -299,20 +299,18 @@ public:
     {
         return TrySourceCaret(source, site, CaretAffinity::Downstream, output);
     }
-    // Soft-wrap affinity applies to the ordinary layout; semantic geometry keeps
-    // its own source-site affinity and ignores it.
     CaretGeometry Caret(std::size_t display, CaretAffinity affinity) const
     {
         return _activeSemantic ? _semantic.Caret(display) : _v0.Caret(display, affinity);
     }
     CaretGeometry SourceCaret(std::size_t source, std::size_t site, CaretAffinity affinity) const
     {
-        return _activeSemantic ? _semantic.SourceCaret(source, site) : _v0.Caret(_v0.ToDisplay(source), affinity);
+        return _activeSemantic ? _semantic.SourceCaret(source, site, affinity) : _v0.Caret(_v0.ToDisplay(source), affinity);
     }
     [[nodiscard]] HRESULT TrySourceCaret(std::size_t source, std::size_t site, CaretAffinity affinity, CaretGeometry& output) const
     {
         if (_activeSemantic)
-            return _semantic.TrySourceCaret(source, site, output);
+            return _semantic.TrySourceCaret(source, site, output, affinity);
         std::size_t display{};
         if (const auto status = _v0.TryToDisplay(source, display); FAILED(status))
             return status;
@@ -323,17 +321,18 @@ public:
         CaretAffinity affinity{};
         return HitTestSource(x, y, affinity);
     }
-    // A hit on a cluster's trailing edge in the ordinary layout reports Upstream,
-    // so a click past a wrapped line's end keeps the caret on that line.
+    // A hit on a cluster's trailing edge keeps a caret at the end of a wrapped line.
     SourceCaretHit HitTestSource(float x, float y, CaretAffinity& affinity) const
     {
-        affinity = CaretAffinity::Downstream;
         if (_activeSemantic)
-            return _semantic.HitTestSource(x, y);
+        {
+            const auto hit = _semantic.HitTestSource(x, y);
+            affinity       = hit.affinity;
+            return hit;
+        }
         const auto hit = _v0.HitTest(x, y);
-        if (hit.trailing)
-            affinity = CaretAffinity::Upstream;
-        return {_v0.ToSource(hit.position, hit.trailing)};
+        affinity       = hit.trailing ? CaretAffinity::Upstream : CaretAffinity::Downstream;
+        return {_v0.ToSource(hit.position, hit.trailing), MarkdownNoNode, affinity};
     }
     [[nodiscard]] HRESULT TryHitTestSource(float x, float y, SourceCaretHit& output) const
     {
@@ -345,7 +344,7 @@ public:
         std::size_t source{};
         if (const auto status = _v0.TryToSource(hit.position, hit.trailing, source); FAILED(status))
             return status;
-        output = {source};
+        output = {source, MarkdownNoNode, hit.trailing ? CaretAffinity::Upstream : CaretAffinity::Downstream};
         return S_OK;
     }
     std::pair<std::size_t, std::size_t> VisibleSourceRange(float top, float bottom) const

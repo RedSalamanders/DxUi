@@ -22,6 +22,15 @@ inline std::optional<D2D1_RECT_F> CodeCopyBounds(D2D1_RECT_F frame, bool rtl) no
     const auto left = rtl ? frame.left + 4.0f : frame.right - 22.0f;
     return D2D1_RECT_F{left, frame.top + 3.0f, left + 18.0f, frame.top + 21.0f};
 }
+inline bool IsCodeBlock(const SemanticDocument& document, std::size_t index) noexcept
+{
+    const auto elements = document.Elements();
+    if (index >= elements.size() || elements[index].role != SemanticRole::Code)
+        return false;
+    const auto nodes = document.Syntax()->Nodes();
+    const auto node  = elements[index].syntaxNode;
+    return node < nodes.size() && (nodes[node].block.kind == MarkdownBlockKind::FencedCode || nodes[node].block.kind == MarkdownBlockKind::IndentedCode);
+}
 struct RichImageResourceSet;
 // The strips an SVG raster is drawn in, a few at each owner turn (W7.7). Each strip walks the whole document tree and draws
 // the pixels of its clip, so the count follows from an estimate of both: a strip holds at most what one turn's upload budget
@@ -70,6 +79,7 @@ extern thread_local bool testRichTableCarryIgnoresOptions;
 struct SourceCaretHit
 {
     std::size_t position{}, site = MarkdownNoNode;
+    CaretAffinity affinity = CaretAffinity::Downstream;
 };
 // Pointer-hover lookup by display offset, built at preparation with each geometry generation. The boundaries of the
 // indexed spans cut the display into segments, and each segment records the element a hover there resolves to, so a
@@ -142,18 +152,24 @@ public:
     [[nodiscard]] HRESULT TryCaret(std::size_t displayOffset, CaretGeometry& output) const;
     // Site affinity is revision-local native geometry identity, never a TSF ACP.
     // It distinguishes padded cells that share one exact raw insertion offset.
-    CaretGeometry SourceCaret(std::size_t sourceOffset, std::size_t site = MarkdownNoNode) const;
-    [[nodiscard]] HRESULT TrySourceCaret(std::size_t sourceOffset, std::size_t site, CaretGeometry& output) const;
+    CaretGeometry SourceCaret(std::size_t sourceOffset, std::size_t site = MarkdownNoNode, CaretAffinity affinity = CaretAffinity::Downstream) const;
+    [[nodiscard]] HRESULT TrySourceCaret(std::size_t sourceOffset,
+                                         std::size_t site,
+                                         CaretGeometry& output,
+                                         CaretAffinity affinity = CaretAffinity::Downstream) const;
     SourceCaretHit HitTestSource(float x, float y) const;
     [[nodiscard]] HRESULT TryHitTestSource(float x, float y, SourceCaretHit& output) const;
     // Nearest distinct prepared visual line, independent of inter-block gaps.
     // Retains source/site affinity and preferred x; performs no preparation.
-    SourceCaretHit AdjacentSourceLine(std::size_t sourceOffset, std::size_t site, float preferredX, bool down) const;
-    [[nodiscard]] HRESULT TryAdjacentSourceLine(std::size_t sourceOffset, std::size_t site, float preferredX, bool down, SourceCaretHit& output) const;
+    SourceCaretHit AdjacentSourceLine(
+        std::size_t sourceOffset, std::size_t site, float preferredX, bool down, CaretAffinity affinity = CaretAffinity::Downstream) const;
+    [[nodiscard]] HRESULT TryAdjacentSourceLine(
+        std::size_t sourceOffset, std::size_t site, float preferredX, bool down, SourceCaretHit& output, CaretAffinity affinity) const;
     SourceCaretHit StepSource(std::size_t sourceOffset, std::size_t site, bool forwards) const;
     [[nodiscard]] HRESULT TryStepSource(std::size_t sourceOffset, std::size_t site, bool forwards, SourceCaretHit& output) const;
-    SourceCaretHit SourceLineBoundary(std::size_t sourceOffset, std::size_t site, bool end) const;
-    [[nodiscard]] HRESULT TrySourceLineBoundary(std::size_t sourceOffset, std::size_t site, bool end, SourceCaretHit& output) const;
+    SourceCaretHit SourceLineBoundary(std::size_t sourceOffset, std::size_t site, bool end, CaretAffinity affinity = CaretAffinity::Downstream) const;
+    [[nodiscard]] HRESULT TrySourceLineBoundary(std::size_t sourceOffset, std::size_t site, bool end, SourceCaretHit& output, CaretAffinity affinity) const;
+    SourceCaretHit SourceParagraphBoundary(std::size_t sourceOffset, std::size_t site, bool down, bool extend) const;
     bool IsEmptySourceSite(std::size_t sourceOffset, std::size_t site) const;
     bool IsCellSourceSite(std::size_t sourceOffset, std::size_t site) const;
     std::size_t SourceSyntaxNode(std::size_t sourceOffset, std::size_t site) const;
@@ -174,6 +190,18 @@ public:
     std::optional<D2D1_RECT_F> ElementBounds(std::size_t element) const;
     [[nodiscard]] HRESULT TryElementBounds(std::size_t element, std::optional<D2D1_RECT_F>& output) const;
     [[nodiscard]] HRESULT RecordDiagram(ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, DiagramDrawing& drawing) const;
+    std::size_t CodeBlockAt(float x, float y) const noexcept;
+    void DrawCodeCopyActions(ID2D1RenderTarget* target,
+                             ID2D1Brush* ink,
+                             ID2D1Brush* border,
+                             ID2D1Brush* fill,
+                             D2D1_POINT_2F origin,
+                             float top,
+                             float bottom,
+                             bool hoverOnly,
+                             std::size_t hovered,
+                             std::size_t copied,
+                             float progress) const noexcept;
     std::vector<std::size_t> VisibleCodeElements(float top, float bottom) const;
     [[nodiscard]] HRESULT TryVisibleCodeElements(float top, float bottom, std::vector<std::size_t>& output) const;
     std::span<const std::pair<std::size_t, std::size_t>> SourceLines() const;

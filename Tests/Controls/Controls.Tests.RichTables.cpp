@@ -165,6 +165,34 @@ LayoutOptions TableOptions()
     options.markdownPresentation = MarkdownPresentationStyle::Subtle;
     return options;
 }
+void TestRichTableFitsIntrinsicWords()
+{
+    const std::wstring source = L"| Quantity | Symbol |\n| --- | --- |\n| Width | w |\n\n"
+                                L"| Session | Status | Samples | Mean |\n| :--- | :---: | ---: | ---: |\n"
+                                L"| Evening | Complete | 12 | 4.25 |\n| Midnight | Review | 8 | 4.50 |\n| Morning | Planned | 0 | — |\n";
+    const auto factory        = RichSemanticGeometryTests::Factory();
+    Chain chain;
+    const auto document = chain.Publish(source);
+    const auto& map     = document->Map();
+    for (unsigned scale = 75u; scale <= 200u; scale += 5u)
+    {
+        auto options        = TableOptions();
+        options.fontSizeDip = 16.0f * static_cast<float>(scale) / 100.0f;
+        // Keep the 520-DIP reproduction at 90%. Let the pane grow with the
+        // text so the two tables' widest words still fit at the upper scales.
+        options.widthDip *= std::max(1.0f, static_cast<float>(scale) / 100.0f);
+        PreparedSemanticGeometry geometry;
+        Prepare(geometry, factory.get(), document, options);
+        for (const std::wstring_view word : {L"Quantity", L"Samples", L"Complete"})
+        {
+            const auto first = source.find(word);
+            const auto start = geometry.Caret(map.ToDisplay(first));
+            const auto last  = geometry.Caret(map.ToDisplay(first + word.size() - 1u));
+            Require(std::abs(start.y - last.y) < .01f,
+                    std::format("{} stays on one baseline at {} percent text size with room for its measured width", EncodeUtf8(word), scale).c_str());
+        }
+    }
+}
 // How a carried geometry's drawing compares with a fresh one's. Windows draws some font faces slightly differently for a
 // fraction of a second after a face and size is first used on the machine, then switches once (sometimes in two steps), so
 // two drawings made at different moments can differ although the geometries are equal. The drawings are therefore made in
@@ -580,6 +608,7 @@ void TestRichTableTurnsAreBoundedWhenCarried()
 
 void RunRichTableTests()
 {
+    DXUI_RUN_TEST(TestRichTableFitsIntrinsicWords);
     DXUI_RUN_TEST(TestRichTableMeasurementsCarryAcrossEdits);
     DXUI_RUN_TEST(TestRichTableMeasurementsAreNeverStale);
 #if DXUI_ENABLE_DIAGNOSTICS

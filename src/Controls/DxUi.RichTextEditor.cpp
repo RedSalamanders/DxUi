@@ -310,6 +310,61 @@ D2D1_COLOR_F DecorationColor(const ThemePalette& theme, RichTextDecorationRole r
     }
     return theme.text;
 }
+// A single open path repeats across the visible line. The two halves meet
+// at horizontal tangents, including where the next tile starts.
+constexpr float WavePeriod    = 5.0f;
+constexpr unsigned WaveCycles = 32u;
+constexpr float WaveWidth     = WaveCycles * WavePeriod;
+HRESULT PrepareSquiggle(ControlHost& host, wil::com_ptr<ID2D1PathGeometry>& wave)
+{
+    auto* context = host.GetDeviceContext();
+    if (! context)
+        return E_UNEXPECTED;
+    wil::com_ptr<ID2D1Factory> factory;
+    context->GetFactory(factory.put());
+    wil::com_ptr<ID2D1PathGeometry> path;
+    RETURN_IF_FAILED(CountedCreatePathGeometry(factory, path.put()));
+    wil::com_ptr<ID2D1GeometrySink> sink;
+    RETURN_IF_FAILED(path->Open(sink.put()));
+    constexpr float amplitude = .9f, half = WavePeriod / 2.0f;
+    sink->BeginFigure(D2D1::Point2F(0.0f, amplitude), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (unsigned i = 0u; i < 2u * WaveCycles; ++i)
+    {
+        const auto x = static_cast<float>(i) * half;
+        const auto y = i % 2u ? -amplitude : amplitude;
+        sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x + half * .4f, y), D2D1::Point2F(x + half * .6f, -y), D2D1::Point2F(x + half, -y)));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    RETURN_IF_FAILED(sink->Close());
+    wave.swap(path);
+    return S_OK;
+}
+
+void DrawSquiggle(ID2D1RenderTarget* context, ID2D1PathGeometry* wave, ID2D1Brush* brush, D2D1_RECT_F bounds, D2D1_RECT_F viewport, float originX) noexcept
+{
+    const auto first = std::max(bounds.left, viewport.left), last = std::min(bounds.right, viewport.right);
+    if (! wave || last <= first)
+        return;
+    // Anchor the phase to the document so adjoining styled spans form one
+    // wave and clipping a scrolled line cannot restart it at the viewport.
+    const auto start = originX + std::floor((first - originX) / WavePeriod) * WavePeriod;
+    D2D1_MATRIX_3X2_F saved{};
+    context->GetTransform(&saved);
+    context->PushAxisAlignedClip(D2D1::RectF(first, viewport.top, last, viewport.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    const auto restore = wil::scope_exit([&]() noexcept
+    {
+        context->SetTransform(saved);
+        context->PopAxisAlignedClip();
+    });
+    for (unsigned tile = 0u; tile < 1024u; ++tile)
+    {
+        const auto x = start + static_cast<float>(tile) * WaveWidth;
+        if (x >= last)
+            break;
+        context->SetTransform(D2D1::Matrix3x2F::Translation(x, bounds.bottom - 2.0f) * saved);
+        context->DrawGeometry(wave, brush, 1.15f);
+    }
+}
 // Preparation-only source coverage: unlike raw coordinate-range merging this
 // preserves the active-highlight role, which takes priority over ordinary ink.
 void UnionHighlights(std::span<const RichTextSourceHighlight> input,
@@ -486,6 +541,7 @@ struct RichTextEditor::State
     size_t decorationRectangleLimit           = 4096u;
     std::vector<D2D1_RECT_F> compositionRectangles{0u}, conversionRectangles{0u};
     wil::com_ptr<ID2D1PathGeometry> selectionMask;
+    wil::com_ptr<ID2D1PathGeometry> squiggle;
     wil::com_ptr<ID2D1Layer> selectionLayer;
     float selectionLayerWidth{}, selectionLayerHeight{};
     uint64_t selectionLayerGeneration{};
@@ -525,6 +581,20 @@ struct RichTextEditor::State
     std::shared_ptr<const std::function<std::optional<std::wstring>(std::wstring_view)>> htmlPasteConverter;
     std::shared_ptr<const std::function<std::optional<std::wstring>(std::span<const std::byte>, bool)>> bitmapPasteHandler;
     std::wstring codeCopyAccessibleName;
+    bool nativeCodeCopy{};
+    std::uint64_t codeCopyRevision{};
+    size_t hoveredCode = RichText::MarkdownNoNode;
+    struct CodeCopyFeedback
+    {
+        size_t element{};
+        uint64_t started{};
+        float progress{};
+    };
+    std::optional<CodeCopyFeedback> codeCopyFeedback;
+    bool HasCodeCopy() const noexcept
+    {
+        return nativeCodeCopy || onCodeCopyRequested;
+    }
     struct CodeInkPreparationState
     {
         std::shared_ptr<const RichText::SemanticDocument> document;
@@ -788,8 +858,10 @@ struct RichTextEditor::State
         if (auto* selection = std::get_if<SelectionDragGesture>(&pointerGesture))
             selection->taskPressPlan.reset();
     }
-    void ClearCodePressDocument() noexcept
+    void ClearCodeCopyInteraction() noexcept
     {
+        hoveredCode = RichText::MarkdownNoNode;
+        codeCopyFeedback.reset();
         if (auto* codeCopy = std::get_if<CodeCopyPressGesture>(&pointerGesture))
             codeCopy->document.reset();
     }
@@ -960,7 +1032,7 @@ bool RichTextEditor::SynchronizeReadOnlySourceSnapshot(const RichText::SourceSna
         _state->hoveredLink.reset();
         _state->caretLink.reset();
         _state->ClearTaskPress();
-        _state->ClearCodePressDocument();
+        _state->ClearCodeCopyInteraction();
         ++_state->fileDropEpoch;
         if (_state->layout.HasPendingPreparation())
             ++_state->cancelledPreparations;
@@ -3514,39 +3586,53 @@ void RichTextEditor::SetOnCodeCopyRequested(std::function<void(std::wstring_view
 }
 RichText::SourceResult RichTextEditor::TrySetOnCodeCopyRequested(std::function<void(std::wstring_view)> callback, std::wstring accessibleName)
 {
+    return ConfigureCodeCopy(std::move(callback), std::move(accessibleName), false);
+}
+RichText::SourceResult RichTextEditor::TrySetNativeCodeCopy(std::wstring accessibleName)
+{
+    const bool enabled = ! accessibleName.empty();
+    return ConfigureCodeCopy({}, std::move(accessibleName), enabled);
+}
+RichText::SourceResult RichTextEditor::ConfigureCodeCopy(std::function<void(std::wstring_view)> callback, std::wstring accessibleName, bool native)
+{
     const Failure::Scope failureScope;
-    if (callback && (accessibleName.empty() || accessibleName.size() > 1024u || ! RichText::IsValidUtf16(accessibleName)))
+    const bool enabled = native || callback;
+    if (enabled && (accessibleName.empty() || accessibleName.size() > 1024u || ! RichText::IsValidUtf16(accessibleName)))
         return RichText::SourceResult::InvalidArgument;
     auto next                    = callback ? std::make_shared<const std::function<void(std::wstring_view)>>(std::move(callback)) : nullptr;
-    const bool visibilityChanged = bool(next) != bool(_state->onCodeCopyRequested);
+    const bool visibilityChanged = enabled != _state->HasCodeCopy();
     const bool labelChanged      = _state->codeCopyAccessibleName != accessibleName;
+    const bool nativeChanged     = _state->nativeCodeCopy != native;
+    _state->nativeCodeCopy       = native;
     _state->onCodeCopyRequested.swap(next);
     _state->codeCopyAccessibleName.swap(accessibleName);
-    _state->ClearCodePressDocument();
-    if (visibilityChanged || labelChanged)
-    {
+    ++_state->codeCopyRevision;
+    _state->ClearCodeCopyInteraction();
+    if (visibilityChanged || labelChanged || nativeChanged)
         RetireSemanticAccessibility();
-        if (visibilityChanged)
-            RetireLayout();
-        RequestInvalidate(); // Scheduling may retire the owner; no member access follows.
-    }
+    if (visibilityChanged)
+        RetireLayout();
+    if (visibilityChanged || labelChanged || nativeChanged)
+        RequestInvalidate(); // Scheduling may retire the owner.
     return RichText::SourceResult::Success;
 }
 std::wstring_view RichTextEditor::GetCodeCopyAccessibleName() const noexcept
 {
-    return _state->onCodeCopyRequested ? std::wstring_view(_state->codeCopyAccessibleName) : std::wstring_view{};
+    return _state->HasCodeCopy() ? std::wstring_view(_state->codeCopyAccessibleName) : std::wstring_view{};
+}
+size_t RichTextEditor::CodeCopyElementAt(const ControlHost& host, D2D1_POINT_2F point) const noexcept
+{
+    const auto viewport = TextViewport();
+    if (! IsEnabled() || ! IsVisible() || ! _state->HasCodeCopy() || _state->appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Subtle ||
+        point.x < viewport.left || point.x >= viewport.right || point.y < viewport.top || point.y >= viewport.bottom || ! GetAcknowledgedSemanticDocument(host))
+        return RichText::MarkdownNoNode;
+    return _state->layout.SemanticGeometry()->CodeBlockAt(point.x - viewport.left - HorizontalTranslation(), point.y - viewport.top + _state->scrollDip);
 }
 std::optional<D2D1_RECT_F> RichTextEditor::GetSemanticCodeCopyBounds(const ControlHost& host, size_t element) const noexcept
 {
     const auto document = GetAcknowledgedSemanticDocument(host);
-    if (! document || ! _state->onCodeCopyRequested || _state->appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Subtle ||
-        document->Syntax()->SourceRegion() || element >= document->Elements().size())
-        return std::nullopt;
-    const auto& value = document->Elements()[element];
-    const auto& nodes = document->Syntax()->Nodes();
-    if (value.role != RichText::SemanticRole::Code || value.syntaxNode >= nodes.size() ||
-        (nodes[value.syntaxNode].block.kind != RichText::MarkdownBlockKind::FencedCode &&
-         nodes[value.syntaxNode].block.kind != RichText::MarkdownBlockKind::IndentedCode))
+    if (! document || ! _state->HasCodeCopy() || _state->appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Subtle ||
+        document->Syntax()->SourceRegion() || ! RichText::Detail::IsCodeBlock(*document, element))
         return std::nullopt;
     std::optional<D2D1_RECT_F> frame;
     if (FAILED(_state->layout.SemanticGeometry()->TryElementBounds(element, frame)))
@@ -3566,20 +3652,35 @@ HRESULT RichTextEditor::InvokeSemanticCodeCopy(ControlHost& host, const std::sha
     const Failure::Scope entryFailureScope;
     try
     {
-        if (! IsEnabled() || ! IsVisible() || ! _state->onCodeCopyRequested ||
+        if (! IsEnabled() || ! IsVisible() || ! _state->HasCodeCopy() ||
             _state->appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Subtle || ! document ||
-            GetAcknowledgedSemanticDocument(host) != document || document->Syntax()->SourceRegion() || element >= document->Elements().size())
+            GetAcknowledgedSemanticDocument(host) != document || document->Syntax()->SourceRegion() || ! RichText::Detail::IsCodeBlock(*document, element))
             return UIA_E_ELEMENTNOTAVAILABLE;
-        const auto& value = document->Elements()[element];
-        const auto& nodes = document->Syntax()->Nodes();
-        if (value.role != RichText::SemanticRole::Code || value.syntaxNode >= nodes.size() ||
-            (nodes[value.syntaxNode].block.kind != RichText::MarkdownBlockKind::FencedCode &&
-             nodes[value.syntaxNode].block.kind != RichText::MarkdownBlockKind::IndentedCode))
-            return UIA_E_ELEMENTNOTAVAILABLE;
-        const auto callback = _state->onCodeCopyRequested;
-        const Failure::Scope callbackFailureScope;
-        (*callback)(CodeCopyText(*document, value));
-        return S_OK; // The callback may retire this owner.
+        const auto text = CodeCopyText(*document, document->Elements()[element]);
+        if (const auto callback = _state->onCodeCopyRequested)
+        {
+            const Failure::Scope callbackFailureScope;
+            (*callback)(text);
+            return S_OK; // The callback may retire this owner.
+        }
+        const auto lifetime = GetLifetimeToken();
+        const auto revision = _state->codeCopyRevision;
+        const bool copied   = host.CopyTextToClipboard(text);
+        if (! lifetime.expired() && GetHost() == &host && _state->codeCopyRevision == revision && IsEnabled() && IsVisible() &&
+            GetAcknowledgedSemanticDocument(host) == document)
+        {
+            _state->codeCopyFeedback.reset();
+            if (copied)
+            {
+                const bool animate       = ! host.GetTheme().reducedMotion;
+                _state->codeCopyFeedback = State::CodeCopyFeedback{element, host.GetAnimationTickMs(), animate ? 0.f : 1.f};
+                if (animate)
+                    host.RequestAnimation(*this);
+            }
+            if (! lifetime.expired() && GetHost() == &host)
+                RequestInvalidate();
+        }
+        return copied ? S_OK : E_FAIL;
     }
     catch (const std::bad_alloc&)
     {
@@ -3656,6 +3757,7 @@ bool RichTextEditor::SetScrollOffsetDip(float offsetDip)
         return true;
     _state->scrollDip = offset;
     _state->hoveredLink.reset();
+    _state->ClearCodeCopyInteraction();
     ++_state->fileDropEpoch;
     const auto lifetime = GetLifetimeToken();
     const auto binding  = _state->bindingRevision;
@@ -3836,7 +3938,7 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
         UpdateSemanticSourceRegion();
         RetireSemanticAccessibility();
         _state->ClearTaskPress();
-        _state->ClearCodePressDocument();
+        _state->ClearCodeCopyInteraction();
         _state->sourceCaretSite = RichText::MarkdownNoNode;
         // Reject stale queries immediately, but retain bounded immutable chunks
         // for the next owner-thread preparation. Host/font/visibility retirement
@@ -3918,6 +4020,7 @@ void RichTextEditor::SelectionChanged(bool synchronizeTextInput, bool preservePr
     }
     _state->pendingLeadSurrogate  = 0;
     _state->overlaySelectionDirty = true;
+    _state->codeCopyFeedback.reset();
     if (! preservePreferredCaretX)
         _state->preferredCaretX.reset();
     _state->revealCaret = revealCaret;
@@ -4000,6 +4103,7 @@ void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
     _state->diagramLabelFill.reset();
     _state->preparedCommand.reset();
     _state->selectionMask.reset();
+    _state->squiggle.reset();
     _state->selectionLayer.reset();
     _state->selectionLayerWidth = _state->selectionLayerHeight = 0.0f;
     ++_state->fileDropEpoch;
@@ -4014,7 +4118,7 @@ void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
     _state->keyboardNavigationDocument.reset();
     _state->keyboardNavigationElement = RichText::MarkdownNoNode;
     _state->ClearTaskPress();
-    _state->ClearCodePressDocument();
+    _state->ClearCodeCopyInteraction();
     if (_state->layout.HasPendingPreparation())
         ++_state->cancelledPreparations;
     if (retainGeometry)
@@ -4191,6 +4295,8 @@ HRESULT RichTextEditor::PrepareOverlayGeometry(ControlHost& host)
             color.a *= host.GetTheme().highContrast ? 1.0f : current ? 0.38f : 0.18f;
             static_cast<void>(host.GetSolidBrush(color));
         }
+        if (! state.squiggle && std::ranges::any_of(decorations, [](const auto& item) { return item.kind == RichTextDecorationKind::Squiggle; }))
+            RETURN_IF_FAILED(PrepareSquiggle(host, state.squiggle));
         state.highlightRectangles.swap(rectangles);
         state.highlightBottoms.swap(bottoms);
         RichText::Detail::PaintIndex decorationIndex;
@@ -4830,7 +4936,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             options.semanticSpacing             = appearance.semanticSpacing;
             options.markdownPresentation        = appearance.markdownPresentation;
             options.strikeCompletedTasks        = appearance.strikeCompletedTasks;
-            options.codeCopyAction              = bool(state.onCodeCopyRequested);
+            options.codeCopyAction              = state.HasCodeCopy();
             options.wrap                        = effectiveMode != RichText::ViewMode::Source || appearance.sourceWrap;
 
             if (! appearance.bodyFontFamily.empty())
@@ -5874,15 +5980,7 @@ void RichTextEditor::Paint(ControlHost& host) const
                     context->DrawLine(D2D1::Point2F(bounds.left, bounds.bottom - 1.0f), D2D1::Point2F(bounds.right, bounds.bottom - 1.0f), brush, 1.0f);
                 else
                 {
-                    const float first = std::max(bounds.left, viewport.left), last = std::min(bounds.right, viewport.right);
-                    const float step = std::max(3.0f, (last - first) / 1024.0f);
-                    for (unsigned i = 0u; i < 1024u; ++i)
-                    {
-                        const float x = first + static_cast<float>(i) * step;
-                        if (x >= last)
-                            break;
-                        context->DrawLine(D2D1::Point2F(x, bounds.bottom - 1.0f), D2D1::Point2F(std::min(last, x + step), bounds.bottom - 3.0f), brush, 1.0f);
-                    }
+                    DrawSquiggle(context, state.squiggle.get(), brush, bounds, viewport, origin.x);
                 }
             });
         if (decorationDrawAborted)
@@ -5956,6 +6054,21 @@ void RichTextEditor::Paint(ControlHost& host) const
             };
             underline(state.compositionRectangles, 1.0f);
             underline(state.conversionRectangles, 2.0f);
+        }
+        if (semanticInfo && IsEnabled() && state.HasCodeCopy())
+        {
+            const auto& feedback = state.codeCopyFeedback;
+            semanticInfo->DrawCodeCopyActions(context,
+                                              textBrush,
+                                              semanticDecoration,
+                                              diagramFill,
+                                              origin,
+                                              state.scrollDip,
+                                              visibleBottom,
+                                              state.nativeCodeCopy,
+                                              state.hoveredCode,
+                                              feedback ? feedback->element : RichText::MarkdownNoNode,
+                                              feedback ? feedback->progress : 0.f);
         }
         if (HasFocus() && IsEnabled() && state.keyboardNavigationElement != RichText::MarkdownNoNode &&
             state.keyboardNavigationDocument.lock() == GetAcknowledgedSemanticDocument(host))
@@ -6034,11 +6147,24 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
                 return true;
         }
     }
+    bool copyAnimating = false;
+    bool copyChanged   = false;
+    if (auto& feedback = state.codeCopyFeedback; feedback && feedback->progress < 1.f && IsEnabled() && IsVisible())
+    {
+        constexpr uint64_t animationMs = 160u;
+        const auto elapsed             = nowTickMs < feedback->started ? 0u : (std::min)(nowTickMs - feedback->started, animationMs);
+        const float progress           = host.GetTheme().reducedMotion ? 1.f : static_cast<float>(elapsed) / static_cast<float>(animationMs);
+        copyChanged                    = std::exchange(feedback->progress, progress) != progress;
+        copyAnimating                  = progress < 1.f;
+    }
     // The host's caret clock flips the phase on the host's (or the application's) clock and arms the next flip. No uptime,
     // private timer or thread is introduced by this control.
-    if (HasFocus() && IsVisible() && CaretClockAccess::Tick(host, *this, nowTickMs))
-        InvalidateCaretFlip(host, *this, state.caretInkKnown ? &state.caretInkDip : nullptr); // only the caret's ink changed (W4.7)
-    return false;
+    const bool caretChanged = HasFocus() && IsVisible() && CaretClockAccess::Tick(host, *this, nowTickMs);
+    if (copyChanged)
+        RequestInvalidate();
+    else if (caretChanged)
+        InvalidateCaretFlip(host, *this, state.caretInkKnown ? &state.caretInkDip : nullptr);
+    return copyAnimating;
 }
 size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
 {
@@ -6127,6 +6253,40 @@ bool RichTextEditor::ReplaceTableCellRange(std::wstring_view tsv)
 void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool byWord)
 {
     ClearTableCellRange();
+    const bool paragraphKey = byWord && (key == VK_UP || key == VK_DOWN);
+    if (paragraphKey && (! _state->markdownRendering || _state->mode == RichText::ViewMode::Source || _state->sourceEditing ||
+                         GetMarkdownRenderingStatus() == MarkdownRenderingStatus::SourceFallback))
+    {
+        const auto snapshot  = Snapshot();
+        const auto selection = GetSelection();
+        const auto location  = snapshot.LocationAt(selection.caret);
+        if (! location)
+            return;
+        const auto lineStart = selection.caret - location->column;
+        const auto lineEnd   = [&](std::size_t line)
+        {
+            const auto next = snapshot.LineStart(line + 1u);
+            if (! next)
+                return snapshot.Length();
+            const auto end = *next - 1u;
+            return end > 0u && snapshot.UnitAt(end) == L'\n' && snapshot.UnitAt(end - 1u) == L'\r' ? end - 1u : end;
+        };
+        auto next = lineStart;
+        if (key == VK_UP && selection.caret == lineStart && location->line > 0u)
+            next = snapshot.LineStart(location->line - 1u).value_or(lineStart);
+        else if (key == VK_DOWN)
+        {
+            if (extend)
+            {
+                const auto end = lineEnd(location->line);
+                next           = selection.caret < end ? end : lineEnd(location->line + 1u);
+            }
+            else
+                next = snapshot.LineStart(location->line + 1u).value_or(snapshot.Length());
+        }
+        SetSelection({extend ? selection.anchor : next, next});
+        return;
+    }
     if (! LayoutIsCurrent(host))
     {
         // Logical commands remain usable during reflow. Semantic preparation
@@ -6183,18 +6343,25 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
         SetSelection({source, source});
         return;
     }
+    const auto affinity = state.CaretAffinityAt(selection.caret, state.document._selectionEpoch);
     if (const auto* geometry = state.layout.SemanticGeometry())
     {
-        RichText::Detail::SourceCaretHit target{selection.caret, state.sourceCaretSite};
+        RichText::Detail::SourceCaretHit target{selection.caret, state.sourceCaretSite, affinity};
         if (byWord && (key == VK_HOME || key == VK_END))
+        {
             target = {key == VK_HOME ? 0u : state.document.Length()};
+            if (key == VK_HOME && ! extend && ! state.sourceEditing)
+                target = geometry->SourceLineBoundary(0u, RichText::MarkdownNoNode, false);
+        }
         else if (! byWord && (key == VK_LEFT || key == VK_RIGHT))
             target = geometry->StepSource(selection.caret, state.sourceCaretSite, key == VK_RIGHT);
         else if (key == VK_HOME || key == VK_END)
-            target = geometry->SourceLineBoundary(selection.caret, state.sourceCaretSite, key == VK_END);
+            target = geometry->SourceLineBoundary(selection.caret, state.sourceCaretSite, key == VK_END, affinity);
+        else if (paragraphKey)
+            target = geometry->SourceParagraphBoundary(selection.caret, state.sourceCaretSite, key == VK_DOWN, extend);
         else if (key != VK_LEFT && key != VK_RIGHT)
         {
-            const auto caret     = geometry->SourceCaret(selection.caret, state.sourceCaretSite);
+            const auto caret     = geometry->SourceCaret(selection.caret, state.sourceCaretSite, affinity);
             preferredX           = state.preferredCaretX.value_or(caret.x);
             const bool down      = key == VK_DOWN || key == VK_NEXT;
             const bool page      = key == VK_NEXT || key == VK_PRIOR;
@@ -6202,10 +6369,10 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
             target               = geometry->HitTestSource(*preferredX, caret.y + caret.height * .5f + (down ? distance : -distance));
             // Ordinary wrapped lines keep their existing SDK hit path. Only
             // a same-row tie must cross an explicitly requested larger gap.
-            if (! page && std::abs(geometry->SourceCaret(target.position, target.site).y - caret.y) < .01f)
+            if (! page && std::abs(geometry->SourceCaret(target.position, target.site, target.affinity).y - caret.y) < .01f)
             {
                 if (state.appearance.paragraphSpacingAfterLines || state.appearance.listItemSpacingDip || state.appearance.semanticSpacing)
-                    target = geometry->AdjacentSourceLine(selection.caret, state.sourceCaretSite, preferredX.value(), down);
+                    target = geometry->AdjacentSourceLine(selection.caret, state.sourceCaretSite, preferredX.value(), down, affinity);
                 else
                     target = geometry->HitTestSource(*preferredX, caret.y + caret.height * .5f + (down ? distance + 12.0f : -distance - 12.0f));
             }
@@ -6216,6 +6383,7 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
             const auto raw     = projection.ToSource(display);
             target             = {key == VK_LEFT ? std::min(raw, selection.caret) : std::max(raw, selection.caret)};
         }
+        state.ChooseCaretAffinity(target.position, target.affinity, state.document._selectionEpoch);
         state.document.SetSelection({extend ? selection.anchor : target.position, target.position});
         state.sourceCaretSite = target.site;
         state.preferredCaretX = preferredX;
@@ -6225,9 +6393,8 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
     // A caret drawn at the end of the upper line belongs to that line for
     // Home, End and vertical movement; End and trailing-edge vertical hits
     // keep it there, every other move uses the default Downstream side.
-    const auto affinity = state.CaretAffinityAt(selection.caret, state.document._selectionEpoch);
-    const auto onLine   = affinity == RichText::CaretAffinity::Upstream && position > 0u ? state.layout.PreviousCluster(position) : position;
-    auto nextAffinity   = RichText::CaretAffinity::Downstream;
+    const auto onLine = affinity == RichText::CaretAffinity::Upstream && position > 0u ? state.layout.PreviousCluster(position) : position;
+    auto nextAffinity = RichText::CaretAffinity::Downstream;
     switch (key)
     {
         case VK_LEFT: next = byWord ? DisplayWordBoundary(projection, position, true) : state.layout.PreviousCluster(position); break;
@@ -6349,7 +6516,7 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownBackwardJoin(ControlHost
     }
     return std::nullopt;
 }
-std::optional<bool> RichTextEditor::ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards)
+std::optional<bool> RichTextEditor::ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards, bool byWord)
 {
     using namespace RichText;
     const auto syntax   = _state->preparedRichSyntax;
@@ -6369,7 +6536,7 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownInline(ControlHost& host
     if (erased.size() != 1u || erased.front() != MarkdownRange{change.begin, change.previousEnd})
         return std::nullopt;
     const auto oldCaret      = backwards ? change.begin : change.previousEnd;
-    const auto [first, last] = RichText::Detail::SemanticEraseRange(map.Display(), map.ToDisplay(oldCaret), false, backwards);
+    const auto [first, last] = RichText::Detail::SemanticEraseRange(map.Display(), map.ToDisplay(oldCaret), byWord, backwards);
     auto ranges = map.SourceRanges({map.SnapDisplayBoundary(first, MappingAffinity::Leading), map.SnapDisplayBoundary(last, MappingAffinity::Trailing)});
     if (ranges.empty())
         return false;
@@ -6395,7 +6562,9 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownInline(ControlHost& host
             edits.push_back({range, {}});
     }
     using Operation = RichText::Detail::SourceWindowOperation;
-    const auto raw  = RichText::Detail::SourceWindowRange(source, selection.caret, backwards ? Operation::DeleteBackward : Operation::DeleteForward);
+    const auto operation =
+        byWord ? (backwards ? Operation::PreviousWord : Operation::NextWord) : (backwards ? Operation::DeleteBackward : Operation::DeleteForward);
+    const auto raw = RichText::Detail::SourceWindowRange(source, selection.caret, operation);
     if (edits.size() == 1u && edits.front().source == MarkdownRange{raw.first, raw.last})
         return std::nullopt;
     if (MarkdownCommandInputBlocked(&host, this))
@@ -6563,8 +6732,8 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
     {
         if (_state->markdownRendering || _state->mode == RichText::ViewMode::Source)
         {
-            if (! byWord && _state->markdownRendering && _state->mode == RichText::ViewMode::Rich)
-                if (const auto erased = ErasePendingMarkdownInline(host, selection, backwards))
+            if (_state->markdownRendering && _state->mode == RichText::ViewMode::Rich)
+                if (const auto erased = ErasePendingMarkdownInline(host, selection, backwards, byWord))
                     return erased.value();
             using Operation = RichText::Detail::SourceWindowOperation;
             const auto operation =
@@ -7185,23 +7354,17 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                 return true;
             }
         }
-        if (control && shift && key == 'C' && _state->onCodeCopyRequested &&
-            _state->appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle)
+        if (control && shift && key == 'C' && _state->HasCodeCopy() && _state->appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle)
         {
             if (const auto document = GetAcknowledgedSemanticDocument(host); document && ! document->Syntax()->SourceRegion())
             {
-                const auto caret  = GetSelection().caret;
-                const auto& nodes = document->Syntax()->Nodes();
-                for (const auto& element : document->Elements())
-                    if (element.role == RichText::SemanticRole::Code && element.syntaxNode < nodes.size() &&
-                        (nodes[element.syntaxNode].block.kind == RichText::MarkdownBlockKind::FencedCode ||
-                         nodes[element.syntaxNode].block.kind == RichText::MarkdownBlockKind::IndentedCode) &&
-                        element.source.first <= caret && caret < element.source.last)
+                const auto caret    = GetSelection().caret;
+                const auto elements = document->Elements();
+                for (size_t index = 0u; index < elements.size(); ++index)
+                    if (elements[index].source.first <= caret && caret < elements[index].source.last && RichText::Detail::IsCodeBlock(*document, index))
                     {
-                        const auto callback = _state->onCodeCopyRequested;
-                        const Failure::Scope callbackFailureScope;
-                        (*callback)(CodeCopyText(*document, element));
-                        return true; // Callback may retire the owner.
+                        static_cast<void>(InvokeSemanticCodeCopy(host, document, index));
+                        return true;
                     }
             }
             return false;
@@ -7867,6 +8030,19 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
         }
         if (! IsEnabled() || rightButton || GetHost() != &host || ! LayoutIsCurrent(host))
             return false;
+        if (! ModifiersContainCtrl(modifiers) && ! ModifiersContainShift(modifiers) && ! ModifiersContainAlt(modifiers))
+        {
+            const auto index = CodeCopyElementAt(host, point);
+            if (index != RichText::MarkdownNoNode)
+                if (const auto copy = GetSemanticCodeCopyBounds(host, index);
+                    copy && point.x >= copy->left && point.x <= copy->right && point.y >= copy->top && point.y <= copy->bottom)
+                {
+                    _state->pointerGesture.emplace<State::CodeCopyPressGesture>(
+                        State::CodeCopyPressGesture{GetAcknowledgedSemanticDocument(host), index, *copy});
+                    host.CaptureMouse(this);
+                    return true;
+                }
+        }
         const auto lifetime = GetLifetimeToken();
         const auto geometry = host.GetInteractionRevision();
         host.SetFocusControl(this);
@@ -7900,27 +8076,6 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
                         if (const auto bounds = GetSemanticElementBounds(host, index);
                             bounds && point.x >= bounds->left && point.x <= bounds->right && point.y >= bounds->top && point.y <= bounds->bottom)
                             return SetSemanticDisclosure(host, document, index, ! document->Elements()[index].disclosureExpanded);
-        if (! ModifiersContainCtrl(modifiers) && ! ModifiersContainShift(modifiers) && ! ModifiersContainAlt(modifiers) && _state->onCodeCopyRequested &&
-            _state->appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle)
-            if (const auto document = GetAcknowledgedSemanticDocument(host); document && ! document->Syntax()->SourceRegion())
-                for (std::size_t index = 0u; index < document->Elements().size(); ++index)
-                {
-                    const auto& element = document->Elements()[index];
-                    const auto& nodes   = document->Syntax()->Nodes();
-                    if (element.role != RichText::SemanticRole::Code || element.syntaxNode >= nodes.size() ||
-                        (nodes[element.syntaxNode].block.kind != RichText::MarkdownBlockKind::FencedCode &&
-                         nodes[element.syntaxNode].block.kind != RichText::MarkdownBlockKind::IndentedCode))
-                        continue;
-                    const auto copy     = GetSemanticCodeCopyBounds(host, index);
-                    const auto viewport = TextViewport();
-                    if (copy && point.x >= viewport.left && point.x < viewport.right && point.y >= viewport.top && point.y < viewport.bottom &&
-                        point.x >= copy->left && point.x <= copy->right && point.y >= copy->top && point.y <= copy->bottom)
-                    {
-                        _state->pointerGesture.emplace<State::CodeCopyPressGesture>(State::CodeCopyPressGesture{document, index, *copy});
-                        host.CaptureMouse(this);
-                        return true;
-                    }
-                }
 
         const auto* tableGeometry    = Editable() ? _state->layout.SemanticGeometry() : nullptr;
         const auto previousTableSite = ! tableGeometry       ? RichText::MarkdownNoNode
@@ -8489,12 +8644,17 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
             const float travel = (track.bottom - track.top) - (thumb.bottom - thumb.top);
             return travel > 0.0f && SetScrollOffsetDip(scrollbarDrag->dragOffset + (point.y - scrollbarDrag->dragY) * extent / travel);
         }
-        const auto hover = IsEnabled() && IsVisible() && _state->linkUnderlinePolicy == RichTextLinkUnderlinePolicy::HoverOrCaret
-                               ? HoveredLinkDisplayRange(host, point)
-                               : std::nullopt;
-        if (hover != _state->hoveredLink)
+        const auto hover         = IsEnabled() && IsVisible() && _state->linkUnderlinePolicy == RichTextLinkUnderlinePolicy::HoverOrCaret
+                                       ? HoveredLinkDisplayRange(host, point)
+                                       : std::nullopt;
+        const auto hoveredCode   = _state->nativeCodeCopy ? CodeCopyElementAt(host, point) : RichText::MarkdownNoNode;
+        const bool clearFeedback = _state->codeCopyFeedback && _state->codeCopyFeedback->element != hoveredCode;
+        if (hover != _state->hoveredLink || hoveredCode != _state->hoveredCode || clearFeedback)
         {
             _state->hoveredLink = hover;
+            _state->hoveredCode = hoveredCode;
+            if (clearFeedback)
+                _state->codeCopyFeedback.reset();
             const auto lifetime = GetLifetimeToken();
             RequestInvalidate();
             if (lifetime.expired() || GetHost() != &host)
@@ -8552,9 +8712,10 @@ bool RichTextEditor::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT) n
 bool RichTextEditor::OnMouseLeave(ControlHost&) noexcept
 {
     const Failure::Scope entryFailureScope;
-    if (! _state->hoveredLink)
+    if (! _state->hoveredLink && _state->hoveredCode == RichText::MarkdownNoNode && ! _state->codeCopyFeedback)
         return false;
     _state->hoveredLink.reset();
+    _state->ClearCodeCopyInteraction();
     RequestInvalidate();
     return true;
 }
@@ -8596,24 +8757,13 @@ bool RichTextEditor::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool righ
         _state->CancelPointerGesture();
         const auto lifetime    = GetLifetimeToken();
         const auto interaction = host.GetInteractionRevision();
-        const auto callback    = _state->onCodeCopyRequested;
+        const auto revision    = _state->codeCopyRevision;
         host.ReleaseMouseCapture();
-        if (! lifetime.expired() && GetHost() == &host && host.GetInteractionRevision() == interaction && document && callback &&
-            _state->onCodeCopyRequested == callback && GetAcknowledgedSemanticDocument(host) == document && element < document->Elements().size() &&
-            point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom)
-            try
-            {
-                const Failure::Scope callbackFailureScope;
-                (*callback)(CodeCopyText(*document, document->Elements()[element]));
-            }
-            catch (const std::bad_alloc&)
-            {
-                Failure::FailAllocation();
-            }
-            catch (const std::exception&)
-            {
-                Failure::FailUnexpected();
-            }
+        if (! lifetime.expired() && GetHost() == &host && host.GetInteractionRevision() == interaction && document && _state->codeCopyRevision == revision &&
+            CodeCopyElementAt(host, point) == element && point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom)
+            if (const auto current = GetSemanticCodeCopyBounds(host, element);
+                current && point.x >= current->left && point.x <= current->right && point.y >= current->top && point.y <= current->bottom)
+                static_cast<void>(InvokeSemanticCodeCopy(host, document, element));
         return true; // The callback may retire the control.
     }
     auto* selectionDrag = std::get_if<State::SelectionDragGesture>(&_state->pointerGesture);
@@ -8747,6 +8897,7 @@ void RichTextEditor::OnEnabledChanged(bool) noexcept
     _state->preparedCommand.reset();
     _state->pendingLeadSurrogate = 0;
     _state->CancelPointerGesture();
+    _state->ClearCodeCopyInteraction();
     // A focused editor disabled draws no caret, so its caret holds no deadline; enabled again, it blinks from now.
     if (tooltipHost && HasFocus())
         CaretClockAccess::Restart(*tooltipHost, *this, Editable());

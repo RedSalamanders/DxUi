@@ -2012,6 +2012,10 @@ status reports CapacityExceeded, stale annotation geometry is withheld, and
 the document continues to prepare and paint. Clients inspect status after
 preparation; subsequent admissible geometry restores the retained request.
 High contrast uses the theme text color and outlines backgrounds.
+Squiggles draw a connected 5 DIP wave with a 1.8 DIP peak-to-peak height
+and 1.15 DIP stroke. Anchor the phase to the document and clip to the
+visible decoration span, so a change in formatting cannot restart the wave.
+Prepare one reusable path on demand outside paint and retire it with the layout.
 An editor context-menu callback receives focus first. Keyboard invocation retains
 the selection; a pointer invocation outside it moves the caret to the hit source
 position. Selection callback reentry that changes the target cancels the menu.

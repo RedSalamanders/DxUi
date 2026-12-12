@@ -1767,7 +1767,19 @@ follows normal preparation recovery. Disabling SVG evicts SVG resources.
 
 In the opt-in Subtle Markdown style, fenced and indented code blocks have a neutral themed fill and a six-DIP inner frame; narrow viewports clamp horizontal insets to retain a one-DIP text width. Their source caret and selection use the inset content geometry. A fenced block with a language token of at most 128 UTF-16 units shows that token in a nonselectable prepared header; longer labels are omitted. When the frame has room for both its font-scaled gutter and at least 56 DIP of content, a nonselectable gutter displays prepared physical line numbers, aligned after wrapping and mirrored for right-to-left layout. Preparation admits at most 4096 number layouts per document, omits blocks with more than 4096 visual lines and stops numbering when that cap is reached; narrower frames omit the gutter. Default presentation retains its original code frame.
 
-An application may register a localized accessible name and code-copy intent callback. In Subtle style the prepared header then exposes a pointer action and a distinct UIA Invoke child; Ctrl+Shift+C invokes the block containing the source caret. The callback receives a borrowed counted rendered-code view with the block's normalized line endings, including any NUL; the application owns clipboard format policy. The existing code-element Invoke remains source editing. Stale, canceled, detached, or retired gestures and peers cannot invoke a replacement owner, and the action never changes source, selection or history.
+Applications can enable native clipboard copy with `TrySetNativeCodeCopy` and a localized accessible
+name. In Subtle style a pointer over a fenced or indented code frame reveals Copy code in its header.
+Ctrl+Shift+C invokes the block containing the source caret. UI Automation exposes a named button with
+its own Invoke action. All three inputs write the rendered code body, preserving indentation and
+normalizing line endings. On successful copy, the icon animates into a check on the host's clock and
+then stops requesting frames. With reduced motion it shows the check immediately. A refused write
+leaves confirmation inactive. Copy controls are editor chrome and are omitted from document replay.
+
+`SetOnCodeCopyRequested` remains available for applications that supply their own clipboard transport.
+It exposes an always-visible header action in Subtle style and sends a borrowed counted code view with
+normalized line endings, including any NUL. The existing code element's Invoke opens source editing.
+A stale gesture or peer cannot invoke a replacement owner. Copy preserves focus, selection, exact
+source and undo history.
 Source presentation may disable wrapping and opt into physical line numbers and space, tab and line-ending guides. The line-number lane grows with source length and zoom, clamped to preserve at least half the available text viewport. The gutter and guide coordinates are staged cooperatively from the exact counted source and current geometry; they do not add source units, selection, or text-service content. CRLF is one physical ending, and the trailing empty line remains addressable. Published guides use the current viewport and font, support high contrast, and Paint reads cached layouts/coordinates. Horizontal extent and offset apply to unwrapped Source and opt-in overflowing Rich tables; scrolling changes neither source nor history, translates painting, hit testing, TSF and UIA geometry together, clamps to the available extent, and notifies the registered owner callback. Shift+wheel may scroll horizontally; edge input bubbles. Source right-to-left scrolling follows the opposite visual direction.
 An optional code tokenizer receives borrowed language and rendered code views on the owner preparation thread. Built-in JSON, C-like, PowerShell and diff tokenizers supply bounded comment, keyword and literal spans; a block with more than 4096 spans keeps its first 4096 in source order and leaves the rest of its code in ordinary ink. Application results must contain at most 4096 sorted, disjoint, nonempty UTF-16 ranges within the code body, without splitting surrogate pairs; a declined result or invalid returned ranges use ordinary ink. Unexpected exceptions escaping the tokenizer enter host fatal diagnostics. The editor stages all ranges until the current semantic publication is complete, validates owner, binding and source after every callback, and invokes at most one code tokenizer per preparation turn. Paint uses the cached ranges; selected text and high contrast take precedence. Changing the tokenizer requests a fresh owner preparation without editing source or history.
 Image requests MUST execute in caller-owned scheduling, with callback-free
@@ -2171,7 +2183,20 @@ to the heading's first body line, the editor preserves the structural Backspace.
 It validates the retained heading against the source change and applies the
 marker edits to the exact current revision. A deletion that empties the title
 followed by Backspace leaves an ordinary editing line. Explicit source editing
-and source fallback continue to use their visible source ranges.
+and source fallback continue to use their visible source ranges. A Ctrl word deletion can reuse the
+retained inline ownership after an exact tracked visible erasure. It is a single edit and removes
+formatting delimiters when their visible body becomes empty.
+
+In current Rich geometry, Home and End use the displayed line. End and a trailing-edge pointer hit
+retain upstream affinity at a soft wrap. Both the painted caret and text input caret geometry use
+that affinity. Vertical arrows use the same visual line and keep their preferred horizontal position.
+Ctrl+Up and Ctrl+Down navigate visible paragraphs. Ctrl+Shift+Down extends to the current paragraph
+end, then the next paragraph end. Ctrl+Shift+Up extends to paragraph starts. Ctrl+Home with a collapsed
+caret goes to the first graphical insertion site, so Backspace can demote a leading heading. Shift
+retains the selection anchor. Document-extending shortcuts retain exact source endpoints. Source
+views use logical source lines for Ctrl+Up and Ctrl+Down. Table cell ranges keep their own Shift+Arrow
+navigation.
+
 At the first paragraph of a quote, a backward join outdents the entire quote
 only when its outer prefixes are proven; parser-owned lazy continuation lines
 remain exact. Otherwise it leaves the source intact. The nearest quote or list
@@ -3553,7 +3578,8 @@ preparation; painting adds no layout or range mapping. At more than 16,384 chip
 rectangles, the generation omits all cosmetic chips while retaining code font,
 source, selection and accessible content. Header fill is independent of body rows.
 Subtle table columns include ten-DIP horizontal cell insets (clamped to preserve a positive text width in
-exceptionally narrow cells). Inline-code spans reserve three DIP at both scalar endpoints using native character
+exceptionally narrow cells). Preferred and minimum widths round outwards with a sub-DIP guard so final native layout
+can fit a measured whole word when the allocated column permits it. Inline-code spans reserve three DIP at both scalar endpoints using native character
 spacing, so wrapping, carets, hit testing and chip backgrounds share the same width. These endpoint insets do not
 apply to fenced/indented code contents or literal source mode.
 
@@ -3755,6 +3781,14 @@ corridors. Long dependencies choose the outer side nearest their endpoints. Dens
 labels, groups, curved/sloping shared boundaries and cycles retain their bounded separate-lane routes;
 compaction must not merge unrelated lines or shrink measured label clearance. Cooperative work budgets
 and deterministic results across chunk sizes remain mandatory.
+Flat state and class diagrams with at least two links and at most 64 total nodes plus links
+use a common layered order. Keep the authored direction and marker end, including for feedback
+links. Order long links alongside the nodes they pass. Reserve the measured caption span, assign
+separate ports in track order and align a clear approach when the shape and adjacent ports permit.
+An ordinary state self-transition occupies its own side pocket. Groups, notes, multiplicities,
+repeated loops on one node, class loops and larger diagrams retain general routing.
+Where two solid paths cross with room for a bridge, the horizontal stroke rises over a short
+transparent break in the vertical stroke. Keep the bridge clear of the caption background.
 Invisible edge labels remain unsupported. Other flowchart grammar and source-provenance rules remain unchanged.
 
 Aligned rows alternate right-aligned left operands and left-aligned right operands at each ampersand pair. Cases use left-aligned expression/condition columns (at most two); ordinary matrices center their columns. Gathered rows have one column. Geometry tests compare the actual cached glyph positions consumed by drawing.

@@ -363,6 +363,13 @@ geometry publication. It preserves every preceding assertion; consumer pin adopt
 
 Every supported capability has executable evidence and a truthful status in `capabilities.json`.
 
+Native EditorControls exercise the intrinsic-width words Quantity, Samples and Complete at 75–200
+percent font size, including the 520-DIP reproduction at 90 percent. The editor tests compare the
+selection and visible caret at a soft wrap and across paragraph and heading boundaries, then check Ctrl
+deletion before and after preparation with exact Undo. The code-copy test uses an in-process clipboard
+seam to verify refusal, the exact copied payload, the bounded host-clock transition, reduced motion and
+stale-action retirement. Accessibility exercises the named Copy code control on native and embedded hosts.
+
 Prepared diagram-label backgrounds have two independent native EditorControls regressions.
 `TestNativeDiagramOmitsCodeBackdrop` checks a real diagram raster against a distinct inline-code brush
 and uses ordinary inline code as the positive control. `TestNativeDiagramLabelBackdrops` compares actual raster pixels and contrast with independently derived
@@ -411,6 +418,13 @@ separate grouped variant preserves the measured enclosure and has at most nine c
 F04 checks its straight central dependency and zero crossings. The exact dense-join sample
 keeps four links and its single proper crossing. Its two outer links run straight with their
 arrowheads at the corresponding ports.
+
+For S01, S02 and C01, test both the authored and reflected directions with measured labels.
+Require at most 2, 0 and 0 proper intersections and 48, 20 and 22 orthogonal turns respectively.
+Count crossings before paint. Reject coincident ports, shared runs, short jogs and unrelated
+strokes through captions. In S02 check the straight entry, shutdown from the probe, exit and
+final approach under the quiet-interval caption. Inspect the actual Direct2D pixels at both S01
+crossings, including the upper arc, open center, short interruption and four continuing strokes.
 
 The math corpus executes all 1,135 rows of the pinned KaTeX 0.16.11 support
 table. It uses each row's original rendered math sample when present (995 rows)

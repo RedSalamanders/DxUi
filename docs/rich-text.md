@@ -236,7 +236,9 @@ interface and query refresh after edits.
 
 `SetDecorations` takes a current source snapshot and up to 256 background,
 underline, squiggle or foreground annotations using accent, subdued, warning or
-error theme roles. Edits retire them. Before geometry is available, the request
+error theme roles. A squiggle follows one smooth wave across adjoining ranges.
+High contrast uses the system text color. Edits retire decorations.
+Before geometry is available, the request
 can be accepted with `Pending` status; current geometry rejects a replacement
 over 4096 mapped rectangles before changing state. After reflow, inspect
 `GetDecorationStatus`: `CapacityExceeded` retains the
@@ -404,11 +406,11 @@ and use `TokenizeBuiltinCode` for JSON, C-like languages, PowerShell or diff.
 Prepared bounded token spans change ink only. The Subtle frame shows a language
 badge and physical line numbers within the documented bounds; their layouts are
 built once per distinct number and language and shared across fences and edits
-(a typed character builds none). Register
-`SetOnCodeCopyRequested` with a localized accessible name to expose pointer,
-keyboard and UIA copy intent; the callback receives counted rendered code and
-owns clipboard transport. All of these features still require the project's
-complete platform, allocation and performance qualification before plan closeout.
+(a typed character builds none). Enable `TrySetNativeCodeCopy` with a localized
+accessible name for a hover button, Ctrl+Shift+C and an accessible Invoke action.
+The host copies the rendered code body as Unicode text and confirms a successful
+write with a check. Reduced-motion mode skips the transition. Use
+`SetOnCodeCopyRequested` to supply a transport callback for the counted code body.
 The tokenizer runs for visible blocks plus one viewport of overscan, at most once
 per owner turn. Do not rely on callbacks for offscreen blocks or use them to
 perform document-wide side effects. `TokenizeBuiltinCode` returns at most
@@ -1865,6 +1867,10 @@ straight. Horizontal cyclic diagrams also look for clear lanes for longer return
 A straight branch can place its label farther along the line to leave a neighboring path clear.
 Dense joins align nearby ports when the straight route has room.
 State diagrams use a compact dot for entry and a ringed dot for exit.
+Small, flat state and class diagrams order the nodes and long connectors together.
+Each incoming arrow has its own attachment point. A state can loop back on one side,
+leaving its other transitions clear. A small raised arc over a gap means the two lines cross
+without connecting.
 The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.
 
 Math accents sit close to the visible letters with a remaining gap; dots stay visible and a wide-tilde

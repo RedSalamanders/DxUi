@@ -2653,12 +2653,14 @@ void TestRichTextEditorRemoteImagePolicy()
                                 L"http://example.invalid/a\r\nCookie: secret"})
         Require(! ResolveRemoteImageSource(invalid), "credentialed, ambiguous and unsupported sources are never remote image requests");
 }
-void TestRichTextEditorEndKeepsCaretAtSoftWrapEnd()
+void CheckRichTextEditorEndKeepsCaretAtSoftWrapEnd(bool markdown)
 {
     AttachedHostWindow window;
     const std::wstring text = L"alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra";
     auto owned              = std::make_unique<RichTextEditor>(text);
     auto* editor            = owned.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(markdown);
     window.Host().SetRoot(std::move(owned));
     RenderEditor(window);
     window.Host().SetFocusControl(editor, false); // Logical focus only: no desktop takeover.
@@ -2693,6 +2695,223 @@ void TestRichTextEditorEndKeepsCaretAtSoftWrapEnd()
             "arrow movement back to the wrap offset does not reuse the earlier upstream affinity");
     Require(editor->OnKeyDown(window.Host(), VK_END, 0u) && editor->GetText() == text && ! editor->CanUndo(),
             "caret affinity never changes the source model or its history");
+}
+void TestRichTextEditorEndKeepsCaretAtSoftWrapEnd()
+{
+    CheckRichTextEditorEndKeepsCaretAtSoftWrapEnd(false);
+    CheckRichTextEditorEndKeepsCaretAtSoftWrapEnd(true);
+}
+void TestRichTextEditorGraphicalParagraphKeys()
+{
+    AttachedHostWindow window;
+    const std::wstring text = L"# Lead\r\n\r\n**First** paragraph with multiple visible lines for the caret to move over.\r\n\r\n"
+                              L"> Second paragraph with different presentation.\r\n\r\nLast paragraph.";
+    auto owned              = std::make_unique<RichTextEditor>(text);
+    auto* editor            = owned.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    auto& host = window.Host();
+    host.SetRoot(std::move(owned));
+    RenderEditor(window);
+    host.SetFocusControl(editor, false);
+
+    const auto first = text.find(L"First"), inside = text.find(L"multiple"), firstEnd = text.find(L"\r\n", inside);
+    const auto second = text.find(L"Second"), last = text.find(L"Last");
+    editor->SetSelection({inside, inside});
+    Require(editor->OnKeyDown(host, VK_UP, MK_CONTROL) && editor->GetSelection() == Selection{first, first},
+            "Ctrl+Up moves to the start of the visible paragraph body");
+    Require(editor->OnKeyDown(host, VK_UP, MK_CONTROL) && editor->GetSelection() == Selection{2u, 2u},
+            "Ctrl+Up from a paragraph start reaches the previous visible heading");
+    Require(editor->OnKeyDown(host, VK_DOWN, MK_CONTROL) && editor->GetSelection() == Selection{first, first} && editor->OnKeyDown(host, VK_DOWN, MK_CONTROL) &&
+                editor->GetSelection() == Selection{second, second} && editor->OnKeyDown(host, VK_DOWN, MK_CONTROL) &&
+                editor->GetSelection() == Selection{last, last},
+            "Ctrl+Down walks visible paragraphs, including a quote body, in document order");
+    editor->SetSelection({inside, inside});
+    Require(editor->OnKeyDown(host, VK_DOWN, MK_CONTROL | MK_SHIFT) && editor->GetSelection() == Selection{inside, firstEnd},
+            "Ctrl+Shift+Down extends to the end of the current paragraph");
+    Require(editor->OnKeyDown(host, VK_UP, MK_CONTROL | MK_SHIFT) && editor->GetSelection() == Selection{inside, first},
+            "Ctrl+Shift+Up keeps the anchor and reverses the visible selection");
+    Require(editor->OnKeyDown(host, VK_END, MK_CONTROL | MK_SHIFT) && editor->GetSelection() == Selection{inside, text.size()} &&
+                editor->OnKeyDown(host, VK_HOME, MK_CONTROL | MK_SHIFT) && editor->GetSelection() == Selection{inside, 0u},
+            "Ctrl+Shift+Home and End extend to document boundaries without moving the anchor");
+    Require(editor->GetText() == text && ! editor->CanUndo() && host.GetFocusControl() == editor,
+            "paragraph shortcuts preserve source, history and editor focus");
+    Require(editor->OnKeyDown(host, VK_HOME, MK_CONTROL) && editor->GetSelection() == Selection{2u, 2u} && editor->OnKeyDown(host, VK_BACK, 0u) &&
+                editor->GetText() == text.substr(2u) && editor->Undo() && editor->GetText() == text,
+            "Ctrl+Home reaches the visible title boundary and Backspace demotes it as one undoable edit");
+}
+void TestRichTextEditorModifiedVisualErase()
+{
+    AttachedHostWindow window;
+    auto owned   = std::make_unique<RichTextEditor>();
+    auto* editor = owned.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    auto& host = window.Host();
+    host.SetRoot(std::move(owned));
+    for (const bool backwards : {false, true})
+    {
+        const UINT key   = backwards ? VK_BACK : VK_DELETE;
+        const auto caret = backwards ? 6u : 2u;
+        editor->SetText(L"**word**\r\n");
+        RenderEditor(window);
+        editor->SetSelection({caret, caret});
+        Require(editor->OnKeyDown(host, key, MK_CONTROL) && editor->GetText() == L"\r\n" && editor->GetSelection() == Selection{0u, 0u},
+                "word erase drops the empty graphical decoration in either direction");
+        Require(editor->Undo() && editor->GetText() == L"**word**\r\n" && editor->GetSelection() == Selection{caret, caret},
+                "one undo restores the exact source and caret");
+
+        RenderEditor(window);
+        Require(editor->OnKeyDown(host, key, 0u) && editor->GetText() == (backwards ? L"**wor**\r\n" : L"**ord**\r\n"),
+                "character erase preserves a wrapper whose body is still visible");
+        Require(editor->OnKeyDown(host, key, MK_CONTROL) && editor->GetText() == L"\r\n" && editor->GetSelection() == Selection{0u, 0u},
+                "rapid word erase before reflow clears the remaining text and decoration together");
+        Require(editor->Undo() && editor->GetText() == (backwards ? L"**wor**\r\n" : L"**ord**\r\n"),
+                "undo separates rapid word deletion from the preceding character deletion");
+    }
+}
+void TestRichTextEditorSpellingSquiggleIsContinuousAcrossThemes()
+{
+    constexpr std::wstring_view source = L"spellcheckerwavefixture";
+    for (unsigned variant = 0u; variant < 3u; ++variant)
+    {
+        AttachedHostWindow window;
+        auto theme         = MakeDefaultThemePalette(variant == 1u);
+        theme.highContrast = variant == 2u;
+        window.Host().SetTheme(theme);
+        auto owned   = std::make_unique<RichTextEditor>(std::wstring(source));
+        auto* editor = owned.get();
+        editor->SetViewMode(ViewMode::Source);
+        window.Host().SetRoot(std::move(owned));
+        const float scale = window.Host().GetDpi() / 96.f;
+        Require(
+            SetWindowPos(
+                window.Hwnd(), nullptr, 0, 0, static_cast<int>(640.f * scale), static_cast<int>(220.f * scale), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) !=
+                FALSE,
+            "spelling sample has room for a single line");
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        RenderEditor(window);
+
+        WindowHostBitmapCapture plain, marked;
+        Require(window.Host().DebugCaptureBitmap(plain), "capture undecorated spelling sample without activation");
+        const auto first = editor->TryGetTextInputCaretRect(window.Host(), 0u);
+        const auto last  = editor->TryGetTextInputCaretRect(window.Host(), source.size());
+        Require(first && last, "spelling sample exposes its actual text range");
+
+        const std::array squiggle{
+            RichTextDecoration{0u, 11u, RichTextDecorationKind::Squiggle, RichTextDecorationRole::Error, RichTextAnnotationKind::SpellingError},
+            RichTextDecoration{
+                11u, source.size() - 11u, RichTextDecorationKind::Squiggle, RichTextDecorationRole::Error, RichTextAnnotationKind::SpellingError},
+        };
+        Require(SUCCEEDED(editor->TrySetDecorations(editor->Snapshot(), squiggle)), "install spelling squiggle on the current source revision");
+        RenderEditor(window);
+        Require(window.Host().DebugCaptureBitmap(marked), "capture spelling squiggle without activation");
+        Require(plain.widthPx == marked.widthPx && plain.heightPx == marked.heightPx, "paired spelling captures use the same raster dimensions");
+
+        const auto xFirst = std::max(0, static_cast<int>(std::ceil(first->left * scale) + 1.f));
+        const auto xLast  = std::min(static_cast<int>(plain.widthPx), static_cast<int>(std::floor(last->left * scale) - 1.f));
+        const auto yFirst = std::max(0, static_cast<int>(std::floor((first->top - 2.f) * scale)));
+        const auto yLast  = std::min(static_cast<int>(plain.heightPx), static_cast<int>(std::ceil((first->bottom + 7.f) * scale)));
+        Require(xLast - xFirst > static_cast<int>(10.f * scale) && yLast > yFirst, "actual spelling range fits inside the captured surface");
+
+        std::vector<float> centerY(static_cast<size_t>(xLast - xFirst), -1.f);
+        for (int x = xFirst; x < xLast; ++x)
+        {
+            float yTotal{};
+            unsigned changed{};
+            for (int y = yFirst; y < yLast; ++y)
+            {
+                const auto pixel      = (static_cast<size_t>(y) * plain.widthPx + static_cast<size_t>(x)) * 4u;
+                const auto difference = std::max({std::abs(static_cast<int>(plain.bgraPixels[pixel]) - static_cast<int>(marked.bgraPixels[pixel])),
+                                                  std::abs(static_cast<int>(plain.bgraPixels[pixel + 1u]) - static_cast<int>(marked.bgraPixels[pixel + 1u])),
+                                                  std::abs(static_cast<int>(plain.bgraPixels[pixel + 2u]) - static_cast<int>(marked.bgraPixels[pixel + 2u]))});
+                if (difference > 32)
+                {
+                    yTotal += static_cast<float>(y);
+                    ++changed;
+                }
+            }
+            if (changed != 0u)
+                centerY[static_cast<size_t>(x - xFirst)] = yTotal / static_cast<float>(changed);
+        }
+
+        float lowest  = std::numeric_limits<float>::max();
+        float highest = std::numeric_limits<float>::lowest();
+        unsigned directionChanges{};
+        int priorDirection{};
+        for (size_t column = 0u; column < centerY.size(); ++column)
+        {
+            const float y = centerY[column];
+            Require(y >= 0.f, "squiggle ink spans every column of the actual text range");
+            lowest  = std::min(lowest, y);
+            highest = std::max(highest, y);
+            if (column == 0u)
+                continue;
+            const float step = y - centerY[column - 1u];
+            Require(std::abs(step) <= 2.5f * scale, "adjacent squiggle columns join without a discontinuous jump");
+            const int direction = (step > .15f * scale) - (step < -.15f * scale);
+            if (direction != 0)
+            {
+                if (priorDirection != 0 && direction != priorDirection)
+                    ++directionChanges;
+                priorDirection = direction;
+            }
+        }
+        const float periods = static_cast<float>(centerY.size()) / (5.f * scale);
+        Require(highest - lowest >= .9f * scale && highest - lowest <= 3.f * scale, "squiggle has a visible, controlled peak-to-trough height");
+        Require(static_cast<float>(directionChanges) >= 1.4f * periods && static_cast<float>(directionChanges) <= 2.6f * periods,
+                "squiggle alternates smooth crests and troughs across the word");
+    }
+}
+void TestRichTextEditorNativeCodeCopy()
+{
+    AttachedHostWindow window;
+    RichEditorClipboard clipboard;
+    const std::wstring source = L"```cpp\r\n  int x = 1;\r\n```\r\n";
+    auto owned                = std::make_unique<RichTextEditor>(source);
+    auto* editor              = owned.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    auto appearance                 = editor->GetAppearance();
+    appearance.markdownPresentation = MarkdownPresentationStyle::Subtle;
+    editor->SetAppearance(appearance);
+    Require(editor->TrySetNativeCodeCopy(L"Copy code") == SourceResult::Success, "enable the localized native action");
+    auto& host = window.Host();
+    host.SetRoot(std::move(owned));
+    RenderEditor(window);
+    host.DebugSetAnimationClockForTest(1000u);
+    const auto document = editor->GetAcknowledgedSemanticDocument(host);
+    Require(bool(document), "current code publication");
+    const auto elements = document->Elements();
+    const auto found    = std::ranges::find(elements, SemanticRole::Code, &SemanticElement::role);
+    Require(found != elements.end(), "fixture publishes a code block");
+    const auto element = static_cast<std::size_t>(found - elements.begin());
+    const auto button  = editor->GetSemanticCodeCopyBounds(host, element);
+    Require(button.has_value(), "code action has a prepared header target");
+    const auto selection = Selection{source.find(L"int"), source.find(L"int") + 3u};
+    editor->SetSelection(selection);
+    const auto* focus = host.GetFocusControl();
+
+    clipboard.text = L"keep";
+    clipboard.busy = true;
+    Require(editor->InvokeSemanticCodeCopy(host, document, element) == E_FAIL && clipboard.text == L"keep" && ! editor->Tick(host, 1050u),
+            "clipboard refusal keeps the prior payload and leaves confirmation inactive");
+    clipboard.busy = false;
+    Require(editor->OnKeyDown(host, 'C', MK_CONTROL | MK_SHIFT) && clipboard.text == L"  int x = 1;\n",
+            "keyboard copies the code body with indentation and without language, fences or line numbers");
+    Require(editor->Tick(host, 1050u) && ! editor->Tick(host, 1160u), "confirmation animates on the host clock and settles after the check draws");
+    Require(editor->GetSelection() == selection && editor->GetText() == source && host.GetFocusControl() == focus && ! editor->CanUndo(),
+            "copy leaves the source, selection, focus and undo history intact");
+
+    auto palette          = host.GetTheme();
+    palette.reducedMotion = true;
+    host.SetTheme(palette);
+    RenderEditor(window);
+    const auto current = editor->GetAcknowledgedSemanticDocument(host);
+    Require(editor->InvokeSemanticCodeCopy(host, current, element) == S_OK && ! editor->Tick(host, 1050u),
+            "reduced motion presents the check without starting a frame loop");
+    Require(editor->TrySetNativeCodeCopy(L"") == SourceResult::Success && editor->InvokeSemanticCodeCopy(host, current, element) == UIA_E_ELEMENTNOTAVAILABLE,
+            "disabling the native copy retires the previous action");
 }
 void TestRichTextEditorCodeFenceColorsFirstTokenBudget()
 {
@@ -2857,6 +3076,10 @@ void RunRichTextEditorTests()
 {
     ScopedNonActivatingTestWindows nonActivating;
     DXUI_RUN_TEST(TestRichTextEditorEndKeepsCaretAtSoftWrapEnd);
+    DXUI_RUN_TEST(TestRichTextEditorGraphicalParagraphKeys);
+    DXUI_RUN_TEST(TestRichTextEditorModifiedVisualErase);
+    DXUI_RUN_TEST(TestRichTextEditorNativeCodeCopy);
+    DXUI_RUN_TEST(TestRichTextEditorSpellingSquiggleIsContinuousAcrossThemes);
     DXUI_RUN_TEST(TestRichTextEditorCodeFenceColorsFirstTokenBudget);
     DXUI_RUN_TEST(TestRichTextEditorNullBrushesSurvivePartialAndCompletePaint);
     DXUI_RUN_TEST(TestRichTextEditorTransactionsAndValidation);

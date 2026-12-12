@@ -1,0 +1,1 @@
+- Separate Mermaid state and class arrows at shared nodes, straighten clear approaches and draw small bridges over crossing lines. Native geometry and pixel tests cover the upload, circuit breaker and document model diagrams.

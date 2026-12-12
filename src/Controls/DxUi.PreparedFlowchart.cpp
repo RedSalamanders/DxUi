@@ -105,7 +105,9 @@ wil::com_ptr<ID2D1PathGeometry> Path(ID2D1Factory* factory, std::span<const Flow
 void DrawCrossings(
     ID2D1GeometrySink& sink, FlowchartPoint start, FlowchartPoint end, const FlowchartPlacedEdge& edge, std::span<const FlowchartPlacedEdge> routes) noexcept
 {
-    constexpr double clearance = 12.0, radius = 4.0;
+    // Keep a full semicircle visible at fit scale. The underpass has two
+    // DIPs of air beyond its crown and stays clear of the 5 DIP corner trim.
+    constexpr double radius = 6.0, gap = radius + 2.0, clearance = gap + 5.0;
     const bool horizontal = start.y == end.y;
     if (horizontal ? start.x == end.x : start.x != end.x)
         return;
@@ -126,7 +128,7 @@ void DrawCrossings(
             if (at != along(b) || at <= low + clearance || at >= high - clearance || line <= std::min(across(a), across(b)) + clearance ||
                 line >= std::max(across(a), across(b)) - clearance)
                 continue;
-            if (std::ranges::none_of(std::span(crossings).first(count), [at](double used) { return std::abs(used - at) < 12.0; }))
+            if (std::ranges::none_of(std::span(crossings).first(count), [at](double used) { return std::abs(used - at) < 2.0 * gap; }))
                 crossings[count++] = at;
         }
     }
@@ -138,13 +140,17 @@ void DrawCrossings(
         if (horizontal)
         {
             sink.AddLine(Point({at - direction * radius, line}));
-            sink.AddQuadraticBezier(D2D1::QuadraticBezierSegment(Point({at, line - 2.0 * radius}), Point({at + direction * radius, line})));
+            sink.AddArc({Point({at + direction * radius, line}),
+                         D2D1::SizeF(radius, radius),
+                         0.f,
+                         direction > 0.0 ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                         D2D1_ARC_SIZE_SMALL});
         }
         else
         {
-            sink.AddLine(Point({line, at - direction * (radius + 2.0)}));
+            sink.AddLine(Point({line, at - direction * gap}));
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.BeginFigure(Point({line, at + direction * (radius + 2.0)}), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.BeginFigure(Point({line, at + direction * gap}), D2D1_FIGURE_BEGIN_HOLLOW);
         }
     }
 }
