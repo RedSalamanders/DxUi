@@ -363,6 +363,13 @@ geometry publication. It preserves every preceding assertion; consumer pin adopt
 
 Every supported capability has executable evidence and a truthful status in `capabilities.json`.
 
+Native EditorControls exercise the intrinsic-width words Quantity, Samples and Complete at 75–200
+percent font size, including the 520-DIP reproduction at 90 percent. The editor tests compare the
+selection and visible caret at a soft wrap and across paragraph and heading boundaries, then check Ctrl
+deletion before and after preparation with exact Undo. The code-copy test uses an in-process clipboard
+seam to verify refusal, the exact copied payload, the bounded host-clock transition, reduced motion and
+stale-action retirement. Accessibility exercises the named Copy code control on native and embedded hosts.
+
 Prepared diagram-label backgrounds have two independent native EditorControls regressions.
 `TestNativeDiagramOmitsCodeBackdrop` checks a real diagram raster against a distinct inline-code brush
 and uses ordinary inline code as the positive control. `TestNativeDiagramLabelBackdrops` compares actual raster pixels and contrast with independently derived

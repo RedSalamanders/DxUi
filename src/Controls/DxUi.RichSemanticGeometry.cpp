@@ -964,12 +964,12 @@ struct SemanticBox
     bool authoredColorSurfaceKnown = true;
     const NativeDiagramPlacement* native{};
     const NativeImageGeometry* images{};
-    HRESULT TryCaret(std::size_t local, CaretGeometry& output) const
+    HRESULT TryCaret(std::size_t local, CaretGeometry& output, CaretAffinity affinity = CaretAffinity::Downstream) const
     {
         if (! native)
         {
             CaretGeometry caret{};
-            HRESULT hr = layout.TryCaret(local, caret);
+            HRESULT hr = layout.TryCaret(local, affinity, caret);
             if (FAILED(hr))
                 return hr;
             if (images)
@@ -1007,7 +1007,7 @@ struct SemanticBox
         if (local < object)
         {
             CaretGeometry caret{};
-            const HRESULT hr = layout.TryCaret(local, caret);
+            const HRESULT hr = layout.TryCaret(local, affinity, caret);
             if (FAILED(hr))
                 return hr;
             caret.height = std::min(caret.height, native->caretHeight);
@@ -1316,7 +1316,7 @@ struct PreparedSemanticGeometry::State
             return hr;
         const auto affinity = hit.trailing ? MappingAffinity::Trailing : MappingAffinity::Leading;
         const auto display  = document->Map().SnapDisplayBoundary(box.paragraph.display.first + hit.position, affinity);
-        output              = {document->Map().ToSource(display, affinity), index};
+        output              = {document->Map().ToSource(display, affinity), index, hit.trailing ? CaretAffinity::Upstream : CaretAffinity::Downstream};
         return S_OK;
     }
 };
@@ -2181,8 +2181,11 @@ struct PreparedSemanticGeometry::Preparation
         }
         if (FAILED(nativeFailure))
             return false;
-        const auto minimum = minimumWidth + 20.0f;
-        const auto width   = std::max(textWidth + 20.0f, minimum);
+        // Keep a fractional guard even when the measured text width is a whole DIP.
+        // DirectWrite shapes again at the final width after cell padding is subtracted.
+        constexpr float cellPaddingAndGuard = 20.125f;
+        const auto minimum                  = std::ceil(minimumWidth) + cellPaddingAndGuard;
+        const auto width                    = std::max(std::ceil(textWidth) + cellPaddingAndGuard, minimum);
         if (! std::isfinite(width) || ! std::isfinite(minimum) || width <= 0.0f)
         {
             nativeFailure = E_BOUNDS;
@@ -4100,7 +4103,7 @@ Hit PreparedSemanticGeometry::HitTest(float x, float y) const
         Failure::FailContract(hr);
     return result;
 }
-HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t site, CaretGeometry& output) const
+HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t site, CaretGeometry& output, CaretAffinity affinity) const
 {
     const Failure::Scope failureScope;
     if (! Ready())
@@ -4115,7 +4118,8 @@ HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t
                                                 : box.paragraph.display.first)
                                          : state.document->Map().ToDisplay(source);
     CaretGeometry result{};
-    const HRESULT hr = box.TryCaret(std::clamp(display, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first, result);
+    const HRESULT hr =
+        box.TryCaret(std::clamp(display, box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first, result, affinity);
     if (FAILED(hr))
         return hr;
     result.x += box.x;
@@ -4123,10 +4127,10 @@ HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t
     output = result;
     return S_OK;
 }
-CaretGeometry PreparedSemanticGeometry::SourceCaret(std::size_t source, std::size_t site) const
+CaretGeometry PreparedSemanticGeometry::SourceCaret(std::size_t source, std::size_t site, CaretAffinity affinity) const
 {
     CaretGeometry result{};
-    const HRESULT hr = TrySourceCaret(source, site, result);
+    const HRESULT hr = TrySourceCaret(source, site, result, affinity);
     if (FAILED(hr))
         Failure::FailContract(hr);
     return result;
@@ -4139,21 +4143,7 @@ HRESULT PreparedSemanticGeometry::TryHitTestSource(float x, float y, SourceCaret
     if (! std::isfinite(x) || ! std::isfinite(y) || _state->boxes.empty())
         return E_INVALIDARG;
     const auto& state = *_state;
-    const auto index  = state.NearestBox(x, y);
-    const auto& box   = *state.boxes[index];
-    if (box.sourceCaret)
-    {
-        output = {box.sourceCaret->insertion, index};
-        return S_OK;
-    }
-    Hit hit{};
-    const HRESULT hr = box.layout.TryHitTest(x - box.x, y - box.y, hit);
-    if (FAILED(hr))
-        return hr;
-    const auto affinity = hit.trailing ? MappingAffinity::Trailing : MappingAffinity::Leading;
-    const auto display  = state.document->Map().SnapDisplayBoundary(box.paragraph.display.first + hit.position, affinity);
-    output              = {state.document->Map().ToSource(display, affinity), index};
-    return S_OK;
+    return state.TryHitSourceBox(state.NearestBox(x, y), x, y, output);
 }
 SourceCaretHit PreparedSemanticGeometry::HitTestSource(float x, float y) const
 {
@@ -4163,7 +4153,8 @@ SourceCaretHit PreparedSemanticGeometry::HitTestSource(float x, float y) const
         Failure::FailContract(hr);
     return result;
 }
-HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(std::size_t source, std::size_t site, float x, bool down, SourceCaretHit& output) const
+HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(
+    std::size_t source, std::size_t site, float x, bool down, SourceCaretHit& output, CaretAffinity affinity) const
 {
     const Failure::Scope failureScope;
     if (! Ready())
@@ -4175,10 +4166,10 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(std::size_t source, std:
         return E_INVALIDARG;
     const auto index = state.SourceBox(source, site);
     CaretGeometry caret{};
-    HRESULT hr = TrySourceCaret(source, index, caret);
+    HRESULT hr = TrySourceCaret(source, index, caret, affinity);
     if (FAILED(hr))
         return hr;
-    SourceCaretHit result{source, index};
+    SourceCaretHit result{source, index, affinity};
     float best = std::numeric_limits<float>::max(), bestX = best;
     // Boxes are bounded and placed in visual flow order; tables can share a
     // row. Scan toward the requested direction so ordinary nearest lines win
@@ -4203,7 +4194,7 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(std::size_t source, std:
                 if (FAILED(hr))
                     return hr;
                 CaretGeometry candidate{};
-                hr = TrySourceCaret(hit.position, hit.site, candidate);
+                hr = TrySourceCaret(hit.position, hit.site, candidate, hit.affinity);
                 if (FAILED(hr))
                     return hr;
                 const auto distance = down ? candidate.y - caret.y : caret.y - candidate.y;
@@ -4221,10 +4212,10 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(std::size_t source, std:
     output = result;
     return S_OK;
 }
-SourceCaretHit PreparedSemanticGeometry::AdjacentSourceLine(std::size_t source, std::size_t site, float x, bool down) const
+SourceCaretHit PreparedSemanticGeometry::AdjacentSourceLine(std::size_t source, std::size_t site, float x, bool down, CaretAffinity affinity) const
 {
     SourceCaretHit result{};
-    const HRESULT hr = TryAdjacentSourceLine(source, site, x, down, result);
+    const HRESULT hr = TryAdjacentSourceLine(source, site, x, down, result, affinity);
     if (FAILED(hr))
         Failure::FailContract(hr);
     return result;
@@ -4345,7 +4336,7 @@ SourceCaretHit PreparedSemanticGeometry::StepSource(std::size_t source, std::siz
         Failure::FailContract(hr);
     return result;
 }
-HRESULT PreparedSemanticGeometry::TrySourceLineBoundary(std::size_t source, std::size_t site, bool end, SourceCaretHit& output) const
+HRESULT PreparedSemanticGeometry::TrySourceLineBoundary(std::size_t source, std::size_t site, bool end, SourceCaretHit& output, CaretAffinity affinity) const
 {
     const Failure::Scope failureScope;
     if (! Ready())
@@ -4360,23 +4351,61 @@ HRESULT PreparedSemanticGeometry::TrySourceLineBoundary(std::size_t source, std:
         output = {box.sourceCaret->insertion, index};
         return S_OK;
     }
-    const auto& map  = state.document->Map();
-    const auto local = std::clamp(map.ToDisplay(source), box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
+    const auto& map = state.document->Map();
+    auto local      = std::clamp(map.ToDisplay(source), box.paragraph.display.first, box.paragraph.display.last) - box.paragraph.display.first;
+    if (affinity == CaretAffinity::Upstream && local > 0u)
+    {
+        std::size_t previous{};
+        RETURN_IF_FAILED(box.layout.TryPreviousCluster(local, previous));
+        local = previous;
+    }
     std::size_t localBoundary{};
     const HRESULT hr = box.layout.TryLineBoundary(local, end, localBoundary);
     if (FAILED(hr))
         return hr;
     const auto boundary = map.SnapDisplayBoundary(box.paragraph.display.first + localBoundary, end ? MappingAffinity::Trailing : MappingAffinity::Leading);
-    output              = {map.ToSource(boundary, end ? MappingAffinity::Trailing : MappingAffinity::Leading), index};
+    output              = {
+        map.ToSource(boundary, end ? MappingAffinity::Trailing : MappingAffinity::Leading), index, end ? CaretAffinity::Upstream : CaretAffinity::Downstream};
     return S_OK;
 }
-SourceCaretHit PreparedSemanticGeometry::SourceLineBoundary(std::size_t source, std::size_t site, bool end) const
+SourceCaretHit PreparedSemanticGeometry::SourceLineBoundary(std::size_t source, std::size_t site, bool end, CaretAffinity affinity) const
 {
     SourceCaretHit result{};
-    const HRESULT hr = TrySourceLineBoundary(source, site, end, result);
+    const HRESULT hr = TrySourceLineBoundary(source, site, end, result, affinity);
     if (FAILED(hr))
         Failure::FailContract(hr);
     return result;
+}
+SourceCaretHit PreparedSemanticGeometry::SourceParagraphBoundary(std::size_t source, std::size_t site, bool down, bool extend) const
+{
+    const auto& state   = Current();
+    const auto& map     = state.document->Map();
+    const auto index    = state.SourceBox(source, site);
+    const auto boundary = [&](std::size_t boxIndex, bool end)
+    {
+        const auto& box = *state.boxes[boxIndex];
+        if (box.sourceCaret)
+            return SourceCaretHit{box.sourceCaret->insertion, boxIndex};
+        return SourceCaretHit{
+            map.ToSource(end ? box.paragraph.display.last : box.paragraph.display.first, end ? MappingAffinity::Trailing : MappingAffinity::Leading),
+            boxIndex,
+            end ? CaretAffinity::Upstream : CaretAffinity::Downstream};
+    };
+    const auto current = boundary(index, down && extend);
+    if ((! down && source > current.position) || (down && extend && source < current.position))
+        return current;
+
+    // Follow visible paragraphs in document order. Separator geometry and list
+    // marker boxes are skipped, while an empty editable table cell is a stop.
+    for (auto next = index; down ? next + 1u < state.boxes.size() : next > 0u;)
+    {
+        next            = down ? next + 1u : next - 1u;
+        const auto& box = *state.boxes[next];
+        if (box.markerOnly || (box.caretOnly && box.paragraph.table == MarkdownNoNode))
+            continue;
+        return boundary(next, down && extend);
+    }
+    return down ? boundary(index, true) : current;
 }
 bool PreparedSemanticGeometry::IsEmptySourceSite(std::size_t source, std::size_t site) const
 {
@@ -4637,6 +4666,78 @@ HRESULT PreparedSemanticGeometry::TryPreviousCluster(std::size_t offset, std::si
     output = state.document->Map().SnapDisplayBoundary(previous, MappingAffinity::Leading);
     return S_OK;
 }
+std::size_t PreparedSemanticGeometry::CodeBlockAt(float x, float y) const noexcept
+{
+    if (! Ready() || ! std::isfinite(x) || ! std::isfinite(y) || _state->document->Syntax()->SourceRegion())
+        return MarkdownNoNode;
+    const auto& state = *_state;
+    auto hit          = MarkdownNoNode;
+    state.paintElements.ForEach(y,
+                                y,
+                                [&](std::size_t index)
+    {
+        const auto& bounds = state.bounds[index];
+        if (bounds && x >= bounds->left && x < bounds->right && y >= bounds->top && y < bounds->bottom && IsCodeBlock(*state.document, index))
+            hit = index;
+    });
+    return hit;
+}
+void PreparedSemanticGeometry::DrawCodeCopyActions(ID2D1RenderTarget* target,
+                                                   ID2D1Brush* ink,
+                                                   ID2D1Brush* border,
+                                                   ID2D1Brush* fill,
+                                                   D2D1_POINT_2F origin,
+                                                   float top,
+                                                   float bottom,
+                                                   bool hoverOnly,
+                                                   std::size_t hovered,
+                                                   std::size_t copied,
+                                                   float progress) const noexcept
+{
+    if (! Ready() || ! ink || ! border || ! fill)
+        return;
+    const auto& state = *_state;
+    if (! state.options.codeCopyAction || state.options.markdownPresentation != MarkdownPresentationStyle::Subtle || state.document->Syntax()->SourceRegion())
+        return;
+    const auto draw = [&](std::size_t index)
+    {
+        if (! IsCodeBlock(*state.document, index) || ! state.bounds[index])
+            return;
+        const auto button = CodeCopyBounds(*state.bounds[index], state.options.readingDirection == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+        if (! button || button->bottom <= top || button->top >= bottom)
+            return;
+        const auto rect    = D2D1::RectF(button->left + origin.x, button->top + origin.y, button->right + origin.x, button->bottom + origin.y);
+        const auto rounded = D2D1::RoundedRect(rect, 4.f, 4.f);
+        target->FillRoundedRectangle(rounded, fill);
+        target->DrawRoundedRectangle(rounded, border);
+        const auto point = [&](float x, float y) { return D2D1::Point2F(rect.left + x, rect.top + y); };
+        if (index == copied)
+        {
+            constexpr float turn = .38f;
+            const auto corner    = point(7.5f, 12.f);
+            if (progress <= turn)
+                target->DrawLine(point(4.5f, 9.f), point(std::lerp(4.5f, 7.5f, progress / turn), std::lerp(9.f, 12.f, progress / turn)), ink, 1.5f);
+            else
+            {
+                const auto tail = (progress - turn) / (1.f - turn);
+                target->DrawLine(point(4.5f, 9.f), corner, ink, 1.5f);
+                target->DrawLine(corner, point(std::lerp(7.5f, 13.5f, tail), std::lerp(12.f, 6.f, tail)), ink, 1.5f);
+            }
+            return;
+        }
+        target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rect.left + 5.5f, rect.top + 6.f, rect.left + 12.5f, rect.top + 14.f), 1.f, 1.f), ink, 1.2f);
+        target->DrawLine(point(7.5f, 4.f), point(14.5f, 4.f), ink, 1.2f);
+        target->DrawLine(point(14.5f, 4.f), point(14.5f, 12.f), ink, 1.2f);
+    };
+    if (! hoverOnly)
+        state.paintElements.ForEach(top, bottom, draw);
+    else
+    {
+        draw(hovered);
+        if (copied != hovered)
+            draw(copied);
+    }
+}
 std::vector<std::size_t> PreparedSemanticGeometry::VisibleCodeElements(float top, float bottom) const
 {
     const Failure::Scope failureScope;
@@ -4876,11 +4977,8 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
         if (! bounds)
             return;
         const auto rectangle  = D2D1::RectF(bounds->left + origin.x, bounds->top + origin.y, bounds->right + origin.x, bounds->bottom + origin.y);
-        const auto nodeIndex  = elements[i].syntaxNode;
-        const bool styledCode = elements[i].role == SemanticRole::Code && state.options.markdownPresentation == MarkdownPresentationStyle::Subtle &&
-                                ! state.document->Syntax()->SourceRegion() && nodeIndex < state.document->Syntax()->Nodes().size() &&
-                                (state.document->Syntax()->Nodes()[nodeIndex].block.kind == MarkdownBlockKind::FencedCode ||
-                                 state.document->Syntax()->Nodes()[nodeIndex].block.kind == MarkdownBlockKind::IndentedCode);
+        const bool styledCode = state.options.markdownPresentation == MarkdownPresentationStyle::Subtle && ! state.document->Syntax()->SourceRegion() &&
+                                IsCodeBlock(*state.document, i);
         const bool tableHeader =
             elements[i].role == SemanticRole::Cell && elements[i].tableHeader && state.options.markdownPresentation == MarkdownPresentationStyle::Subtle;
         if ((elements[i].role == SemanticRole::Quote || elements[i].role == SemanticRole::Callout || styledCode || tableHeader) && quoteFill)
@@ -4901,13 +4999,6 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
             target->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             const auto restore = wil::scope_exit([&]() noexcept { target->PopAxisAlignedClip(); });
             (*state.codeLabels)[i]->Draw(target, text, D2D1::Point2F(clip.left + 6.0f, clip.top + 3.0f));
-        }
-        if (copy)
-        {
-            target->DrawRectangle(*copy, decoration);
-            target->DrawRectangle(D2D1::RectF(copy->left + 5.0f, copy->top + 4.0f, copy->left + 12.0f, copy->top + 13.0f), decoration);
-            target->DrawLine(D2D1::Point2F(copy->left + 7.0f, copy->top + 15.0f), D2D1::Point2F(copy->left + 14.0f, copy->top + 15.0f), decoration);
-            target->DrawLine(D2D1::Point2F(copy->left + 14.0f, copy->top + 15.0f), D2D1::Point2F(copy->left + 14.0f, copy->top + 6.0f), decoration);
         }
         if (elements[i].role == SemanticRole::Image && state.images && state.images->Placed(i))
             return;

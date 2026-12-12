@@ -404,11 +404,11 @@ and use `TokenizeBuiltinCode` for JSON, C-like languages, PowerShell or diff.
 Prepared bounded token spans change ink only. The Subtle frame shows a language
 badge and physical line numbers within the documented bounds; their layouts are
 built once per distinct number and language and shared across fences and edits
-(a typed character builds none). Register
-`SetOnCodeCopyRequested` with a localized accessible name to expose pointer,
-keyboard and UIA copy intent; the callback receives counted rendered code and
-owns clipboard transport. All of these features still require the project's
-complete platform, allocation and performance qualification before plan closeout.
+(a typed character builds none). Enable `TrySetNativeCodeCopy` with a localized
+accessible name for a hover button, Ctrl+Shift+C and an accessible Invoke action.
+The host copies the rendered code body as Unicode text and confirms a successful
+write with a check. Reduced-motion mode skips the transition. Use
+`SetOnCodeCopyRequested` to supply a transport callback for the counted code body.
 The tokenizer runs for visible blocks plus one viewport of overscan, at most once
 per owner turn. Do not rely on callbacks for offscreen blocks or use them to
 perform document-wide side effects. `TokenizeBuiltinCode` returns at most

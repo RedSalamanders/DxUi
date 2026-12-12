@@ -39,7 +39,7 @@ struct LayoutOptions
     std::optional<SemanticSpacing> semanticSpacing;
     MarkdownPresentationStyle markdownPresentation = MarkdownPresentationStyle::Default;
     bool wrap                                      = true;
-    bool codeCopyAction                            = false; // Host supplies an explicit copy-intent callback.
+    bool codeCopyAction                            = false; // Reserve the code editor's Copy action header.
     bool tableOverflow                             = false; // Subtle tables retain minimum widths beyond the viewport.
     // Effective device DPI for ppem-dependent native math font corrections.
     // Standalone layout callers without a device use the 96-DPI default.

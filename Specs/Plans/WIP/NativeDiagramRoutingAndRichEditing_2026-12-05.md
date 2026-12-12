@@ -330,6 +330,14 @@ before fit and pan.
     exact-size TSV replacement, Undo/Redo, reflow and Escape.
   - [x] Successful local heading links report their origin for the application's return shortcut.
 
+### Table sizing, graphical keys and code copy, 2026-12-11
+
+The shipped RedTilde table examples report isolated final characters in Quantity, Samples and Complete.
+The measured preferred and minimum widths now reserve room for final DirectWrite placement. Native
+fixtures cover the exact table text across the supported text scales. Graphical line and paragraph
+movement, Ctrl deletion during reflow, and successful code copy have independent editor checks.
+Consumer adoption requires a qualified SDK and matching Compose and Split tests.
+
 ## Validation and adoption
 
 - [ ] Write the shared API and behavior into the owning UI, rich text, rendering and validation contracts as
