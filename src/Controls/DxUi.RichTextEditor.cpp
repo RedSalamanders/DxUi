@@ -310,6 +310,61 @@ D2D1_COLOR_F DecorationColor(const ThemePalette& theme, RichTextDecorationRole r
     }
     return theme.text;
 }
+// A single open path repeats across the visible line. The two halves meet
+// at horizontal tangents, including where the next tile starts.
+constexpr float WavePeriod    = 5.0f;
+constexpr unsigned WaveCycles = 32u;
+constexpr float WaveWidth     = WaveCycles * WavePeriod;
+HRESULT PrepareSquiggle(ControlHost& host, wil::com_ptr<ID2D1PathGeometry>& wave)
+{
+    auto* context = host.GetDeviceContext();
+    if (! context)
+        return E_UNEXPECTED;
+    wil::com_ptr<ID2D1Factory> factory;
+    context->GetFactory(factory.put());
+    wil::com_ptr<ID2D1PathGeometry> path;
+    RETURN_IF_FAILED(CountedCreatePathGeometry(factory, path.put()));
+    wil::com_ptr<ID2D1GeometrySink> sink;
+    RETURN_IF_FAILED(path->Open(sink.put()));
+    constexpr float amplitude = .9f, half = WavePeriod / 2.0f;
+    sink->BeginFigure(D2D1::Point2F(0.0f, amplitude), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (unsigned i = 0u; i < 2u * WaveCycles; ++i)
+    {
+        const auto x = static_cast<float>(i) * half;
+        const auto y = i % 2u ? -amplitude : amplitude;
+        sink->AddBezier(D2D1::BezierSegment(D2D1::Point2F(x + half * .4f, y), D2D1::Point2F(x + half * .6f, -y), D2D1::Point2F(x + half, -y)));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    RETURN_IF_FAILED(sink->Close());
+    wave.swap(path);
+    return S_OK;
+}
+
+void DrawSquiggle(ID2D1RenderTarget* context, ID2D1PathGeometry* wave, ID2D1Brush* brush, D2D1_RECT_F bounds, D2D1_RECT_F viewport, float originX) noexcept
+{
+    const auto first = std::max(bounds.left, viewport.left), last = std::min(bounds.right, viewport.right);
+    if (! wave || last <= first)
+        return;
+    // Anchor the phase to the document so adjoining styled spans form one
+    // wave and clipping a scrolled line cannot restart it at the viewport.
+    const auto start = originX + std::floor((first - originX) / WavePeriod) * WavePeriod;
+    D2D1_MATRIX_3X2_F saved{};
+    context->GetTransform(&saved);
+    context->PushAxisAlignedClip(D2D1::RectF(first, viewport.top, last, viewport.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    const auto restore = wil::scope_exit([&]() noexcept
+    {
+        context->SetTransform(saved);
+        context->PopAxisAlignedClip();
+    });
+    for (unsigned tile = 0u; tile < 1024u; ++tile)
+    {
+        const auto x = start + static_cast<float>(tile) * WaveWidth;
+        if (x >= last)
+            break;
+        context->SetTransform(D2D1::Matrix3x2F::Translation(x, bounds.bottom - 2.0f) * saved);
+        context->DrawGeometry(wave, brush, 1.15f);
+    }
+}
 // Preparation-only source coverage: unlike raw coordinate-range merging this
 // preserves the active-highlight role, which takes priority over ordinary ink.
 void UnionHighlights(std::span<const RichTextSourceHighlight> input,
@@ -486,6 +541,7 @@ struct RichTextEditor::State
     size_t decorationRectangleLimit           = 4096u;
     std::vector<D2D1_RECT_F> compositionRectangles{0u}, conversionRectangles{0u};
     wil::com_ptr<ID2D1PathGeometry> selectionMask;
+    wil::com_ptr<ID2D1PathGeometry> squiggle;
     wil::com_ptr<ID2D1Layer> selectionLayer;
     float selectionLayerWidth{}, selectionLayerHeight{};
     uint64_t selectionLayerGeneration{};
@@ -4047,6 +4103,7 @@ void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
     _state->diagramLabelFill.reset();
     _state->preparedCommand.reset();
     _state->selectionMask.reset();
+    _state->squiggle.reset();
     _state->selectionLayer.reset();
     _state->selectionLayerWidth = _state->selectionLayerHeight = 0.0f;
     ++_state->fileDropEpoch;
@@ -4238,6 +4295,8 @@ HRESULT RichTextEditor::PrepareOverlayGeometry(ControlHost& host)
             color.a *= host.GetTheme().highContrast ? 1.0f : current ? 0.38f : 0.18f;
             static_cast<void>(host.GetSolidBrush(color));
         }
+        if (! state.squiggle && std::ranges::any_of(decorations, [](const auto& item) { return item.kind == RichTextDecorationKind::Squiggle; }))
+            RETURN_IF_FAILED(PrepareSquiggle(host, state.squiggle));
         state.highlightRectangles.swap(rectangles);
         state.highlightBottoms.swap(bottoms);
         RichText::Detail::PaintIndex decorationIndex;
@@ -5921,15 +5980,7 @@ void RichTextEditor::Paint(ControlHost& host) const
                     context->DrawLine(D2D1::Point2F(bounds.left, bounds.bottom - 1.0f), D2D1::Point2F(bounds.right, bounds.bottom - 1.0f), brush, 1.0f);
                 else
                 {
-                    const float first = std::max(bounds.left, viewport.left), last = std::min(bounds.right, viewport.right);
-                    const float step = std::max(3.0f, (last - first) / 1024.0f);
-                    for (unsigned i = 0u; i < 1024u; ++i)
-                    {
-                        const float x = first + static_cast<float>(i) * step;
-                        if (x >= last)
-                            break;
-                        context->DrawLine(D2D1::Point2F(x, bounds.bottom - 1.0f), D2D1::Point2F(std::min(last, x + step), bounds.bottom - 3.0f), brush, 1.0f);
-                    }
+                    DrawSquiggle(context, state.squiggle.get(), brush, bounds, viewport, origin.x);
                 }
             });
         if (decorationDrawAborted)

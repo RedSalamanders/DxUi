@@ -2,7 +2,7 @@
 
 ## Metadata
 
-- **Status**: `HOLD` — queued for a future DxUi API/feature wave (`A8` / API revision bump); planning record only, no code implementation has started.
+- **Status**: `HOLD` for the wider proofing API wave. The independent DX-SPELL-8 drawing repair uses the existing decoration API.
 - **Created**: `2026-11-24` · **Updated**: `2026-11-24`
 - **Owner**: DxUi maintainers
 - **Planned-at commit**: `f51be47b812372a97a77c58ab74411bc8feacb0b` (`RedSalamanders/DxUi`)
@@ -88,7 +88,7 @@ While implementing continuous Markdown-aware spell checking in RedTilde against 
 ### `DX-SPELL-8` — Familiar smooth wavy squiggle underline rendering (`RichTextDecorationKind::Squiggle`)
 
 - **Current anchor**: `RichTextDecorationKind::Squiggle` branch in [src/Controls/DxUi.RichTextEditor.cpp](../../../src/Controls/DxUi.RichTextEditor.cpp#L5509-L5520).
-- **Current defect**: The loop renders disconnected upward diagonal slash segments (`DrawLine({x, bounds.bottom - 1.0f}, {std::min(last, x + step), bounds.bottom - 3.0f})`), which visually reads as diagonal hatching rather than a familiar continuous proofing wave.
+- **2026-12-12 implementation**: An on-demand path joins cubic half-waves with horizontal tangents. Its period is 5 DIP, its full height is 1.8 DIP and its stroke is 1.15 DIP. One path repeats over the visible width. The source decorations and annotation peers keep their independent ranges. The wider P2 layering, suppression and capacity work remains on hold.
 - **Target rendering contract**:
   - Render `RichTextDecorationKind::Squiggle` as a continuous, symmetric sine-like wave (`~1.5–2.0` DIP peak-to-peak amplitude, `~4.0–5.0` DIP full period/wavelength, `~1.1–1.25` DIP stroke width with rounded caps/joins) positioned cleanly beneath the run's baseline/descenders and clipped symmetrically to `[first, last]` along the viewport.
   - Use connected periodic quadratic/cubic Bezier segments or a cached/pooled `ID2D1PathGeometry` / stroke style (`ID2D1StrokeStyle` with `D2D1_CAP_STYLE_ROUND`, `D2D1_LINE_JOIN_ROUND`) prepared cleanly with **zero steady-state heap or D2D factory allocations during composition/paint** and crisp pixel snapping across 100%–200% DPI scales and Light/Dark/Paper/High-Contrast themes.

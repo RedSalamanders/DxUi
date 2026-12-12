@@ -236,7 +236,9 @@ interface and query refresh after edits.
 
 `SetDecorations` takes a current source snapshot and up to 256 background,
 underline, squiggle or foreground annotations using accent, subdued, warning or
-error theme roles. Edits retire them. Before geometry is available, the request
+error theme roles. A squiggle follows one smooth wave across adjoining ranges.
+High contrast uses the system text color. Edits retire decorations.
+Before geometry is available, the request
 can be accepted with `Pending` status; current geometry rejects a replacement
 over 4096 mapped rectangles before changing state. After reflow, inspect
 `GetDecorationStatus`: `CapacityExceeded` retains the

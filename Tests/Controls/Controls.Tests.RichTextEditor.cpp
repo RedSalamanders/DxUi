@@ -2770,6 +2770,99 @@ void TestRichTextEditorModifiedVisualErase()
                 "undo separates rapid word deletion from the preceding character deletion");
     }
 }
+void TestRichTextEditorSpellingSquiggleIsContinuousAcrossThemes()
+{
+    constexpr std::wstring_view source = L"spellcheckerwavefixture";
+    for (unsigned variant = 0u; variant < 3u; ++variant)
+    {
+        AttachedHostWindow window;
+        auto theme         = MakeDefaultThemePalette(variant == 1u);
+        theme.highContrast = variant == 2u;
+        window.Host().SetTheme(theme);
+        auto owned   = std::make_unique<RichTextEditor>(std::wstring(source));
+        auto* editor = owned.get();
+        editor->SetViewMode(ViewMode::Source);
+        window.Host().SetRoot(std::move(owned));
+        const float scale = window.Host().GetDpi() / 96.f;
+        Require(
+            SetWindowPos(
+                window.Hwnd(), nullptr, 0, 0, static_cast<int>(640.f * scale), static_cast<int>(220.f * scale), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) !=
+                FALSE,
+            "spelling sample has room for a single line");
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        RenderEditor(window);
+
+        WindowHostBitmapCapture plain, marked;
+        Require(window.Host().DebugCaptureBitmap(plain), "capture undecorated spelling sample without activation");
+        const auto first = editor->TryGetTextInputCaretRect(window.Host(), 0u);
+        const auto last  = editor->TryGetTextInputCaretRect(window.Host(), source.size());
+        Require(first && last, "spelling sample exposes its actual text range");
+
+        const std::array squiggle{
+            RichTextDecoration{0u, 11u, RichTextDecorationKind::Squiggle, RichTextDecorationRole::Error, RichTextAnnotationKind::SpellingError},
+            RichTextDecoration{
+                11u, source.size() - 11u, RichTextDecorationKind::Squiggle, RichTextDecorationRole::Error, RichTextAnnotationKind::SpellingError},
+        };
+        Require(SUCCEEDED(editor->TrySetDecorations(editor->Snapshot(), squiggle)), "install spelling squiggle on the current source revision");
+        RenderEditor(window);
+        Require(window.Host().DebugCaptureBitmap(marked), "capture spelling squiggle without activation");
+        Require(plain.widthPx == marked.widthPx && plain.heightPx == marked.heightPx, "paired spelling captures use the same raster dimensions");
+
+        const auto xFirst = std::max(0, static_cast<int>(std::ceil(first->left * scale) + 1.f));
+        const auto xLast  = std::min(static_cast<int>(plain.widthPx), static_cast<int>(std::floor(last->left * scale) - 1.f));
+        const auto yFirst = std::max(0, static_cast<int>(std::floor((first->top - 2.f) * scale)));
+        const auto yLast  = std::min(static_cast<int>(plain.heightPx), static_cast<int>(std::ceil((first->bottom + 7.f) * scale)));
+        Require(xLast - xFirst > static_cast<int>(10.f * scale) && yLast > yFirst, "actual spelling range fits inside the captured surface");
+
+        std::vector<float> centerY(static_cast<size_t>(xLast - xFirst), -1.f);
+        for (int x = xFirst; x < xLast; ++x)
+        {
+            float yTotal{};
+            unsigned changed{};
+            for (int y = yFirst; y < yLast; ++y)
+            {
+                const auto pixel      = (static_cast<size_t>(y) * plain.widthPx + static_cast<size_t>(x)) * 4u;
+                const auto difference = std::max({std::abs(static_cast<int>(plain.bgraPixels[pixel]) - static_cast<int>(marked.bgraPixels[pixel])),
+                                                  std::abs(static_cast<int>(plain.bgraPixels[pixel + 1u]) - static_cast<int>(marked.bgraPixels[pixel + 1u])),
+                                                  std::abs(static_cast<int>(plain.bgraPixels[pixel + 2u]) - static_cast<int>(marked.bgraPixels[pixel + 2u]))});
+                if (difference > 32)
+                {
+                    yTotal += static_cast<float>(y);
+                    ++changed;
+                }
+            }
+            if (changed != 0u)
+                centerY[static_cast<size_t>(x - xFirst)] = yTotal / static_cast<float>(changed);
+        }
+
+        float lowest  = std::numeric_limits<float>::max();
+        float highest = std::numeric_limits<float>::lowest();
+        unsigned directionChanges{};
+        int priorDirection{};
+        for (size_t column = 0u; column < centerY.size(); ++column)
+        {
+            const float y = centerY[column];
+            Require(y >= 0.f, "squiggle ink spans every column of the actual text range");
+            lowest  = std::min(lowest, y);
+            highest = std::max(highest, y);
+            if (column == 0u)
+                continue;
+            const float step = y - centerY[column - 1u];
+            Require(std::abs(step) <= 2.5f * scale, "adjacent squiggle columns join without a discontinuous jump");
+            const int direction = (step > .15f * scale) - (step < -.15f * scale);
+            if (direction != 0)
+            {
+                if (priorDirection != 0 && direction != priorDirection)
+                    ++directionChanges;
+                priorDirection = direction;
+            }
+        }
+        const float periods = static_cast<float>(centerY.size()) / (5.f * scale);
+        Require(highest - lowest >= .9f * scale && highest - lowest <= 3.f * scale, "squiggle has a visible, controlled peak-to-trough height");
+        Require(static_cast<float>(directionChanges) >= 1.4f * periods && static_cast<float>(directionChanges) <= 2.6f * periods,
+                "squiggle alternates smooth crests and troughs across the word");
+    }
+}
 void TestRichTextEditorNativeCodeCopy()
 {
     AttachedHostWindow window;
@@ -2986,6 +3079,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorGraphicalParagraphKeys);
     DXUI_RUN_TEST(TestRichTextEditorModifiedVisualErase);
     DXUI_RUN_TEST(TestRichTextEditorNativeCodeCopy);
+    DXUI_RUN_TEST(TestRichTextEditorSpellingSquiggleIsContinuousAcrossThemes);
     DXUI_RUN_TEST(TestRichTextEditorCodeFenceColorsFirstTokenBudget);
     DXUI_RUN_TEST(TestRichTextEditorNullBrushesSurvivePartialAndCompletePaint);
     DXUI_RUN_TEST(TestRichTextEditorTransactionsAndValidation);
