@@ -395,8 +395,9 @@ struct PreparedFlowchart::State
           options(inputOptions),
           epoch(inputEpoch),
           hasCardinality(HasCardinality(*graph)),
-          roundConnectors(graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() &&
-                          std::ranges::none_of(graph->edges, [](const auto& edge) { return ! edge.label.empty(); })),
+          roundConnectors(graph->family == NativeDiagramFamily::Mindmap ||
+                          (graph->family == NativeDiagramFamily::Flowchart && graph->groups.empty() &&
+                           std::ranges::none_of(graph->edges, [](const auto& edge) { return ! edge.label.empty(); }))),
           nodeLabels(graph->nodes.size()),
           edgeLabels(graph->edges.size()),
           fromCardinalities(hasCardinality ? graph->edges.size() : 0u),

@@ -216,6 +216,11 @@ before fit and pan.
   extent. The capacity probe retained all 256 nodes and 512 links across one-event and batched runs.
   The paired performance and producer qualification gates remain under section C.
   [Orthogonal visibility routing reference](https://users.monash.edu/~mwybrow/papers/marriott-diagrams-2014.pdf) · [ELK fixed-node routing](https://eclipse.dev/elk/reference/algorithms/org-eclipse-elk-alg-libavoid.html)
+- [x] **Compact native trees and F01.** Measure each mind-map subtree before placing siblings.
+  Keep the Notebook example in one row. Test the F01 document rejection return, the two
+  parallel analysis tracks and the straight frame-to-decision connection. Record diagrams
+  with the high-contrast palette and keep focus-only changes from revealing the caret.
+  Producer qualification and consumer adoption remain separate.
 - [ ] **Extend routing across subgraph boundaries.** Use explicit entry and exit ports and reserve
   enough space at group boundaries for labels and bends. Review clustered F03 separately from the
   ungrouped gallery source. Compare a bounded local reroute of neighboring links when one route

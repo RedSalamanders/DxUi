@@ -289,6 +289,31 @@ template <typename Check> inline void Geometry(Check&& check)
               mindPlan->nodes[2u].bounds.x > mindPlan->nodes[1u].bounds.x + mindPlan->nodes[1u].bounds.width &&
               mindPlan->nodes[3u].bounds.x + mindPlan->nodes[3u].bounds.width < mindPlan->nodes[0u].bounds.x,
           "mindmap lays out alternating branches on both sides of the central root");
+    const auto middleY = [](const FlowchartRect& r) { return r.y + r.height / 2.0; };
+    const auto& center = mindPlan->nodes.front().bounds;
+    check(Near(mindPlan->extent.height, center.height + 16.0) && std::ranges::all_of(mindPlan->edges,
+                                                                                     [&](const auto& edge)
+    { return std::ranges::all_of(edge.path, [&](const auto& point) { return Near(point.y, middleY(center)); }); }),
+          "the two-sided Notebook example fits in one row with three straight connectors");
+    const auto tree   = Graph(L"mindmap\n  R\n    A\n      A1\n      A2\n      A3\n    B\n    C\n      C1\n    D\n");
+    const auto packed = Place(tree, check);
+    check(packed->issue == FlowchartLayoutIssue::None && packed->nodes.size() == 9u && packed->edges.size() == 8u,
+          "asymmetric mindmap retains every branch and leaf");
+    const auto box = [&](std::size_t i) { return packed->nodes[i].bounds; };
+    check(Near(middleY(box(1)), middleY(box(3))) && Near(middleY(box(6)), middleY(box(7))) && box(6).x < box(0).x && box(7).x < box(6).x &&
+              box(5).y < box(6).y && box(6).y < box(8).y,
+          "subtrees inherit their side, smaller branches balance the deep branch and parents center on their children");
+    for (std::size_t i = 0u; i < packed->nodes.size(); ++i)
+    {
+        const auto a = box(i);
+        check(a.x >= 0.0 && a.y >= 0.0 && a.x + a.width <= packed->extent.width && a.y + a.height <= packed->extent.height,
+              "each mindmap node stays within the measured diagram");
+        for (std::size_t j = 0u; j < i; ++j)
+        {
+            const auto b = box(j);
+            check(a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y, "independent mindmap branches never overlap");
+        }
+    }
     for (const auto invalid :
          {L"mindmap\n  Root\n  Other root\n", L"mindmap\n  Root\n    Child\n   Bad indent\n", L"mindmap\n  Root\n    ::icon(fa fa-book)\n"})
     {

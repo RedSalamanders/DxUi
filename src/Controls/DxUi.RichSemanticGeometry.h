@@ -189,7 +189,8 @@ public:
     std::optional<std::size_t> HoverLinkElement(std::size_t displayOffset) const;
     std::optional<D2D1_RECT_F> ElementBounds(std::size_t element) const;
     [[nodiscard]] HRESULT TryElementBounds(std::size_t element, std::optional<D2D1_RECT_F>& output) const;
-    [[nodiscard]] HRESULT RecordDiagram(ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, DiagramDrawing& drawing) const;
+    [[nodiscard]] HRESULT RecordDiagram(
+        ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, bool preserveAuthorColors, DiagramDrawing& drawing) const;
     std::size_t CodeBlockAt(float x, float y) const noexcept;
     void DrawCodeCopyActions(ID2D1RenderTarget* target,
                              ID2D1Brush* ink,

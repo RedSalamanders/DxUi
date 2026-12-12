@@ -2192,8 +2192,14 @@ Note right of App: Keep revision
 
 The bounded `mindmap` profile draws one root and up to 127 descendants with
 space-indented levels through depth eight. Plain, rectangular, rounded and
-circular labels are supported. Branches alternate around the root; unsupported
-icons, shapes or indentation preserve the complete source with a diagnostic.
+circular labels are supported. Each branch goes to the less crowded side of the
+root. Single children line up with their parents and siblings share a rounded
+fork. Unsupported icons, shapes or indentation preserve the complete source
+with a diagnostic.
+
+Vertical flowcharts keep short returns close to their endpoints when an open
+lane exists. Shared ports can align with a decision directly below them.
+Moving focus to a toolbar and back preserves the editor's scroll position.
 
 Flowchart node styles support `stroke-width:1px` through `3px`,
 `stroke-dasharray:5 5` or `0`, bold/normal weight, italic/normal style, and
@@ -2204,7 +2210,8 @@ classes are supported. `linkStyle N` or `linkStyle default` applies width, dash
 and stroke to existing edges. An edge is stroked as one path through its bends, so a
 dashed edge's pattern runs on around a corner and a thick edge is joined there.
 Author colors are used only when their text and
-outline contrast is sufficient; high contrast and selection use theme colors.
+outline contrast is sufficient. High contrast and selection use theme colors.
+High contrast also overrides author colors in recorded SVG and PNG drawings.
 Translucent or separately shaded surfaces also retain theme colors when their
 backdrop is not known to the prepared color context.
 Unsupported properties and colors preserve source with a diagnostic.

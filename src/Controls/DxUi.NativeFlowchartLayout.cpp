@@ -408,6 +408,7 @@ struct NativeFlowchartLayout::Preparation
     std::array<bool, Nodes> ranked{};
     std::array<bool, Nodes> denseRanks{}, labeledRanks{};
     std::array<double, Nodes> denseLabelHeight{}, denseLabelFallback{}, denseArrivalDepth{};
+
     std::array<std::size_t, Nodes> denseArrivals{};
     std::array<double, Edges> denseLabelOffset{};
     bool hasDenseRoutes{};
@@ -449,7 +450,7 @@ struct NativeFlowchartLayout::Preparation
     double pieTotal{}, pieAngle{}, pieLegendY{}, pieWidth{}, pieDiameter{};
     double ganttY{}, ganttLabelWidth{}, ganttScale{};
     std::int64_t ganttMinimum{}, ganttMaximum{};
-    double mindWidth{}, mindHeight{}, mindColumn{}, mindRow{}, mindCenterX{}, mindCenterY{};
+    double mindOffset{};
     FlowchartPoint shift;
     Stage stage{};
     bool horizontal{}, bounded{}, done{}, hasCardinality{}, hasNotes{}, alignedPairs{}, alignedGroups{};
@@ -596,34 +597,7 @@ struct NativeFlowchartLayout::Preparation
         {
             if (graph->family == NativeDiagramFamily::Mindmap)
             {
-                double maximumWidth{}, maximumHeight{};
-                for (const auto& node : plan->nodes)
-                {
-                    maximumWidth  = std::max(maximumWidth, node.bounds.width);
-                    maximumHeight = std::max(maximumHeight, node.bounds.height);
-                }
-                unsigned leftDepth{}, rightDepth{}, branches{};
-                for (std::size_t index = 1u; index < graph->nodes.size(); ++index)
-                {
-                    const auto& node = graph->nodes[index];
-                    mindSide[index]  = node.mindDepth == 1u ? (++branches % 2u ? 1 : -1) : mindSide[node.mindParent];
-                    if (mindSide[index] < 0)
-                        leftDepth = std::max(leftDepth, node.mindDepth);
-                    else
-                        rightDepth = std::max(rightDepth, node.mindDepth);
-                }
-                mindColumn  = maximumWidth + 32.0;
-                mindRow     = maximumHeight + 16.0;
-                mindCenterX = Margin + static_cast<double>(leftDepth) * mindColumn + maximumWidth / 2.0;
-                mindCenterY = Margin + maximumHeight / 2.0 + (graph->nodes.size() > 2u ? static_cast<double>(graph->nodes.size() - 2u) * mindRow / 2.0 : 0.0);
-                mindWidth   = 2.0 * Margin + static_cast<double>(leftDepth + rightDepth) * mindColumn + maximumWidth;
-                mindHeight  = 2.0 * Margin + maximumHeight + (graph->nodes.size() > 1u ? static_cast<double>(graph->nodes.size() - 2u) * mindRow : 0.0);
-                if (mindWidth > MaximumExtent || mindHeight > MaximumExtent)
-                {
-                    Fail(FlowchartLayoutIssue::DiagramExtent);
-                    return;
-                }
-                Then(Stage::MindNodes);
+                ArrangeMindmap();
             }
             else if (graph->family == NativeDiagramFamily::Gantt)
             {
@@ -809,6 +783,72 @@ struct NativeFlowchartLayout::Preparation
         if (ganttY + Margin > MaximumExtent)
             Fail(FlowchartLayoutIssue::DiagramExtent);
     }
+    // Parent indices always precede their children. Reserve each subtree once,
+    // then pack the two root stacks independently. A large circle only affects
+    // its own branch. A node with one child shares that child's centerline.
+    void ArrangeMindmap() noexcept
+    {
+        constexpr double rowGap = 16.0, columnGap = 36.0;
+        struct Branch
+        {
+            double height{}, children{}, next{};
+        };
+        std::array<Branch, Nodes> branches{};
+        const auto append = [=](double& stack, double height) noexcept
+        {
+            if (stack > 0.0)
+                stack += rowGap;
+            stack += height;
+        };
+        for (auto index = plan->nodes.size(); index-- > 1u;)
+        {
+            auto& branch      = branches[index];
+            branch.height     = std::max(plan->nodes[index].bounds.height, branch.children);
+            const auto parent = graph->nodes[index].mindParent;
+            if (parent)
+                append(branches[parent].children, branch.height);
+        }
+        double left{}, right{};
+        for (std::size_t index = 1u; index < plan->nodes.size(); ++index)
+        {
+            const auto parent = graph->nodes[index].mindParent;
+            if (parent)
+                mindSide[index] = mindSide[parent];
+            else
+            {
+                mindSide[index] = right <= left ? 1 : -1;
+                append(mindSide[index] > 0 ? right : left, branches[index].height);
+            }
+        }
+        auto& root          = plan->nodes.front().bounds;
+        const double height = std::max({left, right, root.height});
+        root.y              = Margin + (height - root.height) / 2.0;
+        double nextLeft = Margin + (height - left) / 2.0, nextRight = Margin + (height - right) / 2.0;
+        double minimum = 0.0, maximum = root.width;
+        for (std::size_t index = 1u; index < plan->nodes.size(); ++index)
+        {
+            const auto parent  = graph->nodes[index].mindParent;
+            const auto& from   = plan->nodes[parent].bounds;
+            auto& to           = plan->nodes[index].bounds;
+            auto& branch       = branches[index];
+            const bool onRight = mindSide[index] > 0;
+            auto& nextTop      = parent ? branches[parent].next : (onRight ? nextRight : nextLeft);
+            to.x               = onRight ? from.x + from.width + columnGap : from.x - columnGap - to.width;
+            to.y               = nextTop + (branch.height - to.height) / 2.0;
+            branch.next        = nextTop + (branch.height - branch.children) / 2.0;
+            nextTop += branch.height + rowGap;
+            minimum = std::min(minimum, to.x);
+            maximum = std::max(maximum, to.x + to.width);
+        }
+        mindOffset   = Margin - minimum;
+        plan->extent = {maximum - minimum + 2.0 * Margin, height + 2.0 * Margin};
+        if (! Valid(plan->extent))
+        {
+            Fail(FlowchartLayoutIssue::DiagramExtent);
+            return;
+        }
+        Then(Stage::MindNodes);
+    }
     void MindNodes()
     {
         if (cursor == plan->nodes.size())
@@ -816,23 +856,18 @@ struct NativeFlowchartLayout::Preparation
             Then(Stage::MindEdges);
             return;
         }
-        const auto index   = cursor++;
-        auto& node         = plan->nodes[index];
-        const auto& model  = graph->nodes[index];
-        const auto centerX = mindCenterX + static_cast<double>(mindSide[index]) * static_cast<double>(model.mindDepth) * mindColumn;
-        const auto centerY = index == 0u ? mindCenterY : Margin + mindRow * static_cast<double>(index - 1u) + (mindRow - 16.0) / 2.0;
-        node.bounds.x      = centerX - node.bounds.width / 2.0;
-        node.bounds.y      = centerY - node.bounds.height / 2.0;
-        node.label         = {node.bounds.x + (node.bounds.width - nodeLabels[index].width) / 2.0,
-                              node.bounds.y + (node.bounds.height - nodeLabels[index].height) / 2.0,
-                              nodeLabels[index].width,
-                              nodeLabels[index].height};
+        const auto index = cursor++;
+        auto& node       = plan->nodes[index];
+        node.bounds.x += mindOffset;
+        node.label = {node.bounds.x + (node.bounds.width - nodeLabels[index].width) / 2.0,
+                      node.bounds.y + (node.bounds.height - nodeLabels[index].height) / 2.0,
+                      nodeLabels[index].width,
+                      nodeLabels[index].height};
     }
     void MindEdges()
     {
         if (cursor == graph->edges.size())
         {
-            plan->extent = {mindWidth, mindHeight};
             Then(Stage::Finish);
             return;
         }
@@ -1451,7 +1486,9 @@ struct NativeFlowchartLayout::Preparation
         const auto& edge = graph->edges[index];
         if (edge.relation == FlowchartRelation::Note || plan->edges[index].route != FlowchartRoute::Forward || rank[edge.to] != rank[edge.from] + 1u)
             return;
-        const auto row    = rank[edge.from];
+        const auto row = rank[edge.from];
+        if (routeCycles && ! horizontal && outgoing[edge.from] >= 3u)
+            rowLabelGap[row] = std::max(rowLabelGap[row], RankGap + 2.0 * PortGap);
         labeledRanks[row] = labeledRanks[row] || ! edge.label.empty();
         if (outgoing[edge.from] > 1u && incoming[edge.to] > 1u)
         {
@@ -1491,7 +1528,7 @@ struct NativeFlowchartLayout::Preparation
             const auto reserve = [&](std::size_t node, std::size_t side, FlowchartSize label)
             {
                 auto& slots       = relationshipAttachments->sides[node][side];
-                const auto width  = std::max(routeCycles ? 10.0 : PortGap, Cross(label) + Margin);
+                const auto width  = std::max(routeCycles && horizontal ? 10.0 : PortGap, Cross(label) + Margin);
                 const auto offset = slots.width + width / 2.0;
                 slots.width += width;
                 slots.labelWidth = std::max(slots.labelWidth, Cross(label));
@@ -1508,8 +1545,9 @@ struct NativeFlowchartLayout::Preparation
         // Keep authored bundles in their reserved lanes. In horizontal cyclic
         // graphs a measured label can follow a clear long-axis corridor.
         const bool nearbyReturn = back && row > rank[edge.to] && row - rank[edge.to] <= 2u;
-        const bool localReturn  = routeCycles && back && (nearbyReturn || horizontal) && edge.style != FlowchartLineStyle::Invisible &&
-                                  SupportsSeparatePorts(graph->nodes[edge.from].shape) && SupportsSeparatePorts(graph->nodes[edge.to].shape);
+        const bool localReturn  = routeCycles && back && (nearbyReturn || horizontal || graph->edges.size() <= 64u) &&
+                                  edge.style != FlowchartLineStyle::Invisible && SupportsSeparatePorts(graph->nodes[edge.from].shape) &&
+                                  SupportsSeparatePorts(graph->nodes[edge.to].shape);
         const bool forwardSkip  = graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && ! direct[index] && placed.route == FlowchartRoute::Forward &&
                                   (edge.label.empty() || (routeCycles && horizontal)) && groupMask == graph->nodes[edge.to].groupMask &&
                                   (groupMask != 0u || rank[edge.to] > row + 1u);
@@ -1940,7 +1978,7 @@ struct NativeFlowchartLayout::Preparation
                     if (std::pair{order, other} < std::pair{own, index})
                         ++preceding;
                 }
-                offset = (static_cast<double>(preceding) + .5) * (routeCycles ? 10.0 : PortGap);
+                offset = (static_cast<double>(preceding) + .5) * (routeCycles && horizontal ? 10.0 : PortGap);
             }
             return node.bounds.x + (side.count > 1u ? (node.bounds.width - side.width) / 2.0 + offset : node.bounds.width / 2.0);
         };
@@ -1961,7 +1999,12 @@ struct NativeFlowchartLayout::Preparation
             { return FlatAttachmentSide(node.shape) && x >= node.bounds.x + Margin && x <= node.bounds.x + node.bounds.width - Margin; };
             const auto soleSource = relationshipAttachments->sides[edge.from][1u].count == 1u;
             const auto soleTarget = relationshipAttachments->sides[edge.to][0u].count == 1u;
-            if (soleSource && admits(from, toX))
+            // Reserve the tip of an aligned decision for its only input. A
+            // two-slot flat face can spare half a pitch and still leave a
+            // full margin for the other connector, even before returns move.
+            const bool centeredDecision = routeCycles && ! horizontal && soleTarget && to.shape == FlowchartShape::Diamond &&
+                                          relationshipAttachments->sides[edge.from][1u].count == 2u && std::abs(fromX - toX) <= PortGap / 2.0;
+            if ((soleSource || centeredDecision) && admits(from, toX))
                 fromX = toX;
             else if (soleTarget && admits(to, fromX))
                 toX = fromX;
@@ -2174,9 +2217,9 @@ struct NativeFlowchartLayout::Preparation
                 const auto& connection = graph->edges[peer];
                 const bool back        = route.route == FlowchartRoute::Back;
                 if (connection.from == node && back == top)
-                    inner = std::max(inner, side * route.path.front().x + 10.0);
+                    inner = std::max(inner, side * route.path.front().x + (horizontal ? 10.0 : PortGap));
                 if (connection.to == node && back != top)
-                    inner = std::max(inner, side * route.path.back().x + 10.0);
+                    inner = std::max(inner, side * route.path.back().x + (horizontal ? 10.0 : PortGap));
             }
             return std::pair{inner, center + rect.width / 2.0 - Margin};
         };
@@ -2203,7 +2246,29 @@ struct NativeFlowchartLayout::Preparation
 
             // A shared port column can be straight. The flank clears the
             // boxes in the rank span when neither port column is available.
-            for (const auto lane : {source.first, target.first, flank})
+            constexpr std::size_t MaximumFeedbackLanes = 24u;
+            std::array<double, MaximumFeedbackLanes> lanes{};
+            std::size_t feedbackLaneCount{};
+            const auto addLane = [&](double lane)
+            {
+                const auto occupied = std::span(lanes).first(feedbackLaneCount);
+                if (feedbackLaneCount < lanes.size() && ! std::ranges::contains(occupied, lane))
+                    lanes[feedbackLaneCount++] = lane;
+            };
+            addLane(source.first);
+            addLane(target.first);
+            addLane(flank);
+            const bool searchLocalCorridors = ! horizontal && rank[model.from] > rank[model.to] + 2u;
+            for (const auto& node : plan->nodes)
+            {
+                if (! searchLocalCorridors || feedbackLaneCount == lanes.size())
+                    break;
+                if (node.bounds.y - FeedbackClearance >= first || node.bounds.y + node.bounds.height + FeedbackClearance <= last)
+                    continue;
+                addLane(side * (node.bounds.x - FeedbackClearance - 1.0));
+                addLane(side * (node.bounds.x + node.bounds.width + FeedbackClearance + 1.0));
+            }
+            for (const auto lane : std::span(lanes).first(feedbackLaneCount))
             {
                 const auto cross = side * lane;
                 if (cross < Margin || cross > bandLeft + bandWidth + rightWidth + Margin)
@@ -2414,7 +2479,7 @@ struct NativeFlowchartLayout::Preparation
         if (! canShorten[index] || (horizontalCycle && back != returnPass))
             return;
         const auto& model = graph->edges[index];
-        if (back && rank[model.from] - rank[model.to] <= 2u)
+        if (back && (! horizontalCycle || rank[model.from] - rank[model.to] <= 2u))
         {
             ShortenFeedback(index);
             return;

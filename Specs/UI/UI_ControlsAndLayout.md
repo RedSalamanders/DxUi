@@ -3843,10 +3843,24 @@ tags, exclusions and other directives retain the complete fence with a diagnosti
 The bounded `mindmap` profile accepts one root and up to 127 descendants, with
 space-indented levels through depth eight and consistent indentation for each
 level. Plain labels and rectangular, rounded and circular label forms are
-supported. Native layout places alternating root branches around the central
-node, connects descendants to their parents, and preserves source order in the
-accessible alternative. Icons, unsupported shapes, tabs and malformed indentation
+supported. Native layout measures subtrees from the leaves up, assigns each root
+branch to the shorter occupied side (right first on a tie), and preserves sibling
+order on that side. A single child shares the parent's centerline. The two sides
+use independent row stacks and a fixed gap between facing edges. The accessible
+alternative preserves source order. Icons, unsupported shapes, tabs and malformed indentation
 retain the complete fence with a diagnostic.
+
+Vertical cyclic flowcharts with at most 64 edges may shorten a multi-rank return
+via a clear port or an obstacle boundary. Check at most 24 candidate columns per
+side. Retain the incumbent when no shorter candidate clears the connector and
+label envelopes. Reserve 16 DIP port spacing and room for a three-way fan-out.
+A flat face may align a port to the tip of an adjacent decision when the other
+port keeps its clearance.
+
+Focus leaving or returning to a rich editor alone preserves the reading position.
+Pending requests to reveal an edited or explicitly selected caret still apply.
+Recorded diagrams use the inline edge-label contrast policy. High contrast also
+suppresses authored colors in the recorded drawing used for zoom and export.
 
 Flowchart node styles accept comma-separated `stroke-width:Npx` (1–3),
 `stroke-dasharray:5 5` or `0`, `font-weight:bold` or `normal`,

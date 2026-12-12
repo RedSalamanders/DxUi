@@ -1045,6 +1045,29 @@ void TestRichTextEditorPointerGestureExclusion()
     Require(! window.Host().GetCapturedControl() && raw->GetScrollInfo()->offsetDip == cancelled,
             "capture cancellation after primary takeover leaves no auto-scroll");
 }
+void TestRichTextEditorFocusPreservesReadingPosition()
+{
+    AttachedHostWindow window;
+    auto editor = std::make_unique<RichTextEditor>(std::wstring(500, L'\n'));
+    auto* raw   = editor.get();
+    window.Host().SetRoot(std::move(editor));
+    RenderEditor(window);
+    Require(raw->OnMouseWheel(window.Host(), {}, -WHEEL_DELTA, 0), "wheel handled");
+    RenderEditor(window);
+    Require(raw->DebugGetState().scrollOffsetDip > 0, "wheel scrolls bounded viewport");
+    const auto readingOffset = raw->DebugGetState().scrollOffsetDip;
+    for (auto* control : std::array<Control*, 3u>{raw, nullptr, raw})
+    {
+        window.Host().SetFocusControl(control, false);
+        RenderEditor(window);
+        Require(raw->DebugGetState().scrollOffsetDip == readingOffset, "focus alone does not scroll back to the caret during a toolbar round trip");
+    }
+    raw->SetSelection({500, 500});
+    window.Host().SetFocusControl(nullptr, false);
+    window.Host().SetFocusControl(raw, false);
+    RenderEditor(window);
+    Require(raw->DebugGetState().scrollOffsetDip > readingOffset, "a pending explicit selection reveal survives the same focus trip");
+}
 void TestRichTextEditorScrollAndHostClock()
 {
     AttachedHostWindow window;
@@ -2009,6 +2032,36 @@ void TestRichTextEditorDiagramStructureUsesContentInk()
         Require(editor->DebugGetState().layoutGeneration == generation && window.Host().DebugGetBrushCacheSize() == brushes &&
                     editor->Snapshot().IsSameRevision(source) && ! editor->CanUndo(),
                 "content stroke selection changes no source or warm geometry/brush ownership");
+    }
+}
+void TestRichTextEditorDiagramExportRespectsHighContrast()
+{
+    AttachedHostWindow window;
+    auto owned   = std::make_unique<RichTextEditor>(L"```mermaid\nflowchart LR\nA -->|verify| B\nstyle A fill:#123456,color:#fff,stroke:#fff\n```\n");
+    auto* editor = owned.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    window.Host().SetRoot(std::move(owned));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    for (const bool highContrast : {false, true, false})
+    {
+        auto theme         = MakeDefaultThemePalette(true);
+        theme.highContrast = highContrast;
+        window.Host().SetTheme(theme);
+        RenderEditor(window);
+        const auto document = editor->GetAcknowledgedSemanticDocument(window.Host());
+        Require(document != nullptr, "styled native diagram is ready after each theme change");
+        const auto diagram = std::ranges::find(document->Elements(), SemanticRole::Diagram, &SemanticElement::role);
+        Require(diagram != document->Elements().end(), "styled native diagram remains visible");
+        const auto element = static_cast<std::size_t>(diagram - document->Elements().begin());
+        DiagramDrawing drawing;
+        const DiagramColors colors{D2D1::ColorF(0xffffffu), D2D1::ColorF(0xffffffu), D2D1::ColorF(0x102030u)};
+        RequireSucceeded(editor->RecordNativeDiagram(window.Host(), document, element, colors, drawing), "record the theme-resolved diagram");
+        std::string svg;
+        RequireSucceeded(EncodeDiagramSvg(drawing, svg), "serialize the recorded theme colors");
+        Require(svg.contains("#102030") && svg.contains("#123456") == ! highContrast,
+                "safe authored fills return after high contrast and never override its system surface");
     }
 }
 void TestRichTextEditorNativeDiagramSelectionRaster()
@@ -3100,6 +3153,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorNativeUnicodeRoutingAndNavigation);
     DXUI_RUN_TEST(TestRichTextEditorClipboardAtomicityAndSourceContract);
     DXUI_RUN_TEST(TestRichTextEditorPointerGestureExclusion);
+    DXUI_RUN_TEST(TestRichTextEditorFocusPreservesReadingPosition);
     DXUI_RUN_TEST(TestRichTextEditorScrollAndHostClock);
     DXUI_RUN_TEST(TestRichTextEditorSelectionDrawWork);
     DXUI_RUN_TEST(TestRichTextEditorCatalogAndRebinding);
@@ -3123,6 +3177,7 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorNativeDiagramViewCapacityRecovery);
     DXUI_RUN_TEST(TestRichTextEditorNativeDiagramSelectionRaster);
     DXUI_RUN_TEST(TestRichTextEditorDiagramStructureUsesContentInk);
+    DXUI_RUN_TEST(TestRichTextEditorDiagramExportRespectsHighContrast);
     DXUI_RUN_TEST(TestRichTextEditorNativeFootnoteBlockSourceEdits);
     DXUI_RUN_TEST(TestRichTextEditorNativeFootnoteResolutionAndSourceEdits);
     DXUI_RUN_TEST(TestRichTextEditorNativeParserCapacitySourceFallback);

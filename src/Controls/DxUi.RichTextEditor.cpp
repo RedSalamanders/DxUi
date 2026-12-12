@@ -2467,7 +2467,7 @@ HRESULT RichTextEditor::RecordNativeDiagram(const ControlHost& host,
         return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
     if (element >= expected->Elements().size() || expected->Elements()[element].role != RichText::SemanticRole::Diagram)
         return E_INVALIDARG;
-    return _state->layout.SemanticGeometry()->RecordDiagram(*context, element, colors, drawing);
+    return _state->layout.SemanticGeometry()->RecordDiagram(*context, element, colors, ! host.GetTheme().highContrast, drawing);
 }
 bool RichTextEditor::ToggleSemanticTask(ControlHost& host, const std::shared_ptr<const RichText::SemanticDocument>& expected, size_t element)
 {
@@ -8949,7 +8949,10 @@ void RichTextEditor::OnFocusChanged(ControlHost& host, bool focused)
         CaretClockAccess::Stop(host, *this);
         host.CancelAnimation(*this);
     }
-    SelectionChanged();
+    // Focus can visit a floating tool while the reader has scrolled away
+    // from the caret. Keep a pending navigation request, but never invent
+    // one on blur or restore. Resynchronize text input and the caret clock.
+    SelectionChanged(true, true, true, _state->revealCaret);
 }
 void RichTextEditor::OnCaptureLost(ControlHost&)
 {
