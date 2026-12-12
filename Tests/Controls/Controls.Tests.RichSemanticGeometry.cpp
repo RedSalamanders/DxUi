@@ -986,8 +986,10 @@ void TestNativeFlowchartFeedbackCorridors()
             Require(found != graph->edges.end(), "the authored connection remains in the exact F01 model");
             return plan->edges[static_cast<std::size_t>(found - graph->edges.begin())];
         };
-        const auto& saveReturn = connection(L"Save", L"Frame");
-        const auto& retry      = connection(L"Failed", L"Stage");
+        const auto& saveReturn  = connection(L"Save", L"Frame");
+        const auto& retry       = connection(L"Failed", L"Stage");
+        const auto& keepReturn  = connection(L"Reject", L"Start");
+        const auto& frameToEdit = connection(L"Frame", L"Edited");
         Require(saveReturn.path.front().x > connection(L"Edited", L"Save").path.back().x &&
                     saveReturn.path.back().x > connection(L"Frame", L"Edited").path.front().x &&
                     retry.path.front().x > connection(L"Replace", L"Failed").path.back().x &&
@@ -996,7 +998,20 @@ void TestNativeFlowchartFeedbackCorridors()
         Require(std::ranges::all_of(retry.path, [&](auto point) { return FlowchartLayoutTests::Near(point.x, retry.path.front().x); }),
                 "F01 retry is straight through the clear shared attachment column");
 
-        const auto distance  = [](FlowchartPoint a, FlowchartPoint b) { return std::abs(a.x - b.x) + std::abs(a.y - b.y); };
+        const auto distance = [](FlowchartPoint a, FlowchartPoint b) { return std::abs(a.x - b.x) + std::abs(a.y - b.y); };
+        double returnLength{};
+        for (std::size_t leg = 1u; leg < keepReturn.path.size(); ++leg)
+            returnLength += distance(keepReturn.path[leg - 1u], keepReturn.path[leg]);
+        Require(keepReturn.route == FlowchartRoute::Back && keepReturn.hasArrow && ! keepReturn.hasLabel &&
+                    returnLength <= distance(keepReturn.path.front(), keepReturn.path.back()) + 32.0,
+                "the Keep existing document return uses a nearby clear feedback corridor");
+        Require(std::ranges::all_of(frameToEdit.path, [&](auto point) { return FlowchartLayoutTests::Near(point.x, frameToEdit.path.front().x); }),
+                "Complete native frame connects straight down to Source edited");
+        const auto& returning = connection(L"Snapshot", L"Parse");
+        const auto& math      = connection(L"Parse", L"Math");
+        Require(math.path[2].y - returning.path[4].y >= 16.0 && math.path.front().x - returning.path.back().x >= 16.0,
+                "a full lane separates the parallel recovery and equation paths at Analyze Markdown");
+
         const auto onSegment = [&](FlowchartPoint point, FlowchartPoint first, FlowchartPoint last)
         {
             if (FlowchartLayoutTests::Near(distance(first, last), 0.0))

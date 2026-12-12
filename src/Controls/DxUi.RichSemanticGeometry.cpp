@@ -235,6 +235,7 @@ struct NativeDiagramGeometry
 HRESULT RecordPreparedDiagram(const NativeDiagramPlacement& placement,
                               ID2D1DeviceContext& owner,
                               const DiagramColors& colors,
+                              bool preserveAuthorColors,
                               const std::shared_ptr<const FlowchartModel>& source,
                               DiagramDrawing& output)
 {
@@ -253,7 +254,7 @@ HRESULT RecordPreparedDiagram(const NativeDiagramPlacement& placement,
     RETURN_IF_FAILED(CountedCreateSolidColorBrush(context, colors.stroke, stroke.put()));
     RETURN_IF_FAILED(CountedCreateSolidColorBrush(context, colors.fill, fill.put()));
     std::optional<DiagramPalette> palette;
-    if (DiagramPalette::Needed(*source))
+    if (preserveAuthorColors && DiagramPalette::Needed(*source))
     {
         palette.emplace(source, context.get());
         while (! palette->Ready() && SUCCEEDED(palette->Result()))
@@ -261,6 +262,15 @@ HRESULT RecordPreparedDiagram(const NativeDiagramPlacement& placement,
         RETURN_IF_FAILED(palette->Result());
     }
     const DiagramColorContext paletteColors{colors.text, colors.stroke, colors.fill};
+    // Record the same opaque backing as the inline diagram. High contrast
+    // always uses the supplied system colors, including in SVG and PNG.
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> labelFill;
+    if (preserveAuthorColors && colors.fill.a == 1.f)
+    {
+        const auto labelColor = ResolveDiagramLabelBackground(colors.text, colors.fill);
+        if (labelColor.r != colors.fill.r || labelColor.g != colors.fill.g || labelColor.b != colors.fill.b)
+            RETURN_IF_FAILED(CountedCreateSolidColorBrush(context, labelColor, labelFill.put()));
+    }
     context->SetTarget(staged.content.get());
     bool drawn{};
     HRESULT result{};
@@ -274,7 +284,7 @@ HRESULT RecordPreparedDiagram(const NativeDiagramPlacement& placement,
                                                {},
                                                palette ? &palette.value() : nullptr,
                                                &paletteColors,
-                                               fill.get(),
+                                               labelFill ? labelFill.get() : fill.get(),
                                                1.0f,
                                                D2D1_DRAW_TEXT_OPTIONS_NONE);
     }
@@ -4625,7 +4635,8 @@ HRESULT PreparedSemanticGeometry::TryElementBounds(std::size_t element, std::opt
     output = _state->bounds[element];
     return S_OK;
 }
-HRESULT PreparedSemanticGeometry::RecordDiagram(ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, DiagramDrawing& drawing) const
+HRESULT PreparedSemanticGeometry::RecordDiagram(
+    ID2D1DeviceContext& owner, std::size_t element, const DiagramColors& colors, bool preserveAuthorColors, DiagramDrawing& drawing) const
 {
     const auto valid = [](const D2D1_COLOR_F& color) noexcept
     { return std::ranges::all_of(std::array{color.r, color.g, color.b, color.a}, [](float channel) noexcept { return channel >= 0.0f && channel <= 1.0f; }); };
@@ -4635,7 +4646,7 @@ HRESULT PreparedSemanticGeometry::RecordDiagram(ID2D1DeviceContext& owner, std::
     const auto* source    = SemanticExtensionAccess::Diagram(*_state->document, element);
     if (! placement || ! placement->paint || ! source || ! source->graph)
         return E_INVALIDARG;
-    return RecordPreparedDiagram(*placement, owner, colors, source->graph, drawing);
+    return RecordPreparedDiagram(*placement, owner, colors, preserveAuthorColors, source->graph, drawing);
 }
 std::optional<D2D1_RECT_F> PreparedSemanticGeometry::ElementBounds(std::size_t element) const
 {
