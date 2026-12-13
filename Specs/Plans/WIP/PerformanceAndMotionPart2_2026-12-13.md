@@ -245,8 +245,8 @@ source file do not run at the same time.
     `Embedded.Tests.EmbeddedAccessibility`, `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`): to
     reorder, so every test keeps the contract. Two more were corrected on 13 December 2026
     (`Embedded.Tests.PaintRegions`), the ones the sanitizer met.
-  - [ ] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
-    suite passes whole.
+  - [x] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
+    suite passes whole. It passed whole on 13 December 2026, with the two tests corrected.
 
 ## B — Compositor
 
