@@ -6934,7 +6934,13 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
             {
                 return true;
             }
-            if (! rightButton && hit.columnIndex < columnCount)
+            // W10.3: a pending cell is not a checkbox; the press selects and focuses the row without reading it.
+            const bool pendingPress = ! rightButton && hit.columnIndex < columnCount && IsRowContentPending(hit.rowIndex);
+            if (! guard.IsCurrent())
+            {
+                return true;
+            }
+            if (! rightButton && hit.columnIndex < columnCount && ! pendingPress)
             {
                 GridCellData cellData{};
                 if (! TryControlCallback([&] { modelBeforeSelect->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent())
@@ -7237,7 +7243,12 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     bool clickedCheckbox = false;
     std::optional<uint64_t> clickedCheckboxRowId;
     GridCellData cellData{};
-    if (! TryControlCallback([&] { modelBeforeSelect->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent())
+    // W10.3: a pending row's cell is not read (not a checkbox); the double-click activates the row.
+    if (const bool pendingRow = IsRowContentPending(hit.rowIndex); ! guard.IsCurrent())
+    {
+        return true;
+    }
+    else if (! pendingRow && (! TryControlCallback([&] { modelBeforeSelect->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent()))
     {
         return true;
     }
@@ -10084,6 +10095,10 @@ std::optional<size_t> Grid::ResolveCheckboxToggleColumn(size_t rowIndex) const
         return std::nullopt;
     }
 
+    if (IsRowContentPending(rowIndex) || ! guard.IsCurrent())
+    {
+        return std::nullopt; // W10.3: a pending row has no checkbox to find
+    }
     auto tryColumn = [&](size_t columnIndex) -> bool
     {
         if (! guard.IsCurrent())
@@ -10146,6 +10161,11 @@ bool Grid::ToggleCheckboxCell(ControlHost& host, size_t rowIndex, size_t columnI
         return false;
     }
 
+    // W10.3: a pending row has no value to toggle.
+    if (IsRowContentPending(rowIndex) || ! guard.IsCurrent())
+    {
+        return false;
+    }
     GridCellData cellData{};
     if (! TryControlCallback([&] { model->GetCellData(rowIndex, columnIndex, cellData); }) || ! guard.IsCurrent())
     {

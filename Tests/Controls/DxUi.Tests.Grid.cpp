@@ -7139,6 +7139,63 @@ void TestGridHoverOfAPendingRowReadsNoCell()
     Require(host.HasTooltip() && host.GetTooltipText() == L"Tooltip of row 3", "the next pointer move shows the arrived row's tooltip");
 }
 
+// Step 3: a press on a pending row selects and focuses it and reads no cell; a double-click activates the row; no checkbox of a
+// pending row toggles, by pointer, key or call.
+void TestGridPressOfAPendingRowReadsNoCell()
+{
+    struct Delegate final : DxUi::IGridDelegate
+    {
+        using IGridDelegate::OnGridCheckboxToggled;
+        using IGridDelegate::OnGridRowActivated;
+        void OnGridCheckboxToggled(DxUi::Grid&, size_t, size_t, bool) override
+        {
+            ++toggled;
+        }
+        void OnGridRowActivated(DxUi::Grid&, size_t rowIndex) override
+        {
+            activatedRows.push_back(rowIndex);
+        }
+        size_t toggled = 0u;
+        std::vector<size_t> activatedRows;
+    };
+    PendingGridWindow fixture(100u);
+    Delegate delegate;
+    fixture.grid->SetDelegate(&delegate);
+    auto& host = fixture.window.Host();
+    fixture.Paint();
+    const D2D1_RECT_F cell     = fixture.grid->GetVisibleCellRect(3u, 2u).value();
+    const D2D1_POINT_2F center = D2D1::Point2F((cell.left + cell.right) * 0.5f, (cell.top + cell.bottom) * 0.5f);
+    // The selection's accessibility snapshot reads cells itself (a later slice of W10.3 stops that). A right press never reads the
+    // pressed cell, so its reads are that snapshot's alone: the left press must read no more than it.
+    const D2D1_RECT_F otherCell = fixture.grid->GetVisibleCellRect(4u, 2u).value();
+    const D2D1_POINT_2F other   = D2D1::Point2F((otherCell.left + otherCell.right) * 0.5f, (otherCell.top + otherCell.bottom) * 0.5f);
+    fixture.model.ResetCounts();
+    static_cast<void>(fixture.grid->OnMouseDown(host, other, true, 0u));
+    static_cast<void>(fixture.grid->OnMouseUp(host, other, true, 0u));
+    const uint64_t snapshotReads = fixture.model.cellReads;
+    fixture.model.ResetCounts();
+
+    static_cast<void>(fixture.grid->OnMouseDown(host, center, false, 0u));
+    static_cast<void>(fixture.grid->OnMouseUp(host, center, false, 0u));
+    Require(fixture.model.cellReads <= snapshotReads,
+            std::format("a press on a pending row reads no cell ({} reads, {} by the snapshot alone)", fixture.model.cellReads, snapshotReads).c_str());
+    fixture.model.ResetCounts();
+    Require(fixture.grid->GetFocusedRowId() == 1003u && fixture.grid->GetSelectionModel().GetCount() == 1u, "the press selects and focuses the row");
+    Require(delegate.toggled == 0u, "a pending cell is not a checkbox");
+
+    Require(fixture.grid->OnMouseDoubleClick(host, center, false, 0u), "the double-click is handled");
+    Require(delegate.activatedRows == std::vector<size_t>{3u}, "a double-click activates the pending row");
+    Require(fixture.model.pendingCellReads == 0u && delegate.toggled == 0u, "and reads no cell and toggles nothing");
+
+    Require(! fixture.grid->RequestToggleCheckboxCell(host, 3u, 2u), "a pending row's checkbox is not toggled by a call");
+    static_cast<void>(fixture.grid->OnKeyDown(host, VK_SPACE, 0u));
+    Require(delegate.toggled == 0u && fixture.model.pendingCellReads == 0u, "nor by the space key, and no cell is read");
+
+    // Ready, the same row's checkbox toggles as before.
+    fixture.model.SetState(3u, 1u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->RequestToggleCheckboxCell(host, 3u, 2u) && delegate.toggled == 1u, "a ready row's checkbox toggles");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7156,6 +7213,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
     DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
+    DXUI_RUN_TEST(TestGridPressOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
