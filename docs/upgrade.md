@@ -403,8 +403,8 @@ No code change is needed for any of these:
   rounded rectangle), `ClearClip` and their getters, each at once or animated under a `PropertyMotion` token. See
   [transform, opacity and clip](controls.md#transform-opacity-and-clip).
 - `ControlHost::GetPaintScale()`, see [above](#paint-scale-inside-translated-controls).
-- `StackPanel::SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` (off by default): glide the children a
-  layout moved.
+- `SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` on `StackPanel`, `FlexPanel` and `FormPanel` (off by
+  default): glide the children a layout moved.
 - Asynchronous `Grid` rows (`DXUI_HAS_ASYNC_MODELS`): `ModelRowState`, `ModelRowRun`, `IGridRowAvailability`,
   `Grid::NotifyRowStatesChanged`, `GetRowRequestGeneration`, `SetPendingStateText` and `SetFailedStateText`. A model
   that does not derive

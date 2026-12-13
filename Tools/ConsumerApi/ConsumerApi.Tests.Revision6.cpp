@@ -328,6 +328,10 @@ inline void ClipCard(DxUi::Control& card)
 static_assert(std::is_same_v<decltype(&DxUi::ControlHost::GetPaintScale), float (DxUi::ControlHost::*)() const noexcept>);
 static_assert(std::is_same_v<decltype(&DxUi::StackPanel::SetLayoutTransitionEnabled), void (DxUi::StackPanel::*)(bool) noexcept>);
 static_assert(std::is_same_v<decltype(&DxUi::StackPanel::IsLayoutTransitionEnabled), bool (DxUi::StackPanel::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FlexPanel::SetLayoutTransitionEnabled), void (DxUi::FlexPanel::*)(bool) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FlexPanel::IsLayoutTransitionEnabled), bool (DxUi::FlexPanel::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FormPanel::SetLayoutTransitionEnabled), void (DxUi::FormPanel::*)(bool) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FormPanel::IsLayoutTransitionEnabled), bool (DxUi::FormPanel::*)() const noexcept>);
 static_assert(std::is_same_v<decltype(DxUi::PointerDetails{}.timeUs), uint64_t> && DxUi::PointerDetails{}.timeUs == 0u);
 static_assert(DXUI_HAS_PAGE_SNAPSHOT_STATISTICS == 1);
 static_assert(std::is_same_v<decltype(DxUi::EmbeddedStatistics{}.pageSnapshotBytes), uint64_t>);

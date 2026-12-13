@@ -5750,8 +5750,8 @@ public:
     [[nodiscard]] uint64_t DebugGetMeasureCount() const noexcept;
 
     // Layout transition (off by default). The same contract as StackPanel::SetLayoutTransitionEnabled: when on, a layout change
-    // made by ApplyLayout glides the fields it moves (a field whose height grows moves the fields below it; with several columns
-    // only the fields after it in its column and a field that changes column move) from where they were drawn to their new places
+    // made by ApplyLayout glides the fields it moves (a field whose height grows moves the fields below it; with several columns,
+    // the fields of the rows below its row, and a field that changes column) from where they were drawn to their new places
     // on the design system's spatial spring, and a field shown for the first time fades in and grows from 92 % at its place. Only
     // the drawing moves: every field's bounds are final at the change, so hit testing, focus, keyboard navigation and UI
     // Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI, the flow
