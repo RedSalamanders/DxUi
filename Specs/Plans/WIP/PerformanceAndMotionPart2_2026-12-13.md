@@ -1,0 +1,383 @@
+# Performance and motion plan, part 2: what remains of motion, layers and scale, 13 December 2026
+
+Status: ACTIVE — created on 13 December 2026, when the developer closed the
+[performance and motion plan](PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec with the
+remaining part, remove it from the previous one and move it to done". This plan holds everything that remains of it.
+A ticked item is implemented; an unticked item is not. A box marked "in pull request 406 at the time of writing" is
+work a worker was doing when this plan was written; it is ticked only when it lands with its tests.
+
+- **Owning contracts**: [performance and resources](../../Core/Core_PerformanceAndResources.md),
+  [architecture](../../Core/Core_Architecture.md), [controls and layout](../../UI/UI_ControlsAndLayout.md),
+  [input and accessibility](../../UI/UI_InputAndAccessibility.md), [design system](../../UI/UI_DesignSystem.md),
+  [embedded rendering](../../Rendering/Rendering_EmbeddedD3D11.md),
+  [Win32 host](../../Rendering/Rendering_Win32Host.md), [validation](../../Testing/Testing_Validation.md) and
+  [documentation](../../Core/Core_Documentation.md).
+- **Coordinated plans**: [remaining work](RemainingWork_2026-11-04.md) owns D-P1 and D-Q1, as before.
+- **Item numbers**: every item keeps the number it had in part 1 (`W5.9`, `W10.3`, ...), because code comments and
+  tests name them. An item built in part keeps its number in both plans; here its title ends with "(rest)" and its
+  first line says what part 1 delivered.
+- **Measurements**: receipts of this plan go under `Measurements/PerformanceAndMotionPart2_2026-12-13/`. Receipts of
+  part 1 stay under `Measurements/PerformanceAndMotion_2026-11-13/`.
+- **Budgets, assumptions and fixtures**: `G1`–`G15`, `A1`–`A16` and `FX1`–`FX14` are those of part 1 and keep
+  their definitions there. Budgets `G6`, `G7`, `G14` and `G15` get their receipts in this plan.
+
+## What part 1 delivered
+
+Part 1 ticked 69 of its 92 items in full: measurement (`W0`), correctness (`W1`), quick wins (`W2`), the frame clock
+and API revision 6 (`W3`), the region fallback after the `W4.0` no-go (`W4.7`, `W4.9`, `W4.10`), the motion core,
+animated assignment, render effects, scrolling feel and pointer input (`W5.1`–`W5.3`, `W5.7`, `W5.8`), text, rich
+documents, accessibility and memory (`W6`–`W9`) and the borrowed scheduler (`W10.2`). Eight items were built in part
+and their rest is here; eight were closed unbuilt or as written; six not started moved here whole; and `W0.10`,
+left open in part 1, has its judged run here.
+
+## Decisions that bind the remainder
+
+The developer's decisions, in the developer's words where they have a name; each binds the items named.
+
+- **"Twice the window"**: the layers' cap is twice the bytes of the window's surface; blur surfaces are counted
+  beside (`W5.9`, `W9.8`).
+- **"Yes, allow 1 level"**: a partly covered layer pixel may differ by 1 level, an opaque or transparent one by none
+  (`W5.9`, tab drag picture).
+- **"Not now, internal"**: no public API for layers (`W5.9`, `W9.8`).
+- **"Next frame"** (13 December 2026): the promotion rule of layers (`W5.9`).
+- **Refused states** stay in the main surface (`W5.9`).
+- **Popup material on a layer**: NOT decided; until it is, popups stay out of layers (`W5.9`).
+- **"Opt-in per panel"**: layout transitions (`W5.5`).
+- **"Yes, content only"** (a pending row keeps its identity), **"Slow pulse"**, **"Refuse the copy"** and **"Model
+  publishes a row"**, and **"Add failed text"** (13 December 2026) (`W10.3`).
+- **"Library only"**: the `Grid` gate `G3` counts the library's own allocations (`W10.1`, `W10.3`).
+- **"Lifted tab"**, **"Once, at the drop"**, **"Escape only"**, **"Yes, add the keys"** and **"Yes, keep it"** (tab
+  drag picture).
+- **Measurement**: memory and CPU are measured on the hardware adapter and on WARP (every item).
+- **On-screen runs**: an on-screen judged run is never started without the developer's agreement, asked before each
+  run (`W0.10`, `W10.1`).
+- **Default presentation mode**: still the developer's to decide (`A5` of part 1; `W5.9`–`W5.11`).
+
+## Order of work
+
+Section A closes what part 1 built and needs no new design. Section B builds compositor layers; `W5.10`, `W5.11` and
+`W9.8` need `W5.9`. Section C holds the items not started and the tab drag picture. Two items that edit the same
+source file do not run at the same time.
+
+## A — Close-out of what part 1 built
+
+- [ ] **W0.10 Scroll prototype, three ways (rest).**
+  - **Part 1**: the plan of part 1 records the three prototypes as built and kept unmerged until the judged run; they
+    are not in the repository (to confirm where they are kept).
+  - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper
+    than a full repaint; `Present1`'s scroll rectangle is unused (`W4.9` passes no `pScrollRect`).
+  - **Change**: the judged scroll run on screen (`./performance-scroll.ps1`, about 7 minutes, a window on the 120 Hz
+    display) on `FX9` at 120 Hz for (a) full repaint, (b) scroll-rectangle band repaint, (c) a DirectComposition
+    visual offset over a retained surface. It needs the developer's agreement before each run. Then, by the rule
+    below, the scroll rectangle of `W4.9` that waits for it: scrolling an opaque viewport with no translucent overlay
+    across its edge passes `DXGI_PRESENT_PARAMETERS::pScrollRect`/`pScrollOffset` and repaints only the exposed band
+    and overlays; the embedded equivalent is a copy inside DxUi's own texture during preparation.
+  - **Gate**: the receipt exists for (a)–(c), with missed frames, UI-thread CPU and resident and video bytes. Decision
+    rule: if (b) gives 0 missed frames (`G6`), `W4.9`'s scroll rectangle is built and `W5.9` serves transforms and
+    opacity, not scrolling; if only (c) does, `W5.9` adds scroll layers (its slice 7) under the layer cap and the
+    scroll rectangle is not built; if (a) already does, neither adds scroll-specific work. With the scroll rectangle,
+    `W4.9`'s third gate clause: `FX9` at 120 Hz, 0 missed frames (`G6`).
+  - **Needs**: the developer's agreement for each run; a quiet machine with a 120 Hz display. **Size**: M.
+
+- [ ] **W5.4 Motion in every control (rest).**
+  - **Part 1**: slice one ([fragment](../../../Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
+    `ProgressBar`, `ThroughputGraph`, `PageIndicator`, `TabControl` selection, `Splitter`, `NumericStepper`,
+    `ColorSwatch` and the `ColorPicker` focus ring, with the shared motion probe and the frozen-progress captures.
+  - **Why**: the state changes users notice most should move through the motion core; the rows below still use their
+    own patterns or snap.
+  - **Change**: the allocation proof on the window host. Slices two and three: the item does not name them, so these
+    are the rows of its catalog that slice one does not cover (to confirm the grouping):
+    - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
+    - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
+      highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
+    - `Grid` hover and selection highlight and sort glyph (`spring.micro`), spinner and marquee (`curve.loop`,
+      `steps` for the spinner); rows after sort and column resize and reorder drop are `W5.5`.
+    - `ComboBox` popup open and close (`spring.spatial` offset and `curve.fade`) and item highlight (`spring.micro`).
+    - `MenuPopup` open and close, row highlight and slider item; `MenuBar` item highlight.
+    - `TooltipLayer` show and hide (`curve.fade`, with the tooltip state machine).
+    - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` (clock owned by `W3.2`; to confirm
+      whether it is still owed).
+    - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
+    - `TagPicker` hover, press and selection (`spring.micro`).
+    - Popup elevation: the item's text names a cross-fade of two cached nine-slice shadows (`W4.4`), which was closed
+      unbuilt (to confirm what replaces it).
+  - **Gate**: as in part 1: a catalog test drives each row's state change on `FX11` and requires one `MotionValue`
+    start; `G14` at 30/60/144/240 Hz; 0 ticks after settle and under reduced motion; a tooling test finds 0 transition
+    fields or `EvaluateEasing` calls outside the motion core; harness gallery captures at frozen progress 0, 0.5 and 1
+    per row in Light, Dark and High Contrast; 0 allocations per animated frame on the window host.
+  - **Needs**: nothing new. **Size**: L.
+
+- [ ] **W5.5 Layout transitions (rest).**
+  - **Part 1**: the shared before/after recorder, the `Tree`'s expand and collapse glide, and `StackPanel`'s opt-in
+    `SetLayoutTransitionEnabled` (off by default) ([fragment](../../../Changes/2026-12-08-layout-transitions.md)).
+  - **Why**: panels, `Grid` rows and `TabControl` reorder still jump.
+  - **Change**:
+    - [ ] `FlexPanel` and `FormPanel` adopt the recorder, opt-in per panel (in pull request 406 at the time of
+      writing).
+    - [ ] A removed child fades out as a short-lived picture from `W5.6`'s snapshot (today it is removed at once).
+    - [ ] `Grid` visible rows glide after a sort or an insert.
+    - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
+  - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5. Known defects to correct or
+    to state as limits: in the `Tree`, a collapse glide runs one frame early under a moving ancestor, and an empty band
+    `[1,1)` occurs; a `ScrollPanel` clamp jump is untested; a child held in a compositor layer is not glided.
+  - **Needs**: `W5.6` (the snapshot). **Size**: M.
+
+- [ ] **W5.6 Connected transitions (rest).**
+  - **Part 1**: `PageHost` transitions drawn from the pages' content, with the connected element's flight
+    ([fragment](../../../Changes/2026-12-07-connected-transitions.md)).
+  - **Why**: what the item's gate still lacks (to confirm: part 1 left no record row for this item; the list below
+    compares the gate with the fragment).
+  - **Change**: none planned; the gate's open clauses are proved or stated as limits.
+  - **Gate**: the clauses the fragment does not show as met (to confirm each): a retarget mid-flight moves no element
+    by more than 0.5 device px and keeps `|Δx'| = 0`; a source destroyed mid-flight completes from the snapshot,
+    clean under ASan; reduced motion "reduce" is a cross-fade only (it needs `W5.14`'s `Reduce` mode) and "remove"
+    lands at once; the harness gallery capture at frozen progress 0.5 (captures exist under
+    `Measurements/PerformanceAndMotion_2026-11-13/W5.6/`; to confirm they meet the clause). Snapshot bytes count
+    against the `W9.8` cap when it exists (today a 16 MiB budget per `PageHost`).
+  - **Needs**: `W5.14` for the "reduce" clause; `W9.8` for the cap. **Size**: S.
+
+- [ ] **W5.12 Materials (rest).**
+  - **Part 1**: overlay materials no longer read the screen: the DWM transient backdrop on popup windows, the view's
+    own surface blurred under in-window lists, no GDI capture
+    ([fragment](../../../Changes/2026-12-07-overlay-materials.md)).
+  - **Why**: the item's checks are not all run.
+  - **Change**: correct or explain the one failing random seed (`0x5EED103F`, a combo box popup, step 29).
+  - **Gate**: the 200 window seeds in Debug, run; a short third review; the focus-taking menu suites run on it.
+  - **Needs**: nothing. **Size**: S.
+
+- [ ] **W5.13 Crisp geometry in motion (rest).**
+  - **Part 1**: hairlines on whole device pixels, and the device-scale paint of translated subtrees (the developer:
+    "Keep it") with the new `ControlHost::GetPaintScale()`
+    ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)).
+  - **Why**: one difference and several checks are open.
+  - **Change**: explain or remove a 4-pixel difference of at most 2 levels on `TabControl` at 144 DPI for moves of 59
+    to 61 pixels; settle the Direct2D-alone point (to confirm what it is); write the gate's text. Widening the
+    device-scale paint to `ScrollPanel` content is NOT decided: the developer wants numbers first.
+  - **Gate**: gallery captures; a short review. Known and told, kept as stated limits: inside a sliding parent a
+    scaled control is antialiased differently; application paint code written before this change draws wrongly under
+    a translated ancestor in three cases.
+  - **Needs**: nothing. **Size**: S.
+
+- [ ] **W10.1 One virtualizer (rest).**
+  - **Part 1**: the code of every round (list extents for `Tree`, `ComboBox` popup, `Grid` and menu popup), the `FX9`
+    receipts and their README under `Measurements/PerformanceAndMotion_2026-11-13/W10.1/`
+    ([fragment](../../../Changes/2026-12-08-one-virtualizer.md)).
+  - **Why**: the gate is measured in part only.
+  - **Change**: none planned.
+  - **Gate**: the memory series at the proof round; the `G6` judged run (0 missed frames on hardware; on screen, so
+    with the developer's agreement); the focus-taking menu suites and a new `FX4` menu receipt; the Implementation
+    record row. `G3` counts the library's own allocations ("Library only").
+  - **Needs**: nothing. **Size**: S.
+
+- [ ] **W10.3 Asynchronous models (rest).**
+  - **Part 1**: for the `Grid`: pending and failed rows, placeholders, every reader and UI Automation
+    ([fragment](../../../Changes/2026-12-11-async-models.md)).
+  - **Why**: the `Tree` still answers synchronously, and the gate, documentation and review are open.
+  - **Change**:
+    - [ ] The placeholders' slow pulse ("Slow pulse") (in pull request 406 at the time of writing).
+    - [ ] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
+      children are pending, where the model publishes one row of its own ("Model publishes a row").
+    - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
+    - [ ] Documentation, the design system page and the gallery (light, dark and High Contrast).
+    - [ ] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
+      public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
+      UI Automation name and its cells' status (in pull request 406 at the time of writing).
+    - [ ] An independent review.
+  - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
+    arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
+  - **Needs**: nothing new. **Size**: M.
+
+### Checks owed across items
+
+- [ ] The focus-taking suites (`Menu`, `MenuResources`, `MenuResourceScaling`, `MenuTextLayoutResources`, the
+  `NativeTextInput` point-query test) on the changes named above and on two `W5.7` menu tests.
+- [ ] Pins for the new public surface in `Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp`: `GetPaintScale`,
+  `SetLayoutTransitionEnabled`, `IGridRowAvailability`.
+- [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
+  `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout.
+- [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
+  to 596 B.
+- [ ] The embedded host delivers a pointer move twice.
+- [ ] UI Automation raises no bounds-changed event for rich elements.
+- [ ] Thumb sizes at 150 and 175%.
+
+## B — Compositor
+
+- [ ] **W5.9 Compositor layers (rest).**
+  - **Part 1**: the mechanism only (`src/Controls/DxUi.CompositionLayers.*`), reachable from tests, used by NO
+    control; the promotion rule "Next frame"; six refusals (page transition, device scale, open paint layer, ancestor
+    transform, backdrop pane, popup material).
+  - **Why**: every slide, fade or scroll repaints the window on the UI thread, so a busy UI thread stalls motion (`G7`
+    today: every frame).
+  - **Change**: first the open points of the third independent review of slice 1, whose verdict is "not yet safe to
+    build slice 2 on, though it is close":
+    - [ ] M1: clips pushed by ancestors (a `ScrollPanel` viewport, a rectangular clip effect) are neither refused nor
+      reproduced in the layer (in pull request 406 at the time of writing).
+    - [ ] M2: the result of `Commit` is ignored under the next-frame rule (in pull request 406 at the time of writing).
+    - [ ] M3: at the start of a page transition the card is shown twice, in different places, for about three
+      presented frames.
+    - [ ] M4: the owner's own render effects are not refused.
+    - [ ] M5: the next-frame rule relies on an order of commit and present that DirectComposition does not document;
+      verify it at screen level.
+    - [ ] L1: a committed layer that meets a backdrop pane or popup material publishes the Solid fill above the blur.
+    - [ ] L2: a `W5.5` layout glide is ignored (suspected).
+    - [ ] L3: layer bytes are miscounted.
+    - [ ] L4: the layers object outlives its last layer.
+    - [ ] L5: test switches are compiled into the product.
+    - [ ] L6: some tests test only test-only code or can pass on wrong code.
+
+    Then the slices of the design, in order, each in composition mode only, adding no thread, timer or swap chain:
+    - [ ] Slice 2: offset, opacity and clip; commit-only frames at the paced compositor time; promotion and demotion.
+    - [ ] Slice 3: regions, the cover rule and a layer verifier.
+    - [ ] Slice 4: automatic popup promotion, the cap and its reporting, the cap's text in the performance contract.
+    - [ ] Slice 5: `PageHost` transitions.
+    - [ ] Slice 6: hardening (unseen release, resize, DPI change, retarget and detach) and hardware receipts.
+    - [ ] Slice 7, last, only if `W0.10`'s rule chooses (c): the scroll layer.
+
+    Popup material on a layer is NOT decided. Measured on 13 December 2026 on 64 cases: no case within 1 level, 123 to
+    3,383 pixels 2 levels off per case, up to 6 pixels 3 or more, largest 6 levels, 12 to 89 opaque pixels differing
+    in the dark theme. Until the developer decides, popups stay out of layers. The design's other questions (popup
+    linger, whole-pixel offsets, connected transitions, drag ghosts, tooltip over a layer, the layer memory fixture,
+    the header member) are not recorded as decided (to confirm).
+  - **Assumes**: `A5`, `A3`: native composition mode only; embedded hosts get no layers.
+  - **Gate**: layered output equals a full repaint on WARP within "Yes, allow 1 level"; hit testing and UI Automation
+    bounds match under layer offset; device loss rebuilds layers with 0 live objects leaked at teardown; layer memory
+    reported; the cap is "Twice the window". **Kill** (part 1): if layer memory for `FX5` exceeds 32 MiB, `W5.10` stays
+    opt-in per scroller (to confirm how this figure reads under "Twice the window"). **Kill** (design): K1, a
+    difference at a fully opaque or transparent layer pixel or of more than 1 level anywhere stops the item; K2, a
+    presented frame with the subtree missing keeps layers test-only until fixed; K3, a promotion costing more than
+    one frame at 60 Hz promotes one frame ahead of motion or drops popup promotion; K4, commit-only frames that
+    cannot be paced without a new timer or thread leave moves repainted and the gain moves to `W5.11`.
+  - **Needs**: `W0.9` (part 1); `W0.10` for slice 7 only. **Size**: L.
+
+- [ ] **W9.8 Retained-scene and layer caps.**
+  - **Moved whole from part 1.** After the `W4.0` no-go no retained operation, tile or atlas exists (`W4.3` closed
+    unbuilt), so what this item caps is layers (`W5.9`), in-window blur and popup backdrops.
+  - **Why**: one 4K layer or blur scratch is 33,177,600 B. The 64 MiB embedded cap bounds one surface with a 128 MiB
+    replacement peak; it is not a per-view budget, and `WindowHost` has no cap.
+  - **Change**: add to [performance and resources](../../Core/Core_PerformanceAndResources.md), beside the surface
+    cap, the layer cap "Twice the window" (twice the bytes of the window's surface), with blur surfaces counted beside;
+    layer bytes are internal ("Not now, internal"), read through counters and test accessors. Trim at preparation
+    start only. The part 1 text named 32 MiB on ComplexUi and a 16 MiB tile cap from `A16` (to confirm what remains
+    of them).
+  - **Gate**: `FX5`, `FX9`, `FX12` at 4K: layer bytes within the cap; embedded replacement peak ≤ 128 MiB; 0 trims
+    outside preparation start.
+  - **Needs**: `W5.9`, `W9.1`. **Size**: M.
+
+- [ ] **W5.10 Independent scrolling.**
+  - **Moved whole from part 1.**
+  - **Why**: scrolling, fling and overscroll run on the UI thread (`W5.7`), so they hitch whenever it is busy.
+  - **Change**: DirectManipulation viewports for `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` drive the scroll
+    layer's offset on the compositor: pan, inertia, rails and overscroll continue while the UI thread is busy. The UI
+    thread receives viewport updates and paints content ahead of the scroll into the virtual surface. Keyboard, wheel
+    and UI Automation scrolling go through the same viewport. Composition mode only; elsewhere the `W5.7` fling.
+  - **Assumes**: `A5`, `A13`.
+  - **Gate**: `FX9` fling with the UI thread blocked for 500 ms: presented offset keeps advancing (`W0.8` trace); `G7`
+    0 UI-thread frames after the first while panning; `G6` on hardware; touch pan without mouse promotion; UIA
+    ScrollPattern and keyboard parity tests. **Kill**: without UIA and keyboard parity the scroller stays opt-in.
+  - **Needs**: `W5.8`, `W5.9` (its scroll layer, slice 7), `W5.7`. **Size**: L.
+
+- [ ] **W5.11 Compositor animations.**
+  - **Moved whole from part 1.**
+  - **Why**: every animated frame is a UI-thread tick and repaint; DirectComposition runs animations of visual
+    properties in the composition engine from cubic segments
+    ([animation](https://learn.microsoft.com/en-us/windows/win32/directcomp/animation)).
+  - **Change**: for a property on a layer (offset, opacity), the `MotionValue` is sampled once into cubic segments that
+    match position and velocity at each knot, refined until the error is below 0.25 device px (offset) or 1/255
+    (opacity), and handed to `IDCompositionAnimation`: `PageHost` slide and fade, popup open and close, connected
+    transitions (`W5.6` snapshots as layer content), indeterminate progress (repeat). The UI thread draws the first
+    frame; a retarget resamples from the analytic value and velocity at the retarget time. The embedded host publishes
+    layer-and-curve descriptions (texture region, property, segments, start time) that the application may animate;
+    if it does not, the control falls back to the `W3.5` animation request.
+  - **Gate**: `G7` on `FX11` in composition mode: 0 UI-thread frames between the first frame and settle; segment error
+    within the bound against the closed form at 240 Hz sampling; retarget keeps `|Δx'| = 0`; reduced motion creates 0
+    animation objects; embedded: descriptions published and the fallback ticks only while unconsumed.
+  - **Needs**: `W5.1`, `W5.6`, `W5.9`, `W3.5`. **Size**: M.
+
+## C — Not started
+
+- [ ] **W5.14 Reduced-motion policy.**
+  - **Moved whole from part 1.**
+  - **Why**: each control tests `theme.reducedMotion` itself, and the only behaviour is "remove", so a page change
+    loses its spatial cue entirely.
+  - **Change**: `MotionPolicy` becomes the single policy object read by `MotionValue`, with modes `Full`, `Reduce`
+    (spatial motion becomes a `curve.fade` cross-fade; loops rest) and `Remove` (instant).
+    `ThemePalette::reducedMotion` maps to `Remove`, keeping today's semantics; an application selects `Reduce`
+    explicitly. The policy, its tokens and the guideline land together (`A11`).
+  - **Gate**: `FX11` under `Remove`: 0 ticks; under `Reduce`: 0 non-zero transforms or offsets in any frame and ticks
+    only for the fade duration; a tooling test finds 0 direct `reducedMotion` reads outside the policy; harness gallery
+    capture of a `Reduce` page change at frozen progress 0.5.
+  - **Needs**: `W5.1`, `W5.4`. **Size**: S.
+
+- [ ] **W5.15 `Expander` control.**
+  - **Moved whole from part 1.**
+  - **Why**: the catalog has no collapsible section. An application builds one from a `Button` with the `Disclosure`
+    variant, which animates only its chevron and exposes ExpandCollapse; "the application updates the state, content
+    visibility and focus" ([controls guide](../../../docs/controls.md)). Every product therefore re-implements the
+    header, the content toggle, the focus rule and the layout, and the content appears and disappears without motion.
+  - **Change**: a new catalog control `Expander`: a header row (title, optional leading icon, optional trailing
+    summary) and one content child, with `SetExpanded`/`IsExpanded`, a changed callback, and the caller-acknowledged
+    mode of the disclosure contract in [controls and layout](../../UI/UI_ControlsAndLayout.md). It reuses
+    `DrawDisclosureChevron`. On a toggle the layout commits once to the final state; the content is revealed or hidden
+    through `W5.3` clip and opacity on `spring.spatial`, and the siblings below glide through `W5.5`, so no layout
+    runs during the motion. Collapsed content leaves navigation, input, ticking, painting and the UI Automation tree
+    (`W3.4`). The header exposes ExpandCollapse only, named from its title; Enter and Space toggle; focus moves to the
+    header when focused content collapses. As a new control it lands with its catalog and factory entry, interaction
+    tests, a populated gallery tile, a `docs/controls.md` entry and a design-system guideline and preview. A group that
+    keeps only one section open is not part of this item.
+  - **Assumes**: `A11`; the one exception to `A14`, at the developer's request.
+  - **Gate**: interaction tests for pointer, keyboard and focus, and UI Automation ExpandCollapse state and events
+    through the test client; an `Expander` above ten siblings added to `FX11`: one toggle starts one motion per moved
+    item, 0 `Measure`/`Arrange` calls during the glide and 0 ticks after settle (`W0.1`); collapsed content shows 0
+    ticks, 0 paints and no nodes in the snapshot; reduced motion lands at once; harness gallery captures at frozen
+    progress 0, 0.5 and 1 in Light, Dark and High Contrast.
+  - **Needs**: `W5.1`, `W5.3`, `W5.5`, `W3.4`. **Size**: M.
+
+- [ ] **W10.4 DxUi-owned GPU backend (conditional).**
+  - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes
+    at least half of dirty-frame CPU to `d2d1` and `dwrite`; otherwise the item is closed unbuilt. Since then `W4.1`
+    and `W4.2`, which it needs, were closed unbuilt after the `W4.0` no-go, so no retained command list exists for its
+    translating sink to read, and `W4` ended with `W4.10`. Whether the item is closed unbuilt, or restated with a new
+    condition and a new source of draw operations, is the developer's decision (to confirm).
+  - **Why**: Direct2D's per-primitive CPU submission remains after `W4`.
+  - **Change** (as written in part 1): controls keep authoring with Direct2D; a translating `ID2D1CommandSink` turns
+    retained command lists into instanced D3D11 draws: signed-distance quads for rectangles, rounded rectangles,
+    borders and shadows; text from a DirectWrite-rasterized atlas; images as textured quads; anything unrecognized
+    rasterized by Direct2D into an atlas tile. Spike, two weeks: rectangles, rounded rectangles and Latin text on
+    `FX5`. Prerequisite: an explicit state set-and-restore rule for drawing on a borrowed D3D11 context in
+    [embedded rendering](../../Rendering/Rendering_EmbeddedD3D11.md), drafted before the spike.
+  - **Assumes**: `A2`, `A4`.
+  - **Gate**: go only with ≥ 3× lower hardware CPU per dirty frame on `FX5` and the antialiasing differences accepted
+    in a harness gallery review of the `FX5` and `FX12` captures; exact BGRA parity is not claimed.
+  - **Needs**: `W0.7`; `W4.1` and `W4.2` (closed unbuilt). **Size**: L.
+
+- [ ] **Tab drag picture (`TabControl`).**
+  - **Added by the developer** on 12 and 13 December 2026, outside the 92 items of part 1.
+  - **Why**: a dragged tab has no picture today, the order changes at every tab the pointer passes, a cancelled drag
+    leaves the order changed, and keyboard users cannot reorder tabs.
+  - **Decisions**: "Lifted tab": an opaque copy with the popup shadow, held to the strip's row, the grab point kept.
+    "Once, at the drop": one reorder, one layout, one `onTabReordered(original, final)` at the drop; none for a cancel
+    or a drop at the start. "Escape only": Escape or a lost capture cancels; a release anywhere drops at the gap. "Yes,
+    add the keys": Ctrl+Shift+Left and Right move the selected tab one place, mirrored right to left, only while
+    reordering is enabled. "Yes, keep it": finger and pen drag tabs as today; untested on a real touch screen.
+  - **Change**, in five slices:
+    - [ ] 1: one reorder at the drop, Escape cancels (in pull request 406 at the time of writing).
+    - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`).
+    - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
+    - [ ] 4: the picture in a compositor layer (needs `W5.9`).
+    - [ ] 5: the keys.
+  - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
+    repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
+    main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
+    cancel at once; gallery captures mid-drag at frozen progress 0.5 in light, dark and High Contrast, left to right
+    and right to left. **Kill**: if the layer path cannot meet the equality bound or shows a double shadow, slice 4 is
+    dropped and the picture stays in the main surface.
+  - **Needs**: `W5.5` for slice 2; `W5.9` for slice 4. **Size**: L.
+
+## Implementation record
+
+A ticked item has its code, deterministic tests, contract text and changelog fragment. This table lists what a ticked
+item still leaves open and where its implementation differs from its text.
+
+| Item | Left open or different | Closes with |
+| --- | --- | --- |

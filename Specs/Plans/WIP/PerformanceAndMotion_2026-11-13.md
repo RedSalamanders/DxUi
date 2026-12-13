@@ -1,7 +1,16 @@
 # Performance and motion plan: speed, frame rate, memory and animation, 13 November 2026
 
-Status: ACTIVE — implementation started on 13 November 2026. A ticked item is implemented, with the commit whose
-subject carries its id; an unticked item is not. Line anchors in unticked items were read before implementation
+Closed on 13 December 2026 by the developer's decision, with what was built, and archived; everything that remains
+is in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md), under the same item numbers. Of the 92 items, 69
+are ticked in full and 8 are ticked as delivered in part (`W5.4`, `W5.5`, `W5.6`, `W5.9`, `W5.12`, `W5.13`, `W10.1`,
+`W10.3`), each with a line naming its rest in part 2; 8 are closed unbuilt or as written (`W4.1`–`W4.6`, `W4.8`,
+`W6.1`); 6 not started moved to part 2 whole and keep one line here (`W5.10`, `W5.11`, `W5.14`, `W5.15`, `W9.8`,
+`W10.4`); and `W0.10` stays open, its judged run in part 2. The Implementation record and the ticked items are kept
+as written.
+
+Status: CLOSED — implementation ran from 13 November to 13 December 2026. A ticked item is implemented, with the
+commit whose subject carries its id; an item ticked "delivered in part" is implemented as far as its text now says;
+an unticked item is not. Line anchors in unticked items were read before implementation
 began and implemented items move the cited code, so locate it by symbol. An unticked item whose first line says
 it is closed will not be built as written. This is the single plan for making DxUi faster, raising
 its frame rate, lowering its memory use and animating every interactive change. It replaces three documents, now
@@ -200,7 +209,10 @@ Decided by the developer on 23 November 2026. The plan stays one document; the w
    delivered 22 items on 4 December 2026. The [archived closeout](../Done/PR374Closeout_2026-12-03.md) records
    the review, final candidate and native qualification.
 3. **`W5` Motion and `W10` Scale.** All 15 items of `W5` and all 4 items of `W10` move to a later pull request. No
-   item of this plan waits for them, so the order of the other waves does not change.
+   item of this plan waits for them, so the order of the other waves does not change. Step 3 is pull request 406,
+   open at the time of the split. On 13 December 2026 the developer closed this plan with what step 3 had built;
+   what it had not built, with the points below that it carried, moved to the
+   [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 What moves with step 3:
 
@@ -430,6 +442,10 @@ hardware, memory that is attributed, and two experiments that choose the archite
   - **Needs**: `W0.3`, `W0.6`, `W0.7`, `W0.8`. **Size**: M.
 
 - [ ] **W0.10 Scroll prototype, three ways.**
+  - **Left open at the split** (13 December 2026): the [delivery section](#delivery-in-pull-requests) records the
+    prototypes as built and kept unmerged until the judged run; the repository holds no prototype and no receipt of
+    this item. The judged run on screen and the scroll rectangle of `W4.9` that waits for it are `W0.10 (rest)` in
+    the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md). The text below is kept as written.
   - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper
     than a full repaint; `ScrollPanel` only clips (`DxUi.Controls.cpp:11311`), and `Present1`'s scroll rectangle is
     unused.
@@ -1120,96 +1136,42 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     WARP; 0 `CreateLayer` and 0 allocations per frame on `FX5` with ten animated opacities; hit test and UIA bounds under
     rotation and scale; harness gallery capture of a transformed and faded tile.
   - **Needs**: `W5.2`, `W4.6`. **Size**: M.
-- [ ] **W5.4 Motion in every control.**
-  - **Why**: the state changes users notice most snap: the `Toggle` knob (`DxUi.Controls.cpp:1274`), the `Checkbox`
-    mark (`:4821-4825`), the checked color (`DxUi.Theme.cpp:573`), popup open and close; the rest use one of the six
-    patterns of `W5.1`.
-  - **Change**: every row below moves to `AssignAnimated` or a `MotionValue` with the named token; the per-control
-    duration constants and `Debug…AnimationProgress` probes become token reads and one shared motion probe. There is no
-    `Expander` control in the catalog today; disclosure is the `Button` chevron and the `Tree` expander, and `W5.15`
-    adds the control. One PR per
-    control family; each lands with its tokens, its `components/<Control>/README.md` guideline and
-    [gallery](../../../docs/gallery/README.md) captures.
-
-    | Control | State change | Today | Motion |
-    | --- | --- | --- | --- |
-    | `Button` | hover, focus tint | animates: constant-rate linear 140 ms, velocity reverses on retarget (`DxUi.Controls.cpp:4397-4466`, `include/DxUi/DxUi.h:2301`) | `spring.micro` |
-    | `Button` | press | snaps: `Button::Tick` advances only hover, focus and disclosure (`DxUi.Controls.cpp:4199-4212`) | `spring.micro` |
-    | `Button` | disclosure chevron | animates: 240 ms `PointToPoint`, accumulated time, 100 ms tick clamp (`DxUi.Controls.cpp:4468-4508`, `include/DxUi/DxUi.h:2302`) | `spring.control` |
-    | `Toggle` | knob position | snaps: `checked ? right : left` (`DxUi.Controls.cpp:1274`) | `spring.control` (transform, `W5.3`) |
-    | `Toggle` | knob diameter rest/hover/press | snaps by state (`DxUi.Controls.cpp:4608`) | `spring.micro` |
-    | `Toggle` | track fill and border | snaps (`DxUi.Theme.cpp:573`) | `spring.control`, perceptual color (`W5.2`) |
-    | `Toggle`, `Checkbox`, `RadioButton` | hover, focus tint | animates as `Button` (`DxUi.Controls.cpp:4595-4596`, `:4792-4793`, `:4896-4897`) | `spring.micro` |
-    | `Checkbox` | check mark | snaps: glyph drawn when checked (`DxUi.Controls.cpp:4821-4825`) | `spring.control` (clip reveal and scale, `W5.3`) |
-    | `Checkbox` | indicator fill | snaps (`DxUi.Theme.cpp:573`) | `spring.control`, perceptual color |
-    | `Checkbox` | indeterminate dash | snaps (`DxUi.Controls.cpp:4812-4820`) | `spring.control` |
-    | `RadioButton` | selected dot | snaps: drawn when checked (`DxUi.Controls.cpp:4920-4925`) | `spring.control` (dot diameter) |
-    | `Slider` | thumb hover, press, touch halo | animates: eased from snapshot, 100 ms, restarts on retarget (`DxUi.Controls.cpp:6605-6651`, `include/DxUi/DxUi.h:2849`) | `spring.micro` |
-    | `Slider` | keyboard and pointer value | animates: 167 ms, restarts on retarget (`DxUi.Controls.cpp:6619-6641`, `include/DxUi/DxUi.h:2850`) | `spring.control` |
-    | `Slider` | `SetValue` | snaps by contract ([controls guide](../../../docs/controls.md)) | unchanged |
-    | Scrollbar (`Grid`, `Tree`) | track and thumb hot color | animates: constant-rate 140 ms (`DxUi.Scrollbar.cpp:14`, `:117-142`) | `spring.micro` |
-    | `ScrollPanel`, `Grid`, `Tree` | scroll offset | snaps per wheel event (`DxUi.Grid.cpp:5891-5898`, `DxUi.Tree.cpp:2154-2173`) | `spring.spatial` (`W5.7`) |
-    | `ProgressBar` | determinate value | snaps: no transition state (`include/DxUi/DxUi.h:2525-2536`) | `spring.control` |
-    | `ProgressBar` | indeterminate sweep | animates: phase loop (`DxUi.Controls.cpp:5418-5445`) | `curve.loop`; compositor in `W5.11` |
-    | `ThroughputGraph` | values | animates: inline cubic ease-out 160 ms (`DxUi.Controls.cpp:6349-6350`, `include/DxUi/DxUi.h:2709`) | `spring.control` |
-    | `PageIndicator` | selected dot | snaps: painted from the selected index, no `Tick` (`DxUi.Controls.cpp:5564-5584`) | `spring.spatial` |
-    | `TabControl` | selected tab chrome | snaps: no `Tick`; painted from `_selectedIndex` (`DxUi.Controls.cpp:9773-9778`) | `spring.spatial` (indicator transform) |
-    | `TabControl` | page change | not verified | `curve.page` cross-fade (`W5.6`) |
-    | `TabControl` | tab reorder drag | not verified | `spring.spatial` glide (`W5.5`) |
-    | `PageHost` | page change | animates: 250 ms fade and 24 DIP slide, up to four layers per frame (`DxUi.Controls.cpp:1819-1843`, `:1803`, `:1936`, `include/DxUi/DxUi.h:2040`) | `curve.page` (`W5.6`) |
-    | `PageHost` | connected element | placeholder accent rectangle (`DxUi.Controls.cpp:1968-1980`) | `spring.spatial` (`W5.6`) |
-    | `Tree` | expander chevron | animates: 240 ms, stamp-based reversal (`DxUi.Tree.cpp:3507-3571`, `include/DxUi/DxUi.h:5223`) | `spring.control` |
-    | `Tree` | row slide on expand/collapse | animates: 320 ms before/after snapshots of every visible item (`DxUi.Tree.cpp:3608-3663`, `include/DxUi/DxUi.h:5224`) | `spring.spatial` (`W5.5`) |
-    | `Tree` | hover and selection highlight; reorder drop | not verified | `spring.micro`; drop glide `spring.spatial` |
-    | `Grid` | hover and selection highlight | not verified | `spring.micro` |
-    | `Grid` | sort glyph | animates: linear 140 ms (`DxUi.Grid.cpp:695`, `:4787-4802`) | `spring.micro` |
-    | `Grid` | rows after sort; column resize and reorder drop | not verified | `spring.spatial`, visible rows only (`W5.5`) |
-    | `Grid` | spinner and marquee | animates: timed loops (`DxUi.Grid.cpp:31-32`) | `curve.loop` (`steps` for the spinner) |
-    | `ComboBox` | popup open/close | snaps: "an open list has nothing that moves" (`DxUi.ComboBox.cpp:1887`) | `spring.spatial` offset + `curve.fade`; compositor in `W5.11` |
-    | `ComboBox` | item highlight | not verified | `spring.micro` |
-    | `MenuPopup` | open/close | no open animation found (not exhaustively verified) | `spring.spatial` + `curve.fade`; compositor in `W5.11` |
-    | `MenuPopup` | row highlight | not verified | `spring.micro` |
-    | `MenuPopup` | slider item | animates: inline cubic 160 ms (`DxUi.Menu.cpp:80`, `:1645-1705`) | `spring.control` |
-    | `MenuBar` | item highlight | snaps: no `Tick` override (`include/DxUi/DxUi.h:2875-2960`) | `spring.micro` |
-    | `TooltipLayer` | show/hide | snaps at the deadline (`DxUi.Controls.cpp:12152-12196`) | `curve.fade`; coordinate with the tooltip state machine |
-    | `TextField` | focus border and ring | snaps: style resolved from `HasFocus()` (`DxUi.TextInput.cpp:1642`) | `spring.micro` |
-    | `TextField`, `ComboBox`, `RichTextEditor` | caret | on/off phase (`DxUi.TextInput.cpp:1804`, `DxUi.ComboBox.cpp:1901`, `Specs/DesignSystem/tokens.json:815`) | `curve.blink`; clock owned by `W3.2` |
-    | Focus ring (`PaintFocusRing`) | appear, disappear | animates in the `Button` family; snaps in `TextField` (`DxUi.TextInput.cpp:1642`); elsewhere not verified | `spring.micro` opacity |
-    | Popups (`MenuPopup`, `ComboBox`) | elevation | not verified | cross-fade of two cached nine-slice shadows (`W4.4`) |
-    | `Splitter`, `NumericStepper`, `ColorSwatch`, `TagPicker`, `ColorPicker` | hover, press, selection | not verified | `spring.micro` |
-
-  - **Gate**: a catalog test drives each row's state change on `FX11` and requires one `MotionValue` start (shared motion
-    probe); `G14` at 30/60/144/240 Hz; 0 ticks after settle and under reduced motion; a tooling test finds 0
-    transition fields or `EvaluateEasing` calls outside the motion core; harness gallery captures at frozen progress 0,
-    0.5 and 1 per row in Light, Dark and High Contrast.
+- [x] **W5.4 Motion in every control.**
+  - **Delivered in part** (slice one; [fragment](../../../Changes/2026-12-07-control-motion.md), captures under
+    `Measurements/PerformanceAndMotion_2026-11-13/W5.4/frozen-progress/`): the `Button` family (hover and focus
+    tint, press, disclosure chevron; the `Toggle` knob, its diameter and its track; the `Checkbox` mark, fill and
+    dash; the `RadioButton` dot; the focus ring's fade), `Slider`, `ProgressBar`, `ThroughputGraph`,
+    `PageIndicator`, the `TabControl` selected tab's chrome, `Splitter`, `NumericStepper`, `ColorSwatch` and the
+    `ColorPicker` focus ring move through the motion core on shared tokens, with one shared motion probe in place of
+    the per-control progress probes.
+  - **Moved**: the rest is `W5.4 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
+    allocation proof on the window host and the controls slice one does not cover.
+  - **Why**: the state changes users notice most snap: the `Toggle` knob, the `Checkbox` mark, the checked color,
+    popup open and close; the rest use one of the six patterns of `W5.1`.
   - **Needs**: `W5.1`, `W5.2`, `W5.3`. **Size**: L.
-- [ ] **W5.5 Layout transitions.**
-  - **Why**: only `Tree` animates layout change, by copying every visible `TreeItemData` (four `std::wstring` each,
-    `include/DxUi/DxUi.h:868-882`) twice per expand and sorting both (`DxUi.Tree.cpp:3578-3663`): O(n) allocation, not O(viewport).
-    Panels, `TabControl` reorder and `Grid` rows jump.
-  - **Change**: one private before/after recorder: at layout commit it keeps `{stable id, rect}` for visible items in a
-    reused buffer; after layout it starts a `spring.spatial` `MotionValue` per moved item on `W5.3`'s transform
-    (inserted: fade and scale in; removed: a short-lived ghost from `W5.6`'s snapshot), with optional stagger. No layout
-    runs during the glide. Adopted by `StackPanel`, `FlexPanel`, `FormPanel`, `TabControl` tab reorder, `Tree` (replacing
-    its copies) and `Grid` visible rows after sort or insert.
-  - **Gate**: `FX11` `Tree` expand on the 10,000-row `Tree` of `FX9`: recorder bytes proportional to visible rows, 0
-    string copies, 0 allocations per animated frame, 0 `Measure`/`Arrange` calls during the glide (`W0.1`); retarget
-    mid-glide keeps C¹; harness gallery capture of a mid-glide panel at frozen progress 0.5.
+- [x] **W5.5 Layout transitions.**
+  - **Delivered in part** ([fragment](../../../Changes/2026-12-08-layout-transitions.md)): one private before/after
+    recorder; the `Tree`'s expand and collapse glide on it on `spring.spatial`, with no row record kept, no sort and
+    no row cap; `StackPanel::SetLayoutTransitionEnabled(true)` (off by default) glides the children a layout moved,
+    fades in and grows an added child and removes a child at once.
+  - **Moved**: the rest is `W5.5 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md):
+    `FlexPanel` and `FormPanel`, the removed child's fading picture, `Grid` rows, the `TabControl` reorder
+    glide, the gate's gallery capture and the known defects.
+  - **Why**: only `Tree` animated layout change, by copying every visible `TreeItemData` twice per expand and sorting
+    both: O(n) allocation, not O(viewport). Panels, `TabControl` reorder and `Grid` rows jump.
   - **Needs**: `W5.1`, `W5.3`, `W5.6`. **Size**: M.
-- [ ] **W5.6 Connected transitions.**
-  - **Why**: `PageHost` connected animation draws an accent rectangle over `LerpRect(source, target)`, not content
-    (`DxUi.Controls.cpp:1968-1980`, `1839-1840`), and `PaintPage`/`PaintOverlay` call `CreateLayer` up to four times per
-    transition frame (`:1802-1815`, `:1935-1948`).
-  - **Change**: at transition start take one snapshot of the source subtree (bitmap tile at device scale; a retained
-    command list only where `W4.0` showed text stays crisp) and of the outgoing page. The outgoing snapshot fades through
-    `DrawBitmap` opacity (no layer); the incoming page uses `PushLayer(params, nullptr)` or its retained tile; the
-    connected snapshot is transformed from source to target rect and cross-faded with the target's live paint.
-    `PageHost` owns the snapshots, releases them at settle and counts their bytes against the `W9.8` cap. A retarget
-    (`SetPage` mid-flight) starts from the current visual state and velocity.
-  - **Gate**: `FX11` `PageHost` slide: 0 `CreateLayer` and 0 allocations per animated frame after the first; retarget
-    mid-flight: no position jump above 0.5 device px and `|Δx'| = 0`; source destroyed mid-flight: transition completes
-    from the snapshot, clean under ASan; reduced motion "reduce" is a cross-fade only, "remove" lands at once; harness
-    gallery capture at frozen progress 0.5.
+- [x] **W5.6 Connected transitions.**
+  - **Delivered in part** ([fragment](../../../Changes/2026-12-07-connected-transitions.md), gallery tiles under
+    `Measurements/PerformanceAndMotion_2026-11-13/W5.6/`): `PageHost` transitions are drawn from the pages' content:
+    the outgoing page fades from one snapshot, the incoming page slides in live, and the connected element flies on
+    `spring.spatial`, cross-fading into its live paint. No layer resource is created in a transition frame of `FX11`
+    at 30, 60, 144 and 240 Hz, and nothing is allocated after the first. Snapshots take at most 16 MiB per
+    `PageHost`, reported in `EmbeddedStatistics::pageSnapshotBytes`; a `SetPage` mid-flight continues from what is
+    shown.
+  - **Moved**: what its gate still lacks is `W5.6 (rest)` in the [part 2
+    plan](PerformanceAndMotionPart2_2026-12-13.md).
+  - **Why**: `PageHost` connected animation drew an accent rectangle over `LerpRect(source, target)`, not content,
+    and its page paint called `CreateLayer` up to four times per transition frame.
   - **Needs**: `W5.1`, `W5.3`, `W4.3`. **Size**: M.
 - [x] **W5.7 Scrolling feel.**
   - **Why**: wheel scrolling is immediate with no inertia; `Grid` applies a fractional delta, then `ClampScrollOffsets`
@@ -1236,123 +1198,50 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     capture; pen pressure reaches the control unchanged; embedded dispatch round-trips identity and kind; UI Automation
     and keyboard behaviour unchanged (`FX6`).
   - **Needs**: `W3.5` (same API revision). **Size**: L.
-- [ ] **W5.9 Compositor layers.**
-  - **Why**: `WindowHost` owns a DirectComposition device with one visual whose content is the swap chain
-    ([DxUi.WindowHost.cpp](../../../src/Controls/DxUi.WindowHost.cpp) `:835`, `:4465-4490`); every slide, fade or
-    scroll repaints the window on the UI thread, so a busy UI thread stalls motion (`G7` today: every frame).
-  - **Change**: private `Layer { content, offset, opacity, clip }`, native composition mode only (`A5`): a
-    DirectComposition visual with its own surface; scroll content uses a virtual surface updated sparsely and trimmed
-    to the viewport plus overscan. Promoted only while needed: `PageHost` pages and snapshots in transition, in-window
-    popups and flyouts, drag ghosts, scrollers under `W5.10`. Memory per full-size layer: 1920×1080×4 = 8,294,400 B
-    (7.9 MiB); 3840×2160×4 = 33,177,600 B (31.6 MiB). Layer bytes are reported in host statistics and capped (cap in
-    `W9.8`; growth beyond the deterministic surface budget of
-    [performance and resources](../../Core/Core_PerformanceAndResources.md) needs developer approval); at the cap the
-    subtree stays in the main surface. Embedded hosts get no layers (`A3`); `W5.11` publishes descriptions instead.
-  - **Assumes**: `A5`, `A3`.
-  - **Gate**: `W0.5` oracle: layered output equals a full repaint on WARP; hit testing and UIA bounds match under layer
-    offset; device loss rebuilds layers with 0 live objects leaked at teardown (`W0.3`); `FX5` layer memory reported.
-    **Kill**: if layer memory for `FX5` exceeds 32 MiB, `W5.10` stays opt-in per scroller.
+- [x] **W5.9 Compositor layers.**
+  - **Delivered in part**: the mechanism only: private layers in `src/Controls/DxUi.CompositionLayers.h` and
+    `src/Controls/DxUi.CompositionLayers.cpp`, reachable from tests
+    (`Tests/Controls/Controls.Tests.CompositionLayers.cpp`) and used by NO control; the promotion rule "Next frame"
+    (decided by the developer on 13 December 2026); six refusals that keep the subtree in the main surface.
+  - **Moved**: everything else is `W5.9 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md):
+    the open points of the third review, slices 2 to 7, the cap and the gate.
+  - **Why**: `WindowHost` owned a DirectComposition device with one visual whose content is the swap chain; every
+    slide, fade or scroll repaints the window on the UI thread, so a busy UI thread stalls motion (`G7` today: every
+    frame).
   - **Needs**: `W0.9`, `W0.10`, `W5.3`, `W9.8`. **Size**: L.
-- [ ] **W5.10 Independent scrolling.**
-  - **Why**: scrolling, fling and overscroll run on the UI thread (`W5.7`), so they hitch whenever it is busy.
-  - **Change**: DirectManipulation viewports for `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` drive the scroll
-    layer's offset on the compositor: pan, inertia, rails and overscroll continue while the UI thread is busy. The UI
-    thread receives viewport updates and paints content ahead of the scroll into the virtual surface. Keyboard, wheel
-    and UI Automation scrolling go through the same viewport. Composition mode only; elsewhere the `W5.7` fling.
-  - **Assumes**: `A5`, `A13`.
-  - **Gate**: `FX9` fling with the UI thread blocked for 500 ms: presented offset keeps advancing (`W0.8` trace); `G7`
-    0 UI-thread frames after the first while panning; `G6` on hardware; touch pan without mouse promotion; UIA
-    ScrollPattern and keyboard parity tests. **Kill**: without UIA and keyboard parity the scroller stays opt-in.
-  - **Needs**: `W5.8`, `W5.9`, `W5.7`. **Size**: L.
-- [ ] **W5.11 Compositor animations.**
-  - **Why**: every animated frame today is a UI-thread tick and repaint (`AnimationDispatcher` `SetTimer`,
-    `src/Support/AnimationDispatcher.h:182-184`); DirectComposition runs animations of visual properties in the
-    composition engine from cubic segments ([animation](https://learn.microsoft.com/en-us/windows/win32/directcomp/animation)).
-  - **Change**: for a property on a layer (offset, opacity), the `MotionValue` is sampled once into cubic segments that
-    match position and velocity at each knot, refined until the error is below 0.25 device px (offset) or 1/255
-    (opacity), and handed to `IDCompositionAnimation`: `PageHost` slide and fade, popup open and close, connected
-    transitions (`W5.6` snapshots as layer content), indeterminate progress (repeat). The UI thread draws the first
-    frame; a retarget resamples from the analytic value and velocity at the retarget time. The embedded host publishes
-    layer-and-curve descriptions (texture region, property, segments, start time) that the application may animate;
-    if it does not, the control falls back to the `W3.5` animation request.
-  - **Gate**: `G7` on `FX11` in composition mode: 0 UI-thread frames between the first frame and settle; segment error
-    within the bound against the closed form at 240 Hz sampling; retarget keeps `|Δx'| = 0`; reduced motion creates 0
-    animation objects; embedded: descriptions published and the fallback ticks only while unconsumed.
-  - **Needs**: `W5.1`, `W5.6`, `W5.9`, `W3.5`. **Size**: M.
-- [ ] **W5.12 Materials.**
-  - **Reinforced by the developer** (25 November 2026): this item is required in step 3, not optional. `W2.4` keeps the
-    blur of a popup's backdrop as a bitmap, made once from the screen captured when the popup opens, so an open popup
-    does not show content that changes behind it. It did not before `W2.4` either (the capture was always taken once
-    and blurred again on every paint), but the kept bitmap makes that a stated rule. This item is what makes a
-    backdrop follow the content: it removes the capture, and for in-window and embedded overlays it replaces `W2.4`'s
-    kept bitmap by a blur of the current surface. Its gate gains two clauses. An in-window or embedded overlay shows
-    content that changed behind it in the same frame that shows the change, with no picture kept from the open. A frame
-    that repaints only a region under a blurred surface equals the whole frame: the result of Direct2D's blur depends
-    on the paint clip (records of `W2.4` and `W4.10`), so a blur made per frame is evaluated over the same rectangle
-    whatever is repainted.
-  - **Why**: popup backdrops come from a GDI `BitBlt(... CAPTUREBLT)` screen capture that is then blurred
-    ([DxUi.cpp](../../../src/Controls/DxUi.cpp) `:278-345`), a privacy and cost problem; `SetSystemBackdrop` applies
-    `DWMWA_SYSTEMBACKDROP_TYPE` to the host HWND only (`DxUi.WindowHost.cpp:1873-1885`); `MenuPopup` windows carry a
-    custom shadow margin (`DxUi.Menu.cpp:4117-4120`).
-  - **Change**: popup windows set `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW` unconditionally (`A1`,
-    [DWM_SYSTEMBACKDROP_TYPE](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type))
-    and shrink to their tight surface bounds, since the backdrop fills the whole window, so DWM supplies border and
-    shadow. In-window and embedded overlays blur DxUi's own retained surface during preparation, never composition: one
-    downsampled pyramid per frame shared by disjoint panes in a retained scratch bitmap; a pane that reads the target
-    before present requests a full frame (`W4.9`). High Contrast uses the solid themed fill. The GDI capture is removed.
-    Tokens for blur radius and tint, the material guideline and gallery captures land with it (`A11`, `A12`).
-  - **Assumes**: transparency or extended-frame prerequisites for the transient backdrop are not verified; the item
-    confirms them first.
-  - **Gate**: 0 GDI captures (`W0.1`) on `FX2` and `FX4`; ≤ 1 pyramid build per frame across disjoint panes; 0
-    rectangular backdrop halos around `MenuPopup` in the harness capture; GPU time of the pyramid recorded on WARP and
-    hardware; harness gallery captures in Light, Dark and High Contrast.
+- [ ] **W5.10 Independent scrolling.** Moved to part 2 whole:
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+- [ ] **W5.11 Compositor animations.** Moved to part 2 whole:
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+- [x] **W5.12 Materials.**
+  - **Delivered in part** ([fragment](../../../Changes/2026-12-07-overlay-materials.md), evidence under
+    `Measurements/PerformanceAndMotion_2026-11-13/W5.12/`): overlay materials no longer read the screen. Popup windows
+    take DWM's transient backdrop (`DWMSBT_TRANSIENTWINDOW`) at their tight bounds, with DWM's border and shadow, and
+    draw the Solid material where DWM refuses a part of it; the `ComboBox` list and transient surfaces without a
+    capture blur the view's own surface in the frame, so content that changes behind them shows through; region
+    frames under a blurred list equal whole frames; High Contrast draws the solid themed fill; DxUi makes no GDI
+    capture; new `material-*` tokens.
+  - **Moved**: the rest is `W5.12 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): one
+    failing random seed, the 200 window seeds in Debug, a short third review and the focus-taking menu suites.
+  - **Why**: popup backdrops came from a GDI `BitBlt(... CAPTUREBLT)` screen capture that was then blurred, a privacy
+    and cost problem; `SetSystemBackdrop` applied `DWMWA_SYSTEMBACKDROP_TYPE` to the host HWND only.
   - **Needs**: `W2.4`, `W4.3`, `W4.4`. **Size**: M.
-- [ ] **W5.13 Crisp geometry in motion.**
-  - **Why**: `DrawRoundedRect` snaps edges to integer pixels and then strokes 1 DIP centred on that edge
-    (`DxUi.Controls.cpp:554-562`, `648-656`), so a hairline spans two pixels at partial alpha at 100% (inferred), 125%,
-    150% and 175%; translating text by fractional pixels each frame makes glyphs shimmer against their box.
-  - **Change**: hairline width `max(1, round(1 DIP × scale))` device pixels, centred on pixel centres, in the shared
-    stroke helpers; opaque fills inset by half the stroke under opaque borders. An animated translation of a
-    text-bearing subtree snaps Y to whole device pixels and X within 1/64 px at rest, for the whole subtree (background
-    and text together); scale and rotation are exempt. Stroke tokens and the guideline update (`A11`).
-  - **Gate**: harness captures at 100, 125, 150 and 175%: every border is exactly one device pixel at full alpha on
-    WARP; a slow `PageHost` slide on `FX11` keeps the text-to-box offset constant in every frame; harness gallery
-    recapture of every affected tile.
+- [x] **W5.13 Crisp geometry in motion.**
+  - **Delivered in part** ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)): hairlines are 1 DIP rounded
+    to whole device pixels, drawn inside the pixel-snapped outline at full coverage; a pure translation moves its
+    subtree by whole device pixels vertically; at 125, 150 and 175% a translated subtree is painted at device scale
+    (the developer: "Keep it"); new `ControlHost::GetPaintScale()`.
+  - **Moved**: the rest is `W5.13 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): a
+    4-pixel `TabControl` difference at 144 DPI, the Direct2D-alone point, gallery captures, a short review and
+    the gate's text; widening to `ScrollPanel` content is not decided.
+  - **Why**: `DrawRoundedRect` snapped edges to integer pixels and then stroked 1 DIP centred on that edge, so a
+    hairline spanned two pixels at partial alpha; translating text by fractional pixels each frame makes glyphs
+    shimmer against their box.
   - **Needs**: `W5.3`. **Size**: M.
-- [ ] **W5.14 Reduced-motion policy.**
-  - **Why**: each control tests `theme.reducedMotion` (`include/DxUi/DxUi.h:901`) itself, and `MotionPolicy` has no caller
-    (`src/Foundation/FrameRuntime.cpp:152-159`); the only behaviour is "remove", so a page change loses its spatial cue entirely.
-  - **Change**: `MotionPolicy` becomes the single policy object read by `MotionValue`, with modes `Full`, `Reduce`
-    (spatial motion becomes a `curve.fade` cross-fade; loops rest) and `Remove` (instant). `ThemePalette::reducedMotion`
-    maps to `Remove`, keeping today's semantics; an application selects `Reduce` explicitly. The policy, its tokens and
-    the guideline land together (`A11`).
-  - **Gate**: `FX11` under `Remove`: 0 ticks; under `Reduce`: 0 non-zero transforms or offsets in any frame and ticks
-    only for the fade duration; a tooling test finds 0 direct `reducedMotion` reads outside the policy; harness gallery
-    capture of a `Reduce` page change at frozen progress 0.5.
-  - **Needs**: `W5.1`, `W5.4`. **Size**: S.
-- [ ] **W5.15 `Expander` control.**
-  - **Why**: the catalog has no collapsible section. An application builds one from a `Button` with the `Disclosure`
-    variant (`include/DxUi/DxUi.h:241`, `SetDisclosureExpanded` `:2211-2214`), which animates only its chevron and exposes
-    ExpandCollapse; "the application updates the state, content visibility and focus"
-    ([controls guide](../../../docs/controls.md)). Every product therefore re-implements the header, the content toggle,
-    the focus rule and the layout, and the content appears and disappears without motion.
-  - **Change**: a new catalog control `Expander`: a header row (title, optional leading icon, optional trailing
-    summary) and one content child, with `SetExpanded`/`IsExpanded`, a changed callback, and the caller-acknowledged
-    mode of the disclosure contract in [controls and layout](../../UI/UI_ControlsAndLayout.md). It reuses
-    `DrawDisclosureChevron`. On a toggle the layout commits once to the final state; the content is revealed or hidden
-    through `W5.3` clip and opacity on `spring.spatial`, and the siblings below glide through `W5.5`, so no layout
-    runs during the motion. Collapsed content leaves navigation, input, ticking, painting and the UI Automation tree
-    (`W3.4`). The header exposes ExpandCollapse only, named from its title; Enter and Space toggle; focus moves to the
-    header when focused content collapses. As a new control it lands with its catalog and factory entry, interaction
-    tests, a populated gallery tile, a `docs/controls.md` entry and a design-system guideline and preview. A group that
-    keeps only one section open is not part of this item.
-  - **Assumes**: `A11`; the one exception to `A14`, at the developer's request.
-  - **Gate**: interaction tests for pointer, keyboard and focus, and UI Automation ExpandCollapse state and events
-    through the test client; an `Expander` above ten siblings added to `FX11`: one toggle starts one motion per moved
-    item, 0 `Measure`/`Arrange` calls during the glide and 0 ticks after settle (`W0.1`); collapsed content shows 0
-    ticks, 0 paints and no nodes in the snapshot; reduced motion lands at once; harness gallery captures at frozen
-    progress 0, 0.5 and 1 in Light, Dark and High Contrast.
-  - **Needs**: `W5.1`, `W5.3`, `W5.5`, `W3.4`. **Size**: M.
+- [ ] **W5.14 Reduced-motion policy.** Moved to part 2 whole:
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+- [ ] **W5.15 `Expander` control.** Moved to part 2 whole:
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 ## W6 — Text and layout engine
 
@@ -1826,21 +1715,8 @@ are hand counts until the `W9.1` probes exist. Exit: `G13` met.
     generations ≤ 1.1 × one generation; 0 retained text copies beyond the shared buffer.
   - **Needs**: `W8.2`, `W8.3`, `W9.1`. **Size**: M.
 
-- [ ] **W9.8 Retained-scene and layer caps.**
-  - **Changed by the `W4.0` no-go** (23 November 2026): no retained operation, tile or atlas exists (`W4.3` is closed
-    unbuilt) and layers arrive with `W5.9`, so nothing this item caps exists before step 3. It moves to the pull
-    request that delivers `W5` ([delivery](#delivery-in-pull-requests)); `W2.4` bounds its own retained popup bitmaps
-    in its gate. Proposed by the implementation; the developer may still restate it.
-  - **Why**: retention (`W4`), layers (`W5.9`) and in-window blur (`A12`) add lines with no bound: one 4K layer or blur
-    scratch is 33,177,600 B. The 64 MiB embedded cap bounds one surface with a 128 MiB replacement peak; it is not a
-    per-view budget, and `WindowHost` has no cap.
-  - **Change**: add to [performance and resources](../../Core/Core_PerformanceAndResources.md), beside the surface cap,
-    a per-view cap on retained operations and on tile and atlas bytes (16 MiB) and a composition-mode layer cap
-    (32 MiB on ComplexUi), the figures of `A16`; blur scratch and popup backdrops count against them. Report each in `EmbeddedStatistics`;
-    trim at preparation start only; tighten on a `W9.2` budget change.
-  - **Gate**: `FX5`, `FX9`, `FX12` at 4K: tile bytes ≤ 16 MiB per view, `FX5` layer bytes ≤ 32 MiB, embedded
-    replacement peak ≤ 128 MiB; 0 trims outside preparation start.
-  - **Needs**: `W4.3`, `W5.9`, `W9.1`. **Size**: M.
+- [ ] **W9.8 Retained-scene and layer caps.** Moved to part 2 whole:
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 ## W10 — Scale, and the conditional GPU backend
 
@@ -1849,15 +1725,17 @@ Delivered in a later pull request than the other waves ([delivery](#delivery-in-
 Purpose: the same budgets at a thousand times the data, and a hardware-receipt decision on a DxUi-owned GPU backend.
 Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
 
-- [ ] **W10.1 One virtualizer.**
-  - **Why**: `Grid`, `Tree`, menu and `ComboBox` popups each keep their own row arithmetic (`W2.2`, `W2.5`, `W2.6`);
-    `G15` asks for 1,000,000 rows with memory independent of row count, measured today at 1,000 rows only.
-  - **Change**: one private primitive for all four and future lists: a prefix-sum height tree with sparse custom
-    extents, recycled row parts (`W4.2`), overscan, and scroll anchoring when content above the viewport changes.
-    Wheel and flick deltas resolve to a position before any row is instantiated. Coordinate `Grid` column drag with
-    the explicit-state-machines plan.
-  - **Gate**: `FX9` 1,000,000-row `Grid`: `G2` and `G3` on a hover change; resident bytes within 1% of the 100,000-row
-    run; `G6` 0 missed frames on hardware; `FX4` menu and `FX9` `Tree` run on the same primitive.
+- [x] **W10.1 One virtualizer.**
+  - **Delivered in part** ([fragment](../../../Changes/2026-12-08-one-virtualizer.md), receipts and README under
+    `Measurements/PerformanceAndMotion_2026-11-13/W10.1/`): the code of every round: a private list-extents
+    primitive (`src/Support/ListExtents.h`) through which `Tree`, the `ComboBox` popup, `Grid` and the menu popup
+    do their row arithmetic; a `Grid` hover frame allocates nothing of DxUi's own and a hover change repaints the two
+    rows involved; the `FX9` receipts.
+  - **Moved**: the rest is `W10.1 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
+    memory series at the proof round, the `G6` judged run, the focus-taking menu suites with a new `FX4` menu
+    receipt, and the Implementation record row.
+  - **Why**: `Grid`, `Tree`, menu and `ComboBox` popups each kept their own row arithmetic (`W2.2`, `W2.5`, `W2.6`);
+    `G15` asks for 1,000,000 rows with memory independent of row count, measured at 1,000 rows only.
   - **Needs**: `W2.5`, `W2.6`, `W4.2`, `W4.8`. **Size**: L.
   - **Decided by the developer** (9 December 2026), on the first gate receipts: a hover frame of `FX9` makes 101 to
     102 allocations at 100,000 and at 1,000,000 rows alike, and the fixture's model builds three of its five columns
@@ -1888,30 +1766,20 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
     cooperative mode (`W0.5`); 0 threads created by DxUi.
   - **Needs**: `W0.5`, `W7.2`, `W7.8`. **Size**: L.
 
-- [ ] **W10.3 Asynchronous models.**
-  - **Why**: `IGridModel` and `ITreeModel` (`include/DxUi/DxUi.h:1396, 1440`) answer synchronously, so a model backed by
-    I/O or a remote source stalls the owner thread inside paint.
-  - **Change**: an additive optional interface lets a model answer "not yet" for a range; the control draws themed
-    placeholders and re-requests when the model signals arrival on the owner thread. `IGridModel` and `ITreeModel` do
-    not change. Placeholders are a design-system change (`A11`).
-  - **Gate**: `FX9` with a model delaying every range: 0 owner-thread waits; ≤ 1 re-request per arrival; harness
-    gallery capture of the placeholder state in light, dark and High Contrast.
+- [x] **W10.3 Asynchronous models.**
+  - **Delivered in part** ([fragment](../../../Changes/2026-12-11-async-models.md)), for the `Grid` only: the
+    optional `IGridRowAvailability` (`DXUI_HAS_ASYNC_MODELS`); pending and failed rows keep their identity and draw
+    placeholders; the request and arrival protocol; every other reader of the model and UI Automation leave a pending
+    row's content alone.
+  - **Moved**: the rest is `W10.3 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
+    placeholders' slow pulse, the failed-row text, the `Tree`, the `FX9` gate, documentation, design system page
+    and gallery, and an independent review.
+  - **Why**: `IGridModel` and `ITreeModel` answer synchronously, so a model backed by I/O or a remote source stalls
+    the owner thread inside paint.
   - **Needs**: `W10.1`. **Size**: M.
 
-- [ ] **W10.4 DxUi-owned GPU backend (conditional).**
-  - **Why**: `W4` removes repeated `Paint` work but not Direct2D's per-primitive CPU submission. Entry condition: after
-    `W4`, the `W0.7` hardware receipt still attributes at least half of dirty-frame CPU to `d2d1` and `dwrite`;
-    otherwise this item is closed unbuilt.
-  - **Change**: controls keep authoring with Direct2D; a translating `ID2D1CommandSink` turns retained command lists
-    into instanced D3D11 draws: signed-distance quads for rectangles, rounded rectangles, borders and shadows; text from
-    a DirectWrite-rasterized atlas; images as textured quads; anything unrecognized rasterized by Direct2D into an atlas
-    tile. Spike, two weeks: rectangles, rounded rectangles and Latin text on `FX5`. Prerequisite: an explicit state
-    set-and-restore rule for drawing on a borrowed D3D11 context in
-    [embedded rendering](../../Rendering/Rendering_EmbeddedD3D11.md), drafted before the spike.
-  - **Assumes**: `A2`, `A4`.
-  - **Gate**: go only with ≥ 3× lower hardware CPU per dirty frame on `FX5` and the antialiasing differences accepted in
-    a harness gallery review of the `FX5` and `FX12` captures; exact BGRA parity is not claimed.
-  - **Needs**: `W0.7`, `W4.1`, `W4.2`. **Size**: L.
+- [ ] **W10.4 DxUi-owned GPU backend (conditional).** Moved to part 2 whole:
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 ## Implementation record
 
