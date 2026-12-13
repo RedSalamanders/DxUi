@@ -6721,7 +6721,11 @@ void PageIndicator::SetPageCount(uint32_t count) noexcept
         {
             _selectedIndex = _pageCount - 1;
         }
+        // Losing focusability can drop the focus and run application code: the landing goes on only while the control lives.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         SetFocusable(_pageCount >= 2);
+        if (lifetime.expired())
+            return;
         // A structural change lands the moving selection on the selected page (W5.4).
         LandSelectionPosition();
     });
@@ -12997,9 +13001,15 @@ StackOrientation StackPanel::GetOrientation() const noexcept
 
 void StackPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
 {
-    _layoutTransitionEnabled = enabled;
-    if (! enabled)
-        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a glide in flight lands; the block is released
+    // Read by the next ApplyLayout, never painted: Affects::None. Turned off, a glide in flight lands and its block is released.
+    Assign(_layoutTransitionEnabled,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (! enabled)
+            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+    });
 }
 
 bool StackPanel::IsLayoutTransitionEnabled() const noexcept

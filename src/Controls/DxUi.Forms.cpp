@@ -987,9 +987,15 @@ HRESULT FormPanel::ApplyLayout(const ControlHost& host) noexcept
 }
 void FormPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
 {
-    _layoutTransitionEnabled = enabled;
-    if (! enabled)
-        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a glide in flight lands; the block is released
+    // Read by the next ApplyLayout, never painted: Affects::None. Turned off, a glide in flight lands and its block is released.
+    Assign(_layoutTransitionEnabled,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (! enabled)
+            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+    });
 }
 bool FormPanel::IsLayoutTransitionEnabled() const noexcept
 {
