@@ -1325,6 +1325,205 @@ inline void TestFlexGlideFailedPassLeavesNoGlide(GraphicsFixture& gpu)
     Check(! rig.Gliding() && ! rig.TickRequested(), "W5.5 B2 test 17: the failed pass leaves no glide in flight and asks no frame");
 }
 
+// A FormPanel at (20, 20) to (260, 300) DIP holding `fieldCount` fields (each a label above a TextField editor of 32 DIP), laid out
+// twice. `children` holds the fields.
+struct FormRig : Rig
+{
+    DxUi::FormPanel* form = nullptr;
+
+    FormRig(GraphicsFixture& device, bool glide, size_t columns = 1u, size_t fieldCount = 3u, float viewDpi = 96.0f, bool reducedMotion = false)
+        : Rig(device, viewDpi, reducedMotion)
+    {
+        auto root = std::make_unique<DxUi::Panel>();
+        form      = root->AddChild<DxUi::FormPanel>();
+        form->SetBounds(D2D1::RectF(20.0f, 20.0f, 260.0f, 300.0f));
+        Hr(form->SetColumns(columns), "W5.5 B2 form columns");
+        form->SetLayoutTransitionEnabled(glide);
+        for (size_t index = 0u; index < fieldCount; ++index)
+        {
+            DxUi::FormField* field = form->AddField(std::format(L"field{}", index), std::format(L"Field {}", index));
+            Check(field != nullptr && field->AddEditor<DxUi::TextField>(L"") != nullptr, "W5.5 B2 form field with an editor");
+            Hr(field->SetEditorPreferredSize(D2D1::SizeF(180.0f, 32.0f)), "W5.5 B2 form editor size");
+            children.push_back(field);
+        }
+        view.Controls().SetRoot(std::move(root));
+        Layout();
+        Frame();
+        Layout();
+        Frame();
+        static_cast<void>(view.AdvanceAnimation(clockMs));
+        Settle();
+    }
+    FormRig(const FormRig&)            = delete;
+    FormRig& operator=(const FormRig&) = delete;
+    FormRig(FormRig&&)                 = delete;
+    FormRig& operator=(FormRig&&)      = delete;
+    void Layout()
+    {
+        Hr(form->ApplyLayout(view.Controls()), "W5.5 B2 form layout");
+    }
+    // The change: the first field's editor grows to 80 DIP and the panel lays out again.
+    void Grow()
+    {
+        Hr(static_cast<DxUi::FormField*>(children[0])->SetEditorPreferredSize(D2D1::SizeF(180.0f, 80.0f)), "W5.5 B2 form grow");
+        Layout();
+    }
+    [[nodiscard]] bool Within(const DxUi::Control* hit, size_t field) const
+    {
+        // The hit is the field or one of its parts: its bounds lie inside the field's.
+        if (! hit)
+            return false;
+        const D2D1_RECT_F inner = hit->GetBounds();
+        const D2D1_RECT_F outer = children[field]->GetBounds();
+        return inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom;
+    }
+};
+
+// ---- 18. FormPanel: off by default --------------------------------------------------------------------------------------------
+inline void TestFormGlideOffByDefault(GraphicsFixture& gpu)
+{
+    FormRig rig(gpu, false);
+    Check(! rig.form->IsLayoutTransitionEnabled(), "W5.5 B2 test 18: the FormPanel's layout transition is off by default");
+    const float before = rig.children[1]->GetBounds().top;
+    rig.Grow();
+    const float after  = rig.children[1]->GetBounds().top;
+    const bool asked   = rig.TickRequested();
+    const size_t bytes = DxUi::PaintExtentAccess::LayoutGlideBytes(*rig.form);
+    rig.Frame();
+    std::cout << "W5.5 B2 test 18 (off): second field moved " << after - before << " DIP, tick asked " << asked << ", block " << bytes << " bytes\n";
+    Check(after > before && ! asked && bytes == 0u && ! rig.Gliding(),
+          "W5.5 B2 test 18: with the setter off the change is drawn at once, asks for no frame and allocates no block");
+}
+
+// ---- 19. FormPanel: the fields below a field that grows glide ------------------------------------------------------------------
+inline void TestFormGlideFieldsBelowMove(GraphicsFixture& gpu)
+{
+    FormRig rig(gpu, true);
+    const float secondBefore       = rig.children[1]->GetBounds().top;
+    const float thirdBefore        = rig.children[2]->GetBounds().top;
+    const D2D1_POINT_2F hitAtDrawn = D2D1::Point2F(100.0f, secondBefore + 4.0f);
+    rig.Grow();
+    const float secondAfter = rig.children[1]->GetBounds().top;
+    const float thirdAfter  = rig.children[2]->GetBounds().top;
+    Check(secondAfter > secondBefore && secondAfter - secondBefore == thirdAfter - thirdBefore, "W5.5 B2 test 19: the fields' bounds are final at the change");
+    rig.Frame();
+    std::cout << "W5.5 B2 test 19 (on): second field " << secondBefore << " to " << secondAfter << ", drawn dy " << rig.DrawnDy(1) << ", third " << thirdBefore
+              << " to " << thirdAfter << ", drawn dy " << rig.DrawnDy(2) << ", dx " << rig.DrawnDx(1) << ", tick asked " << rig.TickRequested() << "\n";
+    Check(rig.TickRequested() && rig.DrawnDy(1) == secondBefore - secondAfter && rig.DrawnDy(2) == thirdBefore - thirdAfter && rig.DrawnDx(1) == 0.0f &&
+              rig.DrawnDy(0) == 0.0f,
+          "W5.5 B2 test 19: the first frame draws the fields below the grown one where they were drawn");
+    const DxUi::Control* atFinal = rig.view.Controls().DebugHitTestControl(D2D1::Point2F(100.0f, secondAfter + 4.0f));
+    static_cast<void>(hitAtDrawn);
+    Check(rig.Within(atFinal, 1), "W5.5 B2 test 19: hit testing at a gliding field's final place finds that field");
+    bool between = false;
+    for (size_t frame = 0u; frame < 120u && ! between; ++frame)
+    {
+        rig.Advance(16u);
+        const float dy = rig.DrawnDy(1);
+        between        = dy < 0.0f && dy > secondBefore - secondAfter;
+    }
+    Check(between, "W5.5 B2 test 19: a frame draws the second field between its two places");
+    rig.Settle();
+    Check(! rig.TickRequested() && ! rig.Gliding(), "W5.5 B2 test 19: at the settle instant the fields are at their layout and no further frame is asked");
+}
+
+// ---- 20. FormPanel with two columns: what moves ------------------------------------------------------------------------------
+inline void TestFormGlideTwoColumns(GraphicsFixture& gpu)
+{
+    FormRig rig(gpu, true, 2u, 4u);
+    std::vector<D2D1_RECT_F> before;
+    for (DxUi::Control* field : rig.children)
+        before.push_back(field->GetBounds());
+    rig.Grow();
+    rig.Frame();
+    std::string moved;
+    for (size_t index = 0u; index < rig.children.size(); ++index)
+    {
+        const D2D1_RECT_F now = rig.children[index]->GetBounds();
+        const bool laid       = now.left != before[index].left || now.top != before[index].top;
+        const bool drawn      = rig.DrawnDx(index) != 0.0f || rig.DrawnDy(index) != 0.0f;
+        moved += std::format(" field{} layout-moved {} drawn-offset ({}, {});", index, laid, rig.DrawnDx(index), rig.DrawnDy(index));
+        Check(laid == drawn, "W5.5 B2 test 20: a field glides exactly when its layout moved");
+    }
+    std::cout << "W5.5 B2 test 20 (two columns):" << moved << "\n";
+    rig.Settle();
+    Check(! rig.TickRequested() && ! rig.Gliding(), "W5.5 B2 test 20: the glide settles");
+}
+
+// ---- 21. FormPanel: never animates, lands at once ----------------------------------------------------------------------------
+inline void TestFormGlideNeverAnimatesAndLands(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto never = [&](const char* what, auto&& prepare, bool reduced)
+    {
+        FormRig rig(gpu, true, 1u, 3u, 96.0f, reduced);
+        prepare(rig);
+        rig.Grow();
+        const bool moving = rig.Gliding();
+        const bool asked  = rig.TickRequested();
+        rig.Frame();
+        std::cout << "W5.5 B2 test 21 (never: " << what << "): gliding " << moving << ", tick asked " << asked << "\n";
+        if (moving || asked)
+            failures.push_back(std::format("{} glides", what));
+    };
+    {
+        FormRig rig(gpu, true);
+        auto* second = rig.Root()->AddChild<DxUi::FormPanel>();
+        second->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 100.0f));
+        second->SetLayoutTransitionEnabled(true);
+        DxUi::FormField* field = second->AddField(L"x", L"X");
+        Check(field != nullptr && field->AddEditor<DxUi::TextField>(L"") != nullptr, "W5.5 B2 test 21 second form");
+        Hr(second->ApplyLayout(rig.view.Controls()), "W5.5 B2 test 21 first layout");
+        DxUi::RenderEffectsAccess::Sample sample{};
+        const bool moving = DxUi::PaintExtentAccess::LayoutGlideSample(*field, sample);
+        std::cout << "W5.5 B2 test 21 (never: first layout): gliding " << moving << ", tick asked " << rig.TickRequested() << "\n";
+        if (moving || rig.TickRequested())
+            failures.push_back("the first layout glides");
+    }
+    never("size changed", [](FormRig& rig) { rig.form->SetBounds(D2D1::RectF(20.0f, 20.0f, 280.0f, 320.0f)); }, false);
+    never("reduced motion", [](FormRig& rig) { rig.SetReducedMotion(true); }, false);
+    never("reduced motion from the start", [](FormRig&) {}, true);
+    const auto lands = [&](const char* what, auto&& cause)
+    {
+        FormRig rig(gpu, true);
+        rig.Grow();
+        rig.Frame();
+        rig.Advance(16u);
+        rig.Advance(16u);
+        const bool before = rig.Gliding();
+        cause(rig);
+        const bool after = rig.Gliding();
+        rig.Advance(16u);
+        const bool asked = rig.TickRequested();
+        std::cout << "W5.5 B2 test 21 (lands: " << what << "): gliding before " << before << ", after " << after << ", a frame later tick asked " << asked
+                  << "\n";
+        if (! before || after || asked)
+            failures.push_back(std::format("{} does not land the glide at once", what));
+    };
+    lands("own size changed", [](FormRig& rig) { rig.form->SetBounds(D2D1::RectF(20.0f, 20.0f, 280.0f, 320.0f)); });
+    lands("reduced motion", [](FormRig& rig) { rig.SetReducedMotion(true); });
+    lands("setter off", [](FormRig& rig) { rig.form->SetLayoutTransitionEnabled(false); });
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B2 test 21: " << failure << '\n';
+    Check(failures.empty(), "W5.5 B2 test 21: nothing glides where it must not, and every landing cause lands at once");
+}
+
+// ---- 22. FormPanel: a pass that fails leaves no glide in flight --------------------------------------------------------------
+// A pass for another host is refused before it moves anything: the panel at rest stays at rest, with the change's bounds not applied.
+inline void TestFormGlideFailedPassLeavesNoGlide(GraphicsFixture& gpu)
+{
+    FormRig rig(gpu, true);
+    FormRig other(gpu, true);
+    Hr(static_cast<DxUi::FormField*>(rig.children[0])->SetEditorPreferredSize(D2D1::SizeF(180.0f, 80.0f)), "W5.5 B2 test 22 grow");
+    const HRESULT hr   = rig.form->ApplyLayout(other.view.Controls());
+    const bool asked   = rig.TickRequested();
+    const bool gliding = rig.Gliding(); // before the next frame: its own intrinsic layout pass is a good pass and glides
+    std::cout << "W5.5 B2 test 22: the pass returned " << std::format("{:#x}", static_cast<unsigned long>(hr)) << ", gliding " << gliding << ", tick asked "
+              << asked << "\n";
+    Check(FAILED(hr), "W5.5 B2 test 22: the pass for another host fails");
+    Check(! gliding && ! asked, "W5.5 B2 test 22: the failed pass leaves no glide in flight and asks no frame");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -1343,6 +1542,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestFlexGlideWrapMovesInXAndY", &TestFlexGlideWrapMovesInXAndY},
     {L"TestFlexGlideNeverAnimatesAndLands", &TestFlexGlideNeverAnimatesAndLands},
     {L"TestFlexGlideFailedPassLeavesNoGlide", &TestFlexGlideFailedPassLeavesNoGlide},
+    {L"TestFormGlideOffByDefault", &TestFormGlideOffByDefault},
+    {L"TestFormGlideFieldsBelowMove", &TestFormGlideFieldsBelowMove},
+    {L"TestFormGlideTwoColumns", &TestFormGlideTwoColumns},
+    {L"TestFormGlideNeverAnimatesAndLands", &TestFormGlideNeverAnimatesAndLands},
+    {L"TestFormGlideFailedPassLeavesNoGlide", &TestFormGlideFailedPassLeavesNoGlide},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
