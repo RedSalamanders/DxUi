@@ -7272,6 +7272,59 @@ void TestGridInspectionAndMetricsOfPendingRowsReadNoContent()
             "the cell state reports pending, with no checkbox");
 }
 
+// Step 6: a pending row's identity is synchronous, so hit testing, a Shift range, select-all and arrow-key navigation over pending
+// rows behave as over ready rows. Hit testing reads no content. The paths that change the selection or the focus also refresh
+// the accessibility snapshot, which reads cells until its own slice of W10.3, so for them the proof is the same outcome as a
+// grid whose rows are all ready.
+struct PendingPathOutcome
+{
+    std::optional<size_t> hit;
+    std::vector<uint64_t> range;
+    size_t selectAllCount                            = 0u;
+    uint64_t focusedAfterDown                        = 0u;
+    uint64_t focusedAfterCtrlDown                    = 0u;
+    bool operator==(const PendingPathOutcome&) const = default;
+};
+
+PendingPathOutcome RunPendingPaths(bool ready, uint64_t& hitTestReads)
+{
+    PendingGridWindow fixture(100u);
+    auto& host = fixture.window.Host();
+    if (ready)
+        fixture.model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    fixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    fixture.Paint();
+    PendingPathOutcome outcome;
+    fixture.model.ResetCounts();
+    outcome.hit  = fixture.grid->FindRowAtPoint(DxUi::PointDip{10.0f, 24.0f + 24.0f * 3.0f + 1.0f});
+    hitTestReads = fixture.model.cellReads + fixture.model.styleReads;
+
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->RequestSelectRow(5u, MK_SHIFT), "a Shift range spans the rows");
+    const auto selection = fixture.grid->GetSelectionModel().GetOrderedSelection();
+    outcome.range.assign(selection.begin(), selection.end());
+    std::ranges::sort(outcome.range);
+    Require(fixture.grid->OnSelectAll(host), "select all is handled");
+    outcome.selectAllCount = fixture.grid->GetSelectionModel().GetCount();
+    Require(fixture.grid->RequestSelectRow(2u, 0u) && fixture.grid->OnKeyDown(host, VK_DOWN, 0u), "Down moves");
+    outcome.focusedAfterDown = fixture.grid->GetFocusedRowId().value_or(0u);
+    Require(fixture.grid->OnKeyDown(host, VK_DOWN, MK_CONTROL), "Ctrl+Down moves the focus alone");
+    outcome.focusedAfterCtrlDown = fixture.grid->GetFocusedRowId().value_or(0u);
+    return outcome;
+}
+
+void TestGridUnchangedPathsOverPendingRows()
+{
+    uint64_t pendingReads            = 0u;
+    uint64_t readyReads              = 0u;
+    const PendingPathOutcome pending = RunPendingPaths(false, pendingReads);
+    const PendingPathOutcome ready   = RunPendingPaths(true, readyReads);
+    Require(pending.hit == std::optional<size_t>(3u), "hit testing finds a pending row");
+    Require(pendingReads == 0u && readyReads == 0u, "hit testing reads no content");
+    Require(pending.range == std::vector<uint64_t>{1001u, 1002u, 1003u, 1004u, 1005u}, "a Shift range spans the pending rows");
+    Require(pending.selectAllCount == 100u, "select all selects the pending rows");
+    Require(pending == ready, "hit testing, ranges, select-all and arrow keys give the outcome of ready rows");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7292,6 +7345,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPressOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridCopyIsRefusedWithAPendingRowSelected);
     DXUI_RUN_TEST(TestGridInspectionAndMetricsOfPendingRowsReadNoContent);
+    DXUI_RUN_TEST(TestGridUnchangedPathsOverPendingRows);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
