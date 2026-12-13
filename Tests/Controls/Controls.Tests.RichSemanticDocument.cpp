@@ -871,6 +871,29 @@ void TestRichSemanticNativeMathematicsAndBroaderMermaid()
     Require(ganttDocument->Syntax()->Source() == ganttSource && ganttDiagram != ganttDocument->Elements().end() &&
                 ganttDiagram->name.starts_with(L"Gantt chart: Release") && ganttDiagram->name.find(L"Build / Compile: 2024-02-27, 3d") != std::wstring::npos,
             "Gantt semantic alternative preserves title, section, dates and exact source");
+    const std::wstring timelineSource = L"```mermaid\r\ntimeline\r\naccTitle: Field log\r\ntitle Survey\r\nsection North\r\n"
+                                        L"2027 : Check : Collect\r\n : Record\r\n2027 : Return\r\n```\r\n";
+    const auto timelineDocument       = RichSemanticDocumentTests::Build(timelineSource, MarkdownProfile::RichMarkdown);
+    const auto timelineDiagram        = std::ranges::find(timelineDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);
+    Require(timelineDocument->Syntax()->Source() == timelineSource && timelineDiagram != timelineDocument->Elements().end() &&
+                timelineDiagram->name == L"Field log" &&
+                timelineDiagram->title.find(L"Survey. North / 2027: Check, Collect, Record; 2027: Return;") != std::wstring::npos &&
+                timelineDocument->Diagnostics().empty() && timelineDocument->Map().Display().find(L'\ufffc') != std::wstring::npos,
+            "Timeline exposes the accessible title and ordered period and event summary with exact CRLF source");
+    const std::wstring rejectedTimeline = L"```mermaid\ntimeline\nDay : Valid\nsection Next\n : orphan\n```\n";
+    const auto adjacent                 = rejectedTimeline + L"\n" + timelineSource;
+    const auto recovery                 = RichSemanticDocumentTests::Build(adjacent, MarkdownProfile::RichMarkdown);
+    Require(recovery->Syntax()->Source() == adjacent && recovery->Diagnostics().size() == 1u &&
+                recovery->Diagnostics().front().kind == SemanticDiagnosticKind::MalformedDiagram &&
+                std::ranges::count(recovery->Elements(), SemanticRole::Diagram, &SemanticElement::role) == 1,
+            "only the orphaned Timeline continuation is malformed and its neighbor still prepares");
+    const auto issue    = recovery->Diagnostics().front();
+    const auto rejected = recovery->Elements()[issue.element];
+    std::wstring body;
+    Require(rejected.role == SemanticRole::Code && recovery->Syntax()->SliceInBlock(rejected.source) == rejectedTimeline &&
+                recovery->Syntax()->SliceInBlock(issue.source) == L": orphan" &&
+                recovery->Map().DisplayText(rejected.display, body) == L"timeline\nDay : Valid\nsection Next\n : orphan\n",
+            "the code block owns the entire fence, displays its exact body and identifies the orphaned event");
     const std::wstring mindSource = L"```mermaid\nmindmap\n  root((Central))\n    First\n      Leaf\n    Second\n```\n";
     const auto mindDocument       = RichSemanticDocumentTests::Build(mindSource, MarkdownProfile::RichMarkdown);
     const auto mindDiagram        = std::ranges::find(mindDocument->Elements(), SemanticRole::Diagram, &SemanticElement::role);

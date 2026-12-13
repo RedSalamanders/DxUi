@@ -1062,7 +1062,15 @@ void TestRichTextEditorFocusPreservesReadingPosition()
         RenderEditor(window);
         Require(raw->DebugGetState().scrollOffsetDip == readingOffset, "focus alone does not scroll back to the caret during a toolbar round trip");
     }
+    for (bool readOnly : {true, false})
+    {
+        raw->SetReadOnly(readOnly);
+        RenderEditor(window);
+        Require(raw->DebugGetState().scrollOffsetDip == readingOffset, "a temporary read-only edit surface preserves the reading position");
+    }
     raw->SetSelection({500, 500});
+    raw->SetReadOnly(true);
+    raw->SetReadOnly(false);
     window.Host().SetFocusControl(nullptr, false);
     window.Host().SetFocusControl(raw, false);
     RenderEditor(window);
@@ -2309,6 +2317,25 @@ void TestRichTextEditorGraphicalTableRange()
     Require(editor->GetTableCellRange() == rectangle && editor->DebugGetState().preparedSelectionRectangles == 1u,
             "reflow preserves the logical range and repaints its new bounds");
     Require(editor->OnKeyDown(host, VK_ESCAPE, 0u) && ! editor->GetTableCellRange() && editor->GetText() == original, "Escape clears the range with no edit");
+
+    editor->SetSelection({offset, offset});
+    Require(editor->TrySelectTableRange(host, RichTextTableSelection::Row) && editor->GetTableCellRange() == RichTextTableCellRange{tableIndex, 1u, 1u, 0u, 2u},
+            "select row includes the empty last cell");
+    Require(editor->TrySelectTableRange(host, RichTextTableSelection::Column) &&
+                editor->GetTableCellRange() == RichTextTableCellRange{tableIndex, 0u, 2u, 2u, 2u},
+            "select column starts from the active cell and includes the header and generated cell");
+    Require(editor->TrySelectTableRange(host, RichTextTableSelection::Table) &&
+                editor->GetTableCellRange() == RichTextTableCellRange{tableIndex, 0u, 2u, 0u, 2u} && editor->GetText() == original && ! editor->CanUndo(),
+            "select table includes padded cells without modifying the source or history");
+    editor->SetSelection({original.find(L"Tail"), original.find(L"Tail")});
+    Require(! editor->TrySelectTableRange(host, RichTextTableSelection::Table) && ! editor->GetTableCellRange(), "outside prose is not a table");
+    editor->SetText(L"| Only |\r\n| --- |\r\n| One |\r\n");
+    editor->SetSelection({2u, 2u});
+    Require(! editor->TrySelectTableRange(host, RichTextTableSelection::Row), "stale geometry cannot select a cell");
+    RenderEditor(window);
+    Require(editor->TrySelectTableRange(host, RichTextTableSelection::Row) && editor->GetTableCellRange() && editor->GetTableCellRange()->lastColumn == 0u &&
+                editor->GetTableCellRange()->lastRow == 0u,
+            "a one-cell row still selects a rectangle");
 }
 void TestRichTextEditorNativeFileReferencePaste()
 {

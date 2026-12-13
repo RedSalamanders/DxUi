@@ -170,6 +170,29 @@ template <typename Check> inline void Geometry(Check&& check)
               "an unobstructed aligned connection stays straight within its group in all four directions");
         check(edge.hasArrow && Near(edge.arrow.front().x, edge.path.back().x) && Near(edge.arrow.front().y, edge.path.back().y),
               "the straight group connection preserves the authored arrow attachment");
+        const auto boundary =
+            Place(Graph(std::wstring(L"flowchart ") + direction +
+                        L"\nP ---->|start| A\nsubgraph T[Team]\nsubgraph S[Stages]\nA --> B\nend\nB --> C\nend\nC ---->|review| D\nD -->|send| E\n"),
+                  check);
+        check(boundary->issue == FlowchartLayoutIssue::None && boundary->groups.size() == 2u && boundary->edges.size() == 5u,
+              "mixed membership keeps both nested titles, the entry and both exits");
+        for (const auto& route : boundary->edges)
+        {
+            check(std::ranges::all_of(route.path, [&](auto point) { return Near(minor(point), minor(route.path.front())); }),
+                  "a clear path through nested boundaries stays straight");
+            for (const auto& frame : boundary->groups)
+            {
+                const auto& title = frame.label;
+                check(minor(route.path.front()) > minor({title.x + title.width, title.y + title.height}), "the entry line clears the measured group title");
+                if (route.hasLabel)
+                {
+                    const auto& text = route.label;
+                    const auto& box  = frame.bounds;
+                    const auto low = major({text.x, text.y}), high = major({text.x + text.width, text.y + text.height});
+                    check(high < major({box.x, box.y}) || low > major({box.x + box.width, box.y + box.height}), "outside edge captions never straddle a frame");
+                }
+            }
+        }
     }
     const auto blocked = Place(Graph(L"flowchart TB\nsubgraph Review[Review]\nDraft --> Check --> Saved\nDraft --> Saved\nend\n"), check);
     check(blocked->issue == FlowchartLayoutIssue::None && blocked->edges.size() == 3u && blocked->nodes.size() == 3u,
@@ -239,6 +262,31 @@ template <typename Check> inline void Geometry(Check&& check)
     check(erPlan->issue == FlowchartLayoutIssue::None && erPlan->edges.size() == 1u && erPlan->edges[0u].erFrom == ErMultiplicity::One &&
               erPlan->edges[0u].erTo == ErMultiplicity::ZeroOrMany,
           "ER endpoint multiplicities reach native geometry");
+
+    // Declare the nodes in reading order but connect them in reverse. Slot order
+    // must follow the opposite entity without losing the marker payload.
+    const auto fan     = Graph(L"erDiagram\nA\nB\nC\nD\nE\nB ||--o{ C : visits\nA ||--|{ C : owns\nC }o--|| E : uses\nC ||--o{ D : adds\n");
+    const auto fanPlan = Place(fan, check);
+    check(fanPlan->issue == FlowchartLayoutIssue::None && fanPlan->edges.size() == 4u, "two ER joins have native geometry");
+    if (fanPlan->edges.size() == 4u)
+    {
+        const auto& edges = fanPlan->edges;
+        check(edges[1u].path.back().x < edges[0u].path.back().x && edges[3u].path.front().x < edges[2u].path.front().x &&
+                  edges[1u].erTo == ErMultiplicity::OneOrMany && edges[2u].erFrom == ErMultiplicity::ZeroOrMany,
+              "entity faces preserve opposite spatial order, direction and marker ownership");
+        check(ProperRouteCrossings(edges) == 0u, "out-of-order declarations do not add crossings at a shared entity");
+    }
+    {
+        const auto unequal = Graph(L"erDiagram\nA\nB\nC\nB ||--|| C : b\nA ||--o{ C : a\n");
+        const std::array<FlowchartSize, 3u> boxes{{{24, 12}, {24, 12}, {24, 12}}};
+        const std::array<FlowchartSize, 2u> labels{{{8, 12}, {8, 12}}}, ends{{{8, 12}, {32, 12}}};
+        NativeFlowchartLayout layout;
+        layout.Begin(unequal, boxes, labels, labels, ends, {});
+        const auto result = Complete(layout, check);
+        check(result->issue == FlowchartLayoutIssue::None && result->edges.size() == 2u &&
+                  result->edges[1].toCardinality.x + 32.0 < result->edges[0].toCardinality.x,
+              "an ordered wide multiplicity clears the next narrow caption on the same entity");
+    }
     for (const auto& [source, left, right] : {std::tuple{L"erDiagram\nA o|..|{ B : owns\n", ErMultiplicity::ZeroOrOne, ErMultiplicity::OneOrMany},
                                               std::tuple{L"erDiagram\nA }o..|o B : owns\n", ErMultiplicity::ZeroOrMany, ErMultiplicity::ZeroOrOne},
                                               std::tuple{L"erDiagram\nA }|..o{ B : owns\n", ErMultiplicity::OneOrMany, ErMultiplicity::ZeroOrMany}})

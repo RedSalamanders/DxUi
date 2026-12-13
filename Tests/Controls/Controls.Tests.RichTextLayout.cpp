@@ -1722,6 +1722,7 @@ void TestPreparedFlowchartEdgeLabelsCannotBeObscured()
     PreparedFlowchartTests::PieRaster(Require);
     PreparedFlowchartTests::ErRaster(Require);
     PreparedFlowchartTests::GanttRaster(Require);
+    PreparedFlowchartTests::TimelineRaster(Require);
     PreparedFlowchartTests::MindmapRaster(Require);
     PreparedFlowchartTests::NodeStrokeRaster(Require);
     PreparedFlowchartTests::ExpandedShapeRaster(Require);
