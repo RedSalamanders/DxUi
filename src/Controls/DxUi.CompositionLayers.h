@@ -199,6 +199,9 @@ void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept;
 // Measurement (round 2e, on the calling thread; off by default): a demoting layer's visual is taken out in the commit that follows
 // the present that put its subtree back whole into the main surface, not after a later presented frame.
 void DebugSetDemotionInPresentFrameForTest(bool enabled) noexcept;
+// Measurement (round 2f, on the calling thread; off by default): a popup material surface met by a layer paint stays on its layer
+// instead of being refused (LayerRefusalForTest::PopupMaterial), so that its composed error can be measured. The product refuses it.
+void DebugSetPopupMaterialOnLayerForTest(bool enabled) noexcept;
 [[nodiscard]] CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host);
 // What the compositor shows, composed on the CPU: a whole frame of the main surface (DebugCaptureBitmap, with records on), then
 // each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.

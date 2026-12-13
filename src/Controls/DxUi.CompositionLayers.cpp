@@ -38,6 +38,7 @@ thread_local HRESULT t_failNextPaintHr                          = E_FAIL;
 thread_local HRESULT t_failNextWaitHr                           = S_OK;
 thread_local bool t_compositorIdle                              = false;
 thread_local bool t_demotionInPresentFrame                      = false; // round 2e, measurement only
+thread_local bool t_popupMaterialOnLayer                        = false; // round 2f, measurement only
 std::atomic<uint64_t> g_releaseCommits{0u};
 
 [[nodiscard]] int64_t Ticks() noexcept
@@ -943,7 +944,9 @@ void CompositionLayersAccess::NoteBackdropPanePromoted(const ControlHost& host) 
 
 void CompositionLayersAccess::NotePopupMaterialPromoted(const ControlHost& host) noexcept
 {
-    ++host._compositionLayers->popupSurfaces;
+    // Round 2f, measurement only (DebugSetPopupMaterialOnLayerForTest): the surface is not counted, so it stays on its layer.
+    if (! t_popupMaterialOnLayer)
+        ++host._compositionLayers->popupSurfaces;
 }
 
 void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept
@@ -1455,6 +1458,11 @@ void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept
 void DebugSetDemotionInPresentFrameForTest(bool enabled) noexcept
 {
     t_demotionInPresentFrame = enabled;
+}
+
+void DebugSetPopupMaterialOnLayerForTest(bool enabled) noexcept
+{
+    t_popupMaterialOnLayer = enabled;
 }
 
 CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host)

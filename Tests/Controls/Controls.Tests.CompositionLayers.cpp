@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cwchar>
@@ -3309,6 +3310,247 @@ void TestCompositionLayerPromotionConfirmationIsMeasured()
                                          nowhere);
             }
             window.reset();
+        });
+    }
+}
+
+namespace
+{
+// Round 2f, point 2: where a view pixel lies against a popup material surface (`surfacePx`, view pixels): in `fieldPx` (a ComboBox's
+// own box, no popup material), outside the surface (its shadow), within 8 DIPs of two of its edges (a rounded corner), within 2
+// pixels of one edge (the rim), or inside (the body).
+constexpr std::array<const char*, 5> kMaterialZones = {"shadow", "corners", "rim", "body", "field"};
+
+[[nodiscard]] size_t MaterialZone(UINT x, UINT y, const D2D1_RECT_F& surfacePx, const D2D1_RECT_F& fieldPx, float scale) noexcept
+{
+    const float cx = static_cast<float>(x) + 0.5f;
+    const float cy = static_cast<float>(y) + 0.5f;
+    if (cx >= fieldPx.left && cx < fieldPx.right && cy >= fieldPx.top && cy < fieldPx.bottom)
+        return 4u;
+    if (cx < surfacePx.left || cx >= surfacePx.right || cy < surfacePx.top || cy >= surfacePx.bottom)
+        return 0u;
+    const float dx = (std::min)(cx - surfacePx.left, surfacePx.right - cx);
+    const float dy = (std::min)(cy - surfacePx.top, surfacePx.bottom - cy);
+    if (dx < 8.0f * scale && dy < 8.0f * scale)
+        return 1u;
+    return dx < 2.0f || dy < 2.0f ? 2u : 3u;
+}
+
+// The composed read against the main surface painted alone, by the layer's alpha: the partly covered pixels and how many of them
+// differ by exactly 1, exactly 2, or 3 levels or more (the largest channel), the opaque and transparent ones that differ at all,
+// each kind of difference by zone, and the bounding box of the differences of 2 levels or more (pixels from the surface's corner).
+struct MaterialDifferences final
+{
+    size_t partial     = 0u;
+    size_t by1         = 0u;
+    size_t by2         = 0u;
+    size_t by3         = 0u;
+    size_t opaque      = 0u;
+    size_t transparent = 0u;
+    uint32_t largest   = 0u;
+    std::array<size_t, 5> zones1{};
+    std::array<size_t, 5> zones2{}; // 2 levels or more
+    bool any2 = false;
+    RECT box2{};
+};
+
+[[nodiscard]] MaterialDifferences CompareMaterial(const WindowHostBitmapCapture& composed,
+                                                  const WindowHostBitmapCapture& reference,
+                                                  const DxUi::Detail::CompositionLayerForTest& layer,
+                                                  const D2D1_RECT_F& surfacePx,
+                                                  const D2D1_RECT_F& fieldPx,
+                                                  float scale)
+{
+    Require(composed.widthPx == reference.widthPx && composed.heightPx == reference.heightPx, "the composed read and the reference have one size");
+    MaterialDifferences counts;
+    for (UINT y = 0u; y < composed.heightPx; ++y)
+        for (UINT x = 0u; x < composed.widthPx; ++x)
+        {
+            uint32_t alpha    = 0u;
+            const LONG layerX = static_cast<LONG>(x) - layer.originPx.x;
+            const LONG layerY = static_cast<LONG>(y) - layer.originPx.y;
+            if (layerX >= 0 && layerY >= 0 && layerX < static_cast<LONG>(layer.record.widthPx) && layerY < static_cast<LONG>(layer.record.heightPx))
+                alpha = layer.record.bgraPixels[((static_cast<size_t>(layerY) * layer.record.widthPx) + static_cast<size_t>(layerX)) * 4u + 3u];
+            const bool partial = alpha != 0u && alpha != 255u;
+            if (partial)
+                ++counts.partial;
+            const size_t index = ((static_cast<size_t>(y) * composed.widthPx) + x) * 4u;
+            uint32_t largest   = 0u;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                largest = (std::max)(largest,
+                                     static_cast<uint32_t>(std::abs(int{composed.bgraPixels[index + channel]} - int{reference.bgraPixels[index + channel]})));
+            if (largest == 0u)
+                continue;
+            counts.largest = (std::max)(counts.largest, largest);
+            if (! partial)
+            {
+                ++(alpha == 0u ? counts.transparent : counts.opaque);
+                continue;
+            }
+            const size_t zone = MaterialZone(x, y, surfacePx, fieldPx, scale);
+            if (largest == 1u)
+            {
+                ++counts.by1;
+                ++counts.zones1[zone];
+                continue;
+            }
+            ++(largest == 2u ? counts.by2 : counts.by3);
+            ++counts.zones2[zone];
+            const LONG relX = static_cast<LONG>(x) - static_cast<LONG>(std::floor(surfacePx.left));
+            const LONG relY = static_cast<LONG>(y) - static_cast<LONG>(std::floor(surfacePx.top));
+            if (! counts.any2)
+                counts.box2 = RECT{relX, relY, relX + 1, relY + 1};
+            counts.any2        = true;
+            counts.box2.left   = (std::min)(counts.box2.left, relX);
+            counts.box2.top    = (std::min)(counts.box2.top, relY);
+            counts.box2.right  = (std::max)(counts.box2.right, relX + 1);
+            counts.box2.bottom = (std::max)(counts.box2.bottom, relY + 1);
+        }
+    return counts;
+}
+
+[[nodiscard]] std::string ZoneCounts(const std::array<size_t, 5>& zones)
+{
+    std::string text;
+    for (size_t zone = 0u; zone < zones.size(); ++zone)
+        if (zones[zone] != 0u)
+            text += std::format("{}{} {}", text.empty() ? "" : ", ", kMaterialZones[zone], zones[zone]);
+    return text.empty() ? "none" : text;
+}
+} // namespace
+
+void TestCompositionLayerPopupMaterialOnALayerIsMeasured()
+{
+    // Measurement only, outside the regular suite run: set DXUI_W59_LAYER_MEASUREMENTS=1. Nothing about the numbers is judged.
+    std::array<wchar_t, 16> value{};
+    if (GetEnvironmentVariableW(L"DXUI_W59_LAYER_MEASUREMENTS", value.data(), static_cast<DWORD>(value.size())) == 0u || value[0] != L'1')
+    {
+        std::cout << "    [EVIDENCE ONLY] W5.9 popup material on a layer not measured: set DXUI_W59_LAYER_MEASUREMENTS=1 to measure\n";
+        return;
+    }
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    constexpr D2D1_SIZE_F kView = {480.0f, 320.0f};
+    for (const bool warp : {true, false})
+    {
+        RunOnFixtureThread([&]
+        {
+            const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+            Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+            const auto restore = wil::scope_exit([]() noexcept
+            {
+                DxUi::Detail::DebugSetLayerRecordsForTest(false);
+                DxUi::Detail::DebugSetPopupMaterialOnLayerForTest(false);
+            });
+            DxUi::Detail::DebugSetPopupMaterialOnLayerForTest(true);
+            bool hardware = false;
+            static_cast<void>(DefaultAdapterLocal(hardware));
+            const char* adapter = warp ? "WARP" : (hardware ? "hardware" : "default adapter (not hardware)");
+            for (const bool combo : {false, true})
+                for (const UINT dpi : {96u, 120u, 144u, 168u})
+                    for (const bool dark : {false, true})
+                        for (const float shift : {0.0f, 0.5f})
+                        {
+                            auto window            = std::make_unique<AttachedHostWindow>(DxUi::WindowHost::PresentationMode::CompositionSwapChain, warp);
+                            DxUi::WindowHost& host = window->Host();
+                            DxUi::Detail::DebugSetLayerRecordsForTest(true);
+                            DxUi::ThemePalette pal = DxUi::MakeDefaultThemePalette(dark);
+                            pal.reducedMotion      = true;
+                            pal.overlayMaterial    = DxUi::OverlayMaterial::Solid;
+                            host.SetTheme(pal);
+                            auto root     = std::make_unique<DxUi::Panel>();
+                            auto* stripes = root->AddChild<Stripes>();
+                            Require(stripes != nullptr, "the stripes are added");
+                            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kView.width, kView.height));
+                            auto* popup = root->AddChild<DxUi::PopupLayer>();
+                            Require(popup != nullptr, "the popup layer is added");
+                            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kView.width, kView.height));
+                            DxUi::Control* owner   = nullptr;
+                            DxUi::ComboBox* list   = nullptr;
+                            D2D1_RECT_F surfaceDip = D2D1::RectF(100.0f + shift, 80.0f + shift, 240.0f + shift, 170.0f + shift);
+                            D2D1_RECT_F fieldDip   = D2D1::RectF();
+                            if (combo)
+                            {
+                                list = popup->AddChild<DxUi::ComboBox>();
+                                Require(list != nullptr, "the combo box is added");
+                                fieldDip = D2D1::RectF(100.0f + shift, 40.0f + shift, 260.0f + shift, 72.0f + shift);
+                                list->SetBounds(fieldDip);
+                                list->SetItems({{L"a", L"Alpha 0123"}, {L"b", L"Bravo gq"}, {L"c", L"Charlie"}, {L"d", L"Delta"}, {L"e", L"Echo"}});
+                                owner = list;
+                            }
+                            else
+                            {
+                                // The menu popup's material (Solid), its shadow over content, as an in-window popup paints it.
+                                const DxUi::PopupMaterialStyle solid = DxUi::ResolveMenuPopupMaterialForTest(pal);
+                                auto* card                           = popup->AddChild<BackdropCard>(solid, solid);
+                                Require(card != nullptr, "the card is added");
+                                card->SetBounds(surfaceDip);
+                                card->SetBackdrop(false);
+                                auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+                                Require(label != nullptr, "the card's label is added");
+                                label->SetBounds(
+                                    D2D1::RectF(surfaceDip.left + 12.0f, surfaceDip.top + 30.0f, surfaceDip.right - 12.0f, surfaceDip.top + 54.0f));
+                                owner = card;
+                            }
+                            host.SetRoot(std::move(root));
+                            Place(*window, dpi, kView);
+                            if (list != nullptr)
+                            {
+                                static_cast<void>(list->OnKeyDown(host, VK_F4, 0));
+                                Require(list->DebugIsPopupOpen(), "the combo box's list opens");
+                                PumpFrames(*window);
+                                surfaceDip = list->DebugGetPopupBounds();
+                            }
+                            const float scale      = static_cast<float>(dpi) / 96.0f;
+                            const std::string name = std::format(
+                                "{} {} {} DPI {} at +{:.1f} DIP", combo ? "ComboBox list" : "menu material card", adapter, dpi, dark ? "dark" : "light", shift);
+                            Require(DxUi::Detail::DebugPromoteForTest(host, *owner), "the promotion is asked");
+                            PumpFrames(*window);
+                            const auto layers = Layers(host);
+                            if (layers.layers.size() != 1u || ! layers.layers.front().promoted || layers.layers.front().record.widthPx == 0u)
+                            {
+                                std::cerr << std::format("    [W5.9] popup material {}: NOT HELD by a layer (layers {}, last refusal {})\n",
+                                                         name,
+                                                         layers.layers.size(),
+                                                         static_cast<int>(layers.lastRefusal));
+                                window.reset();
+                                continue;
+                            }
+                            WindowHostBitmapCapture composed;
+                            Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
+                            const auto held = Layers(host);
+                            DxUi::Detail::DebugSetLayersEnabledForTest(false);
+                            WindowHostBitmapCapture reference;
+                            {
+                                const auto layersOn = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+                                reference           = Capture(*window, "the main surface alone renders");
+                            }
+                            const D2D1_RECT_F surfacePx =
+                                D2D1::RectF(surfaceDip.left * scale, surfaceDip.top * scale, surfaceDip.right * scale, surfaceDip.bottom * scale);
+                            const D2D1_RECT_F fieldPx =
+                                D2D1::RectF(fieldDip.left * scale, fieldDip.top * scale, fieldDip.right * scale, fieldDip.bottom * scale);
+                            const MaterialDifferences diff = CompareMaterial(composed, reference, held.layers.front(), surfacePx, fieldPx, scale);
+                            std::cerr << std::format(
+                                "    [W5.9] popup material {}: partial {}; differ by 1: {}, by 2: {}, by 3+: {}; largest {}; "
+                                "opaque differ {}, transparent differ {}; by 1 in {}; by 2+ in {}; box of 2+ {} (surface {:.0f}x{:.0f} px)\n",
+                                name,
+                                diff.partial,
+                                diff.by1,
+                                diff.by2,
+                                diff.by3,
+                                diff.largest,
+                                diff.opaque,
+                                diff.transparent,
+                                ZoneCounts(diff.zones1),
+                                ZoneCounts(diff.zones2),
+                                diff.any2 ? std::format("[{},{} to {},{}]", diff.box2.left, diff.box2.top, diff.box2.right, diff.box2.bottom) : "none",
+                                surfacePx.right - surfacePx.left,
+                                surfacePx.bottom - surfacePx.top);
+                            window.reset();
+                        }
         });
     }
 }

@@ -8321,6 +8321,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerDemotionShowsNoStalePictureOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPromotionConfirmationIsMeasured);
+    DXUI_RUN_TEST(TestCompositionLayerPopupMaterialOnALayerIsMeasured);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);

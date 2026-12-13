@@ -126,3 +126,8 @@ void TestCompositionLayerDemotionShowsNoStalePictureOnWarp();
 // promotion and the presented frames to the take-out; then N demotions with the visual taken out a presented frame later (today)
 // and in the commit right after the present that put the card back.
 void TestCompositionLayerPromotionConfirmationIsMeasured();
+// Round 2f, point 2 (evidence only, DXUI_W59_LAYER_MEASUREMENTS=1; nothing judged): with the measurement switch that keeps a popup
+// material surface on its layer, a card painting the menu popup's Solid material and an open ComboBox list, each at 96, 120, 144 and
+// 168 DPI, light and dark, held still and 0.5 DIP off, on WARP and on the default adapter: the composed read against the main surface
+// alone, the partly covered pixels and how many differ by 1, by 2 and by 3 levels or more, by zone (shadow, corners, rim, body).
+void TestCompositionLayerPopupMaterialOnALayerIsMeasured();
