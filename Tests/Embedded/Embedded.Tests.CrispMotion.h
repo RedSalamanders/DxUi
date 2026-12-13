@@ -1274,6 +1274,7 @@ struct RigidException final
     int levels;    // the bound asserted on the largest channel difference; with `open`, not asserted (printed OPEN)
     size_t pixels; // the bound asserted on the number of pixels that differ (round 4b: the levels alone let more glyphs change)
     bool open = false;
+    int kyTo  = -1; // round 4d: with kyTo >= ky, every move down from ky to kyTo device pixels (a slide's frames); otherwise ky alone
 };
 // The Checkbox at 125%, 7 px down: two pixels of its indicator's bottom-right corner, 1 level (embedded) and 2 (native). The
 // primitive is the indicator's hairline border, DrawRoundedRectangle on the rectangle ResolveHairlineBorder snapped in DIPs
@@ -1301,7 +1302,20 @@ struct RigidException final
 // 5 at 150%, and on the window host at 175% TextField 119, Checkbox 67, Toggle 68), a differing pixel belongs to the element
 // whose box is nearest, and the window host's cases apply only with the text rendering parameters they were measured with
 // (RigidWorldProbe::HasMeasuredTextRendering, read at paint time); with others its comparison is printed, not asserted.
-inline constexpr std::array<RigidException, 15u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2, 2u},
+// Round 4d: under the sliding parent (RunSlidingParentMovesRigidly), the same cause for two strokes, named over the moves the
+// slide passes through (both hosts, measured): the Checkbox's indicator border above (2 pixels by up to 2 levels at 125% from
+// 4 px down, 1 by 1 at 150% from 32, 10 by 1 at 175% from 24) and, at 150% from 59 px down, the TabControl's selected tab
+// chrome: its top-right corner (untransformed pixels 646 to 649, 198), 4 pixels by up to 2 levels. Its primitive is the
+// prepared border's DrawGeometry (PrepareTopRoundedAttachedRect: tab 364, 132 - 436, 160 DIP, centre line 364.667, 132.667 -
+// 435.333, 159.333 DIP, radius 4.333, 1.333 DIP wide; its top-right arc starts at 431.00001 DIP, device 646.5, and its top edge
+// lies on row 198 + k). Direct2D alone (WARP, the same geometries, one draw per frame) reproduces both: the indicator's stroke
+// differs from 4, 31 and 20 px down on, the chrome's stroke alone in 3 pixels and with its fill in these 4 pixels by these
+// levels at every move from 58 px down to 120 (none below), against the chrome drawn at 144 DPI and against it drawn at device
+// scale unmoved; the fills alone are identical under every move. The first such move puts the chrome's top edge on device row
+// 256 (the indicator's corner near row 64, 32 at 125%), where the float spacing doubles: whole pixels only up to float rounding
+// (k / 1.5 DIP is not exact), rounded differently once the absolute position passes a power of two. Inherent to Direct2D's
+// stroke, not to the control's snapping (the coordinates are the same at every move; only the translation changes).
+inline constexpr std::array<RigidException, 19u> kRigidNamedExceptions{RigidException{"", "Checkbox", 120u, 0, 7, 2, 2u},
                                                                        RigidException{"", "Checkbox", 120u, 13, 9, 2, 2u},
                                                                        RigidException{"", "TextField", 144u, 13, 9, 16, 5u},
                                                                        RigidException{"", "TextField", 144u, 4, 0, 16, 5u},
@@ -1315,7 +1329,11 @@ inline constexpr std::array<RigidException, 15u> kRigidNamedExceptions{RigidExce
                                                                        RigidException{"native", "Toggle", 168u, 13, 0, 52, 68u},
                                                                        RigidException{"native", "TextField", 168u, 13, 9, 51, 119u},
                                                                        RigidException{"native", "Checkbox", 168u, 13, 9, 58, 67u},
-                                                                       RigidException{"native", "Toggle", 168u, 13, 9, 52, 68u}};
+                                                                       RigidException{"native", "Toggle", 168u, 13, 9, 52, 68u},
+                                                                       RigidException{"", "Checkbox", 120u, 0, 4, 2, 2u, false, 51},
+                                                                       RigidException{"", "Checkbox", 144u, 0, 32, 1, 1u, false, 61},
+                                                                       RigidException{"", "Checkbox", 168u, 0, 24, 1, 10u, false, 71},
+                                                                       RigidException{"", "TabControl", 144u, 0, 59, 2, 4u, false, 61}};
 
 // W5.13 round 3b-1, point 2: what a control painted inside a translated subtree finds, per paint: the context's DPI and the
 // world's scale, the world DipWorld maps back, and the DPI a HostScaleScope opened there sets.
@@ -1459,8 +1477,12 @@ struct RigidVerdict final
             continue;
         const std::string name = index < elements.size() ? elements[index].name : std::string("outside every element");
         verdict.text += std::format("; {} {} (largest {})", name, comparison.counts[index], comparison.largestOf[index]);
-        const auto named = std::find_if(kRigidNamedExceptions.begin(), kRigidNamedExceptions.end(), [&](const RigidException& e) {
-            return (e.host.empty() || (e.host == host && textMeasured)) && e.element == name && e.dpi == dpi && e.kx == kx && e.ky == ky;
+        const auto named = std::find_if(kRigidNamedExceptions.begin(),
+                                        kRigidNamedExceptions.end(),
+                                        [&](const RigidException& e)
+        {
+            const bool move = e.kx == kx && (e.kyTo >= e.ky ? ky >= e.ky && ky <= e.kyTo : e.ky == ky);
+            return (e.host.empty() || (e.host == host && textMeasured)) && e.element == name && e.dpi == dpi && move;
         });
         if (named != kRigidNamedExceptions.end())
         {
@@ -1637,7 +1659,7 @@ template <typename Scene, typename MakeScene> void RunSlidingParentMovesRigidly(
     constexpr int kSlideFrames = 90;
     std::vector<std::string> failures;
     std::vector<std::string> open;
-    size_t slidingFrames = 0u, identical = 0u, emojiOnly = 0u, namedCases = 0u, hairlineFrames = 0u, sampledApart = 0u;
+    size_t slidingFrames = 0u, identical = 0u, emojiOnly = 0u, namedCases = 0u, sampledApart = 0u;
     for (const UINT dpi : {120u, 144u, 168u})
     {
         const float scale = static_cast<float>(dpi) / 96.0f;
@@ -1741,30 +1763,15 @@ template <typename Scene, typename MakeScene> void RunSlidingParentMovesRigidly(
             open.insert(open.end(), verdict.open.begin(), verdict.open.end());
             std::cout << "  " << host << " W5.13 sliding parent " << where << ": " << verdict.text << '\n';
             // What differs under these vertical moves of whole device pixels (measured, round 4b, both hosts): the Checkbox's
-            // indicator corner, the pixels the stroke kRigidNamedExceptions names for it at 125% (2 pixels by 1 or 2 levels at
-            // 125%, 1 by 1 at 150%, 10 by 1 at 175%, under every move); at 150% the TabControl, 4 pixels by up to 2 levels near
-            // the top of its header (untransformed pixels 646 and 647, 198; cause not isolated). Not named in
-            // kRigidNamedExceptions (the owner's decision): printed OPEN with their numbers, within 2 levels; every other element
-            // is asserted, and anything larger fails.
-            bool hairlinesOnly = ! verdict.holds;
-            for (size_t index = 0u; index < elements.size() && hairlinesOnly; ++index)
-            {
-                if (comparison.counts[index] == 0u || (elements[index].name == "Colour emoji" && comparison.largestOf[index] <= kRigidEmojiLevels))
-                    continue;
-                hairlinesOnly = (elements[index].name == "Checkbox" || elements[index].name == "TabControl") && comparison.largestOf[index] <= 2;
-            }
-            hairlinesOnly = hairlinesOnly && comparison.counts[elements.size()] == 0u;
+            // indicator corner and, at 150% from 59 px down, the TabControl's selected tab chrome, both strokes Direct2D rounds
+            // differently once their absolute position passes a power of two. Named in kRigidNamedExceptions since round 4d, over
+            // the moves the slide passes through, each within its measured bound; everything else is asserted.
             if (comparison.pixels == 0u)
                 ++identical;
             else if (verdict.holds && verdict.namedOnly)
                 ++namedCases;
             else if (verdict.holds)
                 ++emojiOnly;
-            else if (hairlinesOnly)
-            {
-                ++hairlineFrames;
-                open.push_back(std::format("{}: {}", where, verdict.text));
-            }
             else
             {
                 // Which whole move the frame is closest to, for the report.
@@ -1793,7 +1800,7 @@ template <typename Scene, typename MakeScene> void RunSlidingParentMovesRigidly(
                          host));
     std::cout << "PASS W5.13 " << host << " sliding parent: of " << slidingFrames << " translated frames, " << identical
               << " are the unmoved scene moved by the probe's whole device pixels, " << emojiOnly << " differ only in colour emoji, " << namedCases
-              << " in a case left out by name, " << hairlineFrames << " only in the Checkbox or the TabControl within 2 levels (OPEN); " << sampledApart
+              << " in a case left out by name (kRigidNamedExceptions, within its bound); " << sampledApart
               << " sampled after the frame at another row than the probe's\n";
 }
 // Round 4a, point 2 (re-review finding 4): a page a transition paints live inside a translated subtree takes the scale the host
