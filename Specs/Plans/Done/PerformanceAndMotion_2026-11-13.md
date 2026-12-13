@@ -1,12 +1,12 @@
 # Performance and motion plan: speed, frame rate, memory and animation, 13 November 2026
 
 Closed on 13 December 2026 by the developer's decision, with what was built, and archived; everything that remains
-is in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md), under the same item numbers. Of the 92 items, 69
-are ticked in full and 8 are ticked as delivered in part (`W5.4`, `W5.5`, `W5.6`, `W5.9`, `W5.12`, `W5.13`, `W10.1`,
-`W10.3`), each with a line naming its rest in part 2; 8 are closed unbuilt or as written (`W4.1`–`W4.6`, `W4.8`,
-`W6.1`); 6 not started moved to part 2 whole and keep one line here (`W5.10`, `W5.11`, `W5.14`, `W5.15`, `W9.8`,
-`W10.4`); and `W0.10` stays open, its judged run in part 2. The Implementation record and the ticked items are kept
-as written.
+is in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md), under the same item numbers. Of the 92
+items, 69 are ticked in full and 8 are ticked as delivered in part (`W5.4`, `W5.5`, `W5.6`, `W5.9`, `W5.12`,
+`W5.13`, `W10.1`, `W10.3`), each with a line naming its rest in part 2; 8 are closed unbuilt or as written
+(`W4.1`–`W4.6`, `W4.8`, `W6.1`); 6 not started moved to part 2 whole and keep one line here (`W5.10`, `W5.11`,
+`W5.14`, `W5.15`, `W9.8`, `W10.4`); and `W0.10` stays open, its judged run in part 2. The Implementation record and
+the ticked items are kept as written.
 
 Status: CLOSED — implementation ran from 13 November to 13 December 2026. A ticked item is implemented, with the
 commit whose subject carries its id; an item ticked "delivered in part" is implemented as far as its text now says;
@@ -14,9 +14,9 @@ an unticked item is not. Line anchors in unticked items were read before impleme
 began and implemented items move the cited code, so locate it by symbol. An unticked item whose first line says
 it is closed will not be built as written. This is the single plan for making DxUi faster, raising
 its frame rate, lowering its memory use and animating every interactive change. It replaces three documents, now
-archived as records: the [runtime efficiency study](../Done/RuntimeEfficiency_2026-11-07.md), its
-[challenge review](../Done/RuntimeEfficiencyReview_2026-11-12.md) and the
-[frontier plan](../Done/Frontier_2026-11-11.md). It carries what survived them and nothing else: every item below is
+archived as records: the [runtime efficiency study](RuntimeEfficiency_2026-11-07.md), its
+[challenge review](RuntimeEfficiencyReview_2026-11-12.md) and the
+[frontier plan](Frontier_2026-11-11.md). It carries what survived them and nothing else: every item below is
 work we intend to do, stated with the assumption it rests on. Prepared at `DxUi` `e9258f82`; `src` and `include` are
 unchanged since `4acabe0e`, the commit the evidence was read at.
 
@@ -27,9 +27,9 @@ unchanged since `4acabe0e`, the commit the evidence was read at.
   [embedded rendering](../../Rendering/Rendering_EmbeddedD3D11.md), [Win32 host](../../Rendering/Rendering_Win32Host.md),
   [toolchain and consumption](../../Build/Build_ToolchainAndConsumption.md),
   [validation](../../Testing/Testing_Validation.md) and [documentation](../../Core/Core_Documentation.md).
-- **Coordinated plans**: [remaining work](RemainingWork_2026-11-04.md) owns D-P1 (the timing policy) and D-Q1
+- **Coordinated plans**: [remaining work](../WIP/RemainingWork_2026-11-04.md) owns D-P1 (the timing policy) and D-Q1
   (platform and consumer acceptance); `W0.2` is input to D-P1, not a replacement.
-  [Explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md) owns `DXUI-SM-01`..`DXUI-SM-08`; `W3.1`, `W3.3` and
+  [Explicit state machines](ExplicitStateMachines_2026-11-10.md) owns `DXUI-SM-01`..`DXUI-SM-08`; `W3.1`, `W3.3` and
   `W2.5` coordinate with it and never redefine its machines. This plan never weakens an accepted bound in
   [performance and resources](../../Core/Core_PerformanceAndResources.md).
 - **Reading order**: [§1](#1-goals-and-budgets) says what "better" means in numbers;
@@ -206,13 +206,13 @@ Decided by the developer on 23 November 2026. The plan stays one document; the w
    as pull request 291 (merge commit `972e3b52b`): 40 items, with the four focus-taking suites green in x64 Release,
    Debug and ASan Debug.
 2. **Remaining items of `W0`–`W4` and `W6`–`W9`.** [PR #374](https://github.com/RedSalamanders/DxUi/pull/374)
-   delivered 22 items on 4 December 2026. The [archived closeout](../Done/PR374Closeout_2026-12-03.md) records
+   delivered 22 items on 4 December 2026. The [archived closeout](PR374Closeout_2026-12-03.md) records
    the review, final candidate and native qualification.
 3. **`W5` Motion and `W10` Scale.** All 15 items of `W5` and all 4 items of `W10` move to a later pull request. No
    item of this plan waits for them, so the order of the other waves does not change. Step 3 is pull request 406,
    open at the time of the split. On 13 December 2026 the developer closed this plan with what step 3 had built;
    what it had not built, with the points below that it carried, moved to the
-   [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+   [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 
 What moves with step 3:
 
@@ -252,11 +252,11 @@ How step 2 closes, decided by the developer on 1 December 2026:
 ### Step 2 follow-ups
 
 DxUi maintainers retain the quiet RTX 5080 timing comparisons, 60/144 Hz input-to-present and pacing measurements,
-and the W0.2, G4, W0.9, FX8/FX9 and FX13 replays listed in the [closeout](../Done/PR374Closeout_2026-12-03.md).
+and the W0.2, G4, W0.9, FX8/FX9 and FX13 replays listed in the [closeout](PR374Closeout_2026-12-03.md).
 Keep the recorded budget misses open and use the exact fixture, adapter, display and calibration for each replay.
 Check the taskbar thumbnail, Alt+Tab and restore animation on a physical desktop. The
-[ecosystem audit](../Done/EcosystemAuditRemediation_2026-12-01.md) owns the Narrator, NVDA and real IME replays with
-[remaining-work qualification](RemainingWork_2026-11-04.md#d-q1).
+[ecosystem audit](EcosystemAuditRemediation_2026-12-01.md) owns the Narrator, NVDA and real IME replays with
+[remaining-work qualification](../WIP/RemainingWork_2026-11-04.md#d-q1).
 
 The W9.2 Radeon 860M replay measured `13,774,848` bytes in the closed-window device floor after first present and
 `18,231,296` bytes after three cycles in either presentation mode. The unseen window retained zero extra bytes above
@@ -301,7 +301,7 @@ hardware, memory that is attributed, and two experiments that choose the archite
     inside a disjoint query, read one frame late in test fixtures only; interleaved A/B/B/A runs; equivalence testing
     against a declared margin (3% CPU, 5% GPU) with the minimum detectable effect reported; a noise floor per metric
     from same-binary pairs; High Performance plan, pinned affinity, idle preflight with
-    [Watch-BenchmarkHost.ps1](../../../Tools/Watch-BenchmarkHost.ps1). [Remaining work](RemainingWork_2026-11-04.md)
+    [Watch-BenchmarkHost.ps1](../../../Tools/Watch-BenchmarkHost.ps1). [Remaining work](../WIP/RemainingWork_2026-11-04.md)
     owns D-P1; this item supplies the method and the calibration receipt and does not redefine that policy.
   - **Assumes**: `A6`.
   - **Gate**: on `FX5` dirty and `FX3`, five sessions of same-binary pairs on a hardware adapter; each judged metric's
@@ -445,7 +445,7 @@ hardware, memory that is attributed, and two experiments that choose the archite
   - **Left open at the split** (13 December 2026): the [delivery section](#delivery-in-pull-requests) records the
     prototypes as built and kept unmerged until the judged run; the repository holds no prototype and no receipt of
     this item. The judged run on screen and the scroll rectangle of `W4.9` that waits for it are `W0.10 (rest)` in
-    the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md). The text below is kept as written.
+    the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md). The text below is kept as written.
   - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper
     than a full repaint; `ScrollPanel` only clips (`DxUi.Controls.cpp:11311`), and `Present1`'s scroll rectangle is
     unused.
@@ -587,7 +587,7 @@ regression test passes in x64 Debug, Release and ASan Debug and asserts the beha
     invalidates (`DxUi.WindowHost.cpp:1727-1730`).
   - **Change**: a moved pending origin is stored and reported unchanged; `Tree` passes an origin captured when the
     hovered row changes. Coordinate with the tooltip state machine in
-    [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md); this item does not redefine it.
+    [explicit state machines](ExplicitStateMachines_2026-11-10.md); this item does not redefine it.
   - **Gate**: new cases in `DxUi.Tests.Tooltip.cpp` and `DxUi.Tests.Tree.cpp` on the `FX14` path: 50 moves inside one
     control during the delay cause 0 invalidations and the tooltip still shows at the last pointer origin; 50 moves
     within one `Tree` row cause 0 invalidations and crossing to the next row causes 1. Harness gallery capture of the
@@ -788,7 +788,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
     invalidated. Hidden, minimized or `SetNativePresentationVisible(false)` hosts hold expired deadlines and fire them
     once on show. `ControlHost::ForgetControl` scrubs deadlines, hover targets, region owners and captures on detach,
     hide and popup close. The first tick after idle takes real elapsed time only. Embedded: no timer; the schedule is
-    published through `W3.5`. Coordinate with [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md)
+    published through `W3.5`. Coordinate with [explicit state machines](ExplicitStateMachines_2026-11-10.md)
     (`AnimationDispatcher` `RunState`/`TickClockEpoch`, `DXUI-SM-03`; `ControlHost` tick mode, catalog `1.2`).
   - **Assumes**: `A3`.
   - **Gate**: `FX1` editable: wakes in 10 s ≤ 20 (`G1`); 0 wakes with nothing armed and 0 while minimized; `FX5`:
@@ -817,7 +817,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
   - **Change**: show and hide become `Deadline` requests on `W3.1`, armed on entry to and cancelled on exit from the
     waiting modes of `TooltipLayer::Mode`; `Tick` returns `false` while only waiting. The machine itself (`Hidden`,
     `ShowScheduled`, `VisiblePassive`, `VisibleHideScheduled`, …) is owned by
-    [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md) (catalog `1.13`); coordinate with it, do not redefine
+    [explicit state machines](ExplicitStateMachines_2026-11-10.md) (catalog `1.13`); coordinate with it, do not redefine
     it. The hover time is read once and refreshed on `WM_SETTINGCHANGE`.
   - **Gate**: `FX14`: wakes from the tooltip ≤ 2 per show (one show, one hide); 0 `Tick` calls between deadlines.
   - **Needs**: `W3.1`, `W1.6`. **Size**: S.
@@ -844,7 +844,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
     owns no timer or worker. The clock rules of the [embedded contract](../../Rendering/Rendering_EmbeddedD3D11.md)
     (baseline after a pause, no going back, saturation) are unchanged. Update [hosting](../../../docs/hosting.md),
     [upgrade](../../../docs/upgrade.md), samples and `Tools/ConsumerApi`. Coordinate with the embedded `WakeSchedule`
-    in [explicit state machines](../Done/ExplicitStateMachines_2026-11-10.md) (catalog `1.1`).
+    in [explicit state machines](ExplicitStateMachines_2026-11-10.md) (catalog `1.1`).
   - **Assumes**: `A3`, `A8`.
   - **Gate**: scheduler simulation in `Embedded.Tests` on embedded `FX1`: ≤ 2 application wakes per blink period, 0 when
     idle, 0 while hidden.
@@ -867,7 +867,7 @@ something is due, and pace native animation frames to the display. Exit: `G1` me
     cancels the wait and drains its callbacks before releasing the chain. Device flags stay as they are
     (`D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS` is not for general use); composition chains keep
     the mandatory `DXGI_SCALING_STRETCH`. Embedded: the application's time and scheduling, unchanged.
-  - **Assumes**: `A1`, `A6`; timing policy is D-P1's ([remaining work](RemainingWork_2026-11-04.md)).
+  - **Assumes**: `A1`, `A6`; timing policy is D-P1's ([remaining work](../WIP/RemainingWork_2026-11-04.md)).
   - **Gate**: 0 pacer wakes with nothing armed (`FX1` read-only); 10 consecutive ticks skipping `Present`: 0 deadlocks,
     ≤ 1 wake per refresh period; `FX10`: 0 `ResizeBuffers` failures, 0 renders presenting without credit; `FX11` at
     60/144 Hz on hardware: animation sample time equals the frame's `targetTime` in ≥ 99% of frames (`W0.8` trace).
@@ -1144,7 +1144,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     `PageIndicator`, the `TabControl` selected tab's chrome, `Splitter`, `NumericStepper`, `ColorSwatch` and the
     `ColorPicker` focus ring move through the motion core on shared tokens, with one shared motion probe in place of
     the per-control progress probes.
-  - **Moved**: the rest is `W5.4 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
+  - **Moved**: the rest is `W5.4 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): the
     allocation proof on the window host and the controls slice one does not cover.
   - **Why**: the state changes users notice most snap: the `Toggle` knob, the `Checkbox` mark, the checked color,
     popup open and close; the rest use one of the six patterns of `W5.1`.
@@ -1154,7 +1154,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     recorder; the `Tree`'s expand and collapse glide on it on `spring.spatial`, with no row record kept, no sort and
     no row cap; `StackPanel::SetLayoutTransitionEnabled(true)` (off by default) glides the children a layout moved,
     fades in and grows an added child and removes a child at once.
-  - **Moved**: the rest is `W5.5 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md):
+  - **Moved**: the rest is `W5.5 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md):
     `FlexPanel` and `FormPanel`, the removed child's fading picture, `Grid` rows, the `TabControl` reorder
     glide, the gate's gallery capture and the known defects.
   - **Why**: only `Tree` animated layout change, by copying every visible `TreeItemData` twice per expand and sorting
@@ -1169,7 +1169,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     `PageHost`, reported in `EmbeddedStatistics::pageSnapshotBytes`; a `SetPage` mid-flight continues from what is
     shown.
   - **Moved**: what its gate still lacks is `W5.6 (rest)` in the [part 2
-    plan](PerformanceAndMotionPart2_2026-12-13.md).
+    plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
   - **Why**: `PageHost` connected animation drew an accent rectangle over `LerpRect(source, target)`, not content,
     and its page paint called `CreateLayer` up to four times per transition frame.
   - **Needs**: `W5.1`, `W5.3`, `W4.3`. **Size**: M.
@@ -1203,16 +1203,16 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     `src/Controls/DxUi.CompositionLayers.cpp`, reachable from tests
     (`Tests/Controls/Controls.Tests.CompositionLayers.cpp`) and used by NO control; the promotion rule "Next frame"
     (decided by the developer on 13 December 2026); six refusals that keep the subtree in the main surface.
-  - **Moved**: everything else is `W5.9 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md):
+  - **Moved**: everything else is `W5.9 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md):
     the open points of the third review, slices 2 to 7, the cap and the gate.
   - **Why**: `WindowHost` owned a DirectComposition device with one visual whose content is the swap chain; every
     slide, fade or scroll repaints the window on the UI thread, so a busy UI thread stalls motion (`G7` today: every
     frame).
   - **Needs**: `W0.9`, `W0.10`, `W5.3`, `W9.8`. **Size**: L.
 - [ ] **W5.10 Independent scrolling.** Moved to part 2 whole:
-  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 - [ ] **W5.11 Compositor animations.** Moved to part 2 whole:
-  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 - [x] **W5.12 Materials.**
   - **Delivered in part** ([fragment](../../../Changes/2026-12-07-overlay-materials.md), evidence under
     `Measurements/PerformanceAndMotion_2026-11-13/W5.12/`): overlay materials no longer read the screen. Popup windows
@@ -1221,7 +1221,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     capture blur the view's own surface in the frame, so content that changes behind them shows through; region
     frames under a blurred list equal whole frames; High Contrast draws the solid themed fill; DxUi makes no GDI
     capture; new `material-*` tokens.
-  - **Moved**: the rest is `W5.12 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): one
+  - **Moved**: the rest is `W5.12 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): one
     failing random seed, the 200 window seeds in Debug, a short third review and the focus-taking menu suites.
   - **Why**: popup backdrops came from a GDI `BitBlt(... CAPTUREBLT)` screen capture that was then blurred, a privacy
     and cost problem; `SetSystemBackdrop` applied `DWMWA_SYSTEMBACKDROP_TYPE` to the host HWND only.
@@ -1231,7 +1231,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     to whole device pixels, drawn inside the pixel-snapped outline at full coverage; a pure translation moves its
     subtree by whole device pixels vertically; at 125, 150 and 175% a translated subtree is painted at device scale
     (the developer: "Keep it"); new `ControlHost::GetPaintScale()`.
-  - **Moved**: the rest is `W5.13 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): a
+  - **Moved**: the rest is `W5.13 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): a
     4-pixel `TabControl` difference at 144 DPI, the Direct2D-alone point, gallery captures, a short review and
     the gate's text; widening to `ScrollPanel` content is not decided.
   - **Why**: `DrawRoundedRect` snapped edges to integer pixels and then stroked 1 DIP centred on that edge, so a
@@ -1239,9 +1239,9 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     shimmer against their box.
   - **Needs**: `W5.3`. **Size**: M.
 - [ ] **W5.14 Reduced-motion policy.** Moved to part 2 whole:
-  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 - [ ] **W5.15 `Expander` control.** Moved to part 2 whole:
-  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 
 ## W6 — Text and layout engine
 
@@ -1716,7 +1716,7 @@ are hand counts until the `W9.1` probes exist. Exit: `G13` met.
   - **Needs**: `W8.2`, `W8.3`, `W9.1`. **Size**: M.
 
 - [ ] **W9.8 Retained-scene and layer caps.** Moved to part 2 whole:
-  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 
 ## W10 — Scale, and the conditional GPU backend
 
@@ -1731,7 +1731,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
     primitive (`src/Support/ListExtents.h`) through which `Tree`, the `ComboBox` popup, `Grid` and the menu popup
     do their row arithmetic; a `Grid` hover frame allocates nothing of DxUi's own and a hover change repaints the two
     rows involved; the `FX9` receipts.
-  - **Moved**: the rest is `W10.1 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
+  - **Moved**: the rest is `W10.1 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): the
     memory series at the proof round, the `G6` judged run, the focus-taking menu suites with a new `FX4` menu
     receipt, and the Implementation record row.
   - **Why**: `Grid`, `Tree`, menu and `ComboBox` popups each kept their own row arithmetic (`W2.2`, `W2.5`, `W2.6`);
@@ -1771,7 +1771,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
     optional `IGridRowAvailability` (`DXUI_HAS_ASYNC_MODELS`); pending and failed rows keep their identity and draw
     placeholders; the request and arrival protocol; every other reader of the model and UI Automation leave a pending
     row's content alone.
-  - **Moved**: the rest is `W10.3 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
+  - **Moved**: the rest is `W10.3 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): the
     placeholders' slow pulse, the failed-row text, the `Tree`, the `FX9` gate, documentation, design system page
     and gallery, and an independent review.
   - **Why**: `IGridModel` and `ITreeModel` answer synchronously, so a model backed by I/O or a remote source stalls
@@ -1779,7 +1779,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
   - **Needs**: `W10.1`. **Size**: M.
 
 - [ ] **W10.4 DxUi-owned GPU backend (conditional).** Moved to part 2 whole:
-  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 
 ## Implementation record
 
@@ -1938,7 +1938,7 @@ palette, find in UI, an
 automation read interface, an inspector with frame capture, a streaming rich view, inline suggestions, spelling,
 theme generation from a seed color and gesture behaviors, with the property-binding and command mechanisms they need.
 The developer's order for them (inspector, streaming view, command palette, automation interface, then the rest) is
-recorded in the archived [frontier plan](../Done/Frontier_2026-11-11.md); they need their own plan before any work
+recorded in the archived [frontier plan](Frontier_2026-11-11.md); they need their own plan before any work
 starts.
 
 ## Risks

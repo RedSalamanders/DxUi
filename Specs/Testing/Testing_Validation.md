@@ -1600,7 +1600,7 @@ and sink callbacks releasing the final caller reference. The initial optional sa
 
 ## Performance fixtures
 
-Performance evidence for the [performance and motion plan](../Plans/WIP/PerformanceAndMotion_2026-11-13.md) runs on
+Performance evidence for the [performance and motion plan](../Plans/Done/PerformanceAndMotion_2026-11-13.md) runs on
 the fixtures `FX1`-`FX14`. Each fixture MUST be defined exactly once, in its own header
 `Tests/Embedded/Embedded.Tests.PerformanceFixtureFx<N>.h`, as a `Definition` (id, title, scenario, budgets it proves,
 hosts, size and DPI variants, named phases of steps, timed phase, scene sources) and a `Scenario` (build and step), and

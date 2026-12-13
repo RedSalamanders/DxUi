@@ -1,6 +1,6 @@
 # W9.6 Control footprint, part 1: the allocation prefix
 
-Plan item `W9.6` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md), first
+Plan item `W9.6` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md), first
 half: `src/Foundation/ControlAllocation.cpp` (contract:
 [control object allocation](../../../Specs/Core/Core_PerformanceAndResources.md#control-object-allocation)). The second half
 (cold `Control` fields in a null-means-default block) is not built; the figures below are what decides it.

@@ -1,6 +1,6 @@
 # W9.3 text history by bytes
 
-Plan item `W9.3` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W9.3` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [single-line text history](../../../Specs/Core/Core_PerformanceAndResources.md#single-line-text-history).
 
 ## Scenario

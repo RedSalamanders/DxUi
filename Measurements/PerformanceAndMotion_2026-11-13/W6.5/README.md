@@ -1,6 +1,6 @@
 # W6.5 Glyph-run tier
 
-Plan item `W6.5` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md),
+Plan item `W6.5` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md),
 entered on memory grounds by the developer's decision of 2 December 2026. The contract is
 [Retained text glyph runs](../../../Specs/Core/Core_PerformanceAndResources.md#retained-text-glyph-runs).
 

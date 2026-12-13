@@ -1,6 +1,6 @@
 # W0.1 work counters — ComplexUi (FX5) baseline receipt
 
-Plan item W0.1 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); counters
+Plan item W0.1 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); counters
 defined in [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md#work-counters).
 
 - **Scenario**: the existing ComplexUi fixture (`Samples/ComplexUi/ComplexUiScene.h`): 83 controls in an `EmbeddedHost`,

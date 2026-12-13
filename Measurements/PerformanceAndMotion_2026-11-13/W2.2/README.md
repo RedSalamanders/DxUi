@@ -1,6 +1,6 @@
 # W2.2 ComboBox popup layout — width measurements and placements on FX2
 
-Plan item W2.2 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior in
+Plan item W2.2 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior in
 [controls and layout](../../../Specs/UI/UI_ControlsAndLayout.md) ("ComboBox popup layout"), counters in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md).
 

@@ -1,7 +1,7 @@
 # W5.7 gallery tiles at 100, 150 and 200%
 
 The harness gallery captures that the `W5.7` gate of the
-[performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md) names: the `Grid / Cell variants`
+[performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md) names: the `Grid / Cell variants`
 tile at 100, 150 and 200% in the five gallery themes (15 tiles), after `W5.7`'s scrolling feel (pixel offsets and the
 scroll edge fade).
 

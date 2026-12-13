@@ -1,7 +1,7 @@
 # Performance and motion plan, part 2: what remains of motion, layers and scale, 13 December 2026
 
 Status: ACTIVE — created on 13 December 2026, when the developer closed the
-[performance and motion plan](PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec with the
+[performance and motion plan](../Done/PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec with the
 remaining part, remove it from the previous one and move it to done". This plan holds everything that remains of it.
 A ticked item is implemented; an unticked item is not. A box marked "in pull request 406 at the time of writing" is
 work a worker was doing when this plan was written; it is ticked only when it lands with its tests.

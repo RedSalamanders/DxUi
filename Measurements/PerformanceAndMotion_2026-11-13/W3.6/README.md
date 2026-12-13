@@ -1,6 +1,6 @@
 # W3.6 native pacing: hardware evidence
 
-Plan item `W3.6` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behaviour
+Plan item `W3.6` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behaviour
 in the [window host contract](../../../Specs/Rendering/Rendering_Win32Host.md#frame-pacing).
 
 ## `fx11-120hz-hardware-x64-debug.json`

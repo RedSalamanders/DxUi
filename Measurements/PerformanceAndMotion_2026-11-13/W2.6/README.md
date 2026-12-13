@@ -1,6 +1,6 @@
 # W2.6 `Tree` data paths — model reads per key, records per expand or collapse, collapse frames
 
-Plan item W2.6 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior
+Plan item W2.6 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior
 in [controls and layout](../../../Specs/UI/UI_ControlsAndLayout.md) ("Tree item lookup and model notifications", "Tree
 expansion animation capacity") and the counters in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md) ("Work counters", Lists).

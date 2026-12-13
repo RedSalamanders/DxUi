@@ -1,6 +1,6 @@
 # W2.1 retained text layouts
 
-Plan item `W2.1` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); the
+Plan item `W2.1` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); the
 behaviour and the chosen bound are stated in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md#retained-text-layouts).
 

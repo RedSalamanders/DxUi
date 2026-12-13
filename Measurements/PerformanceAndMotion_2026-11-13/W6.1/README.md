@@ -1,6 +1,6 @@
 # W6.1 width-change reuse: closed unbuilt
 
-Plan item `W6.1` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md) assumed
+Plan item `W6.1` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md) assumed
 that keeping an `IDWriteTextLayout` and calling `SetMaxWidth` on a width change is cheaper than creating the layout again,
 and said the item closes with its receipt if it is not. **It is not:** on this Windows build DirectWrite redoes a layout's
 whole analysis after any change to its box, so the in-place path costs 0.98 to 1.03 of the re-create path. Separately,

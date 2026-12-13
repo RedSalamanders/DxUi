@@ -1,6 +1,6 @@
 # W7.6: code blocks
 
-Receipt for plan item `W7.6` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Receipt for plan item `W7.6` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Counters only; no timing. Embedded host, WARP, x64 Debug (the counters do not depend on the configuration; Release and
 ASan Debug agree on the gate tests).
 

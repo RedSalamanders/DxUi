@@ -1,6 +1,6 @@
 # W5.3 Per-control transform, opacity and clip
 
-Plan item `W5.3` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W5.3` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contract: [controls and layout, "Render effects"](../../../Specs/UI/UI_ControlsAndLayout.md#render-effects).
 
 Source: the `W5.3` commit on the integration branch (base `abac856a0`), adapter WARP. The figures below are what the tests

@@ -1,6 +1,6 @@
 # W7.7: math and diagrams
 
-Receipt for plan item `W7.7` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Receipt for plan item `W7.7` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 The counters are the ones `Embedded.Tests.MathDiagramsFx8.h` prints on the `FX8` fixture (embedded host, WARP, default
 variant); the pixel evidence is the gallery's RichTextEditor tiles on WARP. Counters only: no timing.
 

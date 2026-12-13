@@ -1,6 +1,6 @@
 # W2.4 Popup paint and devices
 
-Plan item `W2.4` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W2.4` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contracts "Popup surfaces" and "Retained native device stack" in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md#popup-surfaces), "Frame pacing" and
 "Shared device stack" in [the Win32 host](../../../Specs/Rendering/Rendering_Win32Host.md#shared-device-stack), and

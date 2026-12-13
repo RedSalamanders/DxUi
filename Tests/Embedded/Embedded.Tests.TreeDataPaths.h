@@ -1,5 +1,5 @@
 #pragma once
-// W2.6 Tree data paths on the embedded host (plan Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md): the gate on FX9
+// W2.6 Tree data paths on the embedded host (plan Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md): the gate on FX9
 // (each navigation key reads the model's row of the focused item and no other), the gate on FX11 (an expand or collapse copies
 // no row record and keeps whole records for the removed rows only), the id index's resident bytes, and the frame hashes of
 // the collapse and expand transitions that Measurements/PerformanceAndMotion_2026-11-13/W2.6 compares before and after the

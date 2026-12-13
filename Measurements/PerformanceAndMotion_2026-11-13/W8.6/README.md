@@ -1,6 +1,6 @@
 # W8.6 Grapheme stepping: code units visited per step
 
-Item: `W8.6` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Item: `W8.6` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [UI_InputAndAccessibility.md](../../../Specs/UI/UI_InputAndAccessibility.md), shared text-element segmentation.
 
 ## Scenario

@@ -1,6 +1,6 @@
 # W10.1 One virtualizer
 
-Plan item `W10.1` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W10.1` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 The contracts are [Core_PerformanceAndResources.md](../../../Specs/Core/Core_PerformanceAndResources.md) (the work
 counters, `lists.listExtentsSteps`, and the `FX9` hover paragraph) and
 [UI_ControlsAndLayout.md](../../../Specs/UI/UI_ControlsAndLayout.md) (the `Grid`'s hover repaint and list extents).

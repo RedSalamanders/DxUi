@@ -1,6 +1,6 @@
 # W6.4 text rendering parameters
 
-Plan item `W6.4` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); the
+Plan item `W6.4` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); the
 rules and observations are recorded in [theme and typography](../../../Specs/UI/UI_ThemeAndTypography.md#text-antialiasing-and-rendering-parameters).
 
 - Source: the item's commit, first on base `c128bdb1` (the "before" build is `c128bdb1` with only the new test file

@@ -1,6 +1,6 @@
 # W0.1 counting wrappers — ComplexUi (FX5) cross-check, draw calls, pixel identity and cost
 
-Second part of plan item W0.1 of the [performance and motion plan](../../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Second part of plan item W0.1 of the [performance and motion plan](../../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 wrappers defined in [performance and resources](../../../../Specs/Core/Core_PerformanceAndResources.md#work-counters). The
 first part's receipt, without wrappers, is [one level up](../README.md).
 

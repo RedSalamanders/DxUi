@@ -1,6 +1,6 @@
 # W8.2 Incremental publication — FX6 before and after
 
-Plan item W8.2 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior in
+Plan item W8.2 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior in
 [input and accessibility](../../../Specs/UI/UI_InputAndAccessibility.md#incremental-publication).
 
 - **Scenario**: the `FX6` fixture (`Tests/Embedded/Embedded.Tests.PerformanceFixtureFx6.h`), embedded host, 640x480 at

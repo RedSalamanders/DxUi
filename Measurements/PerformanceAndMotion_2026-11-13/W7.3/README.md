@@ -1,6 +1,6 @@
 # W7.3: position-independent chunks and viewport-first preparation
 
-Receipt for plan item `W7.3` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Receipt for plan item `W7.3` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Numbers come from the `FX8` receipts in [FX8](../FX8/README.md) (embedded host, WARP, x64 Release, counters only; no
 timing). Each step is one action with every owner turn of preparation it causes.
 

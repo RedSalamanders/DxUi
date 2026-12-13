@@ -1,6 +1,6 @@
 # W7.4 Text-input sync and flatten sites — rich document copies per input event
 
-Plan item W7.4 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior
+Plan item W7.4 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior
 in [input and accessibility](../../../Specs/UI/UI_InputAndAccessibility.md) ("Rich text-input snapshots") and the counters
 in [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md) ("Rich documents").
 

@@ -1,6 +1,6 @@
 # W3.3 tooltip deadlines
 
-Plan item `W3.3` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W3.3` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contract: [tooltip deadlines](../../../Specs/Rendering/Rendering_Win32Host.md#tooltip-deadlines). Gate: on `FX14`, wakes
 from the tooltip at most 2 per show (one show, one hide) and 0 `Tick` calls between the deadlines, on the embedded host
 through the fixture and on a native window in real time.

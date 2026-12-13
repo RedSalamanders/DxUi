@@ -1,7 +1,7 @@
 # Runtime efficiency plan: challenge review, 12 November 2026
 
 Archived on 13 November 2026 and superseded by the
-[performance and motion plan](../WIP/PerformanceAndMotion_2026-11-13.md), which adopts its findings; decisions
+[performance and motion plan](PerformanceAndMotion_2026-11-13.md), which adopts its findings; decisions
 `RD2`–`RD7` are settled there as stated assumptions. Its remarks that rest on a Windows 10 baseline no longer apply:
 the minimum system is Windows 11 version 25H2 (build 10.0.26200). The text below is kept as written.
 
