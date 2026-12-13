@@ -4180,6 +4180,12 @@ struct RichTextSourceHighlight
     bool current                                                   = false;
     bool operator==(const RichTextSourceHighlight&) const noexcept = default;
 };
+enum class RichTextTableSelection : std::uint8_t
+{
+    Row,
+    Column,
+    Table
+};
 struct RichTextTableCellRange
 {
     std::size_t table{}, firstRow{}, lastRow{}, firstColumn{}, lastColumn{};
@@ -4393,6 +4399,9 @@ public:
     [[nodiscard]] RichText::Selection GetSelection() const noexcept;
     // Inclusive, zero-based bounds in the current semantic table. This is separate from the text selection.
     [[nodiscard]] std::optional<RichTextTableCellRange> GetTableCellRange() const noexcept;
+    // Select from the active cell in current editable Rich geometry. Includes the header and padded cells.
+    // Leaves text, history and the current reading position alone. Returns false if the scope has no target.
+    [[nodiscard]] bool TrySelectTableRange(ControlHost& host, RichTextTableSelection scope);
     // Logical source location, independent of visual line wrapping or footnote order.
     [[nodiscard]] std::optional<RichText::SourceLocation> GetSourceCaretLocation() const noexcept;
     [[nodiscard]] RichText::SourceResult TrySetViewMode(RichText::ViewMode mode);
@@ -4758,7 +4767,7 @@ private:
     void PublishSelectionChanged() noexcept;
     void MoveCaret(ControlHost& host, UINT key, bool extend, bool byWord);
     bool ExtendTableCellRange(ControlHost& host, UINT key);
-    bool SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret);
+    bool SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret, bool allowSingleCell = false);
     bool ReplaceTableCellRange(std::wstring_view tsv);
     bool ClearTableCellRange() noexcept;
     std::optional<bool> ErasePendingMarkdownBackwardJoin(ControlHost& host, RichText::Selection selection);

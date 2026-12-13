@@ -96,7 +96,7 @@ receivers and the library must likewise be rebuilt from the same exact pin.
 | Semantic accessibility | Limited | Source ranges, typed structure and actions; physical AT qualification separate | [Details](#semantic-accessibility-m4f) |
 | Text services | Limited | Native and embedded TSF/IME and UIA adapters; physical IME qualification separate | [Details](#source-text-services-and-accessibility-d2d) |
 | Native mathematics | Limited | Named DxUiMath1 subset; source-preserving per-object fallback | [Details](#native-in-document-mathematics-and-broader-diagrams) |
-| Native Mermaid | Limited | Bounded flowchart, state, class, sequence, pie, ER, Gantt and mind map profiles; sequence actors, plain notes, bare autonumber and unheaded messages; unsupported syntax remains source | [Details](#native-in-document-mathematics-and-broader-diagrams) |
+| Native Mermaid | Limited | Bounded flowchart, state, class, sequence, pie, ER, Gantt, mind map and Timeline profiles. Sequence supports actors, plain notes, bare autonumber and unheaded messages. Unsupported syntax remains source. | [Details](#native-in-document-mathematics-and-broader-diagrams) |
 | Complete extension conformance | Not supported | Full-language parity is not established by bounded feature or corpus results | [Details](#current-capabilities) |
 <!-- rich-text-capabilities:end -->
 
@@ -449,7 +449,7 @@ using an explicit document location:
 
 The native extension engine choice is C++ only. `DxUiNativeFlowchart1` currently
 has an internal CPU parser with focused Debug checks for rectangles, rounded nodes, circles,
-diamonds, double circles, cylinders, stadiums, hexagons, subroutines, asymmetric and slanted polygons, and ellipses, with four directions and bounded solid, dotted, thick and invisible edge chains. Bounded state, class, sequence, pie, ER, Gantt and mind map profiles are also available; other Mermaid families,
+diamonds, double circles, cylinders, stadiums, hexagons, subroutines, asymmetric and slanted polygons, and ellipses, with four directions and bounded solid, dotted, thick and invisible edge chains. Bounded state, class, sequence, pie, ER, Gantt, mind map and Timeline profiles are also available; other Mermaid families,
 other expanded shapes/edges, advanced subgraph forms, additional styling, icons and executable directives remain
 unsupported. The pinned original corpus distinguishes accepted graphs from
 rejected definitions. Source-independent cooperative CPU geometry passes focused
@@ -1621,6 +1621,12 @@ every row and fit within the table. Pasted fields are literal text, and one Undo
 restores the original cells and caret. Applications can request the same edit
 through SetTableCell with a TSV or CSV input format.
 
+Use `RichTextEditor::TrySelectTableRange(host, scope)` with
+`RichTextTableSelection::Row`, `Column` or `Table` to extend the active cell
+to its logical scope. The range includes header and padded cells when applicable.
+The operation returns false without an editable cell in current Rich geometry.
+It leaves text and undo history intact and does not request a caret reveal.
+
 Table commands admit at most 64 columns, 256 body rows and 4,096 declared cells,
 within the existing 64 Ki UTF-16 source cap. `targetCell` is an optional index in
 the exact plan syntax, required to distinguish padded cells sharing an ACP.
@@ -1722,7 +1728,9 @@ and allow reordering. Entries must be nonempty valid UTF-16 without NUL, at most
 replacing its output. The convenience constructor treats invalid input as a contract failure.
 Static help entries use literal text. Pie, ER, Gantt and mind-map headers and
 help, ER relationship vocabulary and missing display-math delimiters use the
-same dictionary. Authored diagram labels, chart dates and values, TeX source,
+same dictionary. Timeline keeps the `timeline` keyword and uses
+`DirectionLeftRight` and `EnterSource` for the direction and source help.
+Authored diagram labels, chart dates and values, TeX source,
 link titles and image alternatives remain unchanged. Changing labels retires stale UIA
 children and rebuilds semantic metadata while preserving source, selection and
 undo/redo. A changed dictionary schedules preparation in embedded and native
@@ -2065,7 +2073,7 @@ This is not
 Mermaid coordinate compatibility. Advanced composite-state syntax, nested class generics,
 other stereotypes, unsupported styling and interaction directives remain exact
 fenced source. Families outside the documented bounded flowchart, state, class,
-sequence, pie, ER, Gantt and mind map profiles remain exact source as well.
+sequence, pie, ER, Gantt, mind map and Timeline profiles remain exact source as well.
 Unsupported shape productions retain the complete fence instead of becoming plain
 rectangle or rounded labels. Source-provenance rules remain unchanged.
 
@@ -2152,6 +2160,28 @@ ends on the same day scale. Tasks use an ISO start and either a positive whole-d
 with half-open intervals and a 366-day chart limit. Dependencies, task IDs, status tags and other unsupported syntax retain
 the exact source with a diagnostic.
 
+The bounded `timeline` profile draws one column for each period, from left to right
+in source order. Periods can be words or dates. Equal dates keep separate columns.
+Use a second colon or a continuation line for another event in the same column.
+Each section heading spans its own columns, and long labels wrap. Use `<br>` to
+choose a line break.
+
+```mermaid
+timeline
+    title Field notes
+    section Survey
+    April : Measure : Photograph
+          : Record observations
+    April : Revisit<br>the site
+    section Review
+    May : Compare results
+```
+
+A Timeline supports one optional leading title, up to 16 sections, 32 periods
+and 128 events in total. Each period needs an event. A continuation needs a
+preceding event in the same section. Unsupported markup, empty sections,
+direction overrides and over-limit diagrams retain the exact fence with a diagnostic.
+
 The bounded `erDiagram` profile renders named entities, plain attribute blocks,
 solid/dotted relationships, labels and standard one/optional/many endpoint
 multiplicities as native bars, circles and crow's feet. Unsupported forms retain
@@ -2216,7 +2246,7 @@ Translucent or separately shaded surfaces also retain theme colors when their
 backdrop is not known to the prepared color context.
 Unsupported properties and colors preserve source with a diagnostic.
 
-Flowchart, state, class, sequence, pie, ER, Gantt and mind map diagrams accept one `accTitle: text` and one
+Flowchart, state, class, sequence, pie, ER, Gantt, mind map and Timeline diagrams accept one `accTitle: text` and one
 `accDescr: text` or multiline `accDescr {` / `accDescr{` block closed by a
 standalone `}`. Values are plain text, each bounded to 1024 UTF-16 units;
 multiline descriptions join trimmed physical lines with LF, retaining empty

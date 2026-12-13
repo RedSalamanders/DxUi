@@ -92,6 +92,7 @@ struct NativeFlowchartParser::Preparation
     bool noteBlock{}, noteBlockLeft{}, noteBlockHasLine{}, erBlock{};
     bool pieTitleSeen{}, ganttTitleSeen{}, ganttDateFormatSeen{}, ganttHasTask{}, mindHaveRoot{};
     std::size_t mindLevel{};
+    std::size_t timelineSections{}, timelinePeriods{}, timelineEvents{};
     double pieTotal{};
     std::int64_t ganttMinimum{}, ganttMaximum{};
     explicit Preparation(std::wstring_view source, std::uint64_t revision)
@@ -890,6 +891,67 @@ struct NativeFlowchartParser::Preparation
         at += 2u;
         return true;
     }
+    bool AddTimelineLabel(TimelineItem item, std::size_t at, std::size_t end)
+    {
+        const auto firstUnit = at;
+        Skip(at, end);
+        while (end > at && Space(Text()[end - 1u]))
+            --end;
+        if (at == end)
+            return Error(FlowchartIssue::UnexpectedToken, firstUnit - 1u, end);
+        if ((item == TimelineItem::Section && ++timelineSections > MaximumTimelineSections) ||
+            (item == TimelineItem::Period && ++timelinePeriods > MaximumTimelinePeriods) ||
+            (item == TimelineItem::Event && ++timelineEvents > MaximumTimelineEvents))
+            return Error(FlowchartIssue::NodeCapacity, at, end, FlowchartOutcome::Capacity);
+
+        auto& node        = model->nodes.emplace_back();
+        node.timelineItem = item;
+        node.identifier = node.declaration = {at, end};
+        while (at < end)
+        {
+            if (Text().substr(at, end - at).starts_with(L"<br>"))
+            {
+                if (node.label.size() == MaximumLabelUnits)
+                    return Error(FlowchartIssue::LabelCapacity, at, at + 4u, FlowchartOutcome::Capacity);
+                node.label.push_back(L'\n');
+                at += 4u;
+            }
+            else if (! PlainTextUnit(at, end, node.label))
+                return false;
+        }
+        if (node.label.find_first_not_of(L" \t\n") == std::wstring::npos)
+            return Error(FlowchartIssue::UnexpectedToken, firstUnit, end);
+        return true;
+    }
+    bool TimelineStatement(std::size_t at, std::size_t end)
+    {
+        const auto line     = Text().substr(at, end - at);
+        const auto previous = model->nodes.empty() ? TimelineItem::None : model->nodes.back().timelineItem;
+        if (line.starts_with(L"title ") || line.starts_with(L"section "))
+        {
+            const bool title = line.starts_with(L"title ");
+            if ((title && previous != TimelineItem::None) || previous == TimelineItem::Section)
+                return Error(FlowchartIssue::UnexpectedToken, at, end);
+            return AddTimelineLabel(title ? TimelineItem::Title : TimelineItem::Section, at + (title ? 6u : 8u), end);
+        }
+        const auto colon = line.find(L':');
+        if (colon == std::wstring_view::npos)
+            return Error(FlowchartIssue::UnsupportedStatement, at, end, FlowchartOutcome::Unsupported);
+        if (! colon && previous != TimelineItem::Event)
+            return Error(FlowchartIssue::UnexpectedToken, at, end);
+        if (colon && ! AddTimelineLabel(TimelineItem::Period, at, at + colon))
+            return false;
+        at += colon;
+        while (at < end)
+        {
+            const auto start = ++at;
+            while (at < end && Text()[at] != L':')
+                ++at;
+            if (! AddTimelineLabel(TimelineItem::Event, start, at))
+                return false;
+        }
+        return true;
+    }
     bool Statement(std::size_t end)
     {
         auto at = first;
@@ -907,6 +969,13 @@ struct NativeFlowchartParser::Preparation
         if (! header)
         {
             const auto line = Text().substr(at, end - at);
+            if (line == L"timeline")
+            {
+                model->family    = NativeDiagramFamily::Timeline;
+                model->direction = FlowchartDirection::LeftRight;
+                header           = true;
+                return true;
+            }
             if (line == L"pie" || line.starts_with(L"pie "))
             {
                 model->family    = NativeDiagramFamily::Pie;
@@ -1052,6 +1121,8 @@ struct NativeFlowchartParser::Preparation
                 seen = true;
                 return true;
             }
+        if (model->family == NativeDiagramFamily::Timeline)
+            return TimelineStatement(at, end);
         if (model->family == NativeDiagramFamily::Mindmap)
         {
             const auto start = at;

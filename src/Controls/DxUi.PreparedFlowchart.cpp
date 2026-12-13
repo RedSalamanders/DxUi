@@ -546,13 +546,23 @@ struct PreparedFlowchart::State
             RETURN_IF_FAILED(CreateEdgeConnectorStrokeStyle(drawing.get(), true, connectorDashedStyle.put()));
         return S_OK;
     }
-    HRESULT Label(std::wstring_view text, FlowchartLabel& output, FlowchartSize& size, const FlowchartLabelStyles* styles = nullptr)
+    HRESULT Label(std::wstring_view text,
+                  FlowchartLabel& output,
+                  FlowchartSize& size,
+                  const FlowchartLabelStyles* styles = nullptr,
+                  TimelineItem item                  = TimelineItem::None)
     {
         wil::com_ptr<IDWriteTextLayout> layout;
         constexpr auto maximum = static_cast<float>(NativeFlowchartLayout::MaximumExtent);
         const auto labelWidth =
             options.diagramLabelWidthDip > 0.f ? options.diagramLabelWidthDip : std::min(maximum, std::max(1.f, options.fontSizeDip * 12.5f));
         RETURN_IF_FAILED(CountedCreateTextLayout(write, text.data(), static_cast<UINT32>(text.size()), format.get(), labelWidth, maximum, layout.put()));
+        if (item != TimelineItem::None)
+        {
+            RETURN_IF_FAILED(layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+            if (item != TimelineItem::Event)
+                RETURN_IF_FAILED(layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, {0u, static_cast<UINT32>(text.size())}));
+        }
         if (styles)
             for (std::size_t index = 0u; index < styles->count; ++index)
             {
@@ -785,7 +795,8 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                                                                  measuredSize,
                                                                  node          ? &state.graph->nodes[index].styles
                                                                  : group == 0u ? &state.graph->edges[index].styles
-                                                                               : nullptr);
+                                                                               : nullptr,
+                                                                 node ? state.graph->nodes[index].timelineItem : TimelineItem::None);
                                  FAILED(status))
                             return fail(status);
                         if (node)
@@ -1100,6 +1111,36 @@ bool PreparedFlowchart::Draw(ID2D1RenderTarget* target,
                                    labelBrush ? labelBrush : text,
                                    textOptions);
     };
+    if (state.graph->family == NativeDiagramFamily::Timeline)
+    {
+        const auto axis = Rect(plan.timelineAxis);
+        target->DrawLine(D2D1::Point2F(axis.left, axis.top), D2D1::Point2F(axis.right, axis.top), stroke);
+        float previousBottom{};
+        for (std::size_t index = 0u; index < plan.nodes.size(); ++index)
+        {
+            const auto item = state.graph->nodes[index].timelineItem;
+            const auto box  = Rect(plan.nodes[index].bounds);
+            if (item == TimelineItem::Section)
+            {
+                const auto y = box.bottom - 4.0f;
+                target->DrawLine(D2D1::Point2F(box.left, y), D2D1::Point2F(box.right, y), stroke, 2.0f);
+            }
+            else if (item == TimelineItem::Period || item == TimelineItem::Event)
+            {
+                const auto x = (box.left + box.right) / 2.0f;
+                if (item == TimelineItem::Event)
+                    target->DrawLine(D2D1::Point2F(x, previousBottom), D2D1::Point2F(x, box.top), stroke);
+                else
+                    target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, axis.top), 3.5f, 3.5f), stroke);
+                const auto card = D2D1::RoundedRect(box, 5.0f, 5.0f);
+                target->FillRoundedRectangle(card, fill);
+                target->DrawRoundedRectangle(card, stroke, item == TimelineItem::Period ? 2.0f : 1.0f);
+                previousBottom = box.bottom;
+            }
+            label(state.nodeLabels[index], plan.nodes[index].label);
+        }
+        return true;
+    }
     if (state.graph->family == NativeDiagramFamily::Gantt)
     {
         label(state.groupLabels[0u], plan.ganttTitle);

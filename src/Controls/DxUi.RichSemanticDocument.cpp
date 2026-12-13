@@ -3971,8 +3971,9 @@ struct SemanticBuilder::Preparation
                     ? DiagramAlternative({Label(AccessibilityTextId::PieHeader), graph.pieTitle, Label(AccessibilityTextId::PieSlices)})
                 : graph.family == Detail::NativeDiagramFamily::Gantt
                     ? DiagramAlternative({Label(AccessibilityTextId::GanttHeader), graph.ganttTitle, Label(AccessibilityTextId::GanttTasks)})
-                : graph.family == Detail::NativeDiagramFamily::Mindmap ? DiagramAlternative({Label(AccessibilityTextId::MindmapHeader)})
-                                                                       : DiagramAlternative({family, direction, Label(AccessibilityTextId::DiagramNodes)});
+                : graph.family == Detail::NativeDiagramFamily::Timeline ? DiagramAlternative({L"timeline, ", direction, L". "})
+                : graph.family == Detail::NativeDiagramFamily::Mindmap  ? DiagramAlternative({Label(AccessibilityTextId::MindmapHeader)})
+                                                                        : DiagramAlternative({family, direction, Label(AccessibilityTextId::DiagramNodes)});
             if (! initialized)
                 return;
             work.phase = Phase::Nodes;
@@ -3988,7 +3989,8 @@ struct SemanticBuilder::Preparation
         {
             if (work.cursor == graph.nodes.size())
             {
-                if (graph.family == Detail::NativeDiagramFamily::Pie || graph.family == Detail::NativeDiagramFamily::Gantt)
+                if (graph.family == Detail::NativeDiagramFamily::Pie || graph.family == Detail::NativeDiagramFamily::Gantt ||
+                    graph.family == Detail::NativeDiagramFamily::Timeline)
                 {
                     work.phase = Phase::Publish;
                     return;
@@ -4000,6 +4002,18 @@ struct SemanticBuilder::Preparation
                 return;
             }
             const auto index = work.cursor++;
+            if (graph.family == Detail::NativeDiagramFamily::Timeline)
+            {
+                const auto& item = graph.nodes[index];
+                const bool more  = index + 1u < graph.nodes.size() && graph.nodes[index + 1u].timelineItem == Detail::TimelineItem::Event;
+                DiagramAlternative({item.label,
+                                    item.timelineItem == Detail::TimelineItem::Title     ? L". "
+                                    : item.timelineItem == Detail::TimelineItem::Section ? L" / "
+                                    : item.timelineItem == Detail::TimelineItem::Period  ? L": "
+                                    : more                                               ? L", "
+                                                                                         : L"; "});
+                return;
+            }
             if (graph.family == Detail::NativeDiagramFamily::Gantt)
             {
                 const auto& task  = graph.nodes[index];
@@ -4170,6 +4184,7 @@ struct SemanticBuilder::Preparation
                         : graph.family == Detail::NativeDiagramFamily::Pie                ? Label(AccessibilityTextId::PieHelp)
                         : graph.family == Detail::NativeDiagramFamily::EntityRelationship ? Label(AccessibilityTextId::EntityRelationshipHelp)
                         : graph.family == Detail::NativeDiagramFamily::Gantt              ? Label(AccessibilityTextId::GanttHelp)
+                        : graph.family == Detail::NativeDiagramFamily::Timeline           ? Label(AccessibilityTextId::EnterSource)
                         : graph.family == Detail::NativeDiagramFamily::Mindmap            ? Label(AccessibilityTextId::MindmapHelp)
                                                                                           : Label(AccessibilityTextId::FlowchartHelp);
         if (! graph.accessibleTitle.empty())

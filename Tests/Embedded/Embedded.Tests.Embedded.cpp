@@ -3325,6 +3325,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PreparedFlowchartTests::PieRaster(Check);
     PreparedFlowchartTests::ErRaster(Check);
     PreparedFlowchartTests::GanttRaster(Check);
+    PreparedFlowchartTests::TimelineRaster(Check);
     PreparedFlowchartTests::MindmapRaster(Check);
     PreparedFlowchartTests::NodeStrokeRaster(Check);
     PreparedFlowchartTests::ExpandedShapeRaster(Check);

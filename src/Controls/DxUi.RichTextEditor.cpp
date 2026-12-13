@@ -2917,7 +2917,9 @@ void RichTextEditor::SetReadOnly(bool readOnly) noexcept
     if (tooltipLifetime.expired() || GetHost() != tooltipHost || Revision() != tooltipRevision || _state->bindingRevision != tooltipBinding ||
         _state->readOnly != readOnly)
         return;
-    SelectionChanged();
+    // A modal editing surface may temporarily make the document read-only.
+    // Keep an explicit pending reveal, but a permission change creates none.
+    SelectionChanged(true, true, true, _state->revealCaret);
 }
 bool RichTextEditor::IsReadOnly() const noexcept
 {
@@ -6531,7 +6533,38 @@ size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
     _state->ChooseCaretAffinity(hit.position, affinity, _state->document._selectionEpoch);
     return hit.position;
 }
-bool RichTextEditor::SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret)
+bool RichTextEditor::TrySelectTableRange(ControlHost& host, RichTextTableSelection scope)
+{
+    if (GetHost() != &host || ! IsEnabled() || ! Editable() || _state->sourceEditing || MarkdownCommandInputBlocked(&host, this))
+        return false;
+    const auto document  = GetAcknowledgedSemanticDocument(host);
+    const auto* geometry = document ? _state->layout.SemanticGeometry() : nullptr;
+    if (! geometry || (scope != RichTextTableSelection::Row && scope != RichTextTableSelection::Column && scope != RichTextTableSelection::Table))
+        return false;
+
+    const auto selection = GetSelection();
+    const auto selected  = GetTableCellRange();
+    if (! selected && selection.anchor != selection.caret)
+        return false;
+    const auto site =
+        selected ? geometry->SourceSiteForSyntaxNode(_state->tableSelection->activeNode) : geometry->SiteForSource(selection.caret, _state->sourceCaretSite);
+    const auto cell = geometry->TableCellAtSite(site);
+    if (! cell)
+        return false;
+
+    const auto& table = document->Elements()[cell->table];
+    const bool row = scope == RichTextTableSelection::Row, column = scope == RichTextTableSelection::Column;
+    const auto first = TableCellElement(*document, cell->table, row ? cell->row : 0u, column ? cell->column : 0u);
+    const auto last  = TableCellElement(*document, cell->table, row ? cell->row : table.rows - 1u, column ? cell->column : table.columns - 1u);
+    if (first == RichText::MarkdownNoNode || last == RichText::MarkdownNoNode)
+        return false;
+    return SelectTableCellRange(host,
+                                geometry->SourceSiteForSyntaxNode(document->Elements()[first].syntaxNode),
+                                geometry->SourceSiteForSyntaxNode(document->Elements()[last].syntaxNode),
+                                false,
+                                true);
+}
+bool RichTextEditor::SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret, bool allowSingleCell)
 {
     if (! Editable() || _state->sourceEditing || MarkdownCommandInputBlocked(&host, this))
         return false;
@@ -6541,7 +6574,7 @@ bool RichTextEditor::SelectTableCellRange(ControlHost& host, std::size_t anchorS
         return false;
     const auto anchor = geometry->TableCellAtSite(anchorSite);
     const auto active = geometry->TableCellAtSite(activeSite);
-    if (! anchor || ! active || anchor->table != active->table || (anchor->element == active->element && ! GetTableCellRange()))
+    if (! anchor || ! active || anchor->table != active->table || (! allowSingleCell && anchor->element == active->element && ! GetTableCellRange()))
         return false;
     const auto caret =
         active->emptyInsertion != RichText::MarkdownNoNode ? active->emptyInsertion : document->Syntax()->Nodes()[active->syntaxNode].block.content.first;

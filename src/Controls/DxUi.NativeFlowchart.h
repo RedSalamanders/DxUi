@@ -34,8 +34,20 @@ enum class NativeDiagramFamily
     Pie,
     EntityRelationship,
     Gantt,
-    Mindmap
+    Mindmap,
+    Timeline
 };
+// Each Timeline label is a separate, source-ordered record. Equal periods remain
+// separate columns and incremental preparation charges every event independently.
+enum class TimelineItem : std::uint8_t
+{
+    None,
+    Title,
+    Section,
+    Period,
+    Event
+};
+inline constexpr std::size_t MaximumTimelineSections = 16u, MaximumTimelinePeriods = 32u, MaximumTimelineEvents = 128u;
 enum class ErMultiplicity
 {
     None,
@@ -180,6 +192,7 @@ struct FlowchartNode
     std::size_t noteTarget{};
     bool noteLeft{};
     bool sequenceActor{};
+    TimelineItem timelineItem{};
     unsigned strokeWidth{1u};
     bool borderDashed{};
     std::uint32_t fillColor{NoDiagramColor}, strokeColor{NoDiagramColor}, textColor{NoDiagramColor};
@@ -479,6 +492,45 @@ inline bool ValidMindmapModel(const FlowchartModel& graph) noexcept
     }
     return true;
 }
+inline bool ValidTimelineModel(const FlowchartModel& graph) noexcept
+{
+    if (graph.family != NativeDiagramFamily::Timeline)
+        return true;
+    if (graph.direction != FlowchartDirection::LeftRight || ! graph.edges.empty() || ! graph.groups.empty())
+        return false;
+    std::size_t sections{}, periods{}, events{}, previousEnd{};
+    TimelineItem previous{};
+    for (const auto& node : graph.nodes)
+    {
+        if (node.shape != FlowchartShape::Rectangle || node.label.empty() || node.identifier.first < previousEnd ||
+            node.identifier.first >= node.identifier.last || node.identifier.last > graph.source.size())
+            return false;
+        switch (node.timelineItem)
+        {
+            case TimelineItem::Title:
+                if (previous != TimelineItem::None)
+                    return false;
+                break;
+            case TimelineItem::Section:
+                if (previous == TimelineItem::Section || previous == TimelineItem::Period || ++sections > MaximumTimelineSections)
+                    return false;
+                break;
+            case TimelineItem::Period:
+                if (previous == TimelineItem::Period || ++periods > MaximumTimelinePeriods)
+                    return false;
+                break;
+            case TimelineItem::Event:
+                if ((previous != TimelineItem::Period && previous != TimelineItem::Event) || ++events > MaximumTimelineEvents)
+                    return false;
+                break;
+            case TimelineItem::None:
+            default: return false;
+        }
+        previous    = node.timelineItem;
+        previousEnd = node.identifier.last;
+    }
+    return previous == TimelineItem::Event;
+}
 enum class FlowchartAdmission
 {
     Accepted,
@@ -519,9 +571,10 @@ inline bool ValidFlowchartModel(const FlowchartModel& graph) noexcept
 {
     if (graph.outcome != FlowchartOutcome::Prepared || graph.source.size() > NativeFlowchartParser::MaximumSourceUnits ||
         graph.nodes.size() > NativeFlowchartParser::MaximumNodes || graph.edges.size() > NativeFlowchartParser::MaximumEdges || graph.groups.size() > 16u ||
-        graph.family < NativeDiagramFamily::Flowchart || graph.family > NativeDiagramFamily::Mindmap || graph.direction < FlowchartDirection::TopBottom ||
+        graph.family < NativeDiagramFamily::Flowchart || graph.family > NativeDiagramFamily::Timeline || graph.direction < FlowchartDirection::TopBottom ||
         graph.direction > FlowchartDirection::RightLeft || ! ValidSequenceModel(graph) || ! ValidPieModel(graph) || ! ValidErModel(graph) ||
-        ! ValidGanttModel(graph) || ! ValidMindmapModel(graph) || (graph.family != NativeDiagramFamily::Sequence && graph.sequenceAutonumber))
+        ! ValidGanttModel(graph) || ! ValidMindmapModel(graph) || ! ValidTimelineModel(graph) ||
+        (graph.family != NativeDiagramFamily::Sequence && graph.sequenceAutonumber))
         return false;
     if (! graph.groups.empty() && graph.family != NativeDiagramFamily::Flowchart && graph.family != NativeDiagramFamily::State &&
         graph.family != NativeDiagramFamily::Class)
@@ -532,7 +585,8 @@ inline bool ValidFlowchartModel(const FlowchartModel& graph) noexcept
             return false;
     for (const auto& node : graph.nodes)
     {
-        if ((graph.family != NativeDiagramFamily::Sequence && node.sequenceActor) || node.strokeWidth < 1u || node.strokeWidth > 3u ||
+        if ((graph.family != NativeDiagramFamily::Timeline && node.timelineItem != TimelineItem::None) ||
+            (graph.family != NativeDiagramFamily::Sequence && node.sequenceActor) || node.strokeWidth < 1u || node.strokeWidth > 3u ||
             ! ValidDiagramColor(node.fillColor) || ! ValidDiagramColor(node.strokeColor) || ! ValidDiagramColor(node.textColor) ||
             ! ValidLabelStyles(node.styles, node.label.size(), graph.family == NativeDiagramFamily::Flowchart) ||
             (graph.family != NativeDiagramFamily::Flowchart && (node.strokeWidth != 1u || node.borderDashed || node.fillColor != NoDiagramColor ||

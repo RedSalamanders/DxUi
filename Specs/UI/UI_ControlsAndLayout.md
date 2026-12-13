@@ -3121,9 +3121,11 @@ exactly once each, in any order; no other braces or format directives are accept
 in numbered templates. Other entries are literal text. Invalid configuration
 must be refused explicitly before installation. Construction and preparation follow the checked/fatal allocation
 contract; a constructor throw is not the validation protocol.
-Each native diagram family exposes its own header and help, including pie slice
-and Gantt task vocabulary, identifying/non-identifying ER relationships and empty
-family diagnostics. Display and fenced math closing-delimiter diagnostics use
+Native diagram headers and help include pie slice and Gantt task vocabulary,
+identifying/non-identifying ER relationships and empty family diagnostics.
+Timeline keeps the literal `timeline` keyword and uses the dictionary's
+`DirectionLeftRight` and `EnterSource` labels for direction and source help.
+Display and fenced math closing-delimiter diagnostics use
 the same dictionary. Authored titles, labels, dates, values and TeX remain exact.
 
 Changing dictionary identity retires pending/published semantics and stale UIA
@@ -3497,6 +3499,12 @@ comes from the acknowledged layout and includes empty and padded cells sharing
 source offsets. The editor paints the full cell frames, including wrapped rows.
 `GetTableCellRange` reports zero-based inclusive coordinates separately from the
 ordinary text selection. Escape clears the range and leaves the active cell caret.
+`TrySelectTableRange` accepts Row, Column or Table for the current cell or active
+range endpoint. Include the header and generated cells, even for one-cell ranges.
+Use the first and last logical cells in the scope. Reject a foreign host, stale
+geometry, a nonempty ordinary text selection, source editing or read-only text.
+A temporary read-only toggle preserves the pending reveal state so an offscreen
+selection cannot pull the viewport away from a floating tool.
 Ctrl+V or Ctrl+Shift+V over a range accepts plain TSV of the exact selected size.
 Delete or Backspace clears the contents through the same one-transaction planner.
 A rejected paste leaves the table, caret, range and history intact. Source edits,
@@ -3929,16 +3937,19 @@ The pinned Mermaid 11.4.1 inventory and all 105 original flowchart examples MUST
 remain accounted for. Independent subset expectations distinguish 41 admitted
 graphs from 64 unsupported definitions and record each issue and exact UTF-16 diagnostic range, including the documented stadium and
 the original endpoint-group fan-out examples.
-The family matrix separately identifies the limited flowchart, state, class and
-sequence, pie, ER, Gantt and mind map profiles, the example collection, and 13 unsupported diagram families. Generated
+The family matrix separately identifies the limited flowchart, state, class,
+sequence, pie, ER, Gantt, mind map and Timeline profiles, the example collection,
+and 12 unsupported diagram families. Generated
 first-example fixtures specify the exact expected outcome and diagnostic for all
 20 diagram-family documents: the state example prepares five nodes and six
 transitions; the class example prepares six nodes and four relationships, and
 the sequence example prepares two participants and three messages, and the pie
 example prepares three slices, and the ER example prepares four entities and three
-relationships. The Gantt reference example retains source because it uses task
-identifiers and dependencies; the mind map example retains source because it uses an icon. The remaining 13 examples are unsupported-family fallbacks. These cases measure
-local subset coverage, not complete Mermaid family conformance. Original reference
+relationships. The Timeline example prepares a title, four periods and five
+events. The Gantt reference example retains source because it uses task identifiers
+and dependencies. The mind map example retains source because it uses an icon.
+The remaining 12 examples are unsupported-family fallbacks. These cases measure
+local subset coverage. Original reference
 bytes and MIT notice remain under `ThirdParty/Markdown/mermaid-11.4.1`.
 
 ### Source-backed native diagram objects
@@ -4544,6 +4555,22 @@ use the same calendar scale. The displayed rows identify the task and its sectio
 The accessible alternative includes authored start and end or duration in source order. Task identifiers, dependencies, status
 tags, exclusions and other directives retain the complete fence with a diagnostic.
 
+The bounded `timeline` profile accepts one optional leading `title`, up to
+16 nonempty `section` groups, 32 periods and 128 events in total. A period
+uses `period : event` with additional `: event` fields on that line or on
+following lines in the same section. Title, section, period and event labels
+each consume one measured record and retain their original UTF-16 ranges.
+Plain labels wrap at the configured width. The literal `<br>` forces a break.
+Other markup, direction overrides, missing events and orphan continuations
+retain the entire source with a diagnostic. The same source, per-label and
+geometry limits as other native diagrams apply.
+
+Columns follow source order from left to right, including repeated dates.
+Section captions span their own columns and may expand only those columns.
+Events stack top to bottom under their period's mark on the shared axis.
+The accessible summary follows authored order. Ink, outlines and fills
+use the caller's theme brushes, with no resources created during paint.
+
 The bounded `mindmap` profile accepts one root and up to 127 descendants, with
 space-indented levels through depth eight and consistent indentation for each
 level. Plain labels and rectangular, rounded and circular label forms are
@@ -4615,7 +4642,7 @@ high-contrast and explicit export/overlay passes retain their caller-resolved su
 group membership and brush staging occur during bounded preparation; paint does not reshape, allocate,
 create resources or change borrowed brush attributes.
 
-Flowchart, state, class, sequence, pie, ER, Gantt and mind map diagrams accept one `accTitle: text` and one
+Flowchart, state, class, sequence, pie, ER, Gantt, mind map and Timeline diagrams accept one `accTitle: text` and one
 `accDescr: text` or multiline `accDescr {` / `accDescr{` block closed by a
 standalone `}`. Values are plain text, each bounded to 1024 UTF-16 units;
 multiline descriptions join trimmed physical lines with LF, retaining empty
@@ -4654,6 +4681,16 @@ are exposed in the accessible graph alternative. Native geometry measures titles
 paints nested containers and fails closed when unrelated groups, nodes or labels
 cannot fit without overlap. This is a limited flowchart subset, not unrestricted
 Mermaid subgraph compatibility.
+
+When every node belongs to the same nested frames, use the ungrouped route
+and enclose paths and captions inside the innermost frame. A chain through
+different frames reserves clearance for the exact entry titles, border crossings
+and captions along the forward axis. Keep the entry perpendicular to each frame.
+In ER diagrams, sort shared face slots by the opposite entity's position with
+authored edge order as the tie-break. Move each measured multiplicity with its slot.
+For layered state and class diagrams, solve the bend offsets together within the
+existing band. Keep the original offsets if the bridge and elbow gaps cannot fit
+without changing the attachment points, track order or reserved label space.
 
 State diagrams admit nested `state ID { ... }` composites and
 `state "title" as ID { ... }` composites under the same 16-container and

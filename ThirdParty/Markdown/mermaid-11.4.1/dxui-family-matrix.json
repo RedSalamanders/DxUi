@@ -258,14 +258,14 @@
     "file": "timeline.md.txt",
     "gitBlob": "165fd626076e32bf88a04eb7daac1a50e5f3c4bd",
     "sha256": "A20270FC3BCD1B9BA3776BE11BB3E99B4C09E3AB99C7089EBE97599E661C5CE7",
-    "support": "unsupported-family",
+    "support": "limited-timeline",
     "firstExample": {
-      "reason": "unsupported-diagram-family",
-      "issue": "UnsupportedFamily",
-      "direction": "TopBottom",
-      "outcome": "Unsupported",
+      "reason": "ordered-title-four-periods-five-events",
+      "issue": "None",
+      "direction": "LeftRight",
+      "outcome": "Prepared",
       "edges": 0,
-      "nodes": 0
+      "nodes": 10
     }
   },
   {

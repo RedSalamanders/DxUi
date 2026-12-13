@@ -1606,6 +1606,99 @@ template <typename Check> inline void MindmapRaster(Check&& check)
               "direct invalid mindmap models fail both services without replacing prior publication");
     }
 }
+template <typename Check> inline void TimelineRaster(Check&& check)
+{
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE)
+        THROW_IF_FAILED(initialized);
+    const auto apartment = wil::scope_exit([&]() noexcept
+    {
+        if (SUCCEEDED(initialized))
+            CoUninitialize();
+    });
+    const auto graph =
+        FlowchartLayoutTests::Graph(L"timeline\ntitle Survey\nsection Season A\n2027 : One : Étude des saisons – longer event for automatic wrapping\n"
+                                    L"    : Three\n2027 : Again\nsection Season B\n2024 : Late<br>entry\n");
+    const auto write   = WriteFactory();
+    const auto drawing = DrawingFactory();
+    const auto calls   = Microsoft::WRL::Make<NativeTextTests::CountingWriteFactory>(write.get());
+    if (! calls)
+        throw std::bad_alloc();
+    LayoutOptions options;
+    options.diagramLabelWidthDip = 106.f;
+    PreparedFlowchart prepared;
+    prepared.Begin(calls.Get(), drawing.get(), graph, options, {1u, 1u});
+    const auto measured = Complete(prepared, check, calls.Get());
+    const auto plan     = prepared.Geometry();
+    check(prepared.Ready() && plan && plan->nodes.size() == 11u && measured == 11u, "Timeline measures one layout per authored label");
+    if (! prepared.Ready() || ! plan || plan->nodes.size() != 11u)
+        return;
+    const auto& nodes = plan->nodes;
+    const auto right  = [&](std::size_t i) { return nodes[i].bounds.x + nodes[i].bounds.width; };
+    const auto bottom = [&](std::size_t i) { return nodes[i].bounds.y + nodes[i].bounds.height; };
+    const auto axis   = plan->timelineAxis;
+    check(bottom(0u) <= nodes[1u].bounds.y && bottom(1u) <= nodes[2u].bounds.y && nodes[1u].bounds.x == nodes[2u].bounds.x &&
+              FlowchartLayoutTests::Near(right(1u), right(6u)) && right(2u) < nodes[6u].bounds.x && right(6u) < nodes[9u].bounds.x &&
+              nodes[2u].bounds.y == nodes[9u].bounds.y && nodes[8u].bounds.x == nodes[9u].bounds.x,
+          "Timeline keeps distinct ordered columns, spans only a section's own periods and aligns all period headings");
+    check(bottom(2u) < axis.y && axis.y < nodes[3u].bounds.y && bottom(3u) < nodes[4u].bounds.y && bottom(4u) < nodes[5u].bounds.y &&
+              nodes[5u].bounds.x == nodes[2u].bounds.x && nodes[7u].bounds.y == nodes[3u].bounds.y && nodes[4u].label.height > nodes[3u].label.height &&
+              nodes[10u].label.height > nodes[3u].label.height,
+          "Timeline keeps ordered events, automatic and explicit wrapping, with a clear axis between periods and events");
+    for (const auto& node : nodes)
+        check(node.label.x >= node.bounds.x && node.label.y >= node.bounds.y && node.label.x + node.label.width <= node.bounds.x + node.bounds.width &&
+                  node.label.y + node.label.height <= node.bounds.y + node.bounds.height && node.bounds.x + node.bounds.width <= plan->extent.width &&
+                  node.bounds.y + node.bounds.height <= plan->extent.height,
+              "every measured Timeline label fits inside its card and every card fits the published extent");
+
+    wil::com_ptr<IWICImagingFactory> imaging;
+    THROW_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(imaging.put())));
+    constexpr UINT width = 660u, height = 700u, stride = width * 4u;
+    wil::com_ptr<IWICBitmap> bitmap;
+    THROW_IF_FAILED(imaging->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+    wil::com_ptr<ID2D1RenderTarget> target;
+    THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(), target.put()));
+    wil::com_ptr<ID2D1SolidColorBrush> text, stroke, fill;
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), text.put()));
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Blue), stroke.put()));
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), fill.put()));
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(D2D1::ColorF::White));
+    check(prepared.Draw(target.get(), text.get(), stroke.get(), fill.get(), {}), "native Timeline paints with caller-supplied brushes");
+    THROW_IF_FAILED(target->EndDraw());
+    std::vector<BYTE> pixels(stride * height);
+    THROW_IF_FAILED(bitmap->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data()));
+    const auto ink = [&](FlowchartRect rect, bool blue)
+    {
+        for (auto y = static_cast<UINT>(rect.y); y < height && y < rect.y + rect.height; ++y)
+            for (auto x = static_cast<UINT>(rect.x); x < width && x < rect.x + rect.width; ++x)
+            {
+                const auto offset = static_cast<std::size_t>(y) * stride + x * 4u;
+                if (pixels[offset + 1u] < 210u && pixels[offset + 2u] < 210u && (blue ? pixels[offset] > 230u : pixels[offset] < 210u))
+                    return true;
+            }
+        return false;
+    };
+    for (const auto& node : nodes)
+        check(ink(node.label, false), "every Timeline label has actual text ink");
+    const auto middle = nodes[2u].bounds.x + nodes[2u].bounds.width / 2.0;
+    check(ink({right(2u), axis.y - 2.0, 10.0, 4.0}, true) && ink({middle - 2.0, bottom(3u) + 2.0, 4.0, 6.0}, true) && calls->layouts == measured,
+          "the axis joins separate columns and the event stack paints a stem without shaping labels during draw");
+
+    auto invalid                    = std::make_shared<FlowchartModel>(*graph);
+    invalid->nodes[2u].timelineItem = TimelineItem::Event;
+    std::vector<FlowchartSize> labels(nodes.size(), {16.0, 12.0});
+    NativeFlowchartLayout layout;
+    check(layout.Begin(invalid, labels, {}) == SourceResult::InvalidArgument &&
+              prepared.Begin(calls.Get(), drawing.get(), invalid, options, {1u, 1u}) == LayoutPreparationStatus::Failed && prepared.Geometry() == plan,
+          "an orphaned event cannot enter layout or replace the published drawing");
+    for (auto& size : labels)
+        size.width = 30000.0;
+    check(layout.Begin(graph, labels, {}) == SourceResult::Success, "individually bounded Timeline labels enter geometry preparation");
+    const auto refused = FlowchartLayoutTests::Complete(layout, check);
+    check(refused && refused->issue == FlowchartLayoutIssue::DiagramExtent && refused->nodes.empty() && refused->extent.width == 0.0,
+          "Timeline refuses an excessive measured extent without publishing a partial drawing");
+}
 template <typename Check> inline void GanttRaster(Check&& check)
 {
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
