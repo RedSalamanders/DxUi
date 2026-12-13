@@ -139,8 +139,10 @@ rendering are implemented in DxUi.lib. Pending work is consumer integration, not
 
 ### Motion core
 
-Status: implemented (performance and motion plan item W5.1, 4 December 2026) as a private facility; no control uses it
-until W5.4 converts them, and the hand-rolled transitions keep their contracts until then.
+Status: implemented (performance and motion plan item W5.1, 4 December 2026) as a private facility, with no public API.
+Since W5.4's first slice the state changes of the controls the design system lists under its motion section move on it
+through [animated assignment](UI_ControlsAndLayout.md#animated-assignment), and so do render effects, page transitions,
+layout glides and the wheel spring of the scrollers; transitions not moved onto it keep their own contracts.
 
 `Detail::MotionValue` (`src/Support/Motion.h`, at most 24 bytes) is one animated scalar named by a design-system token
 ([tokens](../DesignSystem/tokens.json), `motion`). A spring token (`spring.micro`, `spring.control`, `spring.spatial`)
@@ -218,7 +220,9 @@ progress) also serves `EvaluateEasing`.
 
 ### Animated colors
 
-Status: implemented (performance and motion plan item W5.2) as a private facility; controls adopt it in W5.4. The 172
+Status: implemented (performance and motion plan item W5.2) as a private facility. No library control declares an
+`AnimatedColor` field yet: the controls of W5.4's first slice move scalar fields
+([animated assignment](UI_ControlsAndLayout.md#animated-assignment)). The 172
 static `BlendColor` derivations of the theme resolvers are not animations and keep `BlendColor`, which still lerps the
 gamma-encoded components and alpha straight.
 

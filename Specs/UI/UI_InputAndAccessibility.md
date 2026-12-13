@@ -348,7 +348,11 @@ The native host resolves the I-beam cursor over enabled TextField text content
 and the RichTextEditor text viewport, including read-only text. TextField clear
 and password-reveal buttons and the editor's surrounding chrome keep their
 normal cursor. Embedded consumers can query the same cursor kind and supply the
-appropriate platform cursor.
+appropriate platform cursor. A `ScrollPanel` answers the cursor query (`ResolveCursorKind`) with what the child its
+pointer events go to answers (the captured child, else an overlay child, else the child under the pointer), asked at
+that child's own position, so a `TextField`, a `Splitter` divider or a `Grid` column edge inside it shows its own
+cursor, nested panels and transformed children included; its own scroll bar and empty content keep the default cursor
+(`TestNativeCursorInsideScrollPanel`).
 
 Three successive primary-button presses within the host's double-click time and
 distance on the same control dispatch a triple-click. A RichTextEditor selects

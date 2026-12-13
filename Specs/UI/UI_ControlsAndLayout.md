@@ -1950,6 +1950,51 @@ description; after a select-all a Down key or a click allocates nothing, except 
 give-back rule ([performance and resources](../Core/Core_PerformanceAndResources.md)) takes for the gesture that
 replaces it. The retained-cache registry drops both copies, so the incremental-versus-fresh oracle covers them.
 
+### Grid asynchronous rows
+
+Status: first slice implemented (performance and motion plan W10.3) for the `Grid` only; the `Tree` has no asynchronous
+rows. `DXUI_HAS_ASYNC_MODELS` marks headers with `ModelRowState` (`Ready`, `Pending`, `Failed`), `ModelRowRun` and
+`IGridRowAvailability`. A Grid model that also derives from `IGridRowAvailability` reports which rows it has; the Grid
+finds it once, in `SetModel`, and a model that does not derive from it makes exactly the calls it made before.
+
+- **Identity stays synchronous.** A row that is not Ready keeps its identity: its stable id, the counts, the groups and
+  the columns are read as always. Hit testing, selection, ranges, select-all, keyboard navigation and focus are
+  unchanged for it. Its content is never read: no `GetCellData` and no `GetRowStyle`, by the paint, by the Grid's other
+  readers (hover, tooltips, the clipboard, inspection, metrics) or by UI Automation
+  ([UI_InputAndAccessibility.md](UI_InputAndAccessibility.md)). Every reader asks `GetRowRun` once per run of rows that
+  share a state, never once per row. `GetRowRun` and `RequestRows` are called on the owner thread, never block, throw
+  or call back into the Grid; a row reported Ready stays readable until control returns to the application's message
+  loop or the model publishes a change.
+- **Placeholder.** A row that is not Ready draws its fill, separators, selection, hover and focus, and in each cell a
+  placeholder bar instead of content: 8 DIP high with a 4 DIP radius, in the cell's content rectangle, from the leading
+  edge of the column's alignment (mirrored right to left), 40 to 85 % of the content width chosen by a hash of the row
+  id and the column, so a row always draws the same bars; a checkbox column draws a 12 DIP rounded square. Its colour
+  is opaque: the row's text over the row's opaque fill at 10 % (12 % in a dark theme, 25 % on a selected row), or
+  `errorText` at 20 % for a Failed row. High Contrast draws no fill but an outline in the row's own role (`errorText`
+  for a Failed row, the row's text on a selected row, else `disabledText`). No bar is drawn before the pending episode
+  is 150 ms old, so rows that arrive quickly show no placeholder at all; data that arrives is never delayed.
+- **Requests.** When a pending row it painted lies outside its last want, the Grid calls `RequestRows` for the rows in
+  view with one viewport of overscan on each side; each want replaces every earlier one. While the list moves fast the
+  want is held until the scroll has rested 50 ms. A Grid hidden or removed from its host sends an empty want (count 0);
+  nothing is sent to a replaced model. Each want carries a generation, `GetRowRequestGeneration()`, which moves with
+  every model assignment and published data change.
+- **Arrival.** The model answers later, never from inside `RequestRows`, with `Grid::NotifyRowStatesChanged(firstRow,
+  count, generation)`: the Grid repaints only those of the rows in view and reads nothing. The call returns false and
+  does nothing for another generation, for a model that is not an `IGridRowAvailability`, and from a thread other than
+  the one that assigned the model (refused with `ERROR_INVALID_THREAD_ID` and reported). The same call reports rows
+  that failed or went back to pending.
+- **Interaction.** A hovered pending row draws hover but shows no tooltip, also when it arrives under the pointer (the
+  next pointer move shows it). A press on it selects and focuses it and reads no cell, so it is never a checkbox press;
+  a double-click activates it; `ToggleCheckboxCell` and the checkbox key refuse it. Ctrl+C with any selected row
+  pending or failed is refused: the key stays unhandled, the clipboard keeps what it has, and nothing is requested.
+  `InspectFocusedCell` and `IsFocusedCellClipped` answer false for it, `GetCellLayoutMetrics` gives the metrics of an
+  empty text cell, and `GetVisibleWorkMetrics` counts its cells in `visiblePendingCellCount` (and in
+  `visibleCellCount`, in no other count). The animation probe skips pending rows, so a Grid resting on them asks for no
+  frame. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+- **Cost.** The asynchronous-row state lives in one block allocated only for a model that is an `IGridRowAvailability`:
+  any other Grid grows by one pointer. Work counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`,
+  `gridStaleArrivals` and `gridPlaceholderCells` count the work.
+
 ### Localized built-in text
 
 Consumers supply owned per-instance strings through `ComboBox::SetNoMatchesText`,
@@ -1958,6 +2003,8 @@ English defaults (No matches / No data). ComboBox remeasures an open empty-resul
 its string changes; Tree/Grid invalidate their empty view. String updates do not alter selection,
 query text, focus or callbacks. DxUi does not load consumer numeric resource IDs or cache a
 process-global language. Each product/module provides its current translated strings.
+`Grid::SetPendingStateText` sets the accessible status of the rows its model reports Pending
+([Grid asynchronous rows](#grid-asynchronous-rows)); empty restores the English default (Loading).
 
 ## Intended rich-text editor contract
 
