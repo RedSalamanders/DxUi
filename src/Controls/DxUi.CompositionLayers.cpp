@@ -34,6 +34,7 @@ thread_local Detail::LayerPaintFailureForTest t_failNextPaint   = Detail::LayerP
 thread_local HRESULT t_failNextPaintHr                          = E_FAIL;
 thread_local HRESULT t_failNextWaitHr                           = S_OK;
 thread_local bool t_compositorIdle                              = false;
+thread_local bool t_demotionInPresentFrame                      = false; // round 2e, measurement only
 std::atomic<uint64_t> g_releaseCommits{0u};
 
 [[nodiscard]] int64_t Ticks() noexcept
@@ -1019,6 +1020,8 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
             layer.mainWhole = true;
         if (presented && layer.state == LayerState::Demoting && layer.mainShown != 0u && layer.mainShown < layers.frame)
             RemoveLayer(layers, index, host._dcompVisual.get()); // a later frame than the one that put the subtree back has presented
+        else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainWhole && t_demotionInPresentFrame)
+            RemoveLayer(layers, index, host._dcompVisual.get()); // measurement (round 2e): in the commit right after this present
         else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainWhole)
         {
             // The main surface holds the whole subtree from this present: the visual goes after the next presented frame, never in the
@@ -1443,6 +1446,11 @@ void DebugSetLayerRecordsForTest(bool enabled) noexcept
 void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept
 {
     t_promotionConfirm = confirm;
+}
+
+void DebugSetDemotionInPresentFrameForTest(bool enabled) noexcept
+{
+    t_demotionInPresentFrame = enabled;
 }
 
 CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host)

@@ -19,6 +19,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <cwchar>
 #include <exception>
 #include <format>
 #include <iostream>
@@ -3062,6 +3063,208 @@ void TestCompositionLayerDemotionShowsNoStalePictureOnWarp()
         }
         Require(failures.empty(), std::format("a demotion shows a stale picture: {}", failures).c_str());
     });
+}
+
+namespace
+{
+// Round 2e, point 2 (measurement): whether what the compositor holds for the window now shows the card at its corner pixel (not a
+// stripe): 1 shown, 0 nowhere, -1 no read. PrintWindow with PW_RENDERFULLCONTENT renders the window's visual tree as the
+// compositor holds it; `flush` waits for one compositor frame first (DwmFlush), otherwise it reads at once, so that a present the
+// compositor took before a commit it has not taken yet can be seen. A pending update region is kept (the capture's WM_PAINT is
+// absorbed, then the region is invalidated again).
+[[nodiscard]] int ScreenShowsCard(HWND hwnd, bool flush)
+{
+    using DxUi::TestSupport::PresentedWindowCaptureDetail::ScopedPaintAbsorber;
+    RECT client{};
+    if (GetClientRect(hwnd, &client) == FALSE || client.right <= 0 || client.bottom <= 0)
+        return -1;
+    const wil::unique_hrgn pending(CreateRectRgn(0, 0, 0, 0));
+    const bool hadUpdate = pending && GetUpdateRgn(hwnd, pending.get(), FALSE) > NULLREGION;
+    if (flush)
+        static_cast<void>(DwmFlush());
+    BITMAPINFO info{};
+    info.bmiHeader.biSize        = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth       = client.right;
+    info.bmiHeader.biHeight      = -client.bottom;
+    info.bmiHeader.biPlanes      = 1;
+    info.bmiHeader.biBitCount    = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    void* bits                   = nullptr;
+    const wil::unique_hdc memoryDc(CreateCompatibleDC(nullptr));
+    const wil::unique_hbitmap bitmap(memoryDc ? CreateDIBSection(memoryDc.get(), &info, DIB_RGB_COLORS, &bits, nullptr, 0u) : nullptr);
+    if (! bitmap || ! bits)
+        return -1;
+    const auto selected = wil::SelectObject(memoryDc.get(), bitmap.get());
+    BOOL printed        = FALSE;
+    {
+        const ScopedPaintAbsorber absorber(hwnd, CLR_INVALID);
+        printed = absorber.Installed() ? PrintWindow(hwnd, memoryDc.get(), PW_CLIENTONLY | PW_RENDERFULLCONTENT) : FALSE;
+    }
+    if (hadUpdate)
+        static_cast<void>(InvalidateRgn(hwnd, pending.get(), FALSE));
+    if (printed == FALSE || GdiFlush() == FALSE)
+        return -1;
+    const auto x         = static_cast<size_t>(std::lround(kCardDip.left + 12.0f));
+    const auto y         = static_cast<size_t>(std::lround(kCardDip.top + 12.0f));
+    const uint8_t* pixel = static_cast<const uint8_t*>(bits) + ((y * static_cast<size_t>(client.right)) + x) * 4u;
+    const uint32_t rgb   = (uint32_t{pixel[2]} << 16u) | (uint32_t{pixel[1]} << 8u) | uint32_t{pixel[0]};
+    return rgb != kStripeA && rgb != kStripeB ? 1 : 0;
+}
+
+[[nodiscard]] std::string Percentiles(std::vector<double> samples)
+{
+    if (samples.empty())
+        return "no samples";
+    std::sort(samples.begin(), samples.end());
+    return std::format("median {:.1f}, p95 {:.1f}, largest {:.1f}", samples[samples.size() / 2u], samples[(samples.size() * 95u) / 100u], samples.back());
+}
+} // namespace
+
+void TestCompositionLayerPromotionConfirmationIsMeasured()
+{
+    // Measurement only, outside the regular suite run: set DXUI_W59_LAYER_MEASUREMENTS=1 (DXUI_W59_CONFIRM_SAMPLES: promotions per
+    // rule and adapter, 1000 by default).
+    std::array<wchar_t, 16> value{};
+    if (GetEnvironmentVariableW(L"DXUI_W59_LAYER_MEASUREMENTS", value.data(), static_cast<DWORD>(value.size())) == 0u || value[0] != L'1')
+    {
+        std::cout << "    [EVIDENCE ONLY] W5.9 promotion confirmation not measured: set DXUI_W59_LAYER_MEASUREMENTS=1 to measure\n";
+        return;
+    }
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    size_t samples = 1000u;
+    value          = {};
+    if (GetEnvironmentVariableW(L"DXUI_W59_CONFIRM_SAMPLES", value.data(), static_cast<DWORD>(value.size())) != 0u)
+        samples = static_cast<size_t>((std::max)(1L, std::wcstol(value.data(), nullptr, 10)));
+    using DxUi::Detail::PromotionConfirmForTest;
+    for (const bool warp : {true, false})
+    {
+        RunOnFixtureThread([&]
+        {
+            const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+            Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+            const auto restore     = wil::scope_exit([]() noexcept
+            {
+                DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::Wait);
+                DxUi::Detail::DebugSetDemotionInPresentFrameForTest(false);
+            });
+            auto window            = std::make_unique<AttachedHostWindow>(DxUi::WindowHost::PresentationMode::CompositionSwapChain, warp);
+            DxUi::WindowHost& host = window->Host();
+            auto theme             = host.GetTheme();
+            theme.reducedMotion    = true;
+            host.SetTheme(theme);
+            const Scene scene = BuildScene(host);
+            Place(*window, 96u);
+            bool hardware = false;
+            static_cast<void>(DefaultAdapterLocal(hardware));
+            const char* adapter = warp ? "WARP" : (hardware ? "hardware" : "default adapter (not hardware)");
+            // One read at once and one after a compositor frame, after every frame: the frames whose screen shows the card nowhere.
+            const auto stepAndRead = [&](size_t& nowhere, size_t& reads)
+            {
+                Step(*window);
+                for (const bool flush : {false, true})
+                {
+                    const int shows = ScreenShowsCard(window->Hwnd(), flush);
+                    if (shows >= 0)
+                        ++reads;
+                    if (shows == 0)
+                        ++nowhere;
+                }
+            };
+            const auto demote = [&](size_t& nowhere, size_t& reads)
+            {
+                Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card's demotion is asked");
+                for (int frame = 0; frame < 32 && ! Layers(host).layers.empty(); ++frame)
+                    stepAndRead(nowhere, reads);
+                Require(Layers(host).layers.empty(), "the demotion completes");
+            };
+            for (const PromotionConfirmForTest confirm : {PromotionConfirmForTest::Wait,
+                                                          PromotionConfirmForTest::NextFrame,
+                                                          PromotionConfirmForTest::ComposedFrames1,
+                                                          PromotionConfirmForTest::ComposedFrames2})
+            {
+                DxUi::Detail::DebugSetPromotionConfirmForTest(confirm);
+                size_t nowhere = 0u;
+                size_t reads   = 0u;
+                size_t never   = 0u;
+                size_t ignored = 0u;
+                std::vector<double> waits;
+                std::vector<double> uiTimes;
+                std::vector<double> frames;
+                for (size_t sample = 0u; sample < samples; ++sample)
+                {
+                    if (! Layers(host).layers.empty())
+                        demote(ignored, ignored);
+                    Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+                    int frame = 0;
+                    for (; frame < 32; ++frame)
+                    {
+                        stepAndRead(nowhere, reads);
+                        const auto layers = Layers(host);
+                        if (layers.layers.size() == 1u && layers.layers.front().promoted && layers.layers.front().promotionMicroseconds > 0.0)
+                        {
+                            waits.push_back(layers.layers.front().promotionWaitMicroseconds);
+                            uiTimes.push_back(layers.layers.front().promotionMicroseconds);
+                            frames.push_back(static_cast<double>(layers.layers.front().promotionFrames));
+                            break;
+                        }
+                        if (GetUpdateRect(window->Hwnd(), nullptr, FALSE) == FALSE && ! host.DebugGetFramePacerStateForTest().deferred)
+                            scene.card->Repaint(); // a promotion left unconfirmed asks no more frames: keep the frames coming
+                    }
+                    if (frame == 32)
+                        ++never;
+                }
+                const char* rule          = confirm == PromotionConfirmForTest::Wait              ? "Wait"
+                                            : confirm == PromotionConfirmForTest::NextFrame       ? "NextFrame"
+                                            : confirm == PromotionConfirmForTest::ComposedFrames1 ? "ComposedFrames1"
+                                                                                                  : "ComposedFrames2";
+                const std::string blocked = Percentiles(waits);
+                const std::string uiTime  = Percentiles(uiTimes);
+                const std::string taken   = Percentiles(frames);
+                std::cerr << std::format("    [W5.9] confirm {} {}: {} promotions, {} reads, {} showed the card nowhere, {} never completed; UI thread "
+                                         "blocked us {}; promotion UI time us {}; presented frames to the take-out {}\n",
+                                         adapter,
+                                         rule,
+                                         samples,
+                                         reads,
+                                         nowhere,
+                                         never,
+                                         blocked,
+                                         uiTime,
+                                         taken);
+            }
+            // The demotion with its visual taken out in the commit that follows the present putting the subtree back (no later frame).
+            DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::Wait);
+            for (const bool inPresentFrame : {false, true})
+            {
+                DxUi::Detail::DebugSetDemotionInPresentFrameForTest(inPresentFrame);
+                size_t nowhere = 0u;
+                size_t reads   = 0u;
+                size_t ignored = 0u;
+                for (size_t sample = 0u; sample < samples; ++sample)
+                {
+                    if (Layers(host).layers.empty())
+                    {
+                        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+                        PumpFrames(*window);
+                        Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card is promoted");
+                    }
+                    static_cast<void>(ignored);
+                    demote(nowhere, reads);
+                }
+                std::cerr << std::format("    [W5.9] demotion {} {}: {} demotions, {} reads, {} showed the card nowhere\n",
+                                         adapter,
+                                         inPresentFrame ? "visual out in the present's frame" : "visual out a presented frame later (today)",
+                                         samples,
+                                         reads,
+                                         nowhere);
+            }
+            window.reset();
+        });
+    }
 }
 
 #pragma warning(pop)

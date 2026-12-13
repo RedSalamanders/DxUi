@@ -193,6 +193,9 @@ void DebugSetLayersEnabledForTest(bool enabled) noexcept;
 void DebugSetLayerRecordsForTest(bool enabled) noexcept;
 // Measurement of the promotion's variants (on the calling thread; round 2a, review finding 5).
 void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept;
+// Measurement (round 2e, on the calling thread; off by default): a demoting layer's visual is taken out in the commit that follows
+// the present that put its subtree back whole into the main surface, not after a later presented frame.
+void DebugSetDemotionInPresentFrameForTest(bool enabled) noexcept;
 [[nodiscard]] CompositionLayersForTest DebugGetCompositionLayersForTest(const ControlHost& host);
 // What the compositor shows, composed on the CPU: a whole frame of the main surface (DebugCaptureBitmap, with records on), then
 // each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.

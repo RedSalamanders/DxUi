@@ -115,3 +115,9 @@ void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp();
 // record within 1 level of the subtree painted on another target, never the picture it last committed) and nothing outside the
 // layer differs from the main surface alone; the differences against the main surface alone are printed per frame.
 void TestCompositionLayerDemotionShowsNoStalePictureOnWarp();
+// Round 2e, point 2 (evidence only, DXUI_W59_LAYER_MEASUREMENTS=1): on WARP and on the default adapter, for each rule that confirms
+// a promotion's commit, N promotions of a card (DXUI_W59_CONFIRM_SAMPLES, 1000 by default), the screen read after every frame at once
+// and after one compositor frame (PrintWindow): the reads that showed the card nowhere, the time the UI thread was blocked per
+// promotion and the presented frames to the take-out; then N demotions with the visual taken out a presented frame later (today)
+// and in the commit right after the present that put the card back.
+void TestCompositionLayerPromotionConfirmationIsMeasured();
