@@ -647,7 +647,11 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
             entry.mainWhole = true;
         return false;
     };
-    if (layer.state == LayerState::Demoting || ! holdable || layer.paintedFrame == layers.frame)
+    // Round 2e: a layer whose committed visual still shows while the main surface paints the subtree (Demoting, or sent back by a
+    // refusal in this pass) is painted too, once per frame and best effort (under the refused world, with a popup material or a
+    // backdrop pane's Solid fill): until the visual goes the two hold the same picture, never the stale one above the new one.
+    const bool mirror = (layer.state == LayerState::Demoting || ! holdable) && layer.committed && layer.visualAdded && layer.paintedFrame != layers.frame;
+    if (! mirror && (layer.state == LayerState::Demoting || ! holdable || layer.paintedFrame == layers.frame))
         return leaveToLayer(layer);
     // Round 2a: in a frame that repaints only what the layers asked for, a committed promotion awaiting its confirmation, or the
     // frame that takes the subtree out of the main surface (review finding 8), finds the layer current: it is not painted (or
@@ -882,11 +886,14 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2c: the subtree holds a blurred or acrylic pane, which the layer showed as its Solid fill: its surface is never
     // published (it stays undrawn, as after a failed paint), and the layer leaves through the protocol (a Promoting one at once).
     // Round 2d: a popup material surface is refused the same way (the backdrop pane, when both are met, is the one named).
+    // Round 2e: a layer whose committed visual shows publishes this paint all the same (best effort, as a demoting layer's): until
+    // the visual goes it shows the subtree as it is now within the material's small error, not the picture it last committed.
     if (layers.backdropPanes != panesBefore || layers.popupSurfaces != popupsBefore)
     {
         painted->refusedFrame = layers.frame;
         layers.lastRefusal    = layers.backdropPanes != panesBefore ? Detail::LayerRefusalForTest::BackdropPane : Detail::LayerRefusalForTest::PopupMaterial;
-        return demote();
+        if (! painted->committed || ! painted->visualAdded)
+            return demote();
     }
     if (t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);

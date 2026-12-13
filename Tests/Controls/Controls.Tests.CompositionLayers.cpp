@@ -58,6 +58,8 @@ struct CardPaint final
     bool whole        = false; // in the main surface, over the card's whole extent
 };
 thread_local std::vector<CardPaint> t_cardPaints;
+// Round 2e: the world a card was last painted under in the main surface (the world its layer paint takes).
+thread_local D2D1::Matrix3x2F t_cardWorld = D2D1::Matrix3x2F::Identity();
 
 [[nodiscard]] bool PaintedInMain(const void* card) noexcept
 {
@@ -167,6 +169,8 @@ public:
             whole                  = clip.left <= left + kSlack && clip.top <= top + kSlack && clip.right >= right - kSlack && clip.bottom >= bottom - kSlack;
         }
         t_cardPaints.push_back(CardPaint{this, inMain, whole});
+        if (inMain)
+            dc->GetTransform(&t_cardWorld);
         // Review L1: the subtree's own paint demotes its layer (slice 3's in-frame demotion looks the same).
         if (demoteInPaint && ! inMain)
             static_cast<void>(DxUi::Detail::DebugDemoteForTest(host, *this));
@@ -182,7 +186,7 @@ public:
         }
         // Round 2a: by context, not by count (a promotion with nothing changing now paints its layer once, review finding 8).
         const bool flipped = _flips && ! inMain;
-        if (auto* brush = host.GetSolidBrush(Rgb(flipped ? 0xC03030u : 0x3060C0u, 0.5f)))
+        if (auto* brush = host.GetSolidBrush(Rgb(alternate ? 0x30A060u : (flipped ? 0xC03030u : 0x3060C0u), 0.5f)))
             dc->FillRoundedRectangle(D2D1::RoundedRect(bounds, 8.0f, 8.0f), brush);
         if (auto* brush = host.GetSolidBrush(Rgb(0x101010u)))
             dc->DrawRoundedRectangle(
@@ -190,6 +194,7 @@ public:
         Panel::Paint(host);
     }
     bool demoteInPaint = false;
+    bool alternate     = false; // round 2e: the owner's content changes (another fill)
 
 private:
     bool _flips;
@@ -2298,6 +2303,11 @@ void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp()
     });
 }
 
+namespace
+{
+[[nodiscard]] std::string LayerShowsTheSubtreeNow(AttachedHostWindow& window, const DxUi::Control& owner, const std::string& what);
+} // namespace
+
 void TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp()
 {
     if (! DxUi::TestSupport::HasInteractiveWindowStation())
@@ -2364,11 +2374,16 @@ void TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp()
                                              layers.bytes,
                                              layers.peakBytes,
                                              shown.empty() ? ", the card shown once" : "");
-                    // The layer refused by the scale leaves through the protocol: while it is demoting its visual shows the card
-                    // it last committed (unscaled) above the main surface's scaled card (round 2d's report, not judged here).
+                    // The layer refused by the scale leaves through the protocol. Round 2e: while it is demoting it is painted with the
+                    // main surface (the scaled card), so its first scale frame is judged too, and its record is the card as it paints now.
                     const bool demoting = ! layers.layers.empty() && layers.layers.front().demoting;
                     if (! shown.empty())
-                        (demoting ? overlap : found) += std::format("{}{}", (demoting ? overlap : found).empty() ? "" : "; ", shown);
+                        found += std::format("{}{}", found.empty() ? "" : "; ", shown);
+                    if (const std::string stale = LayerShowsTheSubtreeNow(*window, *card, std::format("{} at {} DPI, scale {:.3f}", phase, dpi, scale));
+                        ! stale.empty())
+                        found += std::format("{}{}", found.empty() ? "" : "; ", stale);
+                    if (demoting)
+                        overlap += std::format("{}scale {:.3f} demoting, judged", overlap.empty() ? "" : "; ", scale);
                 }
                 bool sawDemoting    = false;
                 int framesWithLayer = 0;
@@ -2379,12 +2394,12 @@ void TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp()
             animate(1.0f, 1.25f, "up");
             animate(1.25f, 1.0f, "down");
             const auto layers = Layers(host);
-            std::cerr << std::format("    [W5.9] the animated scale at {} DPI: {} layer(s) at rest, last refusal {}, peak {} B; while demoting: {}\n",
+            std::cerr << std::format("    [W5.9] the animated scale at {} DPI: {} layer(s) at rest, last refusal {}, peak {} B; demoting frames: {}\n",
                                      dpi,
                                      layers.layers.size(),
                                      static_cast<int>(layers.lastRefusal),
                                      layers.peakBytes,
-                                     overlap.empty() ? "the card shown once" : overlap);
+                                     overlap.empty() ? "none" : overlap);
             // Round 2d: an ancestor's scale that is not 1 is refused (measured: single opaque pixels up to 21 levels off while it moved).
             if (! layers.layers.empty() || layers.lastRefusal != DxUi::Detail::LayerRefusalForTest::AncestorTransform)
                 found += std::format("{}the card under a moving scale is not refused with the ancestor's transform named", found.empty() ? "" : "; ");
@@ -2819,6 +2834,233 @@ void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp()
         window.reset();
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         Require(found.empty(), std::format("a quiet frame hides a layout change: {}", found).c_str());
+    });
+}
+
+namespace
+{
+// Round 2e: what the first layer's visual shows (its record) against `owner`'s subtree painted now on another target as the layer
+// paint draws it (under the world the main surface last painted a card with, the update at its place in the surface): within 1
+// level per channel. Empty when no layer holds a record or it holds; what differs otherwise.
+[[nodiscard]] std::string LayerShowsTheSubtreeNow(AttachedHostWindow& window, const DxUi::Control& owner, const std::string& what)
+{
+    const auto layers = Layers(window.Host());
+    if (layers.layers.empty() || layers.layers.front().record.widthPx == 0u)
+        return {};
+    const auto& layer     = layers.layers.front();
+    const float scale     = window.Host().GetDpi() / 96.0f;
+    const POINT offset    = layer.surfaceOffsetPx;
+    const SIZE size       = {offset.x + static_cast<LONG>(layer.record.widthPx), offset.y + static_cast<LONG>(layer.record.heightPx)};
+    const auto world      = t_cardWorld * D2D1::Matrix3x2F::Translation(static_cast<float>(offset.x - layer.originPx.x) / scale,
+                                                                        static_cast<float>(offset.y - layer.originPx.y) / scale);
+    const auto paintsLeft = t_cardPaints; // the paint on another target is logged too
+    WindowHostBitmapCapture fresh;
+    Require(DxUi::Detail::DebugPaintOnAnotherTargetForTest(window.Host(), owner, size, world, fresh), "the subtree paints on another target");
+    t_cardPaints     = paintsLeft;
+    size_t differing = 0u;
+    uint32_t largest = 0u;
+    for (UINT y = 0u; y < layer.record.heightPx; ++y)
+        for (UINT x = 0u; x < layer.record.widthPx; ++x)
+        {
+            const uint8_t* shown = layer.record.bgraPixels.data() + ((static_cast<size_t>(y) * layer.record.widthPx) + x) * 4u;
+            const uint8_t* now =
+                fresh.bgraPixels.data() + ((static_cast<size_t>(y + static_cast<UINT>(offset.y)) * fresh.widthPx) + x + static_cast<UINT>(offset.x)) * 4u;
+            uint32_t pixel = 0u;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                pixel = (std::max)(pixel, static_cast<uint32_t>(std::abs(int{shown[channel]} - int{now[channel]})));
+            largest = (std::max)(largest, pixel);
+            if (pixel > 1u)
+                ++differing;
+        }
+    if (differing == 0u)
+        return {};
+    return std::format("{}: the layer shows {} pixels more than 1 level from the subtree painted now, largest {} levels (layer {})",
+                       what,
+                       differing,
+                       largest,
+                       layer.promoted ? "promoted" : (layer.demoting ? "demoting" : "promoting"));
+}
+
+// The composed read against the main surface alone, by the first layer's alpha (every pixel at alpha 0 without a layer).
+[[nodiscard]] OracleCounts ComposedCounts(AttachedHostWindow& window)
+{
+    WindowHostBitmapCapture composed;
+    Require(DxUi::Detail::DebugCaptureComposedForTest(window.Host(), composed), "the composed read renders");
+    const auto layers = Layers(window.Host());
+    DxUi::Detail::DebugSetLayersEnabledForTest(false);
+    const auto layersOn                     = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+    const WindowHostBitmapCapture reference = Capture(window, "the frame with layers off renders");
+    return CompareByLayerAlpha(composed, reference, layers.layers.empty() ? DxUi::Detail::CompositionLayerForTest{} : layers.layers.front());
+}
+
+// Round 2e: a patch of popup material inside a card, painted once shown: the Solid material (a popup material surface) or one
+// that blurs what is behind it (a backdrop pane as well).
+class MaterialPatch final : public DxUi::Control
+{
+public:
+    MaterialPatch(const DxUi::PopupMaterialStyle& material, const DxUi::PopupMaterialStyle& solid) noexcept : _material(material), _solid(solid)
+    {
+        DeclarePaintOverhang();
+    }
+    [[nodiscard]] DxUi::PaintOverhang GetPaintOverhang(const DxUi::ControlHost&) const noexcept override
+    {
+        return DxUi::PaintOverhang{48.0f, 48.0f, 48.0f, 48.0f}; // the surface's shadow
+    }
+    void Show(bool backdrop) noexcept
+    {
+        _shown    = true;
+        _backdrop = backdrop;
+        RequestInvalidate();
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (_shown)
+            DxUi::PaintPopupMaterialSurface(host,
+                                            _cache,
+                                            nullptr,
+                                            GetBounds(),
+                                            DxUi::kPopupRoundSmallCornerRadiusDip,
+                                            _backdrop ? _material : _solid,
+                                            DxUi::PopupShadowTarget::OverContent,
+                                            _backdrop,
+                                            &_solid);
+    }
+
+private:
+    DxUi::PopupMaterialStyle _material;
+    DxUi::PopupMaterialStyle _solid;
+    mutable DxUi::PopupSurfaceCache _cache;
+    bool _shown    = false;
+    bool _backdrop = false;
+};
+} // namespace
+
+void TestCompositionLayerDemotionShowsNoStalePictureOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff                   = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        DxUi::ThemePalette acrylic              = DxUi::MakeDefaultThemePalette(false);
+        acrylic.reducedMotion                   = true;
+        acrylic.overlayMaterial                 = DxUi::OverlayMaterial::Acrylic;
+        DxUi::ThemePalette solid                = acrylic;
+        solid.overlayMaterial                   = DxUi::OverlayMaterial::Solid;
+        const DxUi::PopupMaterialStyle material = DxUi::ResolveMenuPopupMaterialForTest(acrylic);
+        const DxUi::PopupMaterialStyle opaque   = DxUi::ResolveMenuPopupMaterialForTest(solid);
+        enum class Cause : uint8_t
+        {
+            Scale,
+            ContentAndDemote,
+            PopupMaterial,
+            BackdropPane,
+        };
+        struct Case final
+        {
+            const char* name;
+            Cause cause;
+            UINT dpi;
+        };
+        const Case cases[] = {{"an ancestor's scale starts at 96 DPI", Cause::Scale, 96u},
+                              {"an ancestor's scale starts at 144 DPI", Cause::Scale, 144u},
+                              {"the content changes in the frame a demotion is asked", Cause::ContentAndDemote, 96u},
+                              {"a popup material appears", Cause::PopupMaterial, 96u},
+                              {"a backdrop pane appears", Cause::BackdropPane, 96u}};
+        std::string failures;
+        for (const Case& entry : cases)
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            host.SetTheme(acrylic);
+            auto root     = std::make_unique<DxUi::Panel>();
+            auto* stripes = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* holder = root->AddChild<DxUi::Panel>();
+            Require(holder != nullptr, "the ancestor is added");
+            holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* popup = holder->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            Card* card = popup->AddChild<Card>(false);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(kCardDip);
+            auto* patch = card->AddChild<MaterialPatch>(material, opaque);
+            Require(patch != nullptr, "the material patch is added");
+            patch->SetBounds(D2D1::RectF(80.0f, 60.0f, 160.0f, 100.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, entry.dpi);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card is promoted before the change");
+            std::string found = LayerShowsTheSubtreeNow(*window, *card, "at rest before the change");
+            switch (entry.cause)
+            {
+                case Cause::Scale: holder->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.025f, 1.025f)); break;
+                case Cause::ContentAndDemote:
+                    card->alternate = true;
+                    card->Repaint();
+                    Require(DxUi::Detail::DebugDemoteForTest(host, *card), "the card's demotion is asked");
+                    break;
+                case Cause::PopupMaterial: patch->Show(false); break;
+                case Cause::BackdropPane: patch->Show(true); break;
+            }
+            // Every composed frame from the change until the visual is gone: the layer shows the subtree as it is now (twice with
+            // the same content), and nothing outside the layer differs from the main surface alone.
+            size_t largestOpaque = 0u;
+            uint32_t largest     = 0u;
+            int frames           = 0;
+            for (; frames < 16 && (! Layers(host).layers.empty() || GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE); ++frames)
+            {
+                Step(*window);
+                const std::string what  = std::format("{} frame {}", entry.name, frames);
+                const auto layers       = Layers(host);
+                const std::string stale = LayerShowsTheSubtreeNow(*window, *card, what);
+                const OracleCounts diff = ComposedCounts(*window);
+                largestOpaque           = (std::max)(largestOpaque, diff.alphaOpaque);
+                largest                 = (std::max)(largest, diff.largest);
+                std::cerr << std::format("    [W5.9] {}: {}; against the main surface alone {} opaque layer pixels, {} outside, {} partial, "
+                                         "largest {} levels{}\n",
+                                         what,
+                                         layers.layers.empty() ? std::string("no layer")
+                                                               : std::format("layer {} ({} paints)",
+                                                                             layers.layers.front().promoted   ? "promoted"
+                                                                             : layers.layers.front().demoting ? "demoting"
+                                                                                                              : "promoting",
+                                                                             layers.layers.front().paints),
+                                         diff.alphaOpaque,
+                                         diff.alphaZero,
+                                         diff.alphaPartial,
+                                         diff.largest,
+                                         stale.empty() ? "" : ", STALE");
+                if (! stale.empty())
+                    found += std::format("{}{}", found.empty() ? "" : "; ", stale);
+                if (diff.alphaZero != 0u)
+                    found +=
+                        std::format("{}{}: {} pixels outside the layer differ from the main surface alone", found.empty() ? "" : "; ", what, diff.alphaZero);
+            }
+            std::cerr << std::format("    [W5.9] {}: {} frames to the visual's removal, at most {} opaque layer pixels and {} levels off the main "
+                                     "surface alone\n",
+                                     entry.name,
+                                     frames,
+                                     largestOpaque,
+                                     largest);
+            if (! Layers(host).layers.empty())
+                found += std::format("{}the layer never left", found.empty() ? "" : "; ");
+            else if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += std::format("{}at rest the composed read differs from the main surface alone", found.empty() ? "" : "; ");
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", entry.name, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a demotion shows a stale picture: {}", failures).c_str());
     });
 }
 

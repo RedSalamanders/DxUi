@@ -89,10 +89,10 @@ void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp();
 // shows the card once, no layer holds it at rest (Describe names the popup material) and the composed read is the main surface's.
 void TestCompositionLayerRefusesAPopupMaterialCardOnWarp();
 // Round 2d, point 3: a promoted card's ancestor scaled from 1.0 to 1.25 over ten frames, then back, at 96 and 144 DPI: the scale's
-// first frame refuses the layer (Describe names the ancestor's transform), which leaves through the protocol; every frame without
-// a demoting layer shows the card once (the demoting frames are printed, not judged: the visual shows the unscaled card it last
-// committed), and at rest at both ends the composed read is within K1 of the main surface alone; the layer's size and its bytes
-// held and at their peak are printed per frame.
+// first frame refuses the layer (Describe names the ancestor's transform), which leaves through the protocol; every frame shows
+// the card once, the demoting frames included (round 2e: the demoting layer is painted with the scaled card, its record within 1
+// level of the card painted now), and at rest at both ends the composed read is within K1 of the main surface alone; the layer's
+// size and its bytes held and at their peak are printed per frame.
 void TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp();
 // Round 2d, point 1: a popup material surface painted under an ancestor translated by whole DIPs has the pixels of the same
 // surface painted in place within 2 levels (the blur's rounding), its shadow included, at its first paint and from what it kept,
@@ -109,3 +109,9 @@ void TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp();
 // Round 2c, point 5: while a promotion waits for its confirmation, a change of a swatch's size inside the card through layout
 // alone shows in the layer from the next frame (the composed read judged frame by frame).
 void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp();
+// Round 2e, point 1: a promoted card (no text) whose layer leaves through the protocol because its subtree changes: an ancestor's
+// scale starts (96 and 144 DPI), its content changes in the frame its demotion is asked, a popup material or a backdrop pane
+// appears in it. In every frame from the change until the visual is gone, the layer shows the subtree as it paints now (its
+// record within 1 level of the subtree painted on another target, never the picture it last committed) and nothing outside the
+// layer differs from the main surface alone; the differences against the main surface alone are printed per frame.
+void TestCompositionLayerDemotionShowsNoStalePictureOnWarp();

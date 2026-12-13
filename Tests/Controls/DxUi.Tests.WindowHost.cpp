@@ -8318,6 +8318,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerDemotionShowsNoStalePictureOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);
