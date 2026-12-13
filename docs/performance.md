@@ -330,7 +330,7 @@ zero. WARP numbers cannot stand in for native graphics hardware, physical input 
 Timing varies from run to run; work counts do not. The library counts, per thread and in every configuration, the work
 behind a frame: `Paint` executions, controls visited by paint, tick and hit-test walks, preparations, renders, presents
 and pixels repainted, wakes by source, every text layout, text format, geometry, brush, bitmap, effect, layer, command
-list, device context and D3D11 device it creates (and each implicit `DrawText` layout), GDI backdrop captures, UI
+list, device context and D3D11 device it creates (and each implicit `DrawText` layout), backdrop blurs, UI
 Automation snapshot builds with their records and bytes, and rich-text hover title resolutions with any semantic elements
 a hover lookup scans. The counters are private test instruments, not public API; the
 [performance and resources contract](../Specs/Core/Core_PerformanceAndResources.md#work-counters) defines each one.
@@ -352,16 +352,18 @@ A string drawn as plain glyph runs on one line keeps those runs instead of its l
 18 KB, so the dense `FX12` screen keeps 0.44 MB for its 1,014 strings instead of 18.2 MB, with the same pixels.
 
 Popups keep what their surface draws with: an open `ComboBox` list or menu popup makes its shadow masks and effects,
-its backdrop's clip, its blurred backdrop (one bitmap) and its gradients once and reuses them until the popup's size,
-capture, theme, DPI or device changes. A steady popup frame (a hover or keyboard step) creates none of them and blurs
-nothing; only a `Solid` `ComboBox` list, drawn over the view's content, still runs its two shadow passes, because no
-retained form of them gives its exact pixels. Keeping the blur also makes a frame that repaints a region over a blurred popup
-identical to a whole frame. A menu popup renders once per open. `PaintTransientSurface` keeps its backdrop's clip and
-blurred capture in your `TransientSurfaceBackdrop`; `SetCapture`, `Reset` and `ReleaseRetainedBlur` release them. A
-backdrop without a capture blurs the view's own surface behind the surface. `CaptureTransientSurfaceBackdrop` is kept
-only so existing code compiles: it captures nothing and returns a backdrop without a capture, so a surface no longer
-shows anything from outside the view, such as the desktop behind the window. The
-[contract](../Specs/Core/Core_PerformanceAndResources.md#popup-surfaces) states the keys and releases;
+its backdrop's clip and its gradients once and reuses them until the popup's size, theme, DPI or device changes. A
+steady popup frame (a hover or keyboard step) creates none of them; only a `Solid` `ComboBox` list, drawn over the
+view's content, still runs its two shadow passes, because no retained form of them gives its exact pixels. Since W5.12
+a blurred `ComboBox` list blurs the view's own surface in the paint that draws it, copying only what lies under it and
+its blur's reach, so its work is bounded by its own area and a region frame under it equals a whole frame; a menu popup
+window takes DWM's transient backdrop and draws no blur or shadow of its own ([overlay
+backdrops](../Specs/Core/Core_PerformanceAndResources.md#overlay-backdrops)). A menu popup renders once per open.
+`PaintTransientSurface` keeps its backdrop's clip and blurred capture in your `TransientSurfaceBackdrop`; `SetCapture`,
+`Reset` and `ReleaseRetainedBlur` release them. A backdrop without a capture blurs the view's own surface behind the
+surface. `CaptureTransientSurfaceBackdrop` is kept only so existing code compiles: it captures nothing and returns a
+backdrop without a capture, so a surface no longer shows anything from outside the view, such as the desktop behind the
+window. The [contract](../Specs/Core/Core_PerformanceAndResources.md#popup-surfaces) states the keys and releases;
 `DxUi.EmbeddedTests.exe --test-popup-surfaces` compares the frames with the code before W2.4
 ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W2.4/README.md)).
 

@@ -205,11 +205,15 @@ qualification remains open in the menu description plan.
 ## Popup backdrops
 
 With a translucent overlay material (`OverlayMaterial::Mica`, `MicaAlt` or `Acrylic`), a `ComboBox` list and a native
-menu popup show a blurred picture of what lay behind them. Known limitation: that picture is taken when the popup opens (and
-again when a menu popup moves or resizes) and is kept as it was; content that changes behind an open popup, an animation or
-a value updated by your application, does not show through it until the popup is opened again. Plan item W5.12 replaces
-the capture so that the backdrop follows the content. The `Solid` material (the default) shows no backdrop and is not
-affected. The [contract](../Specs/Core/Core_PerformanceAndResources.md#popup-surfaces) lists what makes the picture again.
+menu popup show a blurred view of what lies behind them, as it is now. A `ComboBox` list blurs the view's own surface
+while it paints, so content that changes behind an open list (an animation, a value your application updates) shows
+through it in the same frame. A context menu or `MenuBar` popup window takes DWM's transient backdrop with small
+rounded corners: DWM draws its blur, border and shadow, which follow the theme's light or dark mode, and a menu for
+which DWM refuses any part of this draws the `Solid` material instead. DxUi reads no screen pixels: a backdrop never
+shows anything from outside the view, such as the desktop behind the window. High Contrast, and an overlay whose blur
+cannot be made in a paint, draw the solid themed fill. The `Solid` material (the default) shows no backdrop. The
+[contract](../Specs/Core/Core_PerformanceAndResources.md#overlay-backdrops) states the memory the blur keeps and when
+it is given back.
 
 ## Transform, opacity and clip
 
@@ -238,6 +242,69 @@ skew, the library's axis-aligned clips (a `ScrollPanel` viewport, the text edito
 rectangle clip when no geometry is made for it) clip to the box around the turned rectangle, and a caret or popup anchor
 is the box around the turned rectangle; clipping containers under a rotation or a skew are not supported in this
 version. The [contract](../Specs/UI/UI_ControlsAndLayout.md#render-effects) has the details.
+
+## Scrolling
+
+`ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` glide a whole wheel notch to its place on a spring over the next
+frames, by the lines per notch the user chose in the mouse settings; notches turned in a row add up exactly. A
+precision touchpad's fraction of a notch moves the content at once. A touch contact, or a pen without its barrel
+button, pans `ScrollPanel`, `Grid` and `Tree` once it moves 8 DIP along a scrollable axis, flings when it lifts and
+shows a rubber band past an end that springs back; a child that keeps its own drag (a `Slider` along its axis, a
+`Splitter`, text a pen selects) keeps it. `Grid` and `Tree` press a touch row at its release, so a pan selects nothing.
+A mouse press, a scroll bar press or a key the list handles stops the motion. Under reduced motion every scroll is
+immediate.
+
+What your code sees: `ScrollPanel::GetScrollOffset`, its callback and `GridVisibleWorkMetrics` move over those frames
+and stay inside the range while the rubber band shows, so code that reads an offset right after a wheel event reads
+where the content was. If you derive from `ScrollPanel` and override `Tick`, call the base class's `Tick`
+(`ScrollPanel::Tick` or `Panel::Tick`): the motion advances there, and without it a notch, a fling or a bounce never
+moves the content. `Grid` and `Tree` keep their offsets in `double` (`GridVisibleWorkMetrics::verticalScrollOffsetDip`)
+and fade content scrolled past their top and bottom edges over `ThemePalette::scrollEdgeFadeDip` (16 DIP; 0 turns the
+fades off, and High Contrast paints none). In an embedded view, give each pointer sample its time in
+`PointerEvent::pointer.timeUs` so the fling's speed is right (see [hosting](hosting.md#input-dpi-and-animation)). The
+[scrolling feel contract](../Specs/UI/UI_InputAndAccessibility.md#scrolling-feel) has the details.
+
+## Grid rows that load later
+
+A `Grid` model whose rows arrive later (from a file, a database or the network) can say which rows it has
+(`DXUI_HAS_ASYNC_MODELS`). Derive the model from `IGridRowAvailability` as well as `IGridModel`; the grid finds it when
+you call `SetModel`. Ids, counts, groups and columns are read as always, so selection, focus, keys and hit testing work
+on every row; the content (`GetCellData`, `GetRowStyle`) of a row that is not Ready is never read. Such a row draws its
+fill, selection, hover and focus, and a placeholder bar in each cell once it has waited 150 ms.
+
+```cpp
+class FileRows final : public DxUi::IGridModel, public DxUi::IGridRowAvailability
+{
+public:
+    // ... your IGridModel overrides ...
+    DxUi::ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept override
+    {
+        // The state of firstRow and how many rows after it share that state (1 to maxCount).
+        return {_loaded.Has(firstRow) ? DxUi::ModelRowState::Ready : DxUi::ModelRowState::Pending,
+                _loaded.RunLength(firstRow, maxCount)};
+    }
+    void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept override
+    {
+        // Replaces every earlier request; count 0 wants nothing. Return at once and answer later.
+        _loader.Want(firstRow, count, generation);
+    }
+};
+
+// Later, on the UI thread, when rows have arrived (or failed):
+grid.NotifyRowStatesChanged(firstRow, count, generation);
+```
+
+The grid asks for the rows in view with one viewport of overscan on each side, waits until a fast scroll has rested 50
+ms, and sends an empty request when it is hidden or leaves its host. Answer with the generation the request carried
+(`GetRowRequestGeneration()` gives the current one; it moves with every `SetModel` and published data change): an
+answer with another generation, from another thread or for a model that is not an `IGridRowAvailability` returns false
+and does nothing. `GetRowRun` and `RequestRows` run on the UI thread and must not block, throw or call back into the
+grid. A row you report Ready must stay readable until control returns to your message loop or you publish a change.
+
+While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
+shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
+for it, "Loading" by default; translate it with `SetPendingStateText`. Only the focused row announces its arrival. The
+`Tree` has no such interface. See the [contract](../Specs/UI/UI_ControlsAndLayout.md#grid-asynchronous-rows).
 
 ## Editable values
 
@@ -437,6 +504,15 @@ change at one position in seven of a horizontal move. A `Grid`'s icon delegate i
 DPI. Below a scaled control inside such a translation the pixels are not the same as before: a scale of 1.5 changes
 the antialiasing, of its text above all (up to 1,490 pixels by up to 169 levels a channel), though no shape moves by a
 pixel; below a rotated control they are the same.
+
+Touch and pen reach a control as pointer input in both hosts: a press, moves and a release through the same mouse
+handlers, with `host.GetPointerDetails()` telling which pointer it is while the event is handled (its `device`, the
+contact's `id`, 0 for the mouse, and for a pen its `pressure`, tilt, `barrel` and eraser `inverted`);
+`GetPointerDevice()` still returns its `device`. Two fingers down at once are two contacts, each with its own capture,
+and a control serves one pointer at a time. A contact Windows cancels (a palm, a lost contact) ends with
+`OnCaptureLost`, never a release or a click. On a native window host a touch held still for 800 ms first cancels its
+press (`OnCaptureLost`), then clicks the secondary button when it lifts; your own control cannot opt out of that long
+press. While a pen is in range, a touch is a resting hand and reaches no control.
 
 Use keyboard/focus, cancellation, disabled and hidden states alongside pointer input. Verify high contrast,
 Unicode, DPI and minimum layout bounds. Consult [hosting](hosting.md) for the embedded text/UIA limitations.
