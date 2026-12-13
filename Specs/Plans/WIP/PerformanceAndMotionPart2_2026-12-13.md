@@ -162,9 +162,15 @@ source file do not run at the same time.
   - **Part 1**: hairlines on whole device pixels, and the device-scale paint of translated subtrees (the developer:
     "Keep it") with the new `ControlHost::GetPaintScale()`
     ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)).
-  - **Why**: one difference and several checks are open.
-  - **Change**: explain or remove a 4-pixel difference of at most 2 levels on `TabControl` at 144 DPI for moves of 59
-    to 61 pixels; write the gate's text. One test without the library is owed, "Direct2D alone": on a bare device
+  - **Why**: several checks are open.
+  - **Change**: write the gate's text. Explained in part 1 (13 December 2026) and named in the test with its
+    measured bound, no product change: the 4-pixel difference of at most 2 levels on `TabControl` at 144 DPI is the
+    stroke of the selected tab's border where its top-right arc meets the top edge. Direct2D alone reproduces it at
+    every move from 58 device pixels down, where the border's top edge reaches device row 256: a position that is
+    whole pixels only up to float rounding is rounded differently past a power of two (consistent with every
+    measurement, not proven as the mechanism). The `Checkbox` indicator corner under a slide is the same stroke
+    fault. A difference outside the named bounds now fails the test.
+    One test without the library is owed, "Direct2D alone": on a bare device
     context, the same glyph run and the same 1-pixel border stroke drawn at DPI `s * 96` under a translation and at
     96 DPI under the world transform `[s 0 0 s tx ty]`, to show that the named differences of the device-scale paint
     are Direct2D's own; if the two ways are identical there, the stated cause is wrong. Widening the device-scale
