@@ -18,13 +18,16 @@
     border widths is filled with the border colour.
   - A render transform that is a pure translation now moves its subtree by whole device pixels vertically in every
     frame, so text no longer shimmers against its box while it slides; horizontal motion is unchanged and lands
-    exactly on its target. Scale, rotation and skew are drawn as before. Hit testing and UI Automation follow the
-    drawn position. At 125%, 150% and 175% such a subtree is drawn at 96 DPI with the display scale in its
+    exactly on its target. A rotation or a scale on its own is drawn as before. Hit testing and UI Automation follow
+    the drawn position. At 125%, 150% and 175% such a subtree is drawn at 96 DPI with the display scale in its
     transform, so its text keeps its pixel row against its box in every frame too (before, it was one pixel off in
     about a third of the frames of a slow slide). This holds at rest under a static translation too; where that
     translation is whole DIPs the pixels are the same as before (colour emoji can differ by a few levels), and
     elsewhere the text is drawn on its row and so differs from before. A translated control inside a scaled or rotated
-    ancestor is drawn as before, and without a render transform nothing changes. An application's paint code must take
+    ancestor is drawn as before, and without a render transform nothing changes. Inside such a subtree a rotated
+    control is drawn as before, but a scaled one is antialiased differently, its text above all (measured at 1.5:
+    up to 1,490 pixels by up to 169 levels a channel, no shape moved by a pixel); skew was not measured. An
+    application's paint code must take
     the display scale from `ControlHost::GetPaintScale`, never from the device context's DPI (96 inside such a
     subtree); the `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside
     a sliding subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35

@@ -434,7 +434,9 @@ and under a translation by whole device pixels it draws, with a few exceptions, 
 The exceptions: a hairline stroke whose position is whole pixels only up to float rounding can differ in a few pixels by
 a few levels, and on a window at 175% with ClearType the colour fringes of text whose start lands on a quarter pixel
 change at one position in seven of a horizontal move. A `Grid`'s icon delegate is handed the context at the surface's
-DPI.
+DPI. Below a scaled control inside such a translation the pixels are not the same as before: a scale of 1.5 changes
+the antialiasing, of its text above all (up to 1,490 pixels by up to 169 levels a channel), though no shape moves by a
+pixel; below a rotated control they are the same.
 
 Use keyboard/focus, cancellation, disabled and hidden states alongside pointer input. Verify high contrast,
 Unicode, DPI and minimum layout bounds. Consult [hosting](hosting.md) for the embedded text/UIA limitations.

@@ -406,7 +406,10 @@ form-presentation pointer, which now lives beside it).
   application's own `Control::Paint` and `PaintOverlay` included, draws in DIPs into the world it finds and takes the pixel
   scale from the host (`ControlHost::GetPaintScale`, the surface's exact scale; `GetDpi` is the host's whole-number DPI),
   never from the context's DPI or the world's scale: inside such a subtree
-  the context is at 96 DPI with the scale in its world. Measured on both hosts (W5.13 round
+  the context is at 96 DPI with the scale in its world. Below a scaled control inside such a subtree the pixels differ
+  from the paint without device scale (embedded host, W5.13 round 4c: a scale of 1.5 changes the antialiasing, of text
+  above all, in up to 1,490 pixels by up to 169 levels a channel, no shape moving by a pixel); below a rotated control
+  they are the same. Measured on both hosts (W5.13 round
   3b-1), the window host with ClearType: under a translation drawn at whole DIPs both ways of painting give the same
   pixels, colour emoji excepted (at most 4 levels a channel at 150 and 175%); under one the snap draws between DIPs
   every text differs, since the old paint put it off its row. Under a translation by whole device pixels a subtree draws
