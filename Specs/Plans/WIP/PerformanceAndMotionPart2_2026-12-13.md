@@ -62,16 +62,19 @@ source file do not run at the same time.
 ## A — Close-out of what part 1 built
 
 - [ ] **W0.10 Scroll prototype, three ways (rest).**
-  - **Part 1**: the plan of part 1 records the three prototypes as built and kept unmerged until the judged run; they
-    are not in the repository (to confirm where they are kept).
+  - **Part 1**: the three prototypes were built behind a test switch and ported onto the region present path, with
+    their measurement script `performance-scroll.ps1`. They are kept unmerged until the judged run, on the local branch
+    `pm/w0-10-onscreen` (`cbd771a3d`, 8 December 2026) of the reference machine: that branch is not pushed, so the
+    repository holds no prototype and no receipt of this item.
   - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper
     than a full repaint; `Present1`'s scroll rectangle is unused (`W4.9` passes no `pScrollRect`).
-  - **Change**: the judged scroll run on screen (`./performance-scroll.ps1`, about 7 minutes, a window on the 120 Hz
-    display) on `FX9` at 120 Hz for (a) full repaint, (b) scroll-rectangle band repaint, (c) a DirectComposition
-    visual offset over a retained surface. It needs the developer's agreement before each run. Then, by the rule
-    below, the scroll rectangle of `W4.9` that waits for it: scrolling an opaque viewport with no translucent overlay
-    across its edge passes `DXGI_PRESENT_PARAMETERS::pScrollRect`/`pScrollOffset` and repaints only the exposed band
-    and overlays; the embedded equivalent is a copy inside DxUi's own texture during preparation.
+  - **Change**: the judged scroll run on screen (the prototype branch's `performance-scroll.ps1`, about 7 minutes, a
+    window on the 120 Hz display) on `FX9` at 120 Hz for (a) full repaint, (b) scroll-rectangle band repaint, (c) a
+    DirectComposition visual offset over a retained surface. It needs the developer's agreement before each run.
+    Then, by the rule below, the scroll rectangle of `W4.9` that waits for it: scrolling an opaque viewport with no
+    translucent overlay across its edge passes `DXGI_PRESENT_PARAMETERS::pScrollRect`/`pScrollOffset` and repaints
+    only the exposed band and overlays; the embedded equivalent is a copy inside DxUi's own texture during
+    preparation.
   - **Gate**: the receipt exists for (a)–(c), with missed frames, UI-thread CPU and resident and video bytes. Decision
     rule: if (b) gives 0 missed frames (`G6`), `W4.9`'s scroll rectangle is built and `W5.9` serves transforms and
     opacity, not scrolling; if only (c) does, `W5.9` adds scroll layers (its slice 7) under the layer cap and the
@@ -151,8 +154,11 @@ source file do not run at the same time.
     ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)).
   - **Why**: one difference and several checks are open.
   - **Change**: explain or remove a 4-pixel difference of at most 2 levels on `TabControl` at 144 DPI for moves of 59
-    to 61 pixels; settle the Direct2D-alone point (to confirm what it is); write the gate's text. Widening the
-    device-scale paint to `ScrollPanel` content is NOT decided: the developer wants numbers first.
+    to 61 pixels; write the gate's text. One test without the library is owed, "Direct2D alone": on a bare device
+    context, the same glyph run and the same 1-pixel border stroke drawn at DPI `s * 96` under a translation and at
+    96 DPI under the world transform `[s 0 0 s tx ty]`, to show that the named differences of the device-scale paint
+    are Direct2D's own; if the two ways are identical there, the stated cause is wrong. Widening the device-scale
+    paint to `ScrollPanel` content is NOT decided: the developer wants numbers first.
   - **Gate**: gallery captures; a short review. Known and told, kept as stated limits: inside a sliding parent a
     scaled control is antialiased differently; application paint code written before this change draws wrongly under
     a translated ancestor in three cases.
@@ -178,7 +184,8 @@ source file do not run at the same time.
     - [ ] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
       children are pending, where the model publishes one row of its own ("Model publishes a row").
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
-    - [ ] Documentation, the design system page and the gallery (light, dark and High Contrast).
+    - [ ] The design system preview and the gallery captures of the placeholders (light, dark and High Contrast,
+      and a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
     - [ ] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
       UI Automation name and its cells' status (in pull request 406 at the time of writing).
@@ -191,8 +198,9 @@ source file do not run at the same time.
 
 - [ ] The focus-taking suites (`Menu`, `MenuResources`, `MenuResourceScaling`, `MenuTextLayoutResources`, the
   `NativeTextInput` point-query test) on the changes named above and on two `W5.7` menu tests.
-- [ ] Pins for the new public surface in `Tools/ConsumerApi/ConsumerApi.Tests.Revision6.cpp`: `GetPaintScale`,
-  `SetLayoutTransitionEnabled`, `IGridRowAvailability`.
+- [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
+  menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
+  transition and of a `StackPanel` glide.
 - [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
   `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
