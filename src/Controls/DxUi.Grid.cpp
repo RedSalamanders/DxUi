@@ -18,6 +18,7 @@
 #include <exception>
 #include <format>
 #include <new>
+#include <numbers>
 #include <ranges>
 #include <stdexcept>
 #include <unordered_map>
@@ -276,6 +277,17 @@ private:
 // list moves fast is sent once it has rested this long.
 constexpr uint64_t kPlaceholderGraceMs = 150u;
 constexpr uint64_t kRowWantRestMs      = 50u;
+// W10.3 slice 1b: a pending row's bars pulse over the curve.loop period: their opacity dips by this much at mid-period (full,
+// half, full: 1 - depth * (1 - cos(2 pi phase)) / 2), in steps this long from the instant the episode was shown. A step changes
+// a bar by about a dozen 8-bit levels a second, so one repaint of the bars' rows per step, not per frame.
+constexpr float kPlaceholderPulseDepth     = 0.5f;
+constexpr uint64_t kPlaceholderPulseStepMs = 50u;
+
+// The pulse step `nowMs` falls in, counted from the origin (0 at or before it).
+[[nodiscard]] uint64_t PlaceholderPulseStep(uint64_t originMs, uint64_t nowMs) noexcept
+{
+    return nowMs > originMs ? (nowMs - originMs) / kPlaceholderPulseStepMs : 0u;
+}
 
 // What one paint learns of an availability model's rows: the run it was last told, the view, and the pending rows painted.
 struct RowAvailabilityPaint final
@@ -4989,6 +5001,17 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
         dc->PopAxisAlignedClip();
 }
 
+float Grid::PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept
+{
+    // A failed row's bars wait for nothing, and a bar shown before its episode is (a region paint past the grace) is at the origin.
+    if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || host.GetTheme().reducedMotion)
+        return 1.0f;
+    const uint64_t periodMs = (std::max)(uint64_t{1u}, uint64_t{Detail::GetMotionSpec(Detail::MotionToken::CurveLoop).durationUs} / 1'000u);
+    const uint64_t stepMs   = PlaceholderPulseStep(_rowState->episodeStartMs, host.GetAnimationTickMs()) * kPlaceholderPulseStepMs;
+    const double phase      = static_cast<double>(stepMs % periodMs) / static_cast<double>(periodMs);
+    return 1.0f - kPlaceholderPulseDepth * static_cast<float>((1.0 - std::cos(2.0 * std::numbers::pi * phase)) * 0.5);
+}
+
 void Grid::PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) const
 {
     // W10.3: in each cell's content rectangle (the cell less 8 DIP sides and 3 DIP top and bottom), vertically centred, one
@@ -5002,7 +5025,7 @@ void Grid::PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) c
     }
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const GridPlaceholderVisualStyle style = ResolveGridPlaceholderVisualStyle(host.GetTheme(), row.opaqueFill, row.text, row.selected, row.failed);
-    const float opacity                    = PlaceholderOpacity();
+    const float opacity                    = PlaceholderOpacity(host, row.failed);
     auto* const fillBrush                  = row.showBars && style.fill.a > 0.0f ? host.GetSolidBrush(WithOpacity(style.fill, opacity)) : nullptr;
     auto* const outlineBrush               = row.showBars && style.outline.a > 0.0f ? host.GetSolidBrush(WithOpacity(style.outline, opacity)) : nullptr;
     const bool rightToLeft                 = IsRightToLeft();
@@ -5851,8 +5874,13 @@ void Grid::Paint(ControlHost& host) const
                 _rowState->episode        = PendingEpisode::Grace;
                 _rowState->episodeStartMs = rows.nowMs;
             }
-            else if (rows.paintedPending && wholePaint && rows.showBars)
-                _rowState->episode = PendingEpisode::Shown;
+            else if (rows.paintedPending && wholePaint && rows.showBars && _rowState->episode != PendingEpisode::Shown)
+            {
+                // Slice 1b: the instant the bars show is the pulse's origin, so they appear at full opacity; every bar of the
+                // Grid shares its phase, and a bar that shows later in the episode joins in phase.
+                _rowState->episode        = PendingEpisode::Shown;
+                _rowState->episodeStartMs = rows.nowMs;
+            }
             else if (! rows.paintedPending && wholePaint)
                 _rowState->episode = PendingEpisode::None;
             if (_rowState->episode == PendingEpisode::Grace)

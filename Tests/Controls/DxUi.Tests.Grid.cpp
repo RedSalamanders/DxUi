@@ -7322,6 +7322,70 @@ void TestGridUnchangedPathsOverPendingRows()
     Require(pending == ready, "hit testing, ranges, select-all and arrow keys give the outcome of ready rows");
 }
 
+// --- W10.3 slice 1b: the placeholder bars pulse slowly (curve.loop, 2,000 ms; full, half, full), in 50 ms steps.
+
+// The bar of a row's first cell as a whole capture draws it: its distance from the row's fill beside it, summed over the three
+// channels. The bar is a tint of that fill, so the distance is the bar's opacity times the tint.
+int PlaceholderBarContrast(PendingGridWindow& fixture, size_t row)
+{
+    DxUi::WindowHostBitmapCapture capture;
+    Require(fixture.window.Host().DebugCaptureBitmap(capture), "the pending Grid paints");
+    const std::optional<D2D1_RECT_F> cell = fixture.grid->GetVisibleCellRect(row, 0u);
+    Require(cell.has_value(), "the row is in view");
+    const float scale = fixture.window.Host().GetDpi() / 96.0f;
+    const auto pixel  = [&](float xDip, float yDip)
+    {
+        const size_t x      = static_cast<size_t>(std::floor(xDip * scale));
+        const size_t y      = static_cast<size_t>(std::floor(yDip * scale));
+        const size_t offset = (y * capture.widthPx + x) * 4u;
+        return std::array<int, 3>{capture.bgraPixels[offset + 2u], capture.bgraPixels[offset + 1u], capture.bgraPixels[offset]};
+    };
+    const float centreY = (cell->top + cell->bottom) * 0.5f;
+    const auto bar      = pixel(cell->left + 14.0f, centreY); // inside the bar: it is at least 40 % of the 134 DIP content wide
+    const auto fill     = pixel(cell->right - 5.0f, centreY); // beyond the bar (at most 85 % of the content), before the separator
+    return std::abs(bar[0] - fill[0]) + std::abs(bar[1] - fill[1]) + std::abs(bar[2] - fill[2]);
+}
+
+// Point 1: the shape. The origin is the paint that shows the bars (the end of the grace); there the bar has its full colour, 1,000
+// ms later half its opacity, 2,000 ms later its full colour again, with no jump at the wrap. Under reduced motion it is full at
+// every instant.
+void TestGridPlaceholderPulseShape()
+{
+    PendingGridWindow fixture(100u);
+    fixture.Paint(); // the episode's grace starts at 1,000 ms
+    fixture.At(1'150u);
+    const int full = PlaceholderBarContrast(fixture, 0u); // the bars show: the pulse's origin
+    Require(full >= 30, std::format("the bar is visible against its row ({} levels)", full).c_str());
+    fixture.At(2'150u);
+    const int half = PlaceholderBarContrast(fixture, 0u);
+    Require(std::abs(2 * half - full) <= 6, std::format("1,000 ms after the origin the bar has half its opacity ({} against {} levels)", half, full).c_str());
+    fixture.At(3'150u);
+    const int again = PlaceholderBarContrast(fixture, 0u);
+    Require(std::abs(again - full) <= 3, std::format("2,000 ms after the origin the bar is full again ({} against {} levels)", again, full).c_str());
+    fixture.At(3'140u);
+    const int beforeWrap = PlaceholderBarContrast(fixture, 0u);
+    fixture.At(3'160u);
+    const int afterWrap = PlaceholderBarContrast(fixture, 0u);
+    Require(std::abs(beforeWrap - afterWrap) <= 3, std::format("the wrap has no jump ({} levels before it, {} after)", beforeWrap, afterWrap).c_str());
+    std::cout << std::format(
+        "    [W10.3 1b] bar contrast: full {}, half {}, full again {}, around the wrap {} and {}\n", full, half, again, beforeWrap, afterWrap);
+
+    PendingGridWindow reduced(100u);
+    DxUi::ThemePalette theme = reduced.window.Host().GetTheme();
+    theme.reducedMotion      = true;
+    reduced.window.Host().SetTheme(theme);
+    reduced.Paint();
+    reduced.At(1'150u);
+    const int reducedFull = PlaceholderBarContrast(reduced, 0u);
+    for (const uint64_t ms : {1'650u, 2'150u, 2'650u, 3'150u})
+    {
+        reduced.At(ms);
+        const int contrast = PlaceholderBarContrast(reduced, 0u);
+        Require(contrast == reducedFull,
+                std::format("under reduced motion the bar is full at every instant ({} against {} levels at {} ms)", contrast, reducedFull, ms).c_str());
+    }
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7343,6 +7407,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridCopyIsRefusedWithAPendingRowSelected);
     DXUI_RUN_TEST(TestGridInspectionAndMetricsOfPendingRowsReadNoContent);
     DXUI_RUN_TEST(TestGridUnchangedPathsOverPendingRows);
+    DXUI_RUN_TEST(TestGridPlaceholderPulseShape);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);

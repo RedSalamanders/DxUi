@@ -7120,7 +7120,7 @@ private:
         IGridRowAvailability* availability = nullptr; // _model as an availability, found once by SetModel
         DWORD ownerThreadId                = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
         PendingEpisode episode             = PendingEpisode::None;
-        uint64_t episodeStartMs            = 0u; // on the host's animation clock
+        uint64_t episodeStartMs            = 0u; // on the host's animation clock: the grace's start, then the pulse's origin
         RowWant want;                            // the last want sent
         RowWant deferredWant;                    // a want held while the list moves fast, sent once it has rested 50 ms
         uint64_t deferredWantAtMs    = 0u;
@@ -7142,11 +7142,9 @@ private:
     {
         return _rowState ? _rowState->availability : nullptr;
     }
-    // The placeholders' opacity, taken from this one place (a pulse is a later slice).
-    [[nodiscard]] static float PlaceholderOpacity() noexcept
-    {
-        return 1.0f;
-    }
+    // The placeholders' opacity, taken from this one place: full, except a pending row's bars in a shown episode, which pulse
+    // (curve.loop, in 50 ms steps from the instant the episode was shown) unless motion is reduced.
+    [[nodiscard]] float PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept;
     // A pending or failed row's cells as Paint draws them: the column separators, and a placeholder per cell when showBars.
     struct PlaceholderRow final
     {
