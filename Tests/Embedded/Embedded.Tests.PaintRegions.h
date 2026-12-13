@@ -2437,12 +2437,14 @@ __declspec(noinline) inline void TestGridHoverCountsBetweenPixels(GraphicsFixtur
     constexpr size_t kHoverQueries = 2u;
     for (const UINT dpi : {120u, 144u})
     {
+        // Declared before the scene, so it outlives the Grid: the scene's destructor detaches the host, and the Grid, still
+        // hovered then, asks its model for the row the pointer leaves.
+        CountingHoverGridModel model;
         EmbeddedParityScene scene(gpu.device.get());
         scene.SetDpi(dpi);
         DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
         theme.scrollEdgeFadeDip  = 0.0f; // no clip-dependent fade grows the region
         scene.Host().SetTheme(theme);
-        CountingHoverGridModel model;
         auto root  = std::make_unique<DxUi::Panel>();
         auto* grid = root->AddChild<DxUi::Grid>();
         grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
@@ -2507,12 +2509,13 @@ __declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(Graphi
     const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
     DxUi::Detail::SetPaintRegionVerificationForTest(false);
     const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    // Declared before the scene, so it outlives the Grid, which is still hovered when the scene's destructor detaches the host.
+    CountingHoverGridModel model;
     EmbeddedParityScene scene(gpu.device.get());
     DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
     theme.reducedMotion      = false;
     theme.scrollEdgeFadeDip  = 0.0f;
     scene.Host().SetTheme(theme);
-    CountingHoverGridModel model;
     auto root  = std::make_unique<DxUi::Panel>();
     auto* grid = root->AddChild<DxUi::Grid>();
     grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
