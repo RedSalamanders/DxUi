@@ -3966,10 +3966,17 @@ private:
             TabReorderDrag,
         };
 
-        std::optional<size_t> index;
-        D2D1_POINT_2F dragStartPoint = D2D1::Point2F();
-        Kind kind                    = Kind::None;
-        bool reorderActive           = false;
+        // The pressed tab; for a reorder drag, its index in the model, which keeps its order until the drop (W5.9). 32-bit
+        // indices and the press's x alone keep the gesture, and the control, at their size before W5.9.
+        std::optional<uint32_t> index;
+        // The pointer's x at the press, from which the 6 DIP threshold is measured.
+        float pressX = 0.0f;
+        // A reorder drag (W5.9): the pointer's x minus the tab's left edge at the press, and the index the tab lands at if
+        // dropped now (its target slot; `index` while it has not moved). Paint and hit testing show the tabs in that order.
+        float grabOffsetDip  = 0.0f;
+        uint32_t targetIndex = 0u;
+        Kind kind            = Kind::None;
+        bool reorderActive   = false;
 
         [[nodiscard]] bool IsActive() const noexcept
         {
@@ -3979,11 +3986,18 @@ private:
         void Reset() noexcept
         {
             index.reset();
-            dragStartPoint = D2D1::Point2F();
-            kind           = Kind::None;
-            reorderActive  = false;
+            pressX        = 0.0f;
+            grabOffsetDip = 0.0f;
+            targetIndex   = 0u;
+            kind          = Kind::None;
+            reorderActive = false;
         }
     };
+    // W5.9: a reorder drag past its threshold, whose preview order the strip shows.
+    [[nodiscard]] bool IsTabReorderPreviewShown() const noexcept
+    {
+        return _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.reorderActive && _headerGesture.index.has_value();
+    }
 
     std::vector<TabItem> _tabs;
     uint64_t _nextTabId = 1u;

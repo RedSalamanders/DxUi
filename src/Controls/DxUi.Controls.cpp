@@ -11076,7 +11076,34 @@ D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
         return D2D1::RectF();
     }
 
-    return layout.tabRects[index];
+    D2D1_RECT_F rect = layout.tabRects[index];
+    // W5.9: during a reorder drag the strip shows the tabs as they will be after the drop, from the cached rectangles (the
+    // layout is not rebuilt): the dragged tab in its target slot, and the tabs it passed shifted by its width and one gap
+    // toward its old place. The model keeps its order until the drop.
+    if (! IsTabReorderPreviewShown() || rect.right <= rect.left)
+        return rect;
+    const size_t from = _headerGesture.index.value();
+    const size_t to   = _headerGesture.targetIndex;
+    if (from >= layout.tabRects.size() || to >= layout.tabRects.size())
+        return rect;
+    const D2D1_RECT_F& dragged = layout.tabRects[from];
+    const float width          = dragged.right - dragged.left;
+    const bool later           = to > from;
+    // Toward the strip's end on screen: rightward in left-to-right, leftward in right-to-left.
+    const bool rightward = later != IsRightToLeft();
+    if (index == from)
+    {
+        const D2D1_RECT_F& slot = layout.tabRects[to];
+        return rightward ? D2D1::RectF(slot.right - width, rect.top, slot.right, rect.bottom)
+                         : D2D1::RectF(slot.left, rect.top, slot.left + width, rect.bottom);
+    }
+    if (later ? (index > from && index <= to) : (index >= to && index < from))
+    {
+        const float shift = (rightward ? -1.0f : 1.0f) * (width + kTabHeaderGapDip);
+        rect.left += shift;
+        rect.right += shift;
+    }
+    return rect;
 }
 
 D2D1_RECT_F TabControl::GetCloseButtonRect(size_t index) const noexcept
@@ -11459,19 +11486,21 @@ void TabControl::CancelPointerGesture(ControlHost* host) noexcept
 
 void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
-    if (! _tabReorderingEnabled || _headerGesture.kind != HeaderGesture::Kind::TabReorderDrag || ! _headerGesture.index.has_value())
+    if (! _tabReorderingEnabled || ! IsTabReorderPreviewShown())
     {
         return;
     }
 
     const size_t dragIndex = _headerGesture.index.value();
-    if (dragIndex >= _tabs.size())
+    if (dragIndex >= _tabs.size() || _headerGesture.targetIndex >= _tabs.size())
     {
         return;
     }
-    // The dragged tab passes a visible neighbor once the pointer crosses that neighbor's midpoint, toward the neighbor;
-    // a fast drag passes several. Only a crossing moves it, so it neither swaps the moment the drag starts nor flips back
-    // and forth, and passing the last tab's midpoint reaches the last slot.
+    // W5.9: a drag moves the target slot only; the model changes once, at the drop. The dragged tab passes a visible neighbor
+    // once the pointer crosses that neighbor's midpoint as the strip shows it (the slots as they will be after the move),
+    // toward the neighbor; a fast drag passes several. A passed neighbor shifts by the dragged tab's width toward its old
+    // place, so a pointer resting near the midpoint it just crossed never flips the slot back, and passing the last tab's
+    // midpoint reaches the last slot.
     const bool rtl    = IsRightToLeft();
     const auto passed = [&](size_t neighbor, bool later) noexcept
     {
@@ -11479,69 +11508,37 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
         const float midpoint      = (tabRect.left + tabRect.right) * 0.5f;
         return (later != rtl) ? point.x > midpoint : point.x < midpoint;
     };
-    std::optional<size_t> target;
-    for (size_t neighbor = dragIndex + 1u; neighbor < _tabs.size(); ++neighbor)
+    // The nearest visible tab after (or before) the dragged one, in the order the strip shows.
+    const auto shownNeighbor = [&](bool later) noexcept -> std::optional<size_t>
     {
-        if (! _tabs[neighbor].visible)
-            continue;
-        if (! passed(neighbor, true))
-            break;
-        target = neighbor;
-    }
-    for (size_t neighbor = dragIndex; ! target.has_value() && neighbor-- > 0u;)
-    {
-        if (! _tabs[neighbor].visible)
-            continue;
-        if (! passed(neighbor, false))
-            break;
-        // Keep walking toward the start: a fast drag may pass more than one earlier tab.
-        target = neighbor;
-        while (neighbor-- > 0u)
+        const size_t target = _headerGesture.targetIndex;
+        if (later)
         {
-            if (! _tabs[neighbor].visible)
-                continue;
-            if (! passed(neighbor, false))
-                break;
-            target = neighbor;
+            for (size_t index = target < dragIndex ? target : target + 1u; index < _tabs.size(); ++index)
+                if (index != dragIndex && _tabs[index].visible)
+                    return index;
         }
-    }
-    if (! target)
+        else
+        {
+            for (size_t index = target > dragIndex ? target + 1u : target; index-- > 0u;)
+                if (index != dragIndex && _tabs[index].visible)
+                    return index;
+        }
+        return std::nullopt;
+    };
+    const size_t before = _headerGesture.targetIndex;
+    for (std::optional<size_t> next = shownNeighbor(true); next && passed(next.value(), true); next = shownNeighbor(true))
+        _headerGesture.targetIndex = static_cast<uint32_t>(next.value() < dragIndex ? next.value() + 1u : next.value());
+    if (_headerGesture.targetIndex == before)
+        for (std::optional<size_t> next = shownNeighbor(false); next && passed(next.value(), false); next = shownNeighbor(false))
+            _headerGesture.targetIndex = static_cast<uint32_t>(next.value() > dragIndex ? next.value() - 1u : next.value());
+    if (_headerGesture.targetIndex == before)
     {
         return;
     }
-
-    const auto& children = AccessChildren();
-    if (dragIndex >= children.size() || ! children[dragIndex])
-    {
-        return;
-    }
-    Control* const movedPage                   = children[dragIndex].get();
-    const std::weak_ptr<int> movedPageLifetime = GetControlLifetimeToken(*movedPage);
-    const std::weak_ptr<int> ownerLifetime     = GetLifetimeToken();
-    ReorderTab(dragIndex, target.value());
-    _headerGesture.index = target;
-    if (! SyncLayout() || ownerLifetime.expired())
-    {
-        return;
-    }
-    const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
-    if (! currentIndex)
-    {
-        CancelPointerGesture(&host);
-        return;
-    }
-    _headerGesture.index = currentIndex;
+    // The selected tab's chrome is prepared where the strip now shows it.
+    RequestVisualContentPreparation(false);
     Invalidate(host);
-    if (ownerLifetime.expired())
-    {
-        return;
-    }
-    const auto onTabReordered = _onTabReordered;
-    if (onTabReordered)
-    {
-        // Application code inside this noexcept drag step: a throwing callback leaves the committed order as it is.
-        static_cast<void>(TryControlCallback([&] { (*onTabReordered)(dragIndex, currentIndex.value()); }));
-    }
 }
 
 void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
@@ -11830,7 +11827,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
         case HeaderPart::CloseButton:
             host.CaptureMouse(this);
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
-            _headerGesture.index         = hit.index;
+            _headerGesture.index         = static_cast<uint32_t>(hit.index);
             _headerGesture.reorderActive = false;
             if (IsFocusable() && ! FocusControlAndSurvive(host, *this))
             {
@@ -11844,10 +11841,13 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
                 return true;
             }
             host.CaptureMouse(this);
-            _headerGesture.kind           = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
-            _headerGesture.index          = hit.index;
-            _headerGesture.dragStartPoint = point;
-            _headerGesture.reorderActive  = false;
+            _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
+            _headerGesture.index         = static_cast<uint32_t>(hit.index);
+            _headerGesture.pressX        = point.x;
+            _headerGesture.reorderActive = false;
+            // W5.9: where the tab was grabbed (after the press's selection scrolled the strip), and its slot until it moves.
+            _headerGesture.grabOffsetDip = point.x - GetTabRect(hit.index).left;
+            _headerGesture.targetIndex   = static_cast<uint32_t>(hit.index);
             return true;
     }
 
@@ -11881,7 +11881,7 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
 
     if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
     {
-        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.dragStartPoint.x) >= 6.0f)
+        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
         {
             _headerGesture.reorderActive = true;
         }
@@ -12060,7 +12060,7 @@ void TabControl::PrepareVisualContent(ControlHost& host) noexcept
             geometry = {};
             return;
         }
-        const auto rect = header.tabRects[index.value()];
+        const auto rect = GetTabRect(index.value()); // W5.9: where the strip shows it, a reorder drag's preview included
         if (geometry.valid && geometry.owner == &host && geometry.resourceGeneration == host.GetResourceGeneration() && geometry.dpi == host.GetDpi() &&
             geometry.sourceRect.left == rect.left && geometry.sourceRect.top == rect.top && geometry.sourceRect.right == rect.right &&
             geometry.sourceRect.bottom == rect.bottom)
