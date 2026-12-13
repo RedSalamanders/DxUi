@@ -90,6 +90,11 @@ void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp();
 // afterwards and a later promotion works. (2) A device-loss code: the host's loss handling runs once (one whole frame of a
 // recovered chain), the layers commit nothing after it, their release commits nothing, and the card is in the main surface.
 void TestCompositionLayerFailedCommitConfirmsNothingOnWarp();
+// Round 2g, point 2: the card's PopupLayer under (a) a ScrollPanel whose viewport cuts the card, (b) one whose viewport holds it,
+// (c) one scrolled until its viewport cuts the promoted card, (d) an ancestor whose rectangular render-effect clip cuts it: in every
+// frame the composed read equals the main surface alone outside the ancestors' clip and shows the card once. Prints whether the
+// main surface alone shows the card outside that clip (a PopupLayer's children paint in the overlay pass).
+void TestCompositionLayerUnderAnAncestorClipOnWarp();
 // Round 2d, point 1: a card painting itself with the Solid popup material (its shadow over content, no backdrop pane), asked into
 // a layer near the right and bottom edges of a 480x320 view, in a 240x160 view, away from the edges, and at 144 DPI: every frame
 // shows the card once, no layer holds it at rest (Describe names the popup material) and the composed read is the main surface's.

@@ -2084,6 +2084,178 @@ void TestCompositionLayerFailedCommitConfirmsNothingOnWarp()
     });
 }
 
+namespace
+{
+// Round 2g, point 2: the pixels outside `clipDip` (DIPs of the view) where the composed read differs from the frame painted with
+// layers off; and whether that frame shows the card outside the clip at `probeDip` (its pixel is not a stripe).
+struct OutsideClip final
+{
+    size_t differing   = 0u; // beyond K1 (more than 1 level in a channel)
+    uint32_t largest   = 0u; // the largest difference in one channel outside the clip
+    bool mainShowsCard = false;
+};
+
+[[nodiscard]] OutsideClip CompareOutsideClip(AttachedHostWindow& window, const D2D1_RECT_F& clipDip, D2D1_POINT_2F probeDip)
+{
+    WindowHostBitmapCapture composed;
+    Require(DxUi::Detail::DebugCaptureComposedForTest(window.Host(), composed), "the composed read renders");
+    DxUi::Detail::DebugSetLayersEnabledForTest(false);
+    const auto layersOn                     = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayersEnabledForTest(true); });
+    const WindowHostBitmapCapture reference = Capture(window, "the frame with layers off renders");
+    Require(composed.widthPx == reference.widthPx && composed.heightPx == reference.heightPx, "the two reads have one size");
+    const float scale = window.Host().GetDpi() / 96.0f;
+    const auto inside = [&](UINT x, UINT y) noexcept
+    {
+        const float cx = (static_cast<float>(x) + 0.5f) / scale;
+        const float cy = (static_cast<float>(y) + 0.5f) / scale;
+        return cx >= clipDip.left && cx < clipDip.right && cy >= clipDip.top && cy < clipDip.bottom;
+    };
+    OutsideClip result;
+    for (UINT y = 0u; y < composed.heightPx; ++y)
+        for (UINT x = 0u; x < composed.widthPx; ++x)
+        {
+            if (inside(x, y))
+                continue;
+            const size_t index = ((static_cast<size_t>(y) * composed.widthPx) + x) * 4u;
+            uint32_t largest   = 0u;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                largest = (std::max)(largest,
+                                     static_cast<uint32_t>(std::abs(int{composed.bgraPixels[index + channel]} - int{reference.bgraPixels[index + channel]})));
+            result.largest = (std::max)(result.largest, largest);
+            // Design K1: a translucent layer pixel composed on the CPU may round 1 level away from the same paint in the main surface.
+            if (largest > 1u)
+                ++result.differing;
+        }
+    const auto px = static_cast<size_t>(std::lround(probeDip.x * scale));
+    const auto py = static_cast<size_t>(std::lround(probeDip.y * scale));
+    if (px < reference.widthPx && py < reference.heightPx)
+    {
+        const uint8_t* pixel = reference.bgraPixels.data() + ((py * reference.widthPx) + px) * 4u;
+        const uint32_t rgb   = (uint32_t{pixel[2]} << 16u) | (uint32_t{pixel[1]} << 8u) | uint32_t{pixel[0]};
+        result.mainShowsCard = rgb != kStripeA && rgb != kStripeB;
+    }
+    return result;
+}
+} // namespace
+
+void TestCompositionLayerUnderAnAncestorClipOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        enum class Case : uint8_t
+        {
+            ViewportCuts,   // (a) a ScrollPanel's viewport cuts the card at its promotion
+            ViewportHolds,  // (b) the viewport holds the whole card (a baseline)
+            ScrollsIntoCut, // (c) the promoted card scrolls until the viewport cuts it
+            EffectClipCuts, // (d) an ancestor's rectangular render-effect clip cuts the card
+        };
+        std::string failures;
+        for (const Case entry : {Case::ViewportCuts, Case::ViewportHolds, Case::ScrollsIntoCut, Case::EffectClipCuts})
+        {
+            const char* name       = entry == Case::ViewportCuts     ? "(a) a viewport that cuts the card"
+                                     : entry == Case::ViewportHolds  ? "(b) a viewport that holds the card"
+                                     : entry == Case::ScrollsIntoCut ? "(c) a promoted card scrolled into the viewport's cut"
+                                                                     : "(d) a render-effect clip that cuts the card";
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            auto root              = std::make_unique<DxUi::Panel>();
+            auto* stripes          = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            DxUi::ScrollPanel* scroll = nullptr;
+            DxUi::Panel* holder       = nullptr;
+            D2D1_RECT_F clipDip{};
+            if (entry == Case::EffectClipCuts)
+            {
+                holder = root->AddChild<DxUi::Panel>();
+                Require(holder != nullptr, "the clipping ancestor is added");
+                holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+                holder->SetClip(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, 100.0f));
+                clipDip = D2D1::RectF(0.0f, 0.0f, kViewWidthDip, 100.0f);
+            }
+            else
+            {
+                scroll = root->AddChild<DxUi::ScrollPanel>();
+                Require(scroll != nullptr, "the scroll panel is added");
+                scroll->SetBounds(entry == Case::ViewportCuts ? D2D1::RectF(10.0f, 10.0f, 230.0f, 100.0f) : D2D1::RectF(10.0f, 10.0f, 230.0f, 150.0f));
+                scroll->SetContentHeight(600.0f);
+                holder = scroll;
+            }
+            auto* popup = holder->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, 600.0f));
+            Card* card = popup->AddChild<Card>(false);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(kCardDip);
+            auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+            Require(label != nullptr, "the card's label is added");
+            label->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 30.0f, kCardDip.right - 12.0f, kCardDip.top + 54.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, 96u);
+            if (scroll)
+                clipDip = scroll->GetViewportRect();
+            std::string found;
+            const auto judge = [&](const std::string& what)
+            {
+                const std::string once = CardShownOnce(*window, what);
+                if (! once.empty())
+                    found += std::format("{}{}", found.empty() ? "" : "; ", once);
+                const float shift         = scroll ? scroll->GetScrollOffset() : 0.0f;
+                const float probeY        = entry == Case::ScrollsIntoCut ? kCardDip.top + 4.0f - shift : kCardDip.bottom - 12.0f;
+                const OutsideClip outside = CompareOutsideClip(*window, clipDip, D2D1::Point2F(120.0f, probeY));
+                const auto layers         = Layers(host);
+                std::cerr << std::format(
+                    "    [W5.9] {}: {} layer(s){}, {} pixels outside the clip differ from the main surface alone beyond K1 (largest {} "
+                    "levels), the main surface alone {} the card outside the clip, last refusal {}\n",
+                    what,
+                    layers.layers.size(),
+                    layers.layers.empty() ? "" : (layers.layers.front().demoting ? " (demoting)" : (layers.layers.front().promoted ? " (promoted)" : "")),
+                    outside.differing,
+                    outside.largest,
+                    outside.mainShowsCard ? "shows" : "does not show",
+                    static_cast<int>(layers.lastRefusal));
+                if (outside.differing != 0u)
+                    found += std::format(
+                        "{}{}: {} pixels outside the ancestors' clip differ from the main surface alone", found.empty() ? "" : "; ", what, outside.differing);
+            };
+            Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+            for (int frame = 0; frame < 16 && (GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE || host.DebugGetFramePacerStateForTest().deferred);
+                 ++frame)
+            {
+                Step(*window);
+                judge(std::format("{}, promotion frame {}", name, frame));
+            }
+            if (entry == Case::ScrollsIntoCut)
+            {
+                for (float offset = 4.0f; offset <= 32.0f; offset += 4.0f)
+                {
+                    scroll->SetScrollOffset(offset);
+                    for (int frame = 0;
+                         frame < 16 && (GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE || host.DebugGetFramePacerStateForTest().deferred);
+                         ++frame)
+                    {
+                        Step(*window);
+                        judge(std::format("{}, offset {} frame {}", name, offset, frame));
+                    }
+                }
+            }
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", name, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer under an ancestor's clip: {}", failures).c_str());
+    });
+}
+
 void TestCompositionLayerLeavesAPageInTransitionOnWarp()
 {
     if (! DxUi::TestSupport::HasInteractiveWindowStation())
