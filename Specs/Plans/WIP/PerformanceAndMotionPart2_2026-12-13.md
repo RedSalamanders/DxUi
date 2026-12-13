@@ -44,7 +44,8 @@ The developer's decisions, in the developer's words where they have a name; each
 - **Popup material on a layer**: NOT decided; until it is, popups stay out of layers (`W5.9`).
 - **"Opt-in per panel"**: layout transitions (`W5.5`).
 - **"Yes, content only"** (a pending row keeps its identity), **"Slow pulse"**, **"Refuse the copy"** and **"Model
-  publishes a row"**, and **"Add failed text"** (13 December 2026) (`W10.3`).
+  publishes a row"**, and **"Add failed text"** and **"Keep 20 steps"** (13 December 2026: the pulse keeps its 20
+  steps a second, decided with its measured cost) (`W10.3`).
 - **"Library only"**: the `Grid` gate `G3` counts the library's own allocations (`W10.1`, `W10.3`).
 - **"Lifted tab"**, **"Once, at the drop"**, **"Escape only"**, **"Yes, add the keys"** and **"Yes, keep it"** (tab
   drag picture).
