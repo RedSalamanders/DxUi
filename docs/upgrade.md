@@ -19,9 +19,9 @@ Changes in API 6:
 Behaviour an existing application meets without changing its code, and the additive surface, follow the source breaks:
 [scrolling motion](#scrolling-motion), [paint scale inside translated
 controls](#paint-scale-inside-translated-controls), [hairlines and popup shadows](#hairlines-and-popup-shadows), [touch
-and pen as pointer input](#touch-and-pen-as-pointer-input), [control motion](#control-motion), [page
-transitions](#page-transitions), [overlay materials](#overlay-materials), [public structures that
-grew](#public-structures-that-grew) and [additive surface](#additive-surface).
+and pen as pointer input](#touch-and-pen-as-pointer-input), [control motion](#control-motion), [tab
+reorder](#tab-reorder), [page transitions](#page-transitions), [overlay materials](#overlay-materials), [public
+structures that grew](#public-structures-that-grew) and [additive surface](#additive-surface).
 
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
 layout differs from revision 5's; rebuild every module that includes DxUi headers against the same headers and library.
@@ -347,6 +347,17 @@ and collapse slide its rows as one block on `spring.spatial` (about 300 ms at 60
 row record is back at its declared default: a model may set only the fields it uses, and must not rely on values from
 an earlier row.
 
+### Tab reorder
+
+Behaviour change for an application that sets `TabControl::SetOnTabReordered`. A dragged tab now changes the order
+once, when it is dropped: while it is dragged the strip previews the new order, and the tabs, the pages and the
+selection keep theirs. The callback runs once per drag, at the drop, with the index the tab had before the drag and
+its index after it; before, it ran at every slot the tab passed, each time with the slot before and the slot after.
+It does not run when the tab is dropped where it started, nor when the drag is cancelled: Escape, a lost capture, a
+tab added, removed, hidden, shown, retitled or made closable, or the control disabled, hidden, resized or removed
+from its host. A handler that added up the steps of one drag still ends with the right order; one that saved or sent
+the order at every step now does it once. Near the edge of an overflowing strip a drag scrolls the strip.
+
 ### Page transitions
 
 Behaviour change (no code change needed). A `PageHost` page change now shows the pages themselves: the outgoing page
@@ -404,7 +415,7 @@ No code change is needed for any of these:
   `visiblePendingCellCount`, see [above](#public-structures-that-grew).
 - `ScrollPanel` overrides `ResolveCursorKind` (a `TextField`, `Splitter` or `Grid` column edge inside it shows its own
   cursor) and `Tick`; `Grid` and `Tree` override `OnMouseMiddleDown` (a middle press stops a moving list, then is not
-  handled) and `Tree` overrides `OnHidden`.
+  handled), and `Tree` and `TabControl` override `OnHidden`.
 - `Tree::NotifyDataChanged` after rows were inserted or removed above the viewport keeps the rows in view where they
   were.
 - Diagnostics builds: `ControlHost::DebugSetPointerDetails`, `Grid::DebugGetVerticalScrollOffsetDip`,

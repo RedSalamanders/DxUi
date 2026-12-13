@@ -11603,12 +11603,18 @@ float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
 
 bool TabControl::TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexcept
 {
-    const float speed         = _tabReorderingEnabled && IsTabReorderPreviewShown() ? GetDragAutoScrollSpeed(_headerGesture.pressX) : 0.0f;
+    const float speed = _tabReorderingEnabled && IsTabReorderPreviewShown() ? GetDragAutoScrollSpeed(_headerGesture.pressX) : 0.0f;
+    // Without a drag near an edge the header layout is not asked for: a tick of a resting tab control builds nothing.
+    if (speed == 0.0f)
+    {
+        _headerGesture.autoScrollTickMs.reset();
+        return false;
+    }
     const auto& layout        = EnsureTabHeaderLayoutCache();
     const float viewportWidth = (std::max)(0.0f, layout.viewportRightDip - layout.viewportLeftDip);
     const float maxOffset     = (std::max)(0.0f, layout.totalTabWidthDip - viewportWidth);
-    // Nothing to do outside the zones, or at the end the strip scrolls toward: the clock is dropped and the ticks stop.
-    if (speed == 0.0f || (speed > 0.0f ? _headerScrollOffsetDip >= maxOffset : _headerScrollOffsetDip <= 0.0f))
+    // Nothing to do at the end the strip scrolls toward: the clock is dropped and the ticks stop.
+    if (speed > 0.0f ? _headerScrollOffsetDip >= maxOffset : _headerScrollOffsetDip <= 0.0f)
     {
         _headerGesture.autoScrollTickMs.reset();
         return false;
