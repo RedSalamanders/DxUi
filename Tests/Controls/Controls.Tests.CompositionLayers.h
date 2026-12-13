@@ -59,7 +59,8 @@ void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp();
 void TestCompositionLayerReleasePathsKeepTheCardShownOnWarp();
 // Round 2a, review finding 5: a promotion whose wait for its commit fails (forced) does not advance in that frame, and one whose
 // compositor is not composing (forced) enters no wait and stays Promoting through the next frames; the main surface keeps the
-// card whole meanwhile, and the promotion completes once the compositor composes.
+// card whole meanwhile, and the promotion completes once the compositor composes. Round 2f: under the Wait rule, which the test
+// selects (the product rule no longer waits).
 void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp();
 // Round 2a, review finding 7: a promotion asked while the layer is demoting (before any frame of the demotion, and after its first)
 // returns the layer to Promoting: it is painted again, committed and confirmed, ends promoted and is not removed.
@@ -107,8 +108,12 @@ void TestCompositionLayerAnotherWindowsCommitPublishesNoPendingTreeOnWarp();
 // meets where the card and its string lie in the layer's surface paints only its own rectangle and releases no retained string.
 void TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp();
 // Round 2c, point 5: while a promotion waits for its confirmation, a change of a swatch's size inside the card through layout
-// alone shows in the layer from the next frame (the composed read judged frame by frame).
+// alone shows in the layer from the next frame (the composed read judged frame by frame). Round 2f: the promotion is held waiting
+// under the Wait rule with the compositor taken as idle (the default rule never holds it).
 void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp();
+// Round 2f, point 1: a promotion under the default rule never waits for the compositor (its wait is 0 microseconds) and takes the
+// card out of the main surface at the next presented frame, the card shown once in every frame.
+void TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp();
 // Round 2e, point 1: a promoted card (no text) whose layer leaves through the protocol because its subtree changes: an ancestor's
 // scale starts (96 and 144 DPI), its content changes in the frame its demotion is asked, a popup material or a backdrop pane
 // appears in it. In every frame from the change until the visual is gone, the layer shows the subtree as it paints now (its

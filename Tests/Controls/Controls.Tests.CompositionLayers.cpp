@@ -1188,7 +1188,7 @@ void TestCompositionLayerCostsAreMeasured()
                                                      promotionFrames.back(),
                                                      promotionFrames.front());
                     }
-                    DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::Wait);
+                    DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::NextFrame); // the default (round 2f)
                     const auto layers = Layers(host);
                     std::string line = std::format("    [W5.9] cost {} {} layer {}x{} px ({} B) at {} DPI: BeginDraw to EndDraw {}; WaitForCommitCompletion {}",
                                                    warp ? "WARP" : "default adapter",
@@ -1699,11 +1699,14 @@ void TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp()
     {
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
         Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        // Round 2f: the product rule no longer waits; this test proves the Wait rule, selected for it.
+        DxUi::Detail::DebugSetPromotionConfirmForTest(DxUi::Detail::PromotionConfirmForTest::Wait);
         const auto restore = wil::scope_exit([]() noexcept
         {
             DxUi::Detail::DebugSetLayerRecordsForTest(false);
             DxUi::Detail::DebugFailNextLayerCommitWaitForTest(S_OK);
             DxUi::Detail::DebugSetCompositorIdleForTest(false);
+            DxUi::Detail::DebugSetPromotionConfirmForTest(DxUi::Detail::PromotionConfirmForTest::NextFrame);
         });
         enum class Case : uint8_t
         {
@@ -2802,10 +2805,13 @@ void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp()
     {
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
         Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        // Round 2f: a promotion held unconfirmed needs the Wait rule (the default rule confirms at once), selected for this test.
+        DxUi::Detail::DebugSetPromotionConfirmForTest(DxUi::Detail::PromotionConfirmForTest::Wait);
         const auto restore     = wil::scope_exit([]() noexcept
         {
             DxUi::Detail::DebugSetLayerRecordsForTest(false);
             DxUi::Detail::DebugSetCompositorIdleForTest(false);
+            DxUi::Detail::DebugSetPromotionConfirmForTest(DxUi::Detail::PromotionConfirmForTest::NextFrame);
         });
         auto window            = CompositionWindow();
         DxUi::WindowHost& host = window->Host();
@@ -2835,6 +2841,46 @@ void TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp()
         window.reset();
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         Require(found.empty(), std::format("a quiet frame hides a layout change: {}", found).c_str());
+    });
+}
+
+void TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        Place(*window, 96u);
+        // Round 2f: the default rule. The promotion's frame paints and commits the layer, and the next presented frame takes the
+        // card out of the main surface; the UI thread never waits for the compositor (no WaitForCommitCompletion, 0 microseconds).
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+        std::string found;
+        bool sawDemoting    = false;
+        int framesWithLayer = 0;
+        StepShownOnce(*window, "the promotion under the default rule", found, sawDemoting, framesWithLayer);
+        const auto layers = Layers(host);
+        Require(layers.layers.size() == 1u && layers.layers.front().promoted && layers.layers.front().promotionMicroseconds > 0.0,
+                "the promotion completes and is measured");
+        const auto& layer = layers.layers.front();
+        std::cerr << std::format("    [W5.9] the default rule: the UI thread waited {:.1f} us for the commit; the card left after {} presented frame(s)\n",
+                                 layer.promotionWaitMicroseconds,
+                                 layer.promotionFrames);
+        if (layer.promotionWaitMicroseconds != 0.0)
+            found += std::format("{}the UI thread waited {:.1f} us for the commit", found.empty() ? "" : "; ", layer.promotionWaitMicroseconds);
+        if (layer.promotionFrames != 1u)
+            found += std::format("{}the card left the main surface after {} presented frames, not 1", found.empty() ? "" : "; ", layer.promotionFrames);
+        window.reset();
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        Require(found.empty(), std::format("a promotion under the default rule waits or is late: {}", found).c_str());
     });
 }
 
@@ -3148,7 +3194,7 @@ void TestCompositionLayerPromotionConfirmationIsMeasured()
             Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
             const auto restore     = wil::scope_exit([]() noexcept
             {
-                DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::Wait);
+                DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::NextFrame); // the default (round 2f)
                 DxUi::Detail::DebugSetDemotionInPresentFrameForTest(false);
             });
             auto window            = std::make_unique<AttachedHostWindow>(DxUi::WindowHost::PresentationMode::CompositionSwapChain, warp);
@@ -3237,7 +3283,7 @@ void TestCompositionLayerPromotionConfirmationIsMeasured()
                                          taken);
             }
             // The demotion with its visual taken out in the commit that follows the present putting the subtree back (no later frame).
-            DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::Wait);
+            DxUi::Detail::DebugSetPromotionConfirmForTest(PromotionConfirmForTest::NextFrame); // the default (round 2f)
             for (const bool inPresentFrame : {false, true})
             {
                 DxUi::Detail::DebugSetDemotionInPresentFrameForTest(inPresentFrame);

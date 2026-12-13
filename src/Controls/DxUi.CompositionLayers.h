@@ -74,10 +74,12 @@ struct CompositionLayersForTest final
     size_t treeChangesOnDevice = 0u;
 };
 // How a promotion's commit is confirmed before the next frame takes the subtree out of the main surface (DebugSetPromotionConfirmForTest).
+// Round 2f: NextFrame is the product rule; the others are for tests and measurements only (the wait blocked the UI thread 6.1 ms at
+// the median and 13.5 to 17.2 ms at the 95th percentile per promotion, and no rule ever showed the subtree nowhere).
 enum class PromotionConfirmForTest : uint8_t
 {
-    Wait,            // (a, the default) WaitForCommitCompletion, entered only while the compositor composes; its result checked
-    NextFrame,       // (b) no confirmation: the subtree leaves the main surface one presented frame later
+    Wait,            // (a, tests only) WaitForCommitCompletion, entered only while the compositor composes; its result checked
+    NextFrame,       // (b, the default) no confirmation: the subtree leaves the main surface one presented frame later
     ComposedFrames1, // (c) no wait: the compositor's statistics show 1 frame begun after the commit returned, and completed
     ComposedFrames2, // (c) the same with 2 frames
 };
@@ -114,7 +116,8 @@ struct CompositionLayersAccess final
     }
     // The end of a native frame (Render, every path after its frame-in-flight check): a layer the tree no longer shows is demoted
     // and, when the frame presented, what it changed in the layers is committed once, after the present; a promotion painted in
-    // this frame then waits for its commit and leaves the subtree to the layer from the next frame (design 3.4).
+    // this frame then leaves the subtree to the layer from the next presented frame, without waiting for the compositor (design
+    // 3.4; round 2f).
     static void EndFrame(ControlHost& host) noexcept
     {
         if (host._compositionLayers != nullptr)
@@ -191,7 +194,7 @@ bool DebugDemoteForTest(ControlHost& host, const Control& control) noexcept;
 void DebugSetLayersEnabledForTest(bool enabled) noexcept;
 // Keep a CPU record of each layer's pixels at its paint (off by default, on the calling thread).
 void DebugSetLayerRecordsForTest(bool enabled) noexcept;
-// Measurement of the promotion's variants (on the calling thread; round 2a, review finding 5).
+// Measurement of the promotion's variants (on the calling thread; round 2a, review finding 5); NextFrame by default (round 2f).
 void DebugSetPromotionConfirmForTest(PromotionConfirmForTest confirm) noexcept;
 // Measurement (round 2e, on the calling thread; off by default): a demoting layer's visual is taken out in the commit that follows
 // the present that put its subtree back whole into the main surface, not after a later presented frame.
@@ -201,13 +204,15 @@ void DebugSetDemotionInPresentFrameForTest(bool enabled) noexcept;
 // each layer's record drawn over it at its place, premultiplied source-over, in visual order. With layers off, the capture.
 [[nodiscard]] bool DebugCaptureComposedForTest(ControlHost& host, WindowHostBitmapCapture& out);
 // Measurement: IDCompositionDevice2::WaitForCommitCompletion on the host's composition device, in microseconds; a negative
-// value when the host has none.
+// value when the host has none. Test-only: no path of the product calls it.
 [[nodiscard]] double DebugWaitForLayerCommitForTest(ControlHost& host) noexcept;
 // Layers alive in the process (LiveResource::CompositionLayer).
 [[nodiscard]] size_t DebugLiveCompositionLayersForTest() noexcept;
-// Forces the next wait for a promotion's commit on the calling thread (once) to report `hr` (round 2a, review finding 5).
+// Forces the next wait for a promotion's commit on the calling thread (once) to report `hr` (round 2a, review finding 5). Only the
+// Wait rule waits (round 2f: a test selects it).
 void DebugFailNextLayerCommitWaitForTest(HRESULT hr) noexcept;
-// While true (on the calling thread), the compositor is taken as not composing (its last frame long past): no wait is entered.
+// While true (on the calling thread), the compositor is taken as not composing (its last frame long past): no wait is entered (the
+// Wait rule; the default rule enters none).
 void DebugSetCompositorIdleForTest(bool idle) noexcept;
 // Forces the next layer paint on the calling thread (once) into `failure`; `hr` is what it reports (E_FAIL when S_OK).
 void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr) noexcept;

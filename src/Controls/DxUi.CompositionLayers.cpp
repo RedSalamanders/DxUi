@@ -28,8 +28,11 @@ namespace
 {
 thread_local bool t_layersEnabled = true;
 thread_local bool t_layerRecords  = false;
-// How a promotion's commit is confirmed (round 2a); the default, variant (a), waits with WaitForCommitCompletion.
-thread_local Detail::PromotionConfirmForTest t_promotionConfirm = Detail::PromotionConfirmForTest::Wait;
+// How a promotion's commit is confirmed (round 2a). Round 2f: the product rule is variant (b), NextFrame: the subtree leaves the main
+// surface at the next presented frame and the UI thread never waits for the compositor (the wait, variant a, blocked it 6.1 ms at the
+// median and up to 13.5 to 17.2 ms at the 95th percentile per promotion, while no rule ever showed the subtree nowhere). Wait and the
+// composed-frame variants stay selectable for tests and measurements only.
+thread_local Detail::PromotionConfirmForTest t_promotionConfirm = Detail::PromotionConfirmForTest::NextFrame;
 thread_local Detail::LayerPaintFailureForTest t_failNextPaint   = Detail::LayerPaintFailureForTest::None;
 thread_local HRESULT t_failNextPaintHr                          = E_FAIL;
 thread_local HRESULT t_failNextWaitHr                           = S_OK;
@@ -1063,10 +1066,11 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         }
     }
     // Round 2a (review finding 5): a committed promotion is confirmed before the next frame takes the subtree out of the main
-    // surface. (a, the default) WaitForCommitCompletion, entered only while the compositor composes (its last frame within a few
-    // frame periods) and once per frame for all layers; its result is checked. (c) No wait: the compositor's statistics show N
-    // frames that began after the commit returned. (b, measurement only) none. Unconfirmed, the layer stays Promoting (the main
-    // surface keeps painting the subtree) and tries again at the next presented frame, which it asks for a bounded number of times.
+    // surface. (b, the product rule since round 2f) none: the next presented frame takes it out, the UI thread never waiting.
+    // Tests and measurements only: (a) WaitForCommitCompletion, entered only while the compositor composes (its last frame within
+    // a few frame periods) and once per frame for all layers, its result checked; (c) no wait: the compositor's statistics show N
+    // frames that began after the commit returned. Unconfirmed, the layer stays Promoting (the main surface keeps painting the
+    // subtree) and tries again at the next presented frame, which it asks for a bounded number of times.
     if (presented && host._dcompDevice)
     {
         bool waited                     = false;
