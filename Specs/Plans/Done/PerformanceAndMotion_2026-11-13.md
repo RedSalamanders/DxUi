@@ -443,8 +443,8 @@ hardware, memory that is attributed, and two experiments that choose the archite
 
 - [ ] **W0.10 Scroll prototype, three ways.**
   - **Left open at the split** (13 December 2026): the [delivery section](#delivery-in-pull-requests) records the
-    prototypes as built and kept unmerged until the judged run; they are on an unpushed local branch that part 2
-    names, so the repository holds no prototype and no receipt of this item. The judged run on screen and the scroll
+    prototypes as built and kept unmerged until the judged run; they are on the unmerged branch that part 2 names,
+    and no receipt of this item exists. The judged run on screen and the scroll
     rectangle of `W4.9` that waits for it are `W0.10 (rest)` in the
     [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md). The text below is kept as written.
   - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper

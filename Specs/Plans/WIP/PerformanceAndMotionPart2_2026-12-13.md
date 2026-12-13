@@ -63,9 +63,10 @@ source file do not run at the same time.
 
 - [ ] **W0.10 Scroll prototype, three ways (rest).**
   - **Part 1**: the three prototypes were built behind a test switch and ported onto the region present path, with
-    their measurement script `performance-scroll.ps1`. They are kept unmerged until the judged run, on the local branch
-    `pm/w0-10-onscreen` (`cbd771a3d`, 8 December 2026) of the reference machine: that branch is not pushed, so the
-    repository holds no prototype and no receipt of this item.
+    their measurement script `performance-scroll.ps1`. They are kept unmerged until the judged run, on the branch
+    `pm/w0-10-onscreen` (`cbd771a3d`, 8 December 2026), pushed as it is on 13 December 2026. It stands on `main` of
+    6 December 2026 with the plan's commits of that week; the judged run compares the three ways inside that one
+    build, so it is taken on that branch as it is. No receipt of this item exists.
   - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper
     than a full repaint; `Present1`'s scroll rectangle is unused (`W4.9` passes no `pScrollRect`).
   - **Change**: the judged scroll run on screen (the prototype branch's `performance-scroll.ps1`, about 7 minutes, a
