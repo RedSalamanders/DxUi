@@ -6576,10 +6576,20 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     _hoveredColumn.reset();
     std::wstring tooltipText;
     bool columnUnresolved = false; // W10.1 review L8
+    // W10.3: a pending row is hovered like any row, but no cell of it is read and no tooltip is scheduled.
+    bool pendingHit = false;
     if (hit.zone == HitZone::Cell)
     {
         _hoveredRow    = hit.rowIndex;
         _hoveredColumn = hit.columnIndex;
+        pendingHit     = IsRowContentPending(hit.rowIndex);
+        if (! guard.IsCurrent())
+        {
+            return false;
+        }
+    }
+    if (hit.zone == HitZone::Cell && ! pendingHit)
+    {
         GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
         GridCellData& cellData             = *cellDataLoan;
         const GridColumnDesc* cachedColumn = nullptr;

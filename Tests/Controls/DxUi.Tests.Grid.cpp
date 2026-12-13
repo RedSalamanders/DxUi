@@ -6499,7 +6499,11 @@ public:
             cell.checked = row % 2u == 0u;
         }
         else
+        {
             cell.text = std::format(L"Row {} {}", row, column);
+            if (tooltips)
+                cell.tooltipText = std::format(L"Tooltip of row {}", row);
+        }
     }
     [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
     {
@@ -6549,6 +6553,7 @@ public:
     std::vector<Request> requests;
     std::function<void(size_t)> onGetCellData;
     bool spinners = false; // column 0 of every row is a spinner (W10.3 slice 2)
+    bool tooltips = false; // every text cell has an explicit tooltip
 
 private:
     std::vector<DxUi::ModelRowState> _states;
@@ -7105,6 +7110,35 @@ void TestGridAnimationProbeSkipsPendingRows()
     Require(fixture.model.runCalls == 2u, std::format("a ready run and a pending run: two GetRowRun ({} calls)", fixture.model.runCalls).c_str());
 }
 
+// Step 2: the hovered pending row draws hover, no cell is read and no tooltip is scheduled; once the row arrives under the
+// resting pointer nothing pops up, and the next pointer move shows the tooltip.
+void TestGridHoverOfAPendingRowReadsNoCell()
+{
+    PendingGridWindow fixture(100u);
+    fixture.model.tooltips = true;
+    fixture.model.SetState(0u, 1u, DxUi::ModelRowState::Ready);
+    auto& host = fixture.window.Host();
+    fixture.Paint();
+    fixture.model.ResetCounts();
+
+    const auto pointInRow = [](size_t row, float x) { return D2D1::Point2F(x, 24.0f + 24.0f * static_cast<float>(row) + 10.0f); };
+    static_cast<void>(fixture.grid->OnMouseMove(host, pointInRow(3u, 10.0f), 0u));
+    Require(fixture.grid->DebugGetHoveredRow() == std::optional<size_t>(3u), "the pending row is hovered (it draws hover)");
+    Require(fixture.model.pendingCellReads == 0u,
+            std::format("a pointer move over a pending row reads no cell ({} reads)", fixture.model.pendingCellReads).c_str());
+    Require(! host.HasTooltip(), "a pending row schedules no tooltip");
+
+    // The row arrives under the resting pointer: nothing pops up by itself.
+    fixture.model.SetState(3u, 1u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(3u, 1u, fixture.grid->GetRowRequestGeneration()), "the arrival is accepted");
+    fixture.Paint();
+    Require(! host.HasTooltip(), "a row that arrives under the resting pointer pops nothing up");
+
+    // The next pointer move shows it.
+    static_cast<void>(fixture.grid->OnMouseMove(host, pointInRow(3u, 12.0f), 0u));
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Tooltip of row 3", "the next pointer move shows the arrived row's tooltip");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7121,6 +7155,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPendingWantIsCancelledWhenHiddenOrRemoved);
     DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
+    DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
