@@ -16075,6 +16075,64 @@ template <typename Connected>
     return connected();
 }
 
+// W10.3: rows whose content arrived changed their names and their cells. Only the focused row says so, by its Name, so a
+// screen reader hears the row it is on and nothing for the others: no structure change (the rows existed), no focus or
+// selection change. A row that became pending again, and any other change of a Grid's rows and cells, raises nothing here.
+template <typename Connected>
+[[nodiscard]] bool RaiseGridFocusedRowArrival(WindowHostAccessibilityTarget& target,
+                                              const AccessibilitySnapshot& current,
+                                              const AccessibilityControlNavigationSnapshot& before,
+                                              const AccessibilityControlNavigationSnapshot& record,
+                                              const Connected& connected) noexcept
+{
+    const Failure::Scope failureScope;
+    if (! record.controlHasFocus || ! current.focusedFragment || current.focusedFragment->kind != AccessibilityFragmentKind::GridRow ||
+        ! AreControlPathsEqual(current.focusedFragment->path, record.path) ||
+        before.Grid().gridModelAssignmentGeneration != record.Grid().gridModelAssignmentGeneration || record.Grid().gridModelAssignmentGeneration == 0u)
+        return true;
+    const uint64_t rowId                                     = current.focusedFragment->gridRowId;
+    const AccessibilityGridRowSnapshotRecord* const previous = FindSnapshotGridRowRecord(before, rowId);
+    const AccessibilityGridRowSnapshotRecord* const arrived  = FindSnapshotGridRowRecord(record, rowId);
+    if (! previous || ! arrived || ! previous->gridRowPending || arrived->gridRowPending || previous->gridRowAccessibleName == arrived->gridRowAccessibleName)
+        return true;
+    if (! connected())
+        return false;
+    if (record.controlLifetime.expired())
+        return true;
+    static_cast<void>(target.AddRef());
+    AccessibilityProvider* const raw = new (std::nothrow)
+        AccessibilityProvider(&target, target.hwnd, record.path, rowId, AccessibilityFragmentKind::GridRow, record.Grid().gridModelAssignmentGeneration);
+    if (! raw)
+    {
+        static_cast<void>(target.Release());
+        return true;
+    }
+    wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
+    provider.attach(static_cast<IRawElementProviderSimple*>(raw));
+    const std::wstring& oldName = previous->gridRowAccessibleName;
+    const std::wstring& newName = arrived->gridRowAccessibleName;
+    wil::unique_bstr oldText(SysAllocStringLen(oldName.data(), static_cast<UINT>(oldName.size())));
+    wil::unique_bstr newText(SysAllocStringLen(newName.data(), static_cast<UINT>(newName.size())));
+    if ((! oldText && ! oldName.empty()) || (! newText && ! newName.empty()))
+        return true;
+    VARIANT oldValue{}, newValue{};
+    oldValue.vt = newValue.vt = VT_BSTR;
+    oldValue.bstrVal          = oldText.get();
+    newValue.bstrVal          = newText.get();
+    if (connected() && ! record.controlLifetime.expired())
+    {
+        if (target.embedded)
+            QueueEmbeddedPropertyChange(
+                target, record, provider.get(), UIA_NamePropertyId, oldValue, newValue, std::nullopt, std::nullopt, AccessibilityFragmentKind::GridRow);
+        else
+            static_cast<void>(InvokeNativeUia(UiaRaiseAutomationPropertyChangedEvent, provider.get(), UIA_NamePropertyId, oldValue, newValue));
+        NotifyPropertyEventRaisedForTest(UIA_NamePropertyId);
+        RecordAccessibilityEventForTest(
+            AccessibilityRaisedEventKindForTest::Property, UIA_NamePropertyId, &record.path, record.controlIdentity, &oldValue, &newValue);
+    }
+    return connected();
+}
+
 // The same changes for a tree whose rows come from a prepared source, which is never traversed: the items an expansion
 // acts on, the focused one before and after the change (a key, a click on its expander and the focused row's
 // ExpandCollapse act on it), say whether they expanded or collapsed, read through the sources' bounded FindItem. A
@@ -17771,6 +17829,8 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
             if (! RaiseTreeItemStatusChanges(target, *before, record, structureChanged, connected))
                 return;
         }
+        if (record.isGrid && before->isGrid && ! RaiseGridFocusedRowArrival(target, *current, *before, record, connected))
+            return;
         if (before->RichSemantic() != record.RichSemantic() || before->RichSemanticRevision() != record.RichSemanticRevision())
             structureChanged = true;
         const AccessibilityPointHitSnapshot* const prevControlHit =

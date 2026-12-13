@@ -12476,7 +12476,7 @@ void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
     const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
     DxUi::DebugSetAccessibilitySystemListenersForTest(true);
     PendingAccessibilityGridAvailability model(100u);
-    model.SetState(0u, 10u, DxUi::ModelRowState::Ready);
+    model.SetState(0u, 6u, DxUi::ModelRowState::Ready);
     PendingAccessibilityGridWindow fixture(model, true);
     fixture.window.Host().SetFocusControl(fixture.grid, false);
     Require(fixture.grid->RequestSelectRow(1u, 0u), "row 1 is focused");
@@ -12487,9 +12487,42 @@ void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
     DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
     const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
     model.ResetCounts();
-    fixture.grid->EnsureRowVisible(40u);
-    fixture.window.PumpMessages(200u);
-    Require(ReadPendingStringProperty(*fixture.Row(40u).get(), UIA_NamePropertyId) == L"Loading", "a row scrolled into view is pending");
+    uint64_t clockMs        = 1000u;
+    const auto releaseClock = wil::scope_exit([&] { fixture.window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+    // A client scrolls row 40 into view through its cell's ScrollItem pattern.
+    {
+        const auto gridPattern = fixture.GridPattern<IGridProvider>(UIA_GridPatternId);
+        wil::com_ptr_nothrow<IRawElementProviderSimple> cell;
+        RequireSucceeded(gridPattern->GetItem(40, 0, cell.put()), "GetItem gives row 40's cell");
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(cell->GetPatternProvider(UIA_ScrollItemPatternId, unknown.put()), "the cell answers ScrollItem");
+        wil::com_ptr_nothrow<IScrollItemProvider> scrollItem;
+        RequireSucceeded(unknown.query_to(scrollItem.put()), "the cell has a ScrollItem pattern");
+        RequireSucceeded(scrollItem->ScrollIntoView(), "ScrollIntoView scrolls row 40 into view");
+    }
+    // Advance the host's clock until the element at the place of the last row in view is that row, a pending one.
+    const auto lastRowInView  = [&] { return fixture.grid->GetVisibleRowAt(fixture.grid->GetVisibleRowCount() - 1u).value_or(0u); };
+    const auto publishedRowAt = [&](size_t row)
+    {
+        wil::com_ptr_nothrow<IGridItemProvider> item;
+        int published = -1;
+        if (SUCCEEDED(fixture.Cell(row, 0u).query_to(item.put())) && item)
+            static_cast<void>(item->get_Row(&published));
+        return published;
+    };
+    for (int attempt = 0; attempt < 50 && ! (lastRowInView() >= 6u && publishedRowAt(lastRowInView()) == static_cast<int>(lastRowInView())); ++attempt)
+    {
+        clockMs += 200u;
+        fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+        fixture.window.PumpMessages(50u);
+    }
+    const size_t scrolledRow = lastRowInView();
+    const int publishedRow   = publishedRowAt(scrolledRow);
+    Require(scrolledRow >= 6u && publishedRow == static_cast<int>(scrolledRow),
+            std::format("the scroll brings pending rows into view and is published (row {} in view, {} published there)", scrolledRow, publishedRow).c_str());
+    const std::optional<std::wstring> scrolledName = ReadPendingStringProperty(*fixture.Row(scrolledRow).get(), UIA_NamePropertyId);
+    Require(scrolledName == L"Loading", "a row scrolled into view is pending");
     Require(model.pendingCellReads == 0u, "scrolling reads no pending row");
     Require(std::ranges::none_of(recorded.events,
                                  [](const DxUi::AccessibilityRaisedEventForTest& event)

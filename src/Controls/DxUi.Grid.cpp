@@ -6833,7 +6833,8 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
 void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t count) const
 {
     // W10.3: the visible rows in [firstRow, firstRow + count), visited as InvalidateHoverRows visits the hover rows: the row
-    // count and the cached groups, no content. Their content changed, so the invalidation declares nothing for UI Automation.
+    // count and the cached groups, no content. Their content changed: a row in view marks the Grid's name for UI Automation, so
+    // the next publication reads the arrived rows (its comparison raises the focused row's Name change alone).
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const IGridModel* const model = _model;
@@ -6848,6 +6849,7 @@ void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t coun
     if (! guard.IsCurrent())
         return;
     const size_t endRow = count > SIZE_MAX - firstRow ? SIZE_MAX : firstRow + count;
+    bool rowInView      = false;
     VisitVisibleBodyItems(groups,
                           bodyRect,
                           rowCount,
@@ -6857,9 +6859,14 @@ void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t coun
             return true;
         const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
         if (IsNonEmptyRect(visibleItemRect))
+        {
             PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
+            rowInView = true;
+        }
         return true;
     });
+    if (rowInView)
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
 }
 
 bool Grid::OnMouseLeave(ControlHost& host)
