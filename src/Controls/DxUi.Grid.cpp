@@ -1694,10 +1694,17 @@ void Grid::SetModel(IGridModel* model) noexcept
     // unsent: the caller may retire that model as soon as this returns.
     // The block of asynchronous-row state exists for a model that is an availability; a text set before any model keeps it.
     IGridRowAvailability* const availability = dynamic_cast<IGridRowAvailability*>(model);
-    if (availability)
+    if (availability && ! _rowState)
     {
-        if (! _rowState)
+        try
+        {
+            Failure::Scope failureScope;
             _rowState = std::make_unique<RowAvailabilityState>();
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
     }
     else if (_rowState && _rowState->pendingStateText.empty())
         _rowState.reset();
