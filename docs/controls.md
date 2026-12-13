@@ -424,9 +424,11 @@ protected:
 ```
 
 Your `Paint` draws in DIPs into the world transform it finds and takes the pixel scale from the host
-(`host.GetDpi()`), never from the device context's DPI or the world's scale: inside a translated control at 125, 150 or
-175% the context is at 96 DPI with the scale in its world ([render effects](../Specs/UI/UI_ControlsAndLayout.md#render-effects)).
-Size a bitmap or snap a line from `host.GetDpi()` and draw it at its DIP rectangle; under a translation of whole DIPs
+(`host.GetPaintScale()`, device pixels per DIP of the surface, exact also at an embedded view's fractional DPI, which
+`GetDpi()` rounds down to a whole number), never from the device context's DPI or the world's scale: inside a translated
+control at 125, 150 or 175% the context is at 96 DPI with the scale in its world
+([render effects](../Specs/UI/UI_ControlsAndLayout.md#render-effects)).
+Size a bitmap or snap a line from `host.GetPaintScale()` and draw it at its DIP rectangle; under a translation of whole DIPs
 such a control draws the same pixels as it did before this way of painting (colour emoji can differ by a few levels),
 and under a translation by whole device pixels it draws, with a few exceptions, its untranslated pixels moved by them.
 The exceptions: a hairline stroke whose position is whole pixels only up to float rounding can differ in a few pixels by

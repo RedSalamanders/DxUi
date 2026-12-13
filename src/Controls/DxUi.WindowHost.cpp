@@ -4164,6 +4164,11 @@ float ControlHost::GetDpi() const noexcept
     return static_cast<float>(_dpi == 0 ? USER_DEFAULT_SCREEN_DPI : _dpi);
 }
 
+float ControlHost::GetPaintScale() const noexcept
+{
+    return PaintExtentAccess::PixelScale(*this);
+}
+
 float ControlHost::PixelsToDip(float pixels) const noexcept
 {
     return (pixels * USER_DEFAULT_SCREEN_DPI) / GetDpi();

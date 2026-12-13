@@ -25,10 +25,13 @@
     translation is whole DIPs the pixels are the same as before (colour emoji can differ by a few levels), and
     elsewhere the text is drawn on its row and so differs from before. A translated control inside a scaled or rotated
     ancestor is drawn as before, and without a render transform nothing changes. An application's paint code must take
-    the display scale from `ControlHost::GetDpi`, never from the device context's DPI (96 inside such a subtree); the
-    `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside a sliding
-    subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35 of 40
-    frames at 175%).
+    the display scale from `ControlHost::GetPaintScale`, never from the device context's DPI (96 inside such a
+    subtree); the `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside
+    a sliding subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35
+    of 40 frames at 175%).
+  - New `ControlHost::GetPaintScale()`: the device pixels per DIP of the surface being painted, exact also at an
+    embedded view's fractional DPI (141.3 / 96, where `GetDpi()` gives 141), and the same inside a translated subtree.
+    Paint code sizes bitmaps and snaps lines with it; `GetDpi`, `DipsToPixels` and `PixelsToDip` are unchanged.
   - A `PageHost` transition that starts inside a translated subtree at 125%, 150% or 175% now draws its first frame
     like the next ones: before, the frame that made the transition's pictures could show the incoming page enlarged
     by the display scale, seen when a page change interrupted a running transition.

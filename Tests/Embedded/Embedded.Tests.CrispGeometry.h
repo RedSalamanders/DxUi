@@ -242,20 +242,22 @@ inline void TestEmbeddedGridIconDelegateSeesTheSurfaceDpi(GraphicsFixture& gpu)
 
 // Point 1: a control written by the rule (it draws in DIPs into the world it finds and takes the pixel scale from the host,
 // never from the context's DPI): a hairline box of one device pixel inside its bounds, a line of text and a bitmap whose pixel
-// size comes from ControlHost::GetDpi, one device pixel per checker square.
+// size comes from ControlHost::GetPaintScale, one device pixel per checker square.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
 class RuleFollowingControl final : public DxUi::Control
 {
 public:
+    mutable std::vector<float> scales; // ControlHost::GetPaintScale, per paint
     void Paint(DxUi::ControlHost& host) const override
     {
         ID2D1DeviceContext* const dc = host.GetDeviceContext();
         IDWriteFactory* const write  = host.GetWriteFactory();
         if (! dc || ! write)
             return;
-        const float dpi     = host.GetDpi();
-        const float pixel   = 96.0f / dpi; // one device pixel in DIPs
+        const float dpi   = host.GetPaintScale() * 96.0f;
+        const float pixel = 96.0f / dpi; // one device pixel in DIPs
+        scales.push_back(host.GetPaintScale());
         const D2D1_RECT_F b = GetBounds();
         wil::com_ptr_nothrow<ID2D1SolidColorBrush> brush;
         if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0.10f, 0.12f, 0.16f, 1.0f), brush.put())))
@@ -281,28 +283,43 @@ public:
 
 // The rule's control in a Panel at rest under a static translation of 4 DIP, its bounds and the translation on whole device
 // pixels at every scale (multiples of 4 DIP): the same pixels with the paint at device scale on and off, at 125, 150 and 175%.
+// Round 4c, point 1: and at an embedded view's float DPI, 141.3, which GetDpi truncates to 141 (the control takes its scale
+// from ControlHost::GetPaintScale, the surface's exact scale).
 inline void TestEmbeddedRuleFollowingPaintIsUnchanged(GraphicsFixture& gpu)
 {
     std::vector<std::string> failures;
-    for (const UINT dpi : {120u, 144u, 168u})
+    for (const float dpi : {120.0f, 144.0f, 168.0f, 141.3f})
     {
         const auto capture = [&](bool deviceScale)
         {
             DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(deviceScale);
             const auto restore = wil::scope_exit([] { DxUi::Detail::SetTranslatedSubtreeAtDeviceScaleForTest(true); });
             EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
-            scene.SetDpi(dpi);
+            scene.SetPaintDpi(dpi);
             scene.Host().SetTheme(CrispGeometry::CrispTheme(false));
             auto root   = std::make_unique<DxUi::Panel>();
             auto* moved = root->AddChild<DxUi::Panel>();
             moved->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 300.0f));
-            moved->AddChild<RuleFollowingControl>()->SetBounds(D2D1::RectF(40.0f, 40.0f, 240.0f, 100.0f));
+            auto* control = moved->AddChild<RuleFollowingControl>();
+            control->SetBounds(D2D1::RectF(40.0f, 40.0f, 240.0f, 100.0f));
             moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, 4.0f));
             scene.slots[0] = root.get();
             scene.slots[1] = moved;
             scene.SetRoot(std::move(root));
             scene.Advance(16u);
-            return scene.Capture(false);
+            IncrementalParity::ParityFrame frame = scene.Capture(false);
+            // GetPaintScale is the surface's exact scale in every paint, with the paint at device scale on (context at 96 DPI) and off.
+            if (control->scales.empty())
+                failures.push_back(std::format("{} dpi: the rule's control was not painted", dpi));
+            for (const float scale : control->scales)
+                if (std::bit_cast<uint32_t>(scale) != std::bit_cast<uint32_t>(dpi / 96.0f))
+                    failures.push_back(std::format("{} dpi, device scale {}: GetPaintScale {:.9g}, not {:.9g} (GetDpi {})",
+                                                   dpi,
+                                                   deviceScale ? "on" : "off",
+                                                   scale,
+                                                   dpi / 96.0f,
+                                                   scene.Host().GetDpi()));
+            return frame;
         };
         const IncrementalParity::ParityFrame now    = capture(true);
         const IncrementalParity::ParityFrame before = capture(false);
@@ -314,10 +331,11 @@ inline void TestEmbeddedRuleFollowingPaintIsUnchanged(GraphicsFixture& gpu)
     for (const std::string& failure : failures)
         std::cerr << "  embedded W5.13 rule-following control " << failure << '\n';
     if (! failures.empty())
-        IncrementalParity::Fail(
-            std::format("W5.13: a control that follows the paint rule drew {} frame(s) differently with the paint at device scale", failures.size()));
-    std::cout << "PASS W5.13 embedded a control that takes its scale from the host draws the same pixels with the paint at device scale on and off "
-                 "at 125, 150 and 175%\n";
+        IncrementalParity::Fail(std::format("W5.13: a control that follows the paint rule drew {} frame(s) differently with the paint at device scale, or was "
+                                            "handed another scale than the surface's",
+                                            failures.size()));
+    std::cout << "PASS W5.13 embedded a control that takes its scale from the host (GetPaintScale, the surface's exact scale) draws the same pixels "
+                 "with the paint at device scale on and off at 125, 150 and 175% and at 141.3 DPI\n";
 }
 
 // Round 4a, point 3 (re-review finding 3): an application control whose Paint calls the public DrawButtonChrome with the host's

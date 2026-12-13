@@ -2080,7 +2080,7 @@ public:
     // the host painting its root, and Panel::Paint painting a panel's children. Until then, a change lands at once. A control
     // whose Paint an application calls itself is never painted through that walk, so its changes always land at once: put it
     // in a Panel whose Paint (Panel::Paint, from a derived Paint) paints it; no other call marks a control painted.
-    // Paint draws in DIPs and takes the pixel scale from host.GetDpi(), never from the device context's DPI (GetDeviceContext).
+    // Paint draws in DIPs and takes the pixel scale from host.GetPaintScale(), never from the device context's DPI (GetDeviceContext).
     virtual void Paint(ControlHost& host) const = 0;
     virtual void PaintOverlay(ControlHost& host) const;
     // nowTickMs is the host's animation clock (ControlHost::GetAnimationTickMs) at this tick: stamp a transition's start with
@@ -8000,8 +8000,15 @@ public:
         return _embedded;
     }
     [[nodiscard]] D2D1_RECT_F GetClientBoundsDip() const noexcept;
+    // The host's whole-number DPI; paint code uses GetPaintScale.
     [[nodiscard]] float GetDpi() const noexcept;
+    // Device pixels per DIP of the surface being painted, exact: on a window host GetDpi() / 96; on an embedded host the DPI of
+    // its last preparation over 96 (96 DPI before the first). Inside a translated subtree it is still the surface's scale, never the
+    // context's 96 DPI. Paint code sizes bitmaps and snaps lines with it.
+    [[nodiscard]] float GetPaintScale() const noexcept;
+    // Uses the host's whole-number DPI (GetDpi); paint code uses GetPaintScale.
     [[nodiscard]] float PixelsToDip(float pixels) const noexcept;
+    // Uses the host's whole-number DPI (GetDpi); paint code uses GetPaintScale.
     [[nodiscard]] float DipsToPixels(float dips) const noexcept;
     [[nodiscard]] PointDip PixelsToDipPoint(POINT pointPx) const noexcept;
     [[nodiscard]] std::optional<PointDip> ScreenPointToDipPoint(POINT screenPointPx) const noexcept;
@@ -8018,7 +8025,7 @@ public:
     {
         return _presentationMode;
     }
-    // During paint, draw in DIPs into the world transform found and take the pixel scale from GetDpi, never from the context's
+    // During paint, draw in DIPs into the world transform found and take the pixel scale from GetPaintScale, never from the context's
     // DPI: inside a translated subtree at 125, 150 or 175% the context is at 96 DPI with the scale in its world (W5.13).
     [[nodiscard]] ID2D1DeviceContext* GetDeviceContext() const noexcept;
     [[nodiscard]] IDWriteFactory* GetWriteFactory() const noexcept;
