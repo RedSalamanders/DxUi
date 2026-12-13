@@ -16,6 +16,7 @@
 #include <format>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,8 +38,19 @@ struct StackView
     float dpi        = 96.0f;
     UINT width       = 0u;
     UINT height      = 0u;
+    // A swatch the root paints under the stack (test 8), at (100, 70) to (140, 100) DIP: inside the green child's place before
+    // the change and outside its place after it.
+    DxUi::ColorSwatch* backdrop = nullptr;
+    // Labels (black text) in place of the swatches (test 9).
+    std::vector<DxUi::Label*> labels;
 
-    explicit StackView(GraphicsFixture& device, bool glide, float viewDpi = 96.0f, bool reducedMotion = false) : gpu(device), dpi(viewDpi)
+    struct Scene
+    {
+        bool backdrop = false;
+        bool labels   = false;
+    };
+
+    explicit StackView(GraphicsFixture& device, bool glide, float viewDpi = 96.0f, bool reducedMotion = false, Scene scene = {}) : gpu(device), dpi(viewDpi)
     {
         width  = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
         height = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
@@ -47,17 +59,34 @@ struct StackView
         Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.5 B1 attach");
         SetReducedMotion(reducedMotion);
         auto root = std::make_unique<DxUi::Panel>();
-        stack     = root->AddChild<DxUi::StackPanel>();
+        if (scene.backdrop)
+        {
+            backdrop = root->AddChild<DxUi::ColorSwatch>(0xFF808080u);
+            backdrop->SetBounds(D2D1::RectF(100.0f, 70.0f, 140.0f, 100.0f));
+        }
+        stack = root->AddChild<DxUi::StackPanel>();
         stack->SetBounds(D2D1::RectF(20.0f, 20.0f, 220.0f, 260.0f));
         stack->SetGap(8.0f);
         stack->SetLayoutTransitionEnabled(glide);
         for (const uint32_t color : {kRed, kGreen, kBlue})
         {
-            DxUi::Control* child = stack->AddChild<DxUi::ColorSwatch>(color);
+            DxUi::Control* child = nullptr;
+            if (scene.labels)
+            {
+                DxUi::Label* label = stack->AddChild<DxUi::Label>(color == kRed ? L"Ruby glyphs" : (color == kGreen ? L"Grass glyphs" : L"Bayou glyphs"));
+                labels.push_back(label);
+                child = label;
+            }
+            else
+                child = stack->AddChild<DxUi::ColorSwatch>(color);
             stack->SetChildExtent(child, 40.0f);
             children.push_back(child);
         }
         view.Controls().SetRoot(std::move(root));
+        stack->ApplyLayout();
+        Frame();
+        // The first frame set the view's DPI (a DPI change lands the glide and the next pass is made for the new DPI): this
+        // pass is the one a change glides from.
         stack->ApplyLayout();
         Frame();
         static_cast<void>(view.AdvanceAnimation(clockMs)); // the new root's discovery tick
@@ -551,6 +580,121 @@ inline void TestStackGlideNeverAnimatesAndLands(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.5 B1 test 7: nothing glides where it must not, and every landing cause lands at once");
 }
 
+// ---- 8. Regions -------------------------------------------------------------------------------------------------------------
+// Two views in lockstep at 60 Hz, at 96 and 120 DPI: one paints its regions, the other whole frames from a fresh preparation
+// (the incremental-versus-fresh oracle's switches). Every frame of the glide and two after it are equal. In every glide frame
+// of the region view, the pixels painted are within the moving children's drawn extents before and after the frame (their
+// bounds plus the 3 DIP library reach, at the two instants, snapped outward). At the third frame, while the green child is
+// still drawn over its old place, only the backdrop under that place changes colour: the frame repaints the green child there,
+// although its final bounds lie elsewhere.
+inline void TestStackGlideRegionFramesMatchWholeFrames(GraphicsFixture& gpu)
+{
+    const auto whole = [](auto&& operation)
+    {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        operation();
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        DxUi::Detail::SetFreshPreparationForTest(false);
+    };
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 120.0f})
+    {
+        const StackView::Scene scene{.backdrop = true};
+        StackView regions(gpu, true, dpi, false, scene);
+        std::optional<StackView> full;
+        whole([&] { full.emplace(gpu, true, dpi, false, scene); });
+        const float scale = dpi / 96.0f;
+        // Each child's drawn rectangle (bounds moved by the drawn offset, grown by the reach) and whether it is away from its
+        // layout.
+        const auto drawn = [](StackView& view)
+        {
+            std::vector<std::pair<bool, D2D1_RECT_F>> rects;
+            for (size_t child = 0u; child < view.children.size(); ++child)
+            {
+                const float dy      = view.DrawnDy(child);
+                const D2D1_RECT_F b = view.children[child]->GetBounds();
+                rects.emplace_back(dy != 0.0f, D2D1::RectF(b.left - 3.0f, b.top + dy - 3.0f, b.right + 3.0f, b.bottom + dy + 3.0f));
+            }
+            return rects;
+        };
+        const auto pixelArea = [scale](const D2D1_RECT_F& r)
+        {
+            const double w = std::ceil(r.right * scale) - std::floor(r.left * scale);
+            const double h = std::ceil(r.bottom * scale) - std::floor(r.top * scale);
+            return static_cast<uint64_t>(w * h);
+        };
+        regions.Grow();
+        whole([&] { full->Grow(); });
+        size_t frames = 0u, differing = 0u, overBound = 0u, wholeFrames = 0u, restFrames = 0u;
+        for (size_t step = 0u; step < 80u; ++step)
+        {
+            const bool moving = regions.TickRequested();
+            const auto before = drawn(regions);
+            const DxUi::Detail::WorkCounterScope scope;
+            if (step == 3u)
+            {
+                regions.backdrop->SetSwatchValue(0xFF20E0E0u);
+                full->backdrop->SetSwatchValue(0xFF20E0E0u);
+            }
+            if (step == 0u)
+                regions.Frame();
+            else
+                regions.Advance(16u);
+            const DxUi::Detail::WorkCounters delta = scope.Delta();
+            const auto after                       = drawn(regions);
+            whole([&]
+            {
+                if (step == 0u)
+                    full->Frame();
+                else
+                    full->Advance(16u);
+            });
+            const std::vector<uint8_t> a = regions.Pixels();
+            const std::vector<uint8_t> b = full->Pixels();
+            ++frames;
+            if (a != b)
+            {
+                ++differing;
+                failures.push_back(std::format("{} DPI frame {}: the region frame differs from the whole frame", dpi, step));
+            }
+            if (step != 0u && step != 3u && moving)
+            {
+                // A child away from its layout before the frame or after it: its place before and its place after.
+                uint64_t bound = 0u;
+                for (size_t child = 0u; child < before.size(); ++child)
+                {
+                    if (! before[child].first && ! after[child].first)
+                        continue;
+                    bound += pixelArea(before[child].second) + pixelArea(after[child].second);
+                }
+                wholeFrames += delta.frame.paintRegionFull != 0u ? 1u : 0u;
+                if (delta.frame.paintRegionFull != 0u || delta.frame.pixelsPainted > bound)
+                {
+                    ++overBound;
+                    failures.push_back(std::format("{} DPI frame {}: painted {} pixels (whole {}), the drawn extents hold {}",
+                                                   dpi,
+                                                   step,
+                                                   delta.frame.pixelsPainted,
+                                                   delta.frame.paintRegionFull,
+                                                   bound));
+                }
+            }
+            restFrames = moving || regions.TickRequested() ? 0u : restFrames + 1u;
+            if (step > 3u && restFrames >= 2u)
+                break; // two frames after the glide
+        }
+        std::cout << "W5.5 B1 test 8 (" << dpi << " DPI): " << frames << " frames compared, " << differing << " differ; " << overBound
+                  << " glide frames painted beyond the drawn extents (" << wholeFrames << " whole)\n";
+        if (frames < 8u)
+            failures.push_back(std::format("{} DPI: the children did not glide", dpi));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B1 test 8: " << failure << '\n';
+    Check(failures.empty(), "W5.5 B1 test 8: glide region frames equal whole frames and repaint only the moving children's drawn extents");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -559,6 +703,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideRetargetKeepsPlaceAndVelocity", &TestStackGlideRetargetKeepsPlaceAndVelocity},
     {L"TestStackGlideAppearsAndRemoves", &TestStackGlideAppearsAndRemoves},
     {L"TestStackGlideNeverAnimatesAndLands", &TestStackGlideNeverAnimatesAndLands},
+    {L"TestStackGlideRegionFramesMatchWholeFrames", &TestStackGlideRegionFramesMatchWholeFrames},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

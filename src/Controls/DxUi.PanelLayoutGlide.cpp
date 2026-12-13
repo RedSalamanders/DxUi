@@ -300,16 +300,43 @@ bool PaintExtentAccess::TickLayoutGlide(Panel& panel, ControlHost& host, uint64_
         return false;
     // The frame on screen shows the glide at shownUs: where the moving children are drawn there and where they are drawn now
     // join the region (a child that lands is drawn at its layout).
-    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
-    for (LayoutGlide::Entry& entry : glide->entries)
+    // A child is drawn away from its layout when its sample (whole device pixels for a translation) is not the identity: one
+    // whose translation rounds to no pixel at full opacity draws the pixels of its layout, so it needs no repaint.
+    const auto drawnAway = [&](const LayoutGlide::Entry& entry, uint64_t atUs) noexcept
     {
         RenderEffectsAccess::Sample drawn{};
-        entry.moving = ! entry.lifetime.expired() && glide->Visual(host, *entry.child, glide->shownUs, drawn);
-    }
-    const auto moving = [&panel](const LayoutGlide::Entry& entry) noexcept { return entry.moving && LayoutGlideShows(panel, *entry.child); };
+        return ! entry.lifetime.expired() && LayoutGlideShows(panel, *entry.child) && glide->Visual(host, *entry.child, atUs, drawn) &&
+               (drawn.transformed || drawn.opacity < 1.0f);
+    };
+    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+    for (LayoutGlide::Entry& entry : glide->entries)
+        entry.moving = drawnAway(entry, glide->shownUs);
+    const auto moving = [](const LayoutGlide::Entry& entry) noexcept { return entry.moving; };
     AddDrawnPlaces(host, panel, *glide, glide->shownUs, moving);
-    const bool again = glide->recorder.Advance(nowUs, Detail::HostMotionPolicy(host));
-    glide->shownUs   = nowUs;
+    bool again     = glide->recorder.Advance(nowUs, Detail::HostMotionPolicy(host));
+    glide->shownUs = nowUs;
+    // Lands once every child is drawn at its layout and none moves fast enough to leave it within a frame (as the Tree lands
+    // its bands within half a device pixel): the spring's tail below half a pixel would only repaint the same pixels.
+    const float scale = PixelScale(host);
+    bool drawnAtRest  = true;
+    for (LayoutGlide::Entry& entry : glide->entries)
+    {
+        const bool away = drawnAway(entry, nowUs);
+        entry.moving    = entry.moving || away;
+        if (away)
+            drawnAtRest = false;
+        else if (drawnAtRest && ! entry.lifetime.expired())
+        {
+            const Detail::LayoutItemVisual visual = glide->recorder.ItemVisual(entry.id, nowUs);
+            constexpr float kFrameSeconds         = 1.0f / 60.0f;
+            drawnAtRest = std::abs(visual.velocityX) * scale * kFrameSeconds < 0.5f && std::abs(visual.velocityY) * scale * kFrameSeconds < 0.5f;
+        }
+    }
+    if (again && drawnAtRest)
+    {
+        glide->recorder.Land();
+        again = false;
+    }
     AddDrawnPlaces(host, panel, *glide, nowUs, moving);
     ExtentChanged(panel);
     host.RequestRegionFrame();
