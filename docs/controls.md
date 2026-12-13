@@ -270,7 +270,9 @@ A `Grid` model whose rows arrive later (from a file, a database or the network) 
 (`DXUI_HAS_ASYNC_MODELS`). Derive the model from `IGridRowAvailability` as well as `IGridModel`; the grid finds it when
 you call `SetModel`. Ids, counts, groups and columns are read as always, so selection, focus, keys and hit testing work
 on every row; the content (`GetCellData`, `GetRowStyle`) of a row that is not Ready is never read. Such a row draws its
-fill, selection, hover and focus, and a placeholder bar in each cell once it has waited 150 ms.
+fill, selection, hover and focus, and a placeholder bar in each cell once it has waited 150 ms. The bars of a Pending
+row pulse slowly (20 small repaints of those rows a second while they show, none under reduced motion); a Failed
+row's bars stay still.
 
 ```cpp
 class FileRows final : public DxUi::IGridModel, public DxUi::IGridRowAvailability

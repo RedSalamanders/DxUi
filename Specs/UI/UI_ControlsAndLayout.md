@@ -1993,6 +1993,13 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   `errorText` at 20 % for a Failed row. High Contrast draws no fill but an outline in the row's own role (`errorText`
   for a Failed row, the row's text on a selected row, else `disabledText`). No bar is drawn before the pending episode
   is 150 ms old, so rows that arrive quickly show no placeholder at all; data that arrives is never delayed.
+- **Pulse.** A Pending row's bars pulse slowly on the `curve.loop` period (2,000 ms): full opacity at the instant
+  the bars show, half at mid-period, full again, as `1 - 0.5 * (1 - cos(2 pi phase)) / 2`; every bar of the Grid is
+  in one phase, and a row that becomes pending later joins it. The pulse advances in steps of 50 ms, each a deadline
+  of the motion schedule and never a frame: a step repaints the rows that show pulsing bars and nothing else, reads
+  no cell and no row style, calls the model for nothing, allocates nothing and changes nothing for UI Automation.
+  A Failed row's bars stay still. Under reduced motion every bar stays at full opacity and no step is asked. A Grid
+  that is hidden, out of its host or in a window that is not seen asks no step.
 - **Requests.** When a pending row it painted lies outside its last want, the Grid calls `RequestRows` for the rows in
   view with one viewport of overscan on each side; each want replaces every earlier one. While the list moves fast the
   want is held until the scroll has rested 50 ms. A Grid hidden or removed from its host sends an empty want (count 0);
@@ -2010,7 +2017,7 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   `InspectFocusedCell` and `IsFocusedCellClipped` answer false for it, `GetCellLayoutMetrics` gives the metrics of an
   empty text cell, and `GetVisibleWorkMetrics` counts its cells in `visiblePendingCellCount` (and in
   `visibleCellCount`, in no other count). The animation probe skips pending rows, so a Grid resting on them asks for no
-  frame. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  frame beyond its pulse steps. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
 - **Cost.** The asynchronous-row state lives in one block allocated only for a model that is an `IGridRowAvailability`:
   any other Grid grows by one pointer. Work counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`,
   `gridStaleArrivals` and `gridPlaceholderCells` count the work.
