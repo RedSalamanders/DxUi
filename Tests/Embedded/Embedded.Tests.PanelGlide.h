@@ -846,6 +846,59 @@ inline void TestStackGlideReusedAddressAppears(GraphicsFixture& gpu)
     Check(! view.TickRequested() && view.DrawnDy(2) == 0.0f, "W5.5 B1 test 10: it settles at its layout");
 }
 
+// ---- 11. Composition --------------------------------------------------------------------------------------------------------
+// The green child has its own translation (120, 0) DIP and opacity 0.5. In every frame of the glide its pixel at (260 DIP, its
+// centre plus the drawn offset), outside the stack where nothing else draws, is the one a view with the glide off shows at
+// its layout: its translation is kept (the glide's adds to it) and its opacity is applied once.
+inline void TestStackGlideKeepsTheChildsOwnEffects(GraphicsFixture& gpu)
+{
+    const auto effects = [](StackView& view)
+    {
+        view.children[1]->SetRenderTransform(D2D1::Matrix3x2F::Translation(120.0f, 0.0f));
+        view.children[1]->SetOpacity(0.5f);
+        view.Frame();
+        view.Settle();
+    };
+    StackView settled(gpu, false);
+    effects(settled);
+    settled.Grow();
+    settled.Frame();
+    std::vector<uint8_t> px   = settled.Pixels();
+    const uint32_t expected   = settled.PixelAt(px, 260.0f, settled.CenterY(1));
+    const uint32_t emptyDrawn = settled.PixelAt(px, 260.0f, settled.CenterY(1) - 40.0f);
+    StackView view(gpu, true);
+    effects(view);
+    view.Grow();
+    size_t frames = 0u, kept = 0u;
+    std::vector<std::string> failures;
+    for (size_t step = 0u; step < 120u; ++step)
+    {
+        if (step == 0u)
+            view.Frame();
+        else
+            view.Advance(16u);
+        const float dy = view.DrawnDy(1);
+        if (dy == 0.0f)
+            break;
+        ++frames;
+        px                   = view.Pixels();
+        const uint32_t drawn = view.PixelAt(px, 260.0f, view.CenterY(1) + dy);
+        if (drawn == expected)
+            ++kept;
+        else
+            failures.push_back(std::format("frame {} (drawn {} DIP): {} where the glide-off view shows {}", step, dy, Hex(drawn), Hex(expected)));
+    }
+    std::cout << "W5.5 B1 test 11: " << frames << " glide frames, the child's translated half-opaque pixel " << Hex(expected)
+              << " (nothing drawn: " << Hex(emptyDrawn) << ") kept in " << kept << "\n";
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B1 test 11: " << failure << '\n';
+    Check(frames >= 8u && expected != emptyDrawn, "W5.5 B1 test 11: the child glides and its translated pixel shows");
+    Check(failures.empty(), "W5.5 B1 test 11: a gliding child keeps its own translation and opacity");
+    view.Settle();
+    px = view.Pixels();
+    Check(view.PixelAt(px, 260.0f, view.CenterY(1)) == expected, "W5.5 B1 test 11: it settles as the glide-off view draws it");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -857,6 +910,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideRegionFramesMatchWholeFrames", &TestStackGlideRegionFramesMatchWholeFrames},
     {L"TestStackGlideCrispAtFractionalDpi", &TestStackGlideCrispAtFractionalDpi},
     {L"TestStackGlideReusedAddressAppears", &TestStackGlideReusedAddressAppears},
+    {L"TestStackGlideKeepsTheChildsOwnEffects", &TestStackGlideKeepsTheChildsOwnEffects},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
