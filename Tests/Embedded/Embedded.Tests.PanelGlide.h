@@ -775,6 +775,77 @@ inline void TestStackGlideCrispAtFractionalDpi(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.5 B1 test 9: a label that only translates is drawn as its unmoved pixels moved by whole device pixels");
 }
 
+// ---- 10. A reused address ---------------------------------------------------------------------------------------------------
+// A child (an empty panel) whose class allocator keeps the last block it freed and hands it to the next one built: the reuse a general heap
+// may or may not make is made certain. The yellow one at the stack's end is removed and destroyed, the red one at its start
+// taken out, and a new one added in the same change: it is built at the yellow one's address, at another place. It appears
+// (transparent at 0.92 of its size, at its layout), it does not glide from the yellow one's place.
+struct ReusedSwatch final : DxUi::Panel
+{
+    explicit ReusedSwatch(uint32_t)
+    {
+    }
+    ReusedSwatch(const ReusedSwatch&)            = delete;
+    ReusedSwatch& operator=(const ReusedSwatch&) = delete;
+    ReusedSwatch(ReusedSwatch&&)                 = delete;
+    ReusedSwatch& operator=(ReusedSwatch&&)      = delete;
+    ~ReusedSwatch() override                     = default;
+    static inline void* kept                     = nullptr;
+    static inline size_t keptSize                = 0u;
+    static void* operator new(size_t size)
+    {
+        if (kept && keptSize == size)
+            return std::exchange(kept, nullptr);
+        return ::operator new(size);
+    }
+    static void operator delete(void* block, size_t size) noexcept
+    {
+        if (! kept)
+        {
+            kept     = block;
+            keptSize = size;
+            return;
+        }
+        ::operator delete(block);
+    }
+};
+
+inline void TestStackGlideReusedAddressAppears(GraphicsFixture& gpu)
+{
+    constexpr uint32_t kYellow = 0xFFE0C020u;
+    StackView view(gpu, true);
+    DxUi::Control* yellow = view.stack->AddChild<ReusedSwatch>(kYellow);
+    view.stack->SetChildExtent(yellow, 40.0f);
+    view.stack->ApplyLayout();
+    view.Frame();
+    view.Settle();
+    const float yellowTop = yellow->GetBounds().top;
+    const void* address   = yellow;
+    {
+        std::unique_ptr<DxUi::Control> gone = view.stack->TakeChild(3u);
+    }
+    std::unique_ptr<DxUi::Control> red = view.stack->TakeChild(0u);
+    static_cast<void>(view.stack->CompactChildren());
+    DxUi::Control* added = view.stack->AddChild<ReusedSwatch>(kYellow);
+    view.stack->SetChildExtent(added, 40.0f);
+    view.stack->ApplyLayout();
+    view.Frame();
+    DxUi::RenderEffectsAccess::Sample first{};
+    const bool drawnAway = DxUi::PaintExtentAccess::LayoutGlideSample(*added, first);
+    const float dy       = drawnAway && first.transformed ? first.matrix._32 : 0.0f;
+    const float top      = added->GetBounds().top;
+    // The translation of a child appearing is the scale's about its centre: none moved it from the yellow one's place.
+    const float fromScale = (1.0f - (first.transformed ? first.matrix._22 : 1.0f)) * (top + 20.0f);
+    std::cout << "W5.5 B1 test 10: the new swatch is " << (static_cast<const void*>(added) == address ? "at" : "NOT at")
+              << " the removed one's address; its top " << top << " (the removed one's " << yellowTop << "); first frame opacity " << first.opacity << " scale "
+              << (first.transformed ? first.matrix._22 : 1.0f) << " translation " << dy << " DIP\n";
+    Check(static_cast<const void*>(added) == address, "W5.5 B1 test 10: the new child is built at the removed child's address");
+    Check(top != yellowTop, "W5.5 B1 test 10: the new child's place is not the removed child's");
+    Check(drawnAway && first.opacity <= 0.01f && std::fabs(dy - fromScale) <= 3.0f, "W5.5 B1 test 10: a child at a reused address appears, it does not glide");
+    view.Settle();
+    Check(! view.TickRequested() && view.DrawnDy(2) == 0.0f, "W5.5 B1 test 10: it settles at its layout");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -785,6 +856,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideNeverAnimatesAndLands", &TestStackGlideNeverAnimatesAndLands},
     {L"TestStackGlideRegionFramesMatchWholeFrames", &TestStackGlideRegionFramesMatchWholeFrames},
     {L"TestStackGlideCrispAtFractionalDpi", &TestStackGlideCrispAtFractionalDpi},
+    {L"TestStackGlideReusedAddressAppears", &TestStackGlideReusedAddressAppears},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
