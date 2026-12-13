@@ -6701,8 +6701,15 @@ void TestGridRowArrivalRepaintsOnlyTheArrivedRows()
         grid->SetHeaderHeightDip(24.0f);
         grid->SetModel(&model);
         window.Host().SetRoot(std::move(root));
+        // Slice 1b: the dispatcher's wakes run at the frozen test clock too, so the placeholders' pulse steps (due 50 ms after the
+        // clock) never come due while the frames below are pumped: the frames counted are the arrival's alone.
+        window.Host().DebugSetAnimationClockOwnsWakesForTest(true);
         window.Host().DebugSetAnimationClockForTest(10'000u);
-        const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+        const auto restoreClock = wil::scope_exit([&]
+        {
+            window.Host().DebugSetAnimationClockForTest(std::nullopt);
+            window.Host().DebugSetAnimationClockOwnsWakesForTest(false);
+        });
         RegionFrameProbe::PlaceAt96Dpi(window, SIZE{320, 220});
         // The shown window settles past the grace (the placeholders shown, no deadline of the Grid left): frames until a round
         // of the schedule and the pump presents nothing.
@@ -7654,6 +7661,84 @@ void TestGridPlaceholderPulseRepaintsOnlyTheBarsRows()
         std::cout << "    [W10.3 1b] no interactive window station: the pulse's region frames were not run\n";
 }
 
+// Point 4: in phase. Rows that arrive mid-pulse draw their content at once and the bars that remain continue without a jump; a
+// row that becomes pending later joins at the Grid's phase; a failed row's bar does not change.
+void TestGridPlaceholderPulseStaysInPhase()
+{
+    PendingGridWindow fixture(100u);
+    fixture.model.SetState(4u, 1u, DxUi::ModelRowState::Failed);
+    ShowPlaceholders(fixture); // the origin: 1,150 ms
+    const int full       = PlaceholderBarContrast(fixture, 2u);
+    const int failedFull = PlaceholderBarContrast(fixture, 4u);
+    fixture.At(1'650u); // a quarter period: three quarters of the opacity
+    const int before = PlaceholderBarContrast(fixture, 2u);
+    Require(std::abs(4 * before - 3 * full) <= 12,
+            std::format("a quarter period in, the bar has three quarters of its opacity ({} of {} levels)", before, full).c_str());
+
+    fixture.model.SetState(0u, 2u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 2u, fixture.grid->GetRowRequestGeneration()), "the arrival is accepted");
+    fixture.model.ResetCounts();
+    const int after = PlaceholderBarContrast(fixture, 2u);
+    Require(fixture.model.rowsRead.contains(0u) && fixture.model.rowsRead.contains(1u), "rows that arrive mid-pulse draw their content at once");
+    Require(after == before, std::format("the bars that remain continue without a jump ({} against {} levels)", after, before).c_str());
+
+    fixture.At(2'150u); // half the period: half the opacity
+    fixture.model.SetState(0u, 1u, DxUi::ModelRowState::Pending);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 1u, fixture.grid->GetRowRequestGeneration()), "the change is accepted");
+    const int joined = PlaceholderBarContrast(fixture, 0u);
+    const int shared = PlaceholderBarContrast(fixture, 2u);
+    Require(joined == shared && std::abs(2 * shared - full) <= 6,
+            std::format("a row that becomes pending later joins at the Grid's phase ({} and {} levels, full {})", joined, shared, full).c_str());
+    const int failedLater = PlaceholderBarContrast(fixture, 4u);
+    Require(failedLater == failedFull, std::format("a failed row's bar does not change ({} against {} levels)", failedLater, failedFull).c_str());
+    std::cout << std::format("    [W10.3 1b] in phase: full {}, quarter {}, after the arrival {}, half {} and {}, failed {} then {}\n",
+                             full,
+                             before,
+                             after,
+                             joined,
+                             shared,
+                             failedFull,
+                             failedLater);
+}
+
+// Hazard: a window that is not seen. The native window is hidden, then minimized without activation, while a pulse step is due:
+// what the schedule does with the step is printed (the host is not changed by this slice).
+void TestGridPlaceholderPulseInAnUnseenWindow()
+{
+    for (const int how : {SW_HIDE, SW_SHOWMINNOACTIVE})
+    {
+        PendingGridWindow fixture(100u);
+        auto& host = fixture.window.Host();
+        ShowPlaceholders(fixture);
+        const std::optional<uint64_t> due = ScheduledDeadline(host);
+        Require(due.has_value(), "the shown Grid pulses");
+        ShowWindow(fixture.window.Hwnd(), how);
+        fixture.At(*due);
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t invalidations       = host.DebugGetInvalidateCount();
+        const bool waiting                 = host.DebugAnimationTickForTest(*due);
+        const auto unseen                  = work.Delta().frame;
+        const std::optional<uint64_t> next = ScheduledDeadline(host);
+        std::cout << std::format("    [W10.3 1b] {} window, step due at {} ms: {} Grid tick(s), {} held while hidden, {} invalidation(s), "
+                                 "schedule waiting {}, next deadline {}\n",
+                                 how == SW_HIDE ? "hidden" : "minimized",
+                                 *due,
+                                 unseen.tickCalls,
+                                 unseen.tickHeldWhileHidden,
+                                 host.DebugGetInvalidateCount() - invalidations,
+                                 waiting,
+                                 next ? std::to_string(*next) : std::string("none"));
+        ShowWindow(fixture.window.Hwnd(), SW_SHOWNOACTIVATE);
+        const DxUi::Detail::WorkCounterScope shown;
+        static_cast<void>(host.DebugAnimationTickForTest(*due));
+        fixture.Paint();
+        const std::optional<uint64_t> after = ScheduledDeadline(host);
+        std::cout << std::format("    [W10.3 1b] shown again: {} Grid tick(s), next deadline {}\n",
+                                 shown.Delta().frame.tickCalls,
+                                 after ? std::to_string(*after) : std::string("none"));
+    }
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7678,6 +7763,8 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholderPulseShape);
     DXUI_RUN_TEST(TestGridPlaceholderPulseAsksForStepsNotFrames);
     DXUI_RUN_TEST(TestGridPlaceholderPulseRepaintsOnlyTheBarsRows);
+    DXUI_RUN_TEST(TestGridPlaceholderPulseStaysInPhase);
+    DXUI_RUN_TEST(TestGridPlaceholderPulseInAnUnseenWindow);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
