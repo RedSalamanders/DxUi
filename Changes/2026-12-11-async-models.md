@@ -14,5 +14,17 @@
     only the arrived rows in view and reads nothing; a stale generation (`GetRowRequestGeneration`), a model that is not
     an availability, or a call from another thread is refused. `SetPendingStateText` stores the accessible status text.
   - New counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`, `gridStaleArrivals`,
-    `gridPlaceholderCells`. A model that does not opt in makes the same calls as before. Not yet: the Grid's hover,
-    press, copy, inspection and metrics readers, accessibility, the Tree, the bar's pulse, tokens and documentation.
+    `gridPlaceholderCells`. A model that does not opt in makes the same calls as before. Not yet: accessibility, the
+    Tree, the bar's pulse, tokens and documentation.
+  - The Grid's other readers leave a pending or failed row's content alone, one `GetRowRun` per run. Its identity stays
+    synchronous: hit testing, selection, ranges, select-all, keyboard navigation and focus are unchanged. The
+    animation probe skips pending rows, so a Grid resting on them asks for no frame. A hovered pending row draws hover
+    but shows no tooltip, also when it arrives under the pointer; the next pointer move shows it.
+  - A press on a pending row selects and focuses it and reads no cell (a pending cell is not a checkbox); a
+    double-click activates it; `ToggleCheckboxCell` and the checkbox key refuse it. Ctrl+C with any selected row
+    pending or failed is refused: the key stays unhandled, the clipboard keeps what it has, nothing is requested.
+  - `InspectFocusedCell` and `IsFocusedCellClipped` answer false for a pending row; `GetCellLayoutMetrics` gives the
+    metrics of an empty text cell; `GetVisibleWorkMetrics` counts its cells in the new `visiblePendingCellCount`; the
+    debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  - The Grid keeps its asynchronous-row state in one block allocated for a model that is an `IGridRowAvailability`:
+    a Grid without such a model grows by one pointer.

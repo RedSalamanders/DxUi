@@ -1515,6 +1515,12 @@ struct ModelRowRun
 // reads no GetCellData or GetRowStyle of it, drawing a placeholder instead. Owner thread only. Neither call may block,
 // throw or call back into the Grid. A row reported Ready stays readable until control returns to the application's message
 // loop, or until the model publishes a change.
+// What the Grid does with such a row besides painting it: hit testing, selection, ranges, select-all, keyboard navigation and
+// focus work as for any row, since its identity is known. Hovering it draws hover and shows no tooltip. Pressing it selects and
+// focuses it and reads no cell, so it is never a checkbox press; double-clicking it activates the row. Its checkboxes do not
+// toggle. Ctrl+C with any selected row pending or failed is refused: the key stays unhandled and nothing is requested.
+// InspectFocusedCell and IsFocusedCellClipped answer false for it, GetCellLayoutMetrics gives the metrics of an empty text
+// cell, and GetVisibleWorkMetrics counts its cells apart in visiblePendingCellCount. The animation probe skips it.
 class IGridRowAvailability
 {
 public:
