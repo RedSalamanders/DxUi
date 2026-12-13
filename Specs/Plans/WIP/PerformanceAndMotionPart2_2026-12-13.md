@@ -146,7 +146,14 @@ source file do not run at the same time.
     own surface blurred under in-window lists, no GDI capture
     ([fragment](../../../Changes/2026-12-07-overlay-materials.md)).
   - **Why**: the item's checks are not all run.
-  - **Change**: correct or explain the one failing random seed (`0x5EED103F`, a combo box popup, step 29).
+  - **Change**: the one failing random seed (`0x5EED103F`, a blurred combo box list, window host, replayed alone) is
+    explained and not corrected (13 December 2026): Direct2D on WARP draws the same shadow effect, with the same
+    inputs, one level differently on a few pixels of its far tail, depending on what the device drew before. Shown
+    without the library (the same two shadow passes baked whole on a new bitmap differ on 49 to 98 pixels after the
+    device drew that shape under clips, never on the hardware adapter); `ID2D1Device::ClearResources` before the
+    bake makes the seed pass. Dropping the backdrop cache, the popup surface cache or both changes nothing. Still to
+    decide: a named exception in the parity oracle, a bake on a context of its own, or nothing. To check (unproven):
+    that `EnsurePopupShadowBitmap` never bakes the retained shadow under a region pass's clip.
   - **Gate**: the 200 window seeds in Debug, run; a short third review; the focus-taking menu suites run on it.
   - **Needs**: nothing. **Size**: S.
 
