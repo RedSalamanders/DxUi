@@ -7196,6 +7196,32 @@ void TestGridPressOfAPendingRowReadsNoCell()
     Require(fixture.grid->RequestToggleCheckboxCell(host, 3u, 2u) && delegate.toggled == 1u, "a ready row's checkbox toggles");
 }
 
+// Step 4: Ctrl+C with any selected row pending or failed is refused (the key stays unhandled, nothing is read or requested);
+// a selection of ready rows copies as before.
+void TestGridCopyIsRefusedWithAPendingRowSelected()
+{
+    PendingGridWindow fixture(100u);
+    auto& host = fixture.window.Host();
+    fixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    fixture.model.SetState(0u, 2u, DxUi::ModelRowState::Ready);
+    fixture.Paint();
+    fixture.grid->GetSelectionModel().SetSingle(1000u);
+    fixture.grid->GetSelectionModel().Toggle(1001u);
+    Require(fixture.grid->BuildSelectionTsv() == L"Row 0 0\tRow 0 1\t[x]\r\nRow 1 0\tRow 1 1\t[ ]", "ready rows copy as before");
+
+    fixture.model.SetState(5u, 1u, DxUi::ModelRowState::Failed);
+    fixture.grid->GetSelectionModel().Toggle(1005u);
+    fixture.model.ResetCounts();
+    const size_t requests = fixture.model.requests.size();
+    Require(fixture.grid->BuildSelectionTsv().empty() && ! fixture.grid->OnCopy(host), "a selection with a failed row is not copied: the key stays unhandled");
+    Require(fixture.model.cellReads == 0u && fixture.model.requests.size() == requests,
+            std::format("the refusal reads no cell ({}) and requests nothing", fixture.model.cellReads).c_str());
+
+    fixture.grid->GetSelectionModel().SetSingle(1003u);
+    Require(fixture.grid->BuildSelectionTsv().empty() && ! fixture.grid->OnCopy(host), "a pending row alone is not copied either");
+    Require(fixture.model.cellReads == 0u, "and reads no cell");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7214,6 +7240,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
     DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridPressOfAPendingRowReadsNoCell);
+    DXUI_RUN_TEST(TestGridCopyIsRefusedWithAPendingRowSelected);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);

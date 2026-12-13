@@ -8908,6 +8908,18 @@ std::wstring Grid::BuildSelectionTsv() const
     }
     // Group layout preserves model order. Gesture/UIA insertion order must not change clipboard row order.
     std::ranges::sort(selectedRows);
+    // W10.3: a selection with any pending or failed row is not copied (one GetRowRun per run); nothing is read or requested.
+    if (IGridRowAvailability* const availability = RowAvailability(); availability && ! selectedRows.empty())
+    {
+        RowRunCursor cursor{.availability = availability, .lastRow = selectedRows.back()};
+        for (const size_t rowIndex : selectedRows)
+        {
+            if (cursor.IsPending(rowIndex))
+                return {};
+        }
+        if (! guard.IsCurrent())
+            return {};
+    }
     EnsureColumnWidths();
     if (! guard.IsCurrent())
     {
