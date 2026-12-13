@@ -26,3 +26,5 @@
   - A right-to-left editable `ComboBox` with text wider than the box no longer moves its text at every repaint.
   - A control whose edge lies exactly on the edge of a scaled `ScrollPanel`'s viewport is now repainted, and its
     animations keep running: before, a faint line it draws along that edge could stay out of date.
+  - The shadow of a menu, a `ComboBox` list or a flyout drawn with an offset (inside a shifted panel, for example) now
+    lies under its surface: before, it was shifted by that offset a second time and showed beside the surface.
