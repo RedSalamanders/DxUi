@@ -228,13 +228,6 @@
     {
       "file": "src/Controls/DxUi.Tree.cpp",
       "symbol": "Tree",
-      "identifier": "_treeExpansionAnimation",
-      "kind": "T",
-      "reason": "later slice: Tree row slide on expand and collapse (spring.spatial)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
       "identifier": "_expanderAnimations",
       "kind": "T",
       "reason": "later slice: Tree expander chevron (spring.control)"
@@ -252,20 +245,6 @@
       "identifier": "_treeExpanderAnimationDurationMs",
       "kind": "T",
       "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_treeExpansionAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: Tree row slide on expand and collapse (spring.spatial)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_treeExpansionAnimation",
-      "kind": "T",
-      "reason": "later slice: Tree row slide on expand and collapse (spring.spatial)"
     },
     {
       "file": "include/DxUi/DxUi.h",
@@ -287,13 +266,6 @@
       "identifier": "_treeExpanderAnimationDurationMs",
       "kind": "T",
       "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_treeExpansionAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: Tree row slide on expand and collapse (spring.spatial)"
     },
     {
       "file": "src/Controls/DxUi.Tree.cpp",
@@ -308,6 +280,97 @@
       "identifier": "kDefaultCaretBlinkTimeMs",
       "kind": "T",
       "reason": "later slice: caret of TextField, ComboBox and RichTextEditor (curve.blink)"
+    },
+    {
+      "file": "src/Controls/DxUi.Controls.cpp",
+      "symbol": "StackPanel",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "StackPanel",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "src/Controls/DxUi.Forms.cpp",
+      "symbol": "FormPanel",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "FormPanel",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "src/Controls/DxUi.Layout.cpp",
+      "symbol": "FlexPanel",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "FlexPanel",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree",
+      "identifier": "_layoutTransition",
+      "kind": "T",
+      "reason": "not a transition: the owner of the Tree row glide state (LayoutTransitionRecorder, ghost picture, toggle flag) of the motion core; the Tree runs no progress, start time or curve of its own"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "Tree",
+      "identifier": "_layoutTransition",
+      "kind": "T",
+      "reason": "not a transition: the owner of the Tree row glide state (LayoutTransitionRecorder, ghost picture, toggle flag) of the motion core; the Tree runs no progress, start time or curve of its own"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "TreeTransitionAccess",
+      "identifier": "_layoutTransition",
+      "kind": "T",
+      "reason": "not a transition: test access to the Tree row glide state of the motion core (Tree::_layoutTransition); it reads the recorder and runs no curve"
+    },
+    {
+      "file": "src/Controls/DxUi.WindowHost.cpp",
+      "symbol": "ControlHost",
+      "identifier": "_sharedTransitionColors",
+      "kind": "T",
+      "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "ControlHost",
+      "identifier": "_sharedTransitionColors",
+      "kind": "T",
+      "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
+    },
+    {
+      "file": "src/Controls/DxUi.WindowHost.cpp",
+      "symbol": "ControlHost",
+      "identifier": "_sharedTransitionColorCount",
+      "kind": "T",
+      "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "ControlHost",
+      "identifier": "_sharedTransitionColorCount",
+      "kind": "T",
+      "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
     }
   ]
 }
