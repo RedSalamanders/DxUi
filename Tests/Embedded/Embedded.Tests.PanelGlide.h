@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <iostream>
@@ -41,7 +42,7 @@ struct StackView
     // A swatch the root paints under the stack (test 8), at (100, 70) to (140, 100) DIP: inside the green child's place before
     // the change and outside its place after it.
     DxUi::ColorSwatch* backdrop = nullptr;
-    // Labels (black text) in place of the swatches (test 9).
+    // Labels in place of the green and blue swatches (test 9).
     std::vector<DxUi::Label*> labels;
 
     struct Scene
@@ -71,9 +72,9 @@ struct StackView
         for (const uint32_t color : {kRed, kGreen, kBlue})
         {
             DxUi::Control* child = nullptr;
-            if (scene.labels)
+            if (scene.labels && color != kRed)
             {
-                DxUi::Label* label = stack->AddChild<DxUi::Label>(color == kRed ? L"Ruby glyphs" : (color == kGreen ? L"Grass glyphs" : L"Bayou glyphs"));
+                DxUi::Label* label = stack->AddChild<DxUi::Label>(color == kGreen ? L"Grass glyphs" : L"Bayou glyphs");
                 labels.push_back(label);
                 child = label;
             }
@@ -695,6 +696,85 @@ inline void TestStackGlideRegionFramesMatchWholeFrames(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.5 B1 test 8: glide region frames equal whole frames and repaint only the moving children's drawn extents");
 }
 
+// ---- 9. Crisp at 120 and 144 DPI ----------------------------------------------------------------------------------------------
+// The red swatch shrinks to 8 DIP, so the two labels under it glide up by 32 DIP. In every frame of the glide, each label's
+// drawn offset is a whole number of device pixels, and the pixels of the two labels' final places (the stack's width) equal
+// the settled frame's, moved by exactly that many device pixels: a label that only translates is drawn as its unmoved pixels.
+inline void TestStackGlideCrispAtFractionalDpi(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const float dpi : {120.0f, 144.0f})
+    {
+        const float scale = dpi / 96.0f;
+        StackView view(gpu, true, dpi, false, StackView::Scene{.labels = true});
+        // The settled frame of the change, from a view with the glide off.
+        StackView settled(gpu, false, dpi, false, StackView::Scene{.labels = true});
+        settled.Grow(8.0f);
+        settled.Frame();
+        const std::vector<uint8_t> reference = settled.Pixels();
+        view.Grow(8.0f);
+        const D2D1_RECT_F stack = view.stack->GetBounds();
+        const D2D1_RECT_F first = view.children[1]->GetBounds();
+        const D2D1_RECT_F last  = view.children[2]->GetBounds();
+        const auto left         = static_cast<long>(std::floor(stack.left * scale));
+        const auto right        = static_cast<long>(std::ceil(stack.right * scale));
+        const auto top          = static_cast<long>(std::floor(first.top * scale));
+        const auto bottom       = static_cast<long>(std::ceil(last.bottom * scale));
+        size_t frames = 0u, compared = 0u, fractional = 0u, differing = 0u;
+        size_t inked = 0u;
+        for (long y = top; y < bottom; ++y)
+            for (long x = left; x < right; ++x)
+                inked += reference[(static_cast<size_t>(y) * view.width + static_cast<size_t>(x)) * 4u + 3u] != 0u ? 1u : 0u;
+        for (size_t step = 0u; step < 120u; ++step)
+        {
+            if (step == 0u)
+                view.Frame();
+            else
+                view.Advance(16u);
+            const float dy1 = view.DrawnDy(1u);
+            const float dy2 = view.DrawnDy(2u);
+            if (dy1 == 0.0f && dy2 == 0.0f && ! view.TickRequested())
+                break;
+            ++frames;
+            const float px = dy1 * scale;
+            if (std::abs(px - std::round(px)) > 1e-3f || std::abs(dy2 * scale - px) > 1e-3f)
+            {
+                ++fractional;
+                failures.push_back(std::format("{} DPI frame {}: drawn offsets {} and {} px are not one whole number", dpi, step, px, dy2 * scale));
+                continue;
+            }
+            const long shift                 = std::lround(px);
+            const std::vector<uint8_t> drawn = view.Pixels();
+            size_t bad                       = 0u;
+            for (long y = top; y < bottom; ++y)
+            {
+                const long moved = y + shift;
+                if (moved < 0 || moved >= static_cast<long>(view.height))
+                    continue;
+                for (long x = left; x < right; ++x)
+                {
+                    const size_t from = (static_cast<size_t>(y) * view.width + static_cast<size_t>(x)) * 4u;
+                    const size_t to   = (static_cast<size_t>(moved) * view.width + static_cast<size_t>(x)) * 4u;
+                    bad += std::memcmp(&reference[from], &drawn[to], 4u) != 0 ? 1u : 0u;
+                }
+            }
+            ++compared;
+            if (bad != 0u)
+            {
+                ++differing;
+                failures.push_back(std::format("{} DPI frame {}: {} pixels differ from the settled labels moved {} px", dpi, step, bad, shift));
+            }
+        }
+        std::cout << "W5.5 B1 test 9 (" << dpi << " DPI): " << frames << " glide frames, " << compared << " compared (" << inked
+                  << " inked pixels in the labels' places), " << fractional << " at a fractional offset, " << differing << " differ\n";
+        if (frames < 8u || inked == 0u)
+            failures.push_back(std::format("{} DPI: the labels did not glide or drew nothing", dpi));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B1 test 9: " << failure << '\n';
+    Check(failures.empty(), "W5.5 B1 test 9: a label that only translates is drawn as its unmoved pixels moved by whole device pixels");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -704,6 +784,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideAppearsAndRemoves", &TestStackGlideAppearsAndRemoves},
     {L"TestStackGlideNeverAnimatesAndLands", &TestStackGlideNeverAnimatesAndLands},
     {L"TestStackGlideRegionFramesMatchWholeFrames", &TestStackGlideRegionFramesMatchWholeFrames},
+    {L"TestStackGlideCrispAtFractionalDpi", &TestStackGlideCrispAtFractionalDpi},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
