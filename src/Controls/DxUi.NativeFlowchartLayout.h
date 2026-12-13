@@ -123,6 +123,7 @@ struct FlowchartLayoutPlan
     FlowchartLayoutIssue issue{};
     FlowchartSize extent;
     FlowchartRect pieCircle, pieTitle, ganttTitle, ganttAxis;
+    FlowchartRect timelineAxis;
     std::array<FlowchartRect, 5u> ganttTickLabels{};
     // Source-independent geometry: no source strings, graph ownership, device,
     // SDK layout, host, theme brush or raster resource is retained here.

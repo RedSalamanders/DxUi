@@ -863,14 +863,18 @@ void TestNativeFlowchartFeedbackCorridors()
     const auto lifecycle  = SemanticDiagramTests::DiagramFitBody(2u);
     auto groupedLifecycle = std::wstring{L"flowchart RL\nsubgraph Lifecycle[Lifecycle]\n"};
     groupedLifecycle.append(lifecycle.substr(lifecycle.find(L'\n') + 1u)).append(L"\nend\n");
+    auto nested = groupedLifecycle;
+    nested.insert(nested.find(L"Input("), L"subgraph Review[Review]\n");
+    nested.append(L"end\n");
     const std::array sources{
         SemanticDiagramTests::DiagramFitBody(0u),
         SemanticDiagramTests::DiagramFitBody(1u),
         lifecycle,
         SemanticDiagramTests::dependencyOrderingBody,
         std::wstring_view{L"flowchart TD\nDraft -->|review| Summary\nNotes -->|check| Preview\nDraft -->|preview| Preview\nNotes -->|summarize| Summary"},
-        std::wstring_view{groupedLifecycle}};
-    constexpr std::array<std::size_t, 6u> nodeCounts{20u, 14u, 8u, 9u, 4u, 8u}, edgeCounts{26u, 20u, 12u, 10u, 4u, 12u};
+        std::wstring_view{groupedLifecycle},
+        std::wstring_view{nested}};
+    constexpr std::array<std::size_t, 7u> nodeCounts{20u, 14u, 8u, 9u, 4u, 8u, 8u}, edgeCounts{26u, 20u, 12u, 10u, 4u, 12u, 12u};
     for (std::size_t sample = 0u; sample < sources.size(); ++sample)
     {
         const auto graph = FlowchartLayoutTests::Graph(sources[sample]);
@@ -953,10 +957,20 @@ void TestNativeFlowchartFeedbackCorridors()
             Require(crossingCount == 0u && std::ranges::all_of(straight.path, [&](auto point) { return point.x == straight.path.front().x; }),
                     "F04's straight Geometry to Paint link and crossing-free branches remain clear");
         }
-        if (sample == 5u)
+        if (sample >= 5u)
         {
-            Require(plan->groups.size() == 1u && crossingCount <= 9u, "grouped F03 retains its enclosure, topology and crossing budget");
-            const auto box = plan->groups.front().bounds;
+            Require(plan->groups.size() == sample - 4u && crossingCount <= 2u, "single and nested enclosures preserve the flat F03 crossing budget");
+            const auto box = plan->groups.back().bounds;
+            for (const auto& edge : plan->edges)
+            {
+                for (auto point : edge.path)
+                    Require(point.x > box.x && point.x < box.x + box.width && point.y > box.y && point.y < box.y + box.height,
+                            "all bends and the return lane stay inside the inner frame");
+                if (edge.hasLabel)
+                    Require(edge.label.x > box.x && edge.label.y > box.y && edge.label.x + edge.label.width < box.x + box.width &&
+                                edge.label.y + edge.label.height < box.y + box.height,
+                            "the caption fits inside the inner frame");
+            }
             for (const auto& node : plan->nodes)
                 Require(node.bounds.x >= box.x && node.bounds.y >= box.y && node.bounds.x + node.bounds.width <= box.x + box.width &&
                             node.bounds.y + node.bounds.height <= box.y + box.height,
@@ -1121,6 +1135,19 @@ void TestNativeStateAndClassRoutingSamples()
             const auto crossings = FlowchartLayoutTests::ProperRouteCrossings(plan->edges);
             Require(crossings <= crossingLimits[sample],
                     std::format("state/class sample {} stays within its independent proper-crossing budget", sample + 1u).c_str());
+
+            if (sample == 0u)
+            {
+                const auto& cancel = plan->edges[15u].path;
+                for (auto index : {9u, 10u})
+                {
+                    const auto& digest = plan->edges[index];
+                    const auto bridgeX = cancel[1u].x;
+                    Require(std::abs(bridgeX - digest.path[2u].x) >= 19.99 &&
+                                (bridgeX <= digest.label.x - 19.99 || bridgeX >= digest.label.x + digest.label.width + 19.99),
+                            "both digest bridges have 20 DIP clearance to the elbow and caption in LR and RL");
+                }
+            }
 
             // Every node-side incidence receives a different geometric port. A
             // self-transition contributes both its entry and exit port.

@@ -477,6 +477,67 @@ template <typename Check> inline void CheckFencedSource(const MarkdownSyntax& sy
     parser.Begin(body.substr(0u, scenario.source.size()), syntax.Revision());
     CheckModel(*Complete(parser), scenario, check);
 }
+template <typename Check> inline void CheckTimelineGrammar(Check&& check)
+{
+    NativeFlowchartParser parser;
+    constexpr std::wstring_view source = L"timeline\r\n%% comment\r\ntitle Étude\r\nsection 一\r\n2027 : Lima : 雪\r\n : Café<br>🌐\r\n"
+                                         L"2027 : Repeated\r\nsection 二\r\n2024 : Earlier\r\n";
+    parser.Begin(source, 17u);
+    const auto model = Complete(parser);
+    check(model->family == NativeDiagramFamily::Timeline && model->direction == FlowchartDirection::LeftRight && model->outcome == FlowchartOutcome::Prepared &&
+              model->revision == 17u && model->source == source && model->nodes.size() == 11u && model->edges.empty() && model->groups.empty(),
+          "Timeline keeps independent heading, period and event records with counted CRLF source");
+    if (model->nodes.size() == 11u)
+    {
+        const auto& nodes = model->nodes;
+        const auto range  = nodes[5u].identifier;
+        check(nodes[0u].timelineItem == TimelineItem::Title && nodes[1u].timelineItem == TimelineItem::Section &&
+                  nodes[2u].timelineItem == TimelineItem::Period && nodes[3u].label == L"Lima" && nodes[4u].label == L"雪" &&
+                  nodes[5u].timelineItem == TimelineItem::Event && nodes[5u].label == L"Café\n🌐" &&
+                  source.substr(range.first, range.last - range.first) == L"Café<br>🌐" && nodes[6u].timelineItem == TimelineItem::Period &&
+                  nodes[6u].label == nodes[2u].label && nodes[8u].label == L"二" && nodes[9u].label == L"2024" && nodes[10u].label == L"Earlier",
+              "Timeline preserves repeated and nonchronological periods, continuation order, Unicode and authored break offsets");
+    }
+    const auto refused = [&](std::wstring_view input, FlowchartOutcome expected)
+    {
+        parser.Begin(input, 18u);
+        const auto declined = Complete(parser);
+        check(declined->outcome == expected && declined->source == input && declined->diagnostic.issue != FlowchartIssue::None &&
+                  declined->diagnostic.source.first < declined->diagnostic.source.last && declined->diagnostic.source.last <= input.size() &&
+                  declined->nodes.empty() && declined->edges.empty() && declined->groups.empty(),
+              "invalid Timeline retains the exact body with a located diagnostic and no partial labels");
+    };
+    for (const auto* body : {L"timeline\n: orphan",
+                             L"timeline\n2026 : ",
+                             L"timeline\n2026 : a :: b",
+                             L"timeline\ntitle A\ntitle B\nOne : ok",
+                             L"timeline\nOne : ok\nsection Next\n : orphan",
+                             L"timeline\nsection Empty\nsection More\nOne : ok"})
+        refused(body, FlowchartOutcome::Malformed);
+    refused(L"timeline\n2026 : ok\n2027 : <b>event</b>", FlowchartOutcome::Unsupported);
+    refused(L"timeline\n2026 : ok\nsection Trailing", FlowchartOutcome::Unsupported);
+    refused(L"timeline\n2026 : " + std::wstring(1025u, L'a'), FlowchartOutcome::Capacity);
+
+    std::wstring sections = L"timeline\n", periods = sections, events = L"timeline\nNow : First\n";
+    for (std::size_t i = 0u; i < 16u; ++i)
+        sections += L"section A\nDay : Start\n";
+    for (std::size_t i = 0u; i < 32u; ++i)
+        periods += L"Day : Start\n";
+    for (std::size_t i = 1u; i < 128u; ++i)
+        events += L": Next\n";
+    for (const auto& boundary : {std::wstring_view(sections), std::wstring_view(periods), std::wstring_view(events)})
+    {
+        parser.Begin(boundary, 19u);
+        check(Complete(parser)->outcome == FlowchartOutcome::Prepared, "Timeline admits each independently authored limit exactly");
+    }
+    refused(sections + L"section B\nNext : Ready\n", FlowchartOutcome::Capacity);
+    refused(periods + L"Day : Start\n", FlowchartOutcome::Capacity);
+    refused(events + L": Last\n", FlowchartOutcome::Capacity);
+    parser.Begin(L"timeline\nNext : Ready\n", 20u);
+    const auto next = Complete(parser);
+    check(next->outcome == FlowchartOutcome::Prepared && next->nodes.size() == 2u && next->revision == 20u && model->source == source,
+          "Timeline resumes after refusal without invalidating the old publication");
+}
 template <typename Check> inline void CheckFamilyGrammar(Check&& check);
 template <typename Check> inline void CheckFanout(Check&& check);
 template <typename Check> inline void CheckOriginalCorpus(Check&& check)
@@ -565,6 +626,7 @@ template <typename Check> inline void CheckOriginalCorpus(Check&& check)
     check(std::size(NativeFlowchartCorpus::allFences) == 342u, "all pinned Mermaid fences run, including every family and example collection");
     std::cout << "Pinned Mermaid fences: " << std::size(NativeFlowchartCorpus::allFences) << "; prepared=" << outcomes[0u] << "; malformed=" << outcomes[1u]
               << "; unsupported=" << outcomes[2u] << "; capacity=" << outcomes[3u] << '\n';
+    CheckTimelineGrammar(check);
     CheckFamilyGrammar(check);
     CheckFanout(check);
 }
@@ -581,6 +643,7 @@ inline wchar_t FamilyCode(NativeDiagramFamily family) noexcept
         case NativeDiagramFamily::EntityRelationship: return L'E';
         case NativeDiagramFamily::Gantt: return L'G';
         case NativeDiagramFamily::Mindmap: return L'M';
+        case NativeDiagramFamily::Timeline: return L'T';
     }
     return L'?';
 }

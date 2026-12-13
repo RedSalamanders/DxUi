@@ -11,7 +11,7 @@ $pins=@{
     'collection.json'='157DEAF02EC36597EB5012AF8CE1EDF3CA710281CFC6E3E65493BD74A540799A'
     'syntax-inventory.json'='5CBAD5692330F513128C4D6CAF59A6ACE18A530073DEC9098208FC559FE48231'
     'dxui-flowchart-expectations.json'='17F24BAED9C74798D966BBA0897481144FBC4F9F5CB7296E0557C0B7F53E26FF'
-    'dxui-family-matrix.json'='EA1488D636A8E0D71BEE75DFC2EC22C20DFFCAB77CAA73566D5CFAE906825D26'
+    'dxui-family-matrix.json'='A312541F7BDB570672A6E98AA84339B113BE6DAC56B7AE293B5D4EE48185894B'
 }
 foreach($name in $pins.Keys){
     if((Get-FileHash -LiteralPath (Join-Path $InputDirectory $name)).Hash -cne $pins[$name]){throw "Pinned native flowchart input differs: $name"}
@@ -26,16 +26,17 @@ $examples=[regex]::Matches([IO.File]::ReadAllText((Join-Path $InputDirectory 'fl
 $expectations=@(Get-Content -LiteralPath (Join-Path $InputDirectory 'dxui-flowchart-expectations.json') -Raw | ConvertFrom-Json)
 $families=@(Get-Content -LiteralPath (Join-Path $InputDirectory 'dxui-family-matrix.json') -Raw | ConvertFrom-Json)
 if($collection.Count -ne 24 -or $examples.Count -ne 105 -or $expectations.Count -ne 105 -or $families.Count -ne 22){throw 'Incomplete native Mermaid corpus inventory'}
-$familyExamples=@($families | Where-Object { $_.support -in @('unsupported-family','limited-state','limited-class','limited-sequence','limited-pie','limited-er','limited-gantt','limited-mindmap') })
-if($familyExamples.Count -ne 20 -or @($families | Where-Object support -eq 'unsupported-family').Count -ne 13 -or
+$familyExamples=@($families | Where-Object { $_.support -in @('unsupported-family','limited-state','limited-class','limited-sequence','limited-pie','limited-er','limited-gantt','limited-mindmap','limited-timeline') })
+if($familyExamples.Count -ne 20 -or @($families | Where-Object support -eq 'unsupported-family').Count -ne 12 -or
    @($families | Where-Object support -eq 'limited-state').Count -ne 1 -or @($families | Where-Object support -eq 'limited-class').Count -ne 1 -or
    @($families | Where-Object support -eq 'limited-sequence').Count -ne 1 -or @($families | Where-Object support -eq 'limited-pie').Count -ne 1 -or
-   @($families | Where-Object support -eq 'limited-er').Count -ne 1 -or @($families | Where-Object support -eq 'limited-gantt').Count -ne 1 -or @($families | Where-Object support -eq 'limited-mindmap').Count -ne 1){
+   @($families | Where-Object support -eq 'limited-er').Count -ne 1 -or @($families | Where-Object support -eq 'limited-gantt').Count -ne 1 -or @($families | Where-Object support -eq 'limited-mindmap').Count -ne 1 -or
+   @($families | Where-Object support -eq 'limited-timeline').Count -ne 1){
     throw 'Invalid native Mermaid family support matrix'
 }
 foreach($family in $families){
-    if($family.support -notin @('unsupported-family','limited-flowchart','limited-state','limited-class','limited-sequence','limited-pie','limited-er','limited-gantt','limited-mindmap','example-collection')){throw "Unknown Mermaid support value: $($family.support)"}
-    if($family.support -in @('unsupported-family','limited-state','limited-class','limited-sequence','limited-pie','limited-er','limited-gantt','limited-mindmap')){
+    if($family.support -notin @('unsupported-family','limited-flowchart','limited-state','limited-class','limited-sequence','limited-pie','limited-er','limited-gantt','limited-mindmap','limited-timeline','example-collection')){throw "Unknown Mermaid support value: $($family.support)"}
+    if($family.support -in @('unsupported-family','limited-state','limited-class','limited-sequence','limited-pie','limited-er','limited-gantt','limited-mindmap','limited-timeline')){
         $expected=$family.firstExample
         if(!$expected -or $expected.outcome -notin @('Prepared','Unsupported') -or
            $expected.issue -notin @('None','UnsupportedFamily','UnsupportedStatement','UnsupportedEdge') -or

@@ -27,7 +27,7 @@ struct FlowchartLayers
     {
         std::size_t top{}, bottom{}, track{};
         double topPort{}, bottomPort{};
-        std::size_t topLevel{}, bottomLevel{};
+        double topBend{}, bottomBend{};
     };
     using Order = std::array<std::size_t, Limit>;
     using Score = std::pair<std::size_t, std::size_t>;

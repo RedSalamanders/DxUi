@@ -30,6 +30,23 @@ geometry acceptance, export seams and proven shared editing gaps.
 [Control and layout contract](../../UI/UI_ControlsAndLayout.md) · [Native input and accessibility](../../UI/UI_InputAndAccessibility.md)
 · [Rich text reference](../../../docs/rich-text.md) · [Validation](../../Testing/Testing_Validation.md)
 
+## Reconciliation, 2026-12-13
+
+[DxUi #405](https://github.com/RedSalamanders/DxUi/pull/405) supplied the
+[qualified SDK 0.1.2539](https://github.com/RedSalamanders/DxUi/actions/runs/49034346375).
+[RedTilde #273](https://github.com/RedSalamanders/RedTilde/pull/273) consumed that exact pin.
+The December 5 and 9 counts below describe those earlier checkpoints. The last released
+gallery baseline covers 44 intended diagrams and 77 equations plus six and eight refusals.
+
+- [x] The original F02 and S01 fit failures, collection of 13 refused samples, and the nine-node
+  pipeline are guarded by independent producer fixtures and consumer captures. Retain the
+  fixed F01 returns, F04 centerline, dense joins and S02/C01 zero-crossing limits.
+- [x] Keep `GetTableCellRange`, drag and Shift selection, exact-size TSV, heading demotion,
+  local anchor return and viewport-preserving focus round trips on the admitted SDK.
+- [ ] Qualify the next SDK with Timeline, nested frames, crossing clearance, ordered ER ports,
+  `TrySelectTableRange` and the read-only transition. Require new consumer evidence on the
+  exact adopted pin. Isolated candidate evidence covers development only.
+
 ## 1. Recover every authored positive example
 
 Implementation checkpoint, 2026-12-05 — The Release x64 hidden WARP census at 96 DPI repeated all 23
@@ -45,20 +62,13 @@ passed all four diagram routing, fit, exact-source refusal and export cases. The
 for RedTilde is `dcf45a5f47d47d241cc4a7666fdc2381d0555d0f`. The follow-up test distinguishes
 each exact literal fence from the rich display's spacing between blocks.
 
-- [ ] Copy exact bodies and needed container context as standalone upstream fixtures, with provenance to the
-  committed RedTilde sources. Keep the fixture runner independent of a sibling checkout. The consumer census
-  covers 39 intended diagrams and 56 intended equations across 23 sample documents. A hidden 96-DPI WARP
-  probe against the pinned engine found 13 distinct diagram layout refusals, seven at a 760 px host and two
-  at both 1,280 and 1,920 px. All 13 had Diagram semantics before layout. Use the consumer plan's named
-  inventory as the checklist. Preserve its 13 intentionally rejected objects as negative controls with both
-  supported neighbors.
-- [ ] Start with `complex-flowcharts.md` F02 and `complex-state-and-class-diagrams.md` S01. Isolate excessive
-  extents, search or placement exhaustion, and clipping from authored size and grammar limits. Report the exact
-  refusing phase, dimensions and work counters. Fix the route or layout at its source, then verify F01/F03,
-  S02/C01/C02, two label/branch samples, and the narrow sequence, state, Gantt and mind-map samples.
-  Keep the original labels, directions and topology. Qualify compact or natural geometry at small widths
-  with complete bounds so the consumer can fit or pan a rendered object. Preserve typed exact-source refusal
-  for genuine unsupported, malformed and over-budget input.
+- [x] Preserve representative standalone source and container fixtures with provenance in
+  [DiagramFitSamples](../../../Tests/Support/Support.Tests.DiagramFitSamples.h). The fixture
+  runner works without a sibling checkout. Recheck the whole shipped corpus in RedTilde.
+- [x] Trace F02 and S01 from admitted syntax to intrinsic geometry. Fit the complete scene
+  to narrow columns. Keep true unsupported, malformed and capacity refusals local.
+- [ ] Add independent producer fixtures when a new consumer case fails and record the failing
+  stage, original bounds, host constraints and work counters before a repair.
 - [ ] Exercise each refusal and recovery independently in the parser, model, preparation and accepted-frame
   tests. Check source range, element identity, family-specific geometry, readable labels, role and reading order,
   and unaffected neighboring native objects. Verify that a resize or edit can replace a refusal with current
@@ -97,7 +107,9 @@ choice and the connector geometry as starting points for the routing work.
 [Route placement](../../../src/Controls/DxUi.NativeFlowchartLayout.cpp#L1218)
 · [Prepared path drawing](../../../src/Controls/DxUi.PreparedFlowchart.cpp#L86)
 
-- [ ] **Characterize the pinned route.** Use
+- [x] Record reference counts and geometry checks for F01–F04, S01, S02 and C01 in
+  [the native geometry suite](../../../Tests/Controls/Controls.Tests.RichSemanticGeometry.cpp).
+- [ ] **Complete all four directional comparisons.** Use
   [NativeFlowchartLayout](../../../src/Controls/DxUi.NativeFlowchartLayout.cpp) and
   [PreparedFlowchart](../../../src/Controls/DxUi.PreparedFlowchart.cpp) offsets and path primitives
   to record segment lengths, crossings, bends, ports, arrowhead bounds, obstacles and labels.
@@ -108,7 +120,9 @@ choice and the connector geometry as starting points for the routing work.
   actual node shape. Use stable fan ordering and separately legible terminal segments for converging,
   diverging or parallel edges. Keep labeled paths clear of their own text and unrelated labels.
   Count crossings and shared segments explicitly when comparing candidate corridors.
-- [ ] **Simplify and round safe bends.** Remove redundant segments and short backtracking jogs before
+- [x] Draw rounded turns and bridge proper crossings on supported paths. The S01 raster
+  case checks both raised arcs and their empty centers.
+- [ ] **Finish general path simplification.** Remove redundant segments and short backtracking jogs before
   rounding. Cap radius by neighboring segment lengths, obstacles and arrowhead clearance. Validate the
   stroked curve and arrowhead envelopes against measured obstacles. Keep one coherent style under
   zoom and printing, with a simpler route available inside the same search budget.
@@ -221,11 +235,15 @@ before fit and pan.
   parallel analysis tracks and the straight frame-to-decision connection. Record diagrams
   with the high-contrast palette and keep focus-only changes from revealing the caret.
   Producer qualification and consumer adoption remain separate.
-- [ ] **Extend routing across subgraph boundaries.** Use explicit entry and exit ports and reserve
-  enough space at group boundaries for labels and bends. Review clustered F03 separately from the
-  ungrouped gallery source. Compare a bounded local reroute of neighboring links when one route
-  cannot resolve a crossing. Exercise mixed membership, nesting and diagrams that exhaust the
-  local search before adopting a wider search region.
+- [x] **Route a shared enclosure as a unit.** Route before sizing the inner and outer frames.
+  Grouped F03 now has the same two proper crossings as the ungrouped fixture, down from
+  nine. Include all turns and captions in the enclosure. A single chain can cross nested
+  borders perpendicularly with the measured title and caption clear of the line.
+- [x] **Order ER ports by the opposite entity.** Keep each endpoint's measured marker
+  slot and authored multiplicity when two incoming or outgoing declarations are reversed.
+- [ ] Extend the boundary search to branching mixed memberships, explicit subgraph
+  endpoints and independent nested directions. Keep a collision-checked fallback when
+  competing titles or labels exhaust the available corridor.
 - [ ] **Improve ranks when collision comes from placement.** Use F02, grouped F03 and the dense joins to
   distinguish a routing problem from a bad order. Compare deterministic DFS and bounded greedy feedback-edge
   selection while preserving the main forward chain and authored directions. Carry long forward edges through
@@ -242,8 +260,11 @@ before fit and pan.
   intersections of orthogonal centerlines, replacing bridge arcs by straight runs and rounded
   elbows by their corners. This compares the rendered examples with their respective typography.
   The controlled equal-box experiment below remains open.
-- [ ] **Refine the remaining cancellation crossings.** Try a bounded joint reroute of the two digest
-  paths and the crossing cancellation path. Search a visibility graph with incoming direction in
+- [x] **Separate nearby bridge turns.** Solve the bend offsets together on a fixed face.
+  S01 has two proper cancellation crossings. The digest turns and captions clear the
+  crossing line by at least 20 DIPs without adding turns, length or rank space.
+- [ ] Explore different embeddings or rank assignments to reduce S01 crossings further.
+  Search a visibility graph with incoming direction in
   each state to charge for each bend. Reject regressions in label clearance, shared tracks, balance
   and total bends. For small planar regions, compare minimum-bend flow on a fixed embedding.
   Prefer the prior order when a small edit admits equally readable results.
@@ -271,21 +292,19 @@ before fit and pan.
 
 ## 3. Publish a common diagram representation
 
-- [ ] Expose owner-checked hit and visual bounds for a currently acknowledged native diagram, plus an
+- [x] Expose owner-checked hit and visual bounds for a currently acknowledged native diagram, plus an
   immutable prepared snapshot or a bounded request to prepare a natural-size scene. Define document,
   publication, object, style/measurement and device identities for lookups and replay. A stale hit or
   completion gives a typed refusal and cannot bind to a replacement diagram.
-- [ ] Reuse the same measured labels, nodes, paths, markers and draw order for editor paint, viewer
+- [x] Reuse the same measured labels, nodes, paths, markers and draw order for editor paint, viewer
   replay, print and export. Support a transparent surface and explicit bounds including strokes, text
   and heads. Keep raster textures/device resources separate from portable geometry. Cover every
   admitted diagram family and its text or shape primitives before promising export for that family.
-- [ ] Serialize bounded, self-contained SVG with a tight viewBox, preserved Unicode labels and authored
-  fills, and a transparent outer canvas. Define glyph handling so expected fonts and text extents survive
-  in receiving applications. Emit only data from the admitted model, with escaped text and no active,
-  external or remote content. For PNG delivery, expose off-screen RGBA or premultiplied BGRA with explicit
-  format/stride and color/alpha semantics, padded bounds and bounded allocation. Keep arrows, gradients
-  or supported style fills, edge antialiasing and untouched alpha-zero pixels correct. Consumer owns the
-  clipboard operation and can use its PNG encoder.
+- [x] Encode self-contained SVG with glyph outlines and a transparent raster from the
+  recorded diagram. RedTilde handles clipboard formats and PNG delivery.
+  [Public export API](../../../include/DxUi/NativeDiagramExport.h)
+- [ ] Extend the transparent export and cross-application paste matrix to every new family,
+  including Timeline. Compare glyphs, alpha edges and authored colors in real receivers.
 - [ ] Test empty, oversized and stale requests, alpha and geometry equivalence, failed preparation,
   memory bounds and device replacement. Repainting or transforming the view over a current scene
   should reuse preparation. Clean paint and unrelated edits must meet the existing budgets.
@@ -293,8 +312,10 @@ before fit and pan.
 
 ## 4. Close shared syntax and editing gaps
 
-- [ ] Qualify the current eight Mermaid families and the positive/rejection math corpus before expanding
-  syntax. If accepted by the consumer support scope, add flowchart group-boundary endpoints and nested
+- [x] Establish the eight-profile consumer baseline and the positive and refusal math corpus.
+- [x] Add native Timeline with sections, repeated periods, multiple events, measured text,
+  model limits, refusal recovery, accessible order and raster checks.
+- [ ] Add flowchart group-boundary endpoints and nested
   direction in bounded slices. Grouped node endpoints such as F03's `A --> B & C` already parse.
   For sequences, start with safe static `loop`, `alt`/`else` and `opt` regions and gate activation bars
   on lane and reading-order proof. Keep interaction directives, arbitrary CSS, executable extensions
@@ -305,11 +326,8 @@ before fit and pan.
 - [x] Recognize a complete logical line `$$...$$` in RichMarkdown. Fixtures cover exact source and body
   spans, quotes, lists, table interruption, whitespace, code, escapes, ambiguous dollar runs, adjacent
   prose, unsupported TeX, and reopening native source with F2.
-- [ ] Reproduce the Compose title Backspace trace using the same source, visible caret, affinity, input,
-  source-region state and publication timing in a standalone editor. Fix shared boundary editing where
-  reproduced. Cover ATX/Setext, quote/list nesting, empty title, literal hashes, grapheme-safe joins,
-  hidden markers, revision-current maps and exact one-transaction Undo. Keep RedTilde's original path
-  in its consumer tests.
+- [x] Reproduce and correct title Backspace at a visible boundary with preparation pending.
+  The consumer keeps its own Compose and Split input traces.
   - [x] `TestRichMarkdownHeadingBackspaceBeforePreparation` reproduces the source-space deletion
     on RedTilde's pinned library and passes with the shared boundary fix. It exercises immediate
     repeat input, ATX and Setext titles, a quoted heading with closing hashes, an emptied title,
@@ -334,6 +352,9 @@ before fit and pan.
     reverse drag, keyboard extension, a wrapped row, empty and padded cells, mismatched paste,
     exact-size TSV replacement, Undo/Redo, reflow and Escape.
   - [x] Successful local heading links report their origin for the application's return shortcut.
+
+  - [x] Add scope selection for a row, column or table on current editable geometry.
+    Preserve the pending caret reveal across a read-only link draft.
 
 ### Table sizing, graphical keys and code copy, 2026-12-11
 

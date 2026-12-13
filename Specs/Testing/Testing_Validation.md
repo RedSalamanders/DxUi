@@ -407,6 +407,13 @@ decline. It reports observed outcome counts without promoting those observations
 to independent conformance expectations. The separately reviewed 105 flowchart
 and 20 family vectors continue to assert their independent semantic outcomes.
 
+The Timeline fixtures exercise ordered, repeated and nonchronological periods,
+continuation events, section boundaries, Unicode breaks and exact admission
+limits. Native and embedded preparation count DirectWrite layouts and verify
+card containment, section spans, painted labels, the axis and event stems.
+A malformed fence retains its source beside a valid Timeline. Refused direct
+models preserve the published drawing and excessive geometry publishes no cards.
+
 The measured F01–F04 flowchart regression checks the authored topology and published native geometry.
 In F01, the save-declined return uses its own right-side ports, and the retry return is straight.
 Require each return to preserve its label and upward arrow, take the direct Manhattan length between
