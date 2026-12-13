@@ -43,3 +43,5 @@
     where they were drawn on `spring.spatial`, fades in and grows an added child from 0.92, and removes a child at once;
     hit testing, focus and UI Automation use the final layout at once. Nothing glides at the first layout, after a
     size, DPI or flow direction change, under reduced motion or while hidden; off, nothing changes and nothing is held.
+    `FlexPanel` and `FormPanel` have the same two functions with the same contract (a wrapped child glides in X and in
+    Y; in a `FormPanel` the fields after a field that grows glide, by rows when it has columns).

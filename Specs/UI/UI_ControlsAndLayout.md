@@ -727,9 +727,11 @@ glide below; the other panels, the `TabControl` tab reorder and the `Grid` rows 
 **Panels.** A panel glides its children through one block it shares with every panel (`DxUi.PanelLayoutGlide.h`): the
 recorder, one entry per shown child (its address, its lifetime token and a stable id) and the last pass's bounds, pixel
 scale, density and flow direction. The block lives in the panel's lazily allocated side state, so a panel that never
-glides pays nothing, not one byte in `Control`, `Panel` or `StackPanel`. The `StackPanel` opts in with
-`SetLayoutTransitionEnabled(true)` (off by default; off draws the same pixels, allocates nothing and asks no frame). Its
-`ApplyLayout` brackets the pass: before it, each shown child is recorded at the rectangle it is drawn at (relative to the
+glides pays nothing, not one byte in `Control`, `Panel` or the three panels below. The `StackPanel`, the `FlexPanel` (also from
+one line to the next when it wraps) and the `FormPanel` (its fields; with columns, the fields of the later rows) opt in with
+`SetLayoutTransitionEnabled(true)` (off by default; off draws the same pixels, allocates nothing and asks no frame). Their
+`ApplyLayout` brackets the pass (a pass that fails or stops before it set any bounds starts no glide; one that stops after
+some bounds were set lands): before it, each shown child is recorded at the rectangle it is drawn at (relative to the
 panel's origin, so a panel moved with its parent does not glide its children); after it, at its new layout. A child is
 matched by address and lifetime token, so a new child built at a destroyed child's address appears and never glides
 from the other's place. Moved children glide, a child added fades in and grows from 0.92, a child removed or hidden is
