@@ -10380,10 +10380,20 @@ void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& 
 
 void TabControl::OnEnabledChanged(bool enabled) noexcept
 {
+    // W5.9: a disabled tab control ends its reorder drag.
+    if (! enabled)
+        CancelTabReorderDrag(GetHost());
     Panel::OnEnabledChanged(enabled);
     // Nothing keeps moving on a disabled tab control (W5.4): the position and the focus ring land, and the block is released.
     if (! enabled)
         LandSelectionPosition();
+}
+
+void TabControl::OnHidden() noexcept
+{
+    // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag.
+    CancelTabReorderDrag(GetHost());
+    Panel::OnHidden();
 }
 
 float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
@@ -10477,6 +10487,7 @@ std::unique_ptr<Control> TabControl::TakeChild(size_t index) noexcept
 
 void TabControl::ClearChildren() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: the tabs removed end a reorder drag
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     _tabs.clear();
     _selectedIndex.reset();
@@ -10495,6 +10506,8 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
     {
         return false;
     }
+    // W5.9: a tab removed ends a reorder drag (its capture is released without telling anyone, so nothing runs here).
+    CancelTabReorderDrag(GetHost());
     ControlHost* const initialHost      = GetHost();
     const uint64_t focusBeforeObservers = initialHost ? initialHost->_focusRequestRevision : 0u;
     // Cancel forwarded capture while the page is still attached.
@@ -10634,6 +10647,7 @@ void TabControl::SetTabTitle(size_t index, std::wstring title)
            Affects::Paint | Affects::SemanticName,
            [this, index]() noexcept
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab retitled ends a reorder drag
         _tabs[index].measuredTitleWidthDip.reset();
         _tabs[index].measuredTitleTextFormat = nullptr;
         InvalidateTabHeaderLayoutCache();
@@ -10675,6 +10689,7 @@ void TabControl::SetTabClosable(size_t index, bool closable) noexcept
            Affects::Paint | Affects::SemanticState,
            [this]() noexcept
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab made closable or not ends a reorder drag
         InvalidateTabHeaderLayoutCache();
         LandSelectionPosition();
         static_cast<void>(SyncLayout(false));
@@ -10698,6 +10713,7 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
            Affects::Paint | Affects::SemanticState,
            [this, index, visible]() noexcept
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab hidden or shown ends a reorder drag
         if (! visible)
         {
             if (_hoveredTabIndex == index)
@@ -10745,9 +10761,9 @@ void TabControl::SetTabReorderingEnabled(bool enabled) noexcept
            Affects::None,
            [this, enabled]() noexcept
     {
-        if (! enabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
+        if (! enabled)
         {
-            CancelPointerGesture(GetHost());
+            CancelTabReorderDrag(GetHost());
         }
     });
 }
@@ -11484,6 +11500,20 @@ void TabControl::CancelPointerGesture(ControlHost* host) noexcept
     }
 }
 
+void TabControl::CancelTabReorderDrag(ControlHost* host) noexcept
+{
+    if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
+        return;
+    const bool previewed = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index.value();
+    CancelPointerGesture(host);
+    // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints.
+    if (previewed)
+    {
+        RequestVisualContentPreparation(false);
+        RequestInvalidate();
+    }
+}
+
 void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
     if (! _tabReorderingEnabled || ! IsTabReorderPreviewShown())
@@ -11948,8 +11978,14 @@ bool TabControl::OnMouseLeave(ControlHost& host)
 
 void TabControl::OnCaptureLost(ControlHost& host)
 {
+    // W5.9: a reorder drag that loses the capture ends with the order unchanged and no callback.
     const bool hadPressedState = _headerGesture.IsActive();
+    const bool previewed       = IsTabReorderPreviewShown();
     _headerGesture.Reset();
+    if (previewed)
+    {
+        RequestVisualContentPreparation(false);
+    }
     if (hadPressedState)
     {
         Invalidate(host);
@@ -12017,6 +12053,12 @@ bool TabControl::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whee
 
 bool TabControl::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
 {
+    // W5.9: Escape puts a dragged tab back and ends the drag; without an active drag it is left as before.
+    if (virtualKey == VK_ESCAPE && IsTabReorderPreviewShown())
+    {
+        CancelTabReorderDrag(&host);
+        return true;
+    }
     if (GetVisibleTabCount() == 0u)
     {
         return false;
@@ -12169,6 +12211,9 @@ void TabControl::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     const bool hostChanged                 = GetHost() != host;
+    // W5.9: leaving its host ends a reorder drag (the capture it holds is the old host's).
+    if (hostChanged)
+        CancelTabReorderDrag(GetHost());
     Panel::PropagateHost(host);
     if (ownerLifetime.expired())
     {
@@ -12183,6 +12228,7 @@ void TabControl::PropagateHost(ControlHost* host) noexcept
 
 void TabControl::OnBoundsChanged() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: a change of the control's bounds ends a reorder drag
     InvalidateTabHeaderLayoutCache();
     // The tabs move with the control: a moving selection indicator lands (W5.4).
     LandSelectionPosition();
@@ -12193,6 +12239,7 @@ void TabControl::OnBoundsChanged() noexcept
 
 void TabControl::OnFlowDirectionChanged() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: the strip is laid out again: a reorder drag ends
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnFlowDirectionChanged();
     if (ownerLifetime.expired())
@@ -12206,6 +12253,7 @@ void TabControl::OnFlowDirectionChanged() noexcept
 
 void TabControl::OnDensityChanged() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: the tabs are measured again: a reorder drag ends
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnDensityChanged();
     if (ownerLifetime.expired())

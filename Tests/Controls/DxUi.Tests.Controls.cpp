@@ -1399,6 +1399,8 @@ struct TabDragFixture final
     std::vector<std::pair<size_t, size_t>> moves;
     std::vector<D2D1_RECT_F> rest;
     float y = 0.0f;
+    // The tab control, once a test takes it out of its host.
+    std::unique_ptr<DxUi::Control> taken;
 
     explicit TabDragFixture(DxUi::FlowDirection flow = DxUi::FlowDirection::LeftToRight, float width = 640.0f, size_t hidden = SIZE_MAX)
     {
@@ -1436,6 +1438,15 @@ struct TabDragFixture final
         std::wstring order;
         for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
             order.append(index == 0u ? L"" : L",").append(tabs->GetTabTitle(index));
+        return order;
+    }
+    // The visible titles in the model's order: what the strip shows at rest.
+    [[nodiscard]] std::wstring ShownModel() const
+    {
+        std::wstring order;
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            if (tabs->IsTabVisible(index))
+                order.append(order.empty() ? L"" : L",").append(tabs->GetTabTitle(index));
         return order;
     }
     // The visible titles in the order the strip draws them, from its start edge (the right edge in right-to-left).
@@ -1524,6 +1535,60 @@ void TestTabControlDropCommitsTheReorderOnce()
     static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(bravo.left + 2.0f), false, 0u));
     Require(fixture.moves.size() == 1u && fixture.Model() == L"Bravo,Charlie,Alpha,Delta",
             "W5.9: a tab dropped where it started makes no callback and no reorder");
+}
+
+// W5.9: each of these ends a drag with the order unchanged and no callback, and the strip shows the original order again:
+// Escape while the control has the focus, the capture lost, reordering turned off, a structural change of the tabs (a tab
+// added, removed, hidden, shown, retitled, made closable), the control disabled, hidden, resized or leaving its host. The
+// release that follows drops nothing. (A DPI change is proved on the embedded host, which changes it without a window.)
+void TestTabControlDragCancelsKeepTheOrder()
+{
+    using namespace DxUi;
+    // Every cause is tried; those that fail are named before the one requirement that fails.
+    std::string failed;
+    const auto cancels = [&failed](const char* what, auto&& cancel, size_t hidden = SIZE_MAX)
+    {
+        TabDragFixture fixture(FlowDirection::LeftToRight, 640.0f, hidden);
+        auto* const tabs = fixture.tabs;
+        fixture.Start(0u);
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), 0u), "W5.9: the drag move is handled");
+        const bool previewed = fixture.Shown() != fixture.ShownModel();
+        const bool handled   = cancel(fixture);
+        const bool kept =
+            fixture.moves.empty() && tabs->GetTabTitle(0u) == L"Alpha" && tabs->GetTabTitle(1u) == L"Bravo" && tabs->GetTabTitle(2u) == L"Charlie";
+        const bool shown = fixture.Shown() == fixture.ShownModel();
+        static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), false, 0u));
+        const bool dropless = fixture.moves.empty() && tabs->GetTabTitle(0u) == L"Alpha";
+        if (! previewed || ! handled || ! kept || ! shown || ! dropless)
+            failed.append(failed.empty() ? "" : "; ")
+                .append(what)
+                .append(previewed ? "" : " (no preview before)")
+                .append(handled ? "" : " (not handled)")
+                .append(kept ? "" : " (order changed or callback)")
+                .append(shown ? "" : " (strip not in the original order)")
+                .append(dropless ? "" : " (the release dropped)");
+    };
+    cancels("Escape", [](TabDragFixture& f) { return f.tabs->OnKeyDown(f.host, VK_ESCAPE, 0u); });
+    cancels("capture lost", [](TabDragFixture& f) { return f.tabs->OnCaptureLost(f.host), true; });
+    cancels("reordering turned off", [](TabDragFixture& f) { return f.tabs->SetTabReorderingEnabled(false), true; });
+    cancels("a tab added", [](TabDragFixture& f) { return f.tabs->AddTab<Panel>(L"Echo") != nullptr; });
+    cancels("a tab removed", [](TabDragFixture& f) { return f.tabs->RemoveTab(3u), f.tabs->GetTabCount() == 3u; });
+    cancels("a tab hidden", [](TabDragFixture& f) { return f.tabs->SetTabVisible(3u, false), true; });
+    cancels("a tab shown", [](TabDragFixture& f) { return f.tabs->SetTabVisible(3u, true), true; }, 3u);
+    cancels("a tab retitled", [](TabDragFixture& f) { return f.tabs->SetTabTitle(3u, L"Delta, renamed"), true; });
+    cancels("a tab made closable", [](TabDragFixture& f) { return f.tabs->SetTabClosable(3u, true), true; });
+    cancels("the control disabled", [](TabDragFixture& f) { return f.tabs->SetEnabled(false), true; });
+    cancels("the control hidden", [](TabDragFixture& f) { return f.tabs->SetVisible(false), true; });
+    cancels("the control resized", [](TabDragFixture& f) { return f.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 600.0f, 180.0f)), true; });
+    cancels("the control leaving its host",
+            [](TabDragFixture& f)
+    {
+        f.taken = static_cast<Panel*>(f.host.GetRoot())->TakeChild(0u);
+        return f.taken.get() == f.tabs;
+    });
+    if (! failed.empty())
+        std::cout << "  W5.9 cancels that failed: " << failed << '\n';
+    Require(failed.empty(), "W5.9: every cancel cause ends the drag with the order unchanged, no callback and the original order shown");
 }
 
 // W5.9: the slot skips hidden tabs, and in right-to-left the midpoint comparison is mirrored.
@@ -4228,6 +4293,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlDragPreviewsTheOrderWithoutChangingIt);
     DXUI_RUN_TEST(TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft);
     DXUI_RUN_TEST(TestTabControlDropCommitsTheReorderOnce);
+    DXUI_RUN_TEST(TestTabControlDragCancelsKeepTheOrder);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);

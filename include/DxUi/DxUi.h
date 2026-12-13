@@ -3752,6 +3752,7 @@ public:
 
     template <typename TControl, typename... TArgs> TControl* AddTab(std::wstring title, TArgs&&... args)
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab added ends a reorder drag
         const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
         auto* child                            = AddChild<TControl>(std::forward<TArgs>(args)...);
         if (ownerLifetime.expired() || ! child)
@@ -3846,8 +3847,11 @@ protected:
     void OnFlowDirectionChanged() noexcept override;
     void OnDensityChanged() noexcept override;
     void OnHostDpiChanged(ControlHost& host) noexcept override;
-    // Lands the moving selection indicator and focus ring when the tab control is disabled (W5.4).
+    // Lands the moving selection indicator and focus ring when the tab control is disabled (W5.4), and ends a reorder drag
+    // (W5.9).
     void OnEnabledChanged(bool enabled) noexcept override;
+    // Ends a reorder drag (W5.9), then does what Panel::OnHidden does.
+    void OnHidden() noexcept override;
     // Fades the focus ring in or out (W5.4).
     void OnFocusChanged(ControlHost& host, bool focused) override;
 
@@ -3957,6 +3961,9 @@ private:
     friend struct MotionScheduleAccess;
 
     void CancelPointerGesture(ControlHost* host = nullptr) noexcept;
+    // W5.9: ends a reorder drag with the order unchanged and no callback, and repaints the strip in the model's order;
+    // nothing without a reorder drag.
+    void CancelTabReorderDrag(ControlHost* host) noexcept;
 
     struct HeaderGesture
     {
