@@ -7097,6 +7097,8 @@ private:
     [[nodiscard]] bool IsRowContentPending(size_t rowIndex) const;
     // The same question with its answer: Ready without a call for a model that is not an availability.
     [[nodiscard]] ModelRowState GetRowContentState(size_t rowIndex) const;
+    // The accessibility snapshot and providers ask the rows' states and read the pending-state text (W10.3).
+    friend struct EmbeddedAccessibilityAccess;
     // The model's availability, or null: the one test of every reader that walks rows.
     [[nodiscard]] IGridRowAvailability* RowAvailability() const noexcept
     {
