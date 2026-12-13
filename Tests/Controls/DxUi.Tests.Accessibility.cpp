@@ -12552,6 +12552,61 @@ void TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow()
     Require(recorded.events.empty(), std::format("with the focus elsewhere an arrival raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// The focused row raises its Name change when it goes from pending to failed, from failed to pending (a retry) and from failed
+// to ready; a row that is not focused, or any row with the focus on another control, raises nothing.
+void TestAccessibilityFailedGridRowNamesTheFocusedRowOnly()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused");
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "the focused row is pending");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto change        = [&](size_t row, DxUi::ModelRowState state)
+    {
+        recorded.events.clear();
+        model.SetState(row, 1u, state);
+        Require(fixture.grid->NotifyRowStatesChanged(row, 1u, fixture.grid->GetRowRequestGeneration()), "the row changes state");
+        fixture.window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*fixture.Row(row).get(), UIA_NamePropertyId));
+    };
+    const auto requireOneNameChange = [&](const std::wstring& oldName, const std::wstring& newName, const char* what)
+    {
+        Require(recorded.events.size() == 1u && recorded.events[0].kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
+                    recorded.events[0].id == UIA_NamePropertyId && recorded.events[0].oldValue == oldName && recorded.events[0].newValue == newName,
+                std::format("{} raises the focused row's Name change alone (events:{})", what, recorded.Describe()).c_str());
+    };
+
+    change(1u, DxUi::ModelRowState::Failed);
+    requireOneNameChange(L"Loading", L"Unavailable", "pending to failed");
+    change(1u, DxUi::ModelRowState::Pending);
+    requireOneNameChange(L"Unavailable", L"Loading", "failed to pending");
+    change(1u, DxUi::ModelRowState::Failed);
+    requireOneNameChange(L"Loading", L"Unavailable", "pending to failed again");
+    change(2u, DxUi::ModelRowState::Failed);
+    Require(recorded.events.empty(), std::format("a row that is not focused raises nothing (events:{})", recorded.Describe()).c_str());
+    change(1u, DxUi::ModelRowState::Ready);
+    const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+    Require(readyName.has_value() && readyName->find(L"Row 1 0") != std::wstring::npos, "the ready row is named by its cells");
+    requireOneNameChange(L"Unavailable", *readyName, "failed to ready");
+
+    fixture.window.Host().SetFocusControl(fixture.button, false);
+    fixture.window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId));
+    change(3u, DxUi::ModelRowState::Failed);
+    Require(recorded.events.empty(), std::format("with the focus elsewhere a failure raises nothing (events:{})", recorded.Describe()).c_str());
+    change(3u, DxUi::ModelRowState::Pending);
+    Require(recorded.events.empty(), std::format("with the focus elsewhere a retry raises nothing (events:{})", recorded.Describe()).c_str());
+}
+
 // Scrolling pending rows into view raises no Name, ItemStatus or structure change for them.
 void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
 {
@@ -12642,6 +12697,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityOnDemandPendingGridCellReadsNothing);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
+    DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);
     DXUI_RUN_TEST(TestAccessibilityActionsReportControlsDestroyedByCallbacks);

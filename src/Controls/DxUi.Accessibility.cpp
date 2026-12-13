@@ -16105,9 +16105,10 @@ template <typename Connected>
     return connected();
 }
 
-// W10.3: rows whose content arrived changed their names and their cells. Only the focused row says so, by its Name, so a
-// screen reader hears the row it is on and nothing for the others: no structure change (the rows existed), no focus or
-// selection change. A row that became pending again, and any other change of a Grid's rows and cells, raises nothing here.
+// W10.3: rows whose content arrived, failed, or is asked again after a failure changed their names and their cells. Only the
+// focused row says so, by its Name, when its name changed between two publications and it was not ready in at least one of
+// them, so a screen reader hears the row it is on and nothing for the others: no structure change (the rows existed), no
+// focus or selection change. Any other change of a Grid's rows and cells raises nothing here.
 template <typename Connected>
 [[nodiscard]] bool RaiseGridFocusedRowArrival(WindowHostAccessibilityTarget& target,
                                               const AccessibilitySnapshot& current,
@@ -16123,7 +16124,8 @@ template <typename Connected>
     const uint64_t rowId                                     = current.focusedFragment->gridRowId;
     const AccessibilityGridRowSnapshotRecord* const previous = FindSnapshotGridRowRecord(before, rowId);
     const AccessibilityGridRowSnapshotRecord* const arrived  = FindSnapshotGridRowRecord(record, rowId);
-    if (! previous || ! arrived || ! previous->gridRowPending || arrived->gridRowPending || previous->gridRowAccessibleName == arrived->gridRowAccessibleName)
+    if (! previous || ! arrived || (! previous->gridRowPending && ! arrived->gridRowPending) ||
+        previous->gridRowAccessibleName == arrived->gridRowAccessibleName)
         return true;
     if (! connected())
         return false;
