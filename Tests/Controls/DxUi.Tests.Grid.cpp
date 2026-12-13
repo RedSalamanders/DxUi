@@ -6638,6 +6638,85 @@ void TestGridPendingRowsReadNoContent()
     Require(fixture.model.runCalls == 2u, std::format("a ready run and a pending run: two GetRowRun ({} calls)", fixture.model.runCalls).c_str());
 }
 
+// The rows of a PendingRowsGridModel through IGridModel alone: a model that is not an availability, whose every row is read.
+class PlainForwardingGridModel final : public DxUi::IGridModel
+{
+public:
+    explicit PlainForwardingGridModel(const PendingRowsGridModel& rows) noexcept : _rows(&rows)
+    {
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return _rows->GetRowCount();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return _rows->GetColumnCount();
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        return _rows->GetColumn(column);
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        _rows->GetCellData(row, column, cell);
+    }
+    [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
+    {
+        return _rows->GetRowStyle(row);
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return _rows->GetStableRowId(row);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return _rows->FindRowByStableId(id);
+    }
+
+private:
+    const PendingRowsGridModel* _rows;
+};
+
+// Grid close round, point 1: every assignment of an availability model keeps the asynchronous-row block, the same pointer again
+// and another availability alike; only a model that is not an availability drops it, and its rows are read as before W10.3.
+void TestGridReassignedAvailabilityKeepsPendingRows()
+{
+    PendingGridWindow fixture(100u);
+    const auto paintReadsNoPendingRow = [&](PendingRowsGridModel& model, const char* assignment)
+    {
+        model.ResetCounts();
+        const size_t requestsBefore = model.requests.size();
+        fixture.Paint();
+        std::cout << std::format("    {}: {} pending cell reads, {} pending style reads, {} GetRowRun, {} wants sent\n",
+                                 assignment,
+                                 model.pendingCellReads,
+                                 model.pendingStyleReads,
+                                 model.runCalls,
+                                 model.requests.size() - requestsBefore);
+        Require(
+            model.pendingCellReads == 0u && model.pendingStyleReads == 0u,
+            std::format("{}: no content of a pending row is read ({} cell reads, {} style reads)", assignment, model.pendingCellReads, model.pendingStyleReads)
+                .c_str());
+        Require(model.runCalls > 0u, std::format("{}: the Grid asks the row availability", assignment).c_str());
+        Require(model.requests.size() == requestsBefore + 1u, std::format("{}: the paint sends one want", assignment).c_str());
+    };
+    paintReadsNoPendingRow(fixture.model, "first assignment");
+    fixture.grid->SetModel(&fixture.model);
+    paintReadsNoPendingRow(fixture.model, "the same model again");
+    PendingRowsGridModel other(100u);
+    fixture.grid->SetModel(&other);
+    paintReadsNoPendingRow(other, "another availability model");
+    PlainForwardingGridModel plain(other);
+    fixture.grid->SetModel(&plain);
+    other.ResetCounts();
+    fixture.Paint();
+    Require(other.runCalls == 0u && other.pendingCellReads > 0u, "a model that is not an availability: its rows are read, none is asked for availability");
+    fixture.grid->SetModel(&other);
+    paintReadsNoPendingRow(other, "an availability model after a plain one");
+    std::cout << "PASS Grid close round: every assignment of an availability model keeps its pending rows unread\n";
+}
+
 // Test 2: one want for a resting viewport, with one viewport of overscan each side, replacing the previous one; none after an
 // arrival that covers it; a jump far away waits until the list rests 50 ms.
 void TestGridPendingRowsAreRequestedOnceWithOverscan()
@@ -7935,6 +8014,7 @@ void RunGridTests()
     const auto stopVerifying = wil::scope_exit([] { DxUi::Grid::DebugSetDataPathVerification(DxUi::Grid::DataPathVerification::Off); });
 #endif
     DXUI_RUN_TEST(TestGridPendingRowsReadNoContent);
+    DXUI_RUN_TEST(TestGridReassignedAvailabilityKeepsPendingRows);
     DXUI_RUN_TEST(TestGridPendingRowsAreRequestedOnceWithOverscan);
     DXUI_RUN_TEST(TestGridRowArrivalRepaintsOnlyTheArrivedRows);
     DXUI_RUN_TEST(TestGridRowArrivalRefusals);
