@@ -265,6 +265,17 @@ source file do not run at the same time.
     sanitizer runs of those suites pass, and the product correction above is what protects an application.
   - [x] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
     suite passes whole. It passed whole on 13 December 2026, with the two tests corrected.
+- [x] Three tests of the tooling list failed on the branch and were corrected in part 1 (13 December 2026): the
+  motion core allow list (the layout glide flags, the `Tree` glide state and the shared element colours added with
+  true reasons, four stale entries removed), the one way to assign a property (the three panel glide setters now
+  assign through it; `PageIndicator` checks that it still lives after a call that can run application code; the two
+  `Grid` state texts and the no-op `ThroughputGraph` duration are allowed with their reasons), and the plan
+  anchors (this plan now anchors 16 open points to code). The reduced validation run before a push does not
+  include these tests, and the workers skip the tooling tests: the WHOLE tooling list runs before a pull request is
+  called ready.
+- [ ] `Grid::SetPendingStateText` and `SetFailedStateText` store their text and publish nothing: a text changed
+  while pending or failed rows are shown keeps the old accessible name until something else publishes (read in the
+  code, not tested). Set the texts before rows are shown; to correct or to state as the contract.
 
 ## B — Compositor
 
