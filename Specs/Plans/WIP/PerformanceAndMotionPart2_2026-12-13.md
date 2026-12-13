@@ -233,14 +233,17 @@ source file do not run at the same time.
 - [ ] The embedded host delivers a pointer move twice.
 - [ ] UI Automation raises no bounds-changed event for rich elements.
 - [ ] Thumb sizes at 150 and 175%.
-- [ ] Found while proving part 1 with the sanitizer (13 December 2026), in pull request 406 at the time of writing:
-  - [ ] The `Grid` asks its model from its pointer leave while the host resets its interaction state (detach, root
+- [ ] Found while proving part 1 with the sanitizer (13 December 2026):
+  - [x] The `Grid` asked its model from its pointer leave while the host reset its interaction state (detach, root
     replacement, `ResetInteractionState`), which `main` did not. A caller whose model dies before its host breaks the
-    contract of `SetModel`, but it was harmless before: now a window that closes with the pointer over a row reads a
-    destroyed model. To correct: the leave asks the model nothing during the reset; the same check for the `Tree`.
-  - [ ] `Grid::SetModel` forgets the row availability when an availability model is assigned while the
-    asynchronous-row state exists (the second assignment, even of the same model): pending rows are then read as
-    ready, without a placeholder and without a want.
+    contract of `SetModel`, but it was harmless before: a window that closed with the pointer over a row read a
+    destroyed model. Corrected in part 1: during the reset the leave invalidates the whole `Grid` as on `main` and
+    asks the model nothing (5 calls before, 0 after, for a hovered, a focused and a captured `Grid`, at a detach, a
+    root replacement and `ResetInteractionState`). The `Tree` asked nothing and is unchanged.
+  - [x] `Grid::SetModel` forgot the row availability when an availability model was assigned while the
+    asynchronous-row state existed (the second assignment, even of the same model): pending rows were then read as
+    ready, without a placeholder and without a want. Corrected in part 1: an availability keeps or creates the
+    state; only a model that is not one frees it.
   - [x] Nine tests declared their model after their host, so the model died first (`Controls.Tests.RetainedTextLayouts`,
     `Embedded.Tests.EmbeddedAccessibility`, `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`):
     reordered on 13 December 2026, with one more in `Embedded.Tests.EmbeddedTextInput` and the two the sanitizer met
