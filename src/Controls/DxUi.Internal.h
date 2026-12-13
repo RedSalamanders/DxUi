@@ -184,6 +184,12 @@ struct ControlModelQueryAccess
     {
         return static_cast<Detail::AccessibilityControlKind>(control._accessibilityKind);
     }
+    // Whether the host is resetting its interaction state (detach, a root replaced, ResetInteractionState): a model owner told of
+    // it there asks its model nothing, since the caller's model may already be gone at a detach and the other two repaint all.
+    [[nodiscard]] static bool IsResettingInteractionState(const ControlHost& host) noexcept
+    {
+        return host._resettingInteractionState;
+    }
     // Called by a library control class's constructor, after its bases': the most derived library class wins.
     static void SetAccessibilityKind(Control& control, Detail::AccessibilityControlKind kind) noexcept
     {

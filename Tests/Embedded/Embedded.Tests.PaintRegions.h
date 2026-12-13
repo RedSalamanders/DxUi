@@ -2557,12 +2557,202 @@ __declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(Graphi
     std::cout << "PASS W10.1 a hover's partial paint keeps a Grid's known animated-cells answer (the next tick asks at most " << most << " cells)\n";
 }
 
+// The grid-hover model, counting every IGridModel call made of it.
+class CountingEveryCallGridModel final : public DxUi::IGridModel
+{
+public:
+    mutable size_t calls = 0u;
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetRowCount();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetColumnCount();
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetColumn(column);
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        ++calls;
+        PaintRegionScript::g_hoverGridModel.GetCellData(row, column, cell);
+    }
+    [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetRowStyle(row);
+    }
+    [[nodiscard]] size_t GetGroupCount() const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetGroupCount();
+    }
+    [[nodiscard]] DxUi::GridGroupDesc GetGroup(size_t groupIndex) const override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetGroup(groupIndex);
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetStableRowId(row);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.FindRowByStableId(id);
+    }
+};
+
+// A flat Tree model of 200 rows, counting every ITreeModel call made of it.
+class CountingEveryCallTreeModel final : public DxUi::ITreeModel
+{
+public:
+    mutable size_t calls = 0u;
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        ++calls;
+        return 200u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        ++calls;
+        item      = {};
+        item.id   = 1u + visibleIndex;
+        item.text = L"Row " + std::to_wstring(visibleIndex);
+    }
+    [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
+    {
+        ++calls;
+        return itemId >= 1u && itemId <= 200u ? std::optional<size_t>(static_cast<size_t>(itemId - 1u)) : std::nullopt;
+    }
+    [[nodiscard]] std::shared_ptr<const DxUi::IPreparedTreeAccessibilityRows> CapturePreparedAccessibilityRows() const noexcept override
+    {
+        ++calls;
+        return {};
+    }
+};
+
+enum class ResetCaller
+{
+    Detach,      // EmbeddedHost::Detach, as a scene's destructor makes it
+    ReplaceRoot, // ControlHost::SetRoot with another root
+    Reset,       // ControlHost::ResetInteractionState
+};
+
+[[nodiscard]] inline const char* ResetCallerName(ResetCaller caller) noexcept
+{
+    switch (caller)
+    {
+        case ResetCaller::Detach: return "detach";
+        case ResetCaller::ReplaceRoot: return "root replaced";
+        case ResetCaller::Reset: return "ResetInteractionState";
+    }
+    return "?";
+}
+
+inline void ApplyResetCaller(EmbeddedParityScene& scene, ResetCaller caller)
+{
+    switch (caller)
+    {
+        case ResetCaller::Detach: scene.view.Detach(); break;
+        case ResetCaller::ReplaceRoot: scene.SetRoot(std::make_unique<DxUi::Panel>()); break;
+        case ResetCaller::Reset: scene.Host().ResetInteractionState(); break;
+    }
+}
+
+// Grid close round, point 2: the host resetting its interaction state (detach, a root replaced, ResetInteractionState) tells the
+// hovered, focused or captured Grid, which then asks its model nothing: a caller's model may already be gone at a detach (a
+// model declared after its host), and the other two callers repaint the whole host. The Tree is held to the same.
+__declspec(noinline) inline void TestInteractionResetAsksNoModel(GraphicsFixture& gpu)
+{
+    enum class GridState
+    {
+        Hovered,
+        HoveredFocused,
+        Captured,
+    };
+    constexpr std::array<ResetCaller, 3u> kCallers{ResetCaller::Detach, ResetCaller::ReplaceRoot, ResetCaller::Reset};
+    std::vector<std::string> failures;
+    for (const GridState state : {GridState::Hovered, GridState::HoveredFocused, GridState::Captured})
+    {
+        const char* const stateName = state == GridState::Hovered          ? "row hovered"
+                                      : state == GridState::HoveredFocused ? "row hovered, Grid focused"
+                                                                           : "press captured";
+        for (const ResetCaller caller : kCallers)
+        {
+            CountingEveryCallGridModel model;
+            EmbeddedParityScene scene(gpu.device.get());
+            scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+            auto root  = std::make_unique<DxUi::Panel>();
+            auto* grid = root->AddChild<DxUi::Grid>();
+            grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+            grid->SetModel(&model);
+            scene.SetRoot(std::move(root));
+            Frame(scene);
+            const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(7u, 0u);
+            Check(cell.has_value(), "the row to hover is visible");
+            const D2D1_POINT_2F point = D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f);
+            scene.Pointer(ParityPointer::Move, point);
+            Frame(scene);
+            if (state == GridState::HoveredFocused)
+            {
+                scene.Host().SetFocusControl(grid, false);
+                Frame(scene);
+                Check(scene.Host().GetFocusControl() == grid, "the Grid is focused");
+            }
+            if (state == GridState::Captured)
+            {
+                scene.Pointer(ParityPointer::Down, point);
+                Frame(scene);
+                Check(scene.Host().GetCapturedControl() == grid, "the press on a row captures the pointer for the Grid");
+            }
+            Check(grid->DebugGetHoveredRow().has_value() && scene.Host().DebugGetHoveredControl() == grid, "the Grid is hovered");
+            model.calls = 0u;
+            ApplyResetCaller(scene, caller);
+            std::cout << "  Grid, " << stateName << ", " << ResetCallerName(caller) << ": " << model.calls << " model calls\n";
+            if (model.calls != 0u)
+                failures.push_back(std::format("Grid, {}, {}: {} model calls", stateName, ResetCallerName(caller), model.calls));
+        }
+    }
+    for (const ResetCaller caller : kCallers)
+    {
+        CountingEveryCallTreeModel model;
+        EmbeddedParityScene scene(gpu.device.get());
+        scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* tree = root->AddChild<DxUi::Tree>();
+        tree->SetBounds(D2D1::RectF(20.0f, 12.0f, 400.0f, 468.0f));
+        tree->SetModel(&model);
+        scene.SetRoot(std::move(root));
+        Frame(scene);
+        scene.Pointer(ParityPointer::Move, D2D1::Point2F(80.0f, 120.0f));
+        Frame(scene);
+        Check(scene.Host().DebugGetHoveredControl() == tree, "the Tree is hovered");
+        model.calls = 0u;
+        ApplyResetCaller(scene, caller);
+        std::cout << "  Tree, row hovered, " << ResetCallerName(caller) << ": " << model.calls << " model calls\n";
+        if (model.calls != 0u)
+            failures.push_back(std::format("Tree, row hovered, {}: {} model calls", ResetCallerName(caller), model.calls));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "the host resetting its interaction state asks the Grid's or the Tree's model nothing");
+    std::cout << "PASS Grid close round: a reset of the interaction state asks no model (detach, root replaced, ResetInteractionState)\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
     TestVerifierLeavesGridBookkeeping(gpu);
     TestGridHoverCountsBetweenPixels(gpu);
     TestGridHoverKeepsTheAnimatedCellsAnswer(gpu);
+    TestInteractionResetAsksNoModel(gpu);
 }
 } // namespace GridCutRegions
 

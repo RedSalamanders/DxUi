@@ -6953,9 +6953,10 @@ bool Grid::OnMouseLeave(ControlHost& host)
     const bool hadHoverOrHotState = _hoveredRow.has_value() || _hoveredColumn.has_value() || _verticalScrollbarHotPart != ScrollbarHotPart::None ||
                                     _horizontalScrollbarHotPart != ScrollbarHotPart::None;
     // W10.1 slice E: a hovered row alone (no header hover, no hot scrollbar part) repaints only that row when the pointer leaves.
+    // Not while the host resets its interaction state: the whole Grid is invalidated then, which asks the model nothing.
     const std::optional<uint64_t> previousHoveredRow = _hoveredRow;
-    const bool rowHoverOnly =
-        previousHoveredRow.has_value() && _verticalScrollbarHotPart == ScrollbarHotPart::None && _horizontalScrollbarHotPart == ScrollbarHotPart::None;
+    const bool rowHoverOnly = previousHoveredRow.has_value() && _verticalScrollbarHotPart == ScrollbarHotPart::None &&
+                              _horizontalScrollbarHotPart == ScrollbarHotPart::None && ! ControlModelQueryAccess::IsResettingInteractionState(host);
     _hoveredRow.reset();
     _hoveredColumn.reset();
     UpdateScrollbarHotState(HitInfo{});
