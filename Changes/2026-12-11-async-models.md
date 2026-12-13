@@ -14,8 +14,8 @@
     only the arrived rows in view and reads nothing; a stale generation (`GetRowRequestGeneration`), a model that is not
     an availability, or a call from another thread is refused. `SetPendingStateText` stores the accessible status text.
   - New counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`, `gridStaleArrivals`,
-    `gridPlaceholderCells`. A model that does not opt in makes the same calls as before. Not yet: accessibility, the
-    Tree, the bar's pulse, tokens and documentation.
+    `gridPlaceholderCells`. A model that does not opt in makes the same calls as before. Not yet: the Tree, the bar's
+    pulse, tokens and documentation.
   - The Grid's other readers leave a pending or failed row's content alone, one `GetRowRun` per run. Its identity stays
     synchronous: hit testing, selection, ranges, select-all, keyboard navigation and focus are unchanged. The
     animation probe skips pending rows, so a Grid resting on them asks for no frame. A hovered pending row draws hover
@@ -26,5 +26,11 @@
   - `InspectFocusedCell` and `IsFocusedCellClipped` answer false for a pending row; `GetCellLayoutMetrics` gives the
     metrics of an empty text cell; `GetVisibleWorkMetrics` counts its cells in the new `visiblePendingCellCount`; the
     debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  - UI Automation reads no content of a pending or failed row either (the snapshot, a selected row out of view,
+    `GetItem` and a cell's actions), one `GetRowRun` per run. The row keeps its index, id and count; its Name is the
+    pending-state text ("Loading" by default; a failed row has no text of its own and says the same); its cells have no
+    Name, that text as ItemStatus, and no Toggle, Value or RangeValue pattern.
+  - Rows that arrive in view publish again; only the focused row raises its Name change. No other row, no structure,
+    focus or selection change; rows that become pending by scrolling raise nothing.
   - The Grid keeps its asynchronous-row state in one block allocated for a model that is an `IGridRowAvailability`:
     a Grid without such a model grows by one pointer.

@@ -2090,7 +2090,7 @@ bool Grid::NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t genera
 
 void Grid::SetPendingStateText(std::wstring text)
 {
-    // Read by the accessibility of pending rows (a later slice of W10.3); empty means the English default "Loading".
+    // Read by the accessibility of pending rows (W10.3); empty means the English default "Loading".
     // Kept in the asynchronous-row block; an empty text on a Grid without the block allocates nothing.
     if (! _rowState)
     {

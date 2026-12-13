@@ -2140,6 +2140,18 @@ read, drops only that request: the rest of the window still publishes, and its r
 `UIA_E_ELEMENTNOTAVAILABLE`. No returned row mixes cell values from superseded and current captures. Native
 materialization flushes immediately on its owner, while ordinary mutations retain lazy publication and event coalescing.
 
+A Grid whose model is also an `IGridRowAvailability` (plan W10.3) asks the model whether a row's content is there before it
+reads it, once per run of rows that share a state; a model that is not one is read exactly as before. A row the model
+reports Pending or Failed is still a row to a screen reader: it keeps its index, its id, its place in the row count and its
+selection and focus. Its content is not read, for the rows in view, a selected row out of view, a row a client asks for
+through `GetItem`, or a cell's action. Its Name is the Grid's pending-state text (`SetPendingStateText`, by default
+"Loading"); a Failed row has no text of its own and says the same. Each of its cells has an empty Name, the pending-state
+text as its ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its
+content. When rows in view arrive (`NotifyRowStatesChanged`), the next publication reads them. If the focused row is among
+them, its Name change is raised from the row's element; nothing else is raised: no event for the other arrived rows, no
+structure change (the rows existed), no focus or selection change. Rows that become pending because the list scrolled raise
+nothing either.
+
 For a native HWND host, a foreign-thread `GetItem` that needs an uncached row dispatches a bounded request
 to the window thread, which must pump messages. In an embedded host, snapshot-backed requests for rows
 already present may be read from any thread; materializing a new offscreen row is owner-thread-only and

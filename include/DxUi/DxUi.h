@@ -1520,7 +1520,8 @@ struct ModelRowRun
 // focuses it and reads no cell, so it is never a checkbox press; double-clicking it activates the row. Its checkboxes do not
 // toggle. Ctrl+C with any selected row pending or failed is refused: the key stays unhandled and nothing is requested.
 // InspectFocusedCell and IsFocusedCellClipped answer false for it, GetCellLayoutMetrics gives the metrics of an empty text
-// cell, and GetVisibleWorkMetrics counts its cells apart in visiblePendingCellCount. The animation probe skips it.
+// cell, and GetVisibleWorkMetrics counts its cells apart in visiblePendingCellCount. The animation probe skips it. UI Automation
+// names it, and gives its cells' ItemStatus, by the Grid's pending-state text, and announces only the focused row's arrival.
 class IGridRowAvailability
 {
 public:
