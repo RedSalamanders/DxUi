@@ -12552,6 +12552,24 @@ void TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow()
     Require(recorded.events.empty(), std::format("with the focus elsewhere an arrival raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// A failed-state text set on a Grid whose model is no availability is kept through a model change, as the pending-state text
+// is, and names the failed rows of the availability assigned later.
+void TestAccessibilityFailedStateTextOutlivesAPlainModel()
+{
+    PendingAccessibilityGridModel plain(100u);
+    PendingAccessibilityGridModel otherPlain(100u);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(3u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow fixture(plain);
+    fixture.grid->SetFailedStateText(L"Could not load");
+    fixture.grid->SetModel(&otherPlain);
+    fixture.grid->SetModel(&model);
+    fixture.AttachAndRebuild(model);
+    Require(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId) == L"Could not load",
+            "a failed-state text set before an availability names its failed rows");
+    Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Loading", "the pending rows keep the default text");
+}
+
 // The focused row raises its Name change when it goes from pending to failed, from failed to pending (a retry) and from failed
 // to ready; a row that is not focused, or any row with the focus on another control, raises nothing.
 void TestAccessibilityFailedGridRowNamesTheFocusedRowOnly()
@@ -12698,6 +12716,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
+    DXUI_RUN_TEST(TestAccessibilityFailedStateTextOutlivesAPlainModel);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);
     DXUI_RUN_TEST(TestAccessibilityActionsReportControlsDestroyedByCallbacks);

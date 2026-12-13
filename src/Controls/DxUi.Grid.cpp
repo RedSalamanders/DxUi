@@ -1704,7 +1704,8 @@ void Grid::SetModel(IGridModel* model) noexcept
     _model = model;
     // W10.3: the model's row availability, found once here; nothing asks for it per paint. The old model's want is dropped
     // unsent: the caller may retire that model as soon as this returns.
-    // The block of asynchronous-row state exists for a model that is an availability; a text set before any model keeps it.
+    // The block of asynchronous-row state exists for a model that is an availability; a pending-state or failed-state text set
+    // before any model keeps it.
     IGridRowAvailability* const availability = dynamic_cast<IGridRowAvailability*>(model);
     if (availability && ! _rowState)
     {
@@ -1718,7 +1719,7 @@ void Grid::SetModel(IGridModel* model) noexcept
             Failure::FailAllocation();
         }
     }
-    else if (_rowState && _rowState->pendingStateText.empty())
+    else if (_rowState && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
         _rowState.reset();
     if (_rowState)
     {
