@@ -198,9 +198,12 @@ source file do not run at the same time.
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
     - [ ] The design system preview and the gallery captures of the placeholders (light, dark and High Contrast,
       and a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
-    - [ ] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
+    - [x] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
-      UI Automation name and its cells' status (in pull request 406 at the time of writing).
+      UI Automation name and its cells' status. Built in part 1 (13 December 2026). The focused row announces its
+      name when it changes between two publications and it was not ready in at least one of them (pending to
+      failed, failed to pending, failed to ready, pending to ready); nothing else is raised. Not tested: a ready
+      row that becomes pending or failed while focused.
     - [ ] An independent review.
   - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
     arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
