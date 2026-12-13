@@ -181,7 +181,10 @@ source file do not run at the same time.
     ([fragment](../../../Changes/2026-12-11-async-models.md)).
   - **Why**: the `Tree` still answers synchronously, and the gate, documentation and review are open.
   - **Change**:
-    - [ ] The placeholders' slow pulse ("Slow pulse") (in pull request 406 at the time of writing).
+    - [x] The placeholders' slow pulse ("Slow pulse"): 20 steps a second over a 2,000 ms period. Measured in Release
+      on a 1,200 by 800 DIP window: a step costs 1.3 to 2.8 ms of the UI thread (25 to 57 ms a second) on WARP and
+      on the hardware adapter. Left open: with a viewport full of pending rows a step presents the whole window and
+      costs more than a whole repaint (2.8 against 2.1 ms on WARP); the cause in the window host is not found.
     - [ ] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
       children are pending, where the model publishes one row of its own ("Model publishes a row").
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
