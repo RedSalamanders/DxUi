@@ -1,9 +1,9 @@
 # Performance and motion plan, part 2: what remains of motion, layers and scale, 13 December 2026
 
 Status: ACTIVE — created on 13 December 2026, when the developer closed the
-[performance and motion plan](../Done/PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec with the
-remaining part, remove it from the previous one and move it to done". This plan holds everything that remains of it.
-A ticked item is implemented; an unticked item is not. A box marked "in pull request 406 at the time of writing" is
+[performance and motion plan](../Done/PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec with
+the remaining part, remove it from the previous one and move it to done". This plan holds everything that remains of
+it. A ticked item is implemented; an unticked item is not. A box marked "in pull request 406 at the time of writing" is
 work a worker was doing when this plan was written; it is ticked only when it lands with its tests.
 
 - **Owning contracts**: [performance and resources](../../Core/Core_PerformanceAndResources.md),
@@ -86,8 +86,10 @@ source file do not run at the same time.
 
 - [ ] **W5.4 Motion in every control (rest).**
   - **Part 1**: slice one ([fragment](../../../Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
-    `ProgressBar`, `ThroughputGraph`, `PageIndicator`, `TabControl` selection, `Splitter`, `NumericStepper`,
-    `ColorSwatch` and the `ColorPicker` focus ring, with the shared motion probe and the frozen-progress captures.
+    `ProgressBar`, `ThroughputGraph`,
+    `PageIndicator` (`PageIndicator::SetPageCount` (`src/Controls/DxUi.Controls.cpp:6700`)), `TabControl` selection,
+    `Splitter`, `NumericStepper`, `ColorSwatch` and the `ColorPicker` focus ring, with the shared motion probe and the
+    frozen-progress captures.
   - **Why**: the state changes users notice most should move through the motion core; the rows below still use their
     own patterns or snap.
   - **Change**: the allocation proof on the window host. Slices two and three: the item does not name them, so these
@@ -95,11 +97,13 @@ source file do not run at the same time.
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
-    - `Grid` hover and selection highlight and sort glyph (`spring.micro`), spinner and marquee (`curve.loop`,
-      `steps` for the spinner); rows after sort and column resize and reorder drop are `W5.5`.
+    - `Grid` hover and selection highlight and sort
+      glyph (`Grid::SetSortSpec` (`src/Controls/DxUi.Grid.cpp:2267`)) (`spring.micro`), spinner and
+      marquee (`curve.loop`, `steps` for the spinner); rows after sort and column resize and reorder drop are `W5.5`.
     - `ComboBox` popup open and close (`spring.spatial` offset and `curve.fade`) and item highlight (`spring.micro`).
     - `MenuPopup` open and close, row highlight and slider item; `MenuBar` item highlight.
-    - `TooltipLayer` show and hide (`curve.fade`, with the tooltip state machine).
+    - `TooltipLayer` (`TooltipLayer::SetTooltip` (`src/Controls/DxUi.Controls.cpp:14775`)) show and hide (`curve.fade`,
+      with the tooltip state machine).
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` (clock owned by `W3.2`; to confirm
       whether it is still owed).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
@@ -113,15 +117,18 @@ source file do not run at the same time.
   - **Needs**: nothing new. **Size**: L.
 
 - [ ] **W5.5 Layout transitions (rest).**
-  - **Part 1**: the shared before/after recorder, the `Tree`'s expand and collapse glide, and `StackPanel`'s opt-in
-    `SetLayoutTransitionEnabled` (off by default) ([fragment](../../../Changes/2026-12-08-layout-transitions.md)).
+  - **Part 1**: the shared before/after recorder, the `Tree`'s expand and collapse
+    glide (`Tree::BeginTreeExpansionAnimation` (`src/Controls/DxUi.Tree.cpp:4674`)), and `StackPanel`'s opt-in
+    `SetLayoutTransitionEnabled` (`src/Controls/DxUi.Controls.cpp:13002`) (off by default)
+    ([fragment](../../../Changes/2026-12-08-layout-transitions.md)).
   - **Why**: panels, `Grid` rows and `TabControl` reorder still jump.
   - **Change**:
-    - [x] `FlexPanel` and `FormPanel` adopt the recorder, opt-in per panel (`SetLayoutTransitionEnabled`, off by
-      default). Built in part 1 (13 December 2026): a wrapped `FlexPanel` child glides in X and in Y; in a `FormPanel`
-      the rows below a field that grows glide. Not tested: a layout pass that stops midway (only passes refused
-      before any bounds are set); the size of the two panels before the change was not measured (the new flag sits
-      in existing padding by reading).
+    - [x] `FlexPanel` and `FormPanel` adopt the
+      recorder (`FlexPanel::ApplyLayout` (`src/Controls/DxUi.Layout.cpp:1771`)), opt-in per
+      panel (`SetLayoutTransitionEnabled`, off by default). Built in part 1 (13 December 2026): a wrapped `FlexPanel`
+      child glides in X and in Y; in a `FormPanel` the rows below a field that grows glide. Not tested: a layout pass
+      that stops midway (only passes refused before any bounds are set); the size of the two panels before the change
+      was not measured (the new flag sits in existing padding by reading).
     - [ ] A removed child fades out as a short-lived picture from `W5.6`'s snapshot (today it is removed at once).
     - [ ] `Grid` visible rows glide after a sort or an insert.
     - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
@@ -132,7 +139,8 @@ source file do not run at the same time.
   - **Needs**: `W5.6` (the snapshot). **Size**: M.
 
 - [ ] **W5.6 Connected transitions (rest).**
-  - **Part 1**: `PageHost` transitions drawn from the pages' content, with the connected element's flight
+  - **Part 1**: `PageHost` (`PageHost::SetPage` (`src/Controls/DxUi.Controls.cpp:1979`)) transitions drawn from the
+    pages' content, with the connected element's flight
     ([fragment](../../../Changes/2026-12-07-connected-transitions.md)).
   - **Why**: what the item's gate still lacks (to confirm: part 1 left no record row for this item; the list below
     compares the gate with the fragment).
@@ -157,13 +165,14 @@ source file do not run at the same time.
     device drew that shape under clips, never on the hardware adapter); `ID2D1Device::ClearResources` before the
     bake makes the seed pass. Dropping the backdrop cache, the popup surface cache or both changes nothing. Still to
     decide: a named exception in the parity oracle, a bake on a context of its own, or nothing. To check (unproven):
-    that `EnsurePopupShadowBitmap` never bakes the retained shadow under a region pass's clip.
+    that `EnsurePopupShadowBitmap` (`src/Controls/DxUi.cpp:1104`) never bakes the retained shadow under a region pass's
+    clip.
   - **Gate**: the 200 window seeds in Debug, run; a short third review; the focus-taking menu suites run on it.
   - **Needs**: nothing. **Size**: S.
 
 - [ ] **W5.13 Crisp geometry in motion (rest).**
   - **Part 1**: hairlines on whole device pixels, and the device-scale paint of translated subtrees (the developer:
-    "Keep it") with the new `ControlHost::GetPaintScale()`
+    "Keep it") with the new `ControlHost::GetPaintScale()` (`src/Controls/DxUi.WindowHost.cpp:4167`)
     ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)).
   - **Why**: several checks are open.
   - **Change**: write the gate's text. Explained in part 1 (13 December 2026) and named in the test with its
@@ -206,8 +215,9 @@ source file do not run at the same time.
     - [ ] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
       children are pending, where the model publishes one row of its own ("Model publishes a row").
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
-    - [ ] The design system preview and the gallery captures of the placeholders (light, dark and High Contrast,
-      and a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
+    - [ ] The design system preview and the gallery captures of the
+      placeholders (`Grid::PlaceholderOpacity` (`src/Controls/DxUi.Grid.cpp:5022`)) (light, dark and High Contrast, and
+      a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
     - [x] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
       UI Automation name and its cells' status. Built in part 1 (13 December 2026). The focused row announces its
@@ -234,20 +244,21 @@ source file do not run at the same time.
 - [ ] UI Automation raises no bounds-changed event for rich elements.
 - [ ] Thumb sizes at 150 and 175%.
 - [ ] Found while proving part 1 with the sanitizer (13 December 2026):
-  - [x] The `Grid` asked its model from its pointer leave while the host reset its interaction state (detach, root
-    replacement, `ResetInteractionState`), which `main` did not. A caller whose model dies before its host breaks the
-    contract of `SetModel`, but it was harmless before: a window that closed with the pointer over a row read a
-    destroyed model. Corrected in part 1: during the reset the leave invalidates the whole `Grid` as on `main` and
-    asks the model nothing (5 calls before, 0 after, for a hovered, a focused and a captured `Grid`, at a detach, a
-    root replacement and `ResetInteractionState`). The `Tree` asked nothing and is unchanged.
-  - [x] `Grid::SetModel` forgot the row availability when an availability model was assigned while the
-    asynchronous-row state existed (the second assignment, even of the same model): pending rows were then read as
-    ready, without a placeholder and without a want. Corrected in part 1: an availability keeps or creates the
-    state; only a model that is not one frees it.
-  - [x] Nine tests declared their model after their host, so the model died first (`Controls.Tests.RetainedTextLayouts`,
-    `Embedded.Tests.EmbeddedAccessibility`, `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`):
-    reordered on 13 December 2026, with one more in `Embedded.Tests.EmbeddedTextInput` and the two the sanitizer met
-    (`Embedded.Tests.PaintRegions`).
+  - [x] The `Grid` asked its model from its pointer leave (`Grid::OnMouseLeave` (`src/Controls/DxUi.Grid.cpp:6948`))
+    while the host reset its interaction state (detach, root replacement, `ResetInteractionState`), which `main` did
+    not. A caller whose model dies before its host breaks the contract of `SetModel`, but it was harmless before: a
+    window that closed with the pointer over a row read a destroyed model. Corrected in part 1: during the reset the
+    leave invalidates the whole `Grid` as on `main` and asks the model nothing (5 calls before, 0 after, for a hovered,
+    a focused and a captured `Grid`, at a detach, a root replacement and `ResetInteractionState`). The `Tree` asked
+    nothing and is unchanged.
+  - [x] `Grid::SetModel` (`src/Controls/DxUi.Grid.cpp:1691`) forgot the row availability when an availability model was
+    assigned while the asynchronous-row state existed (the second assignment, even of the same model): pending rows
+    were then read as ready, without a placeholder and without a want. Corrected in part 1: an availability keeps or
+    creates the state; only a model that is not one frees it.
+  - [x] Nine tests declared their model after their host, so the model died
+    first (`Controls.Tests.RetainedTextLayouts`, `Embedded.Tests.EmbeddedAccessibility`,
+    `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`): reordered on 13 December 2026, with one more in
+    `Embedded.Tests.EmbeddedTextInput` and the two the sanitizer met (`Embedded.Tests.PaintRegions`).
   - [ ] The same order remains in about 290 places under `Tests/Controls` (a local model declared after its
     `WindowHost` or attached window, mostly in the `Grid`, `Tree`, accessibility, rendering and animation tests), and
     for one tree delegate in `Embedded.Tests.EmbeddedAccessibility`. Not reordered: a pass of its own, by script. The
@@ -275,8 +286,9 @@ source file do not run at the same time.
     - [ ] M3: at the start of a page transition the card is shown twice, in different places, for about three
       presented frames.
     - [ ] M4: the owner's own render effects are not refused.
-    - [ ] M5: the next-frame rule relies on an order of commit and present that DirectComposition does not document;
-      verify it at screen level.
+    - [ ] M5: the next-frame rule relies on an order of commit and
+      present (`CommitLayers` (`src/Controls/DxUi.CompositionLayers.cpp:387`)) that DirectComposition does not
+      document; verify it at screen level.
     - [ ] L1: a committed layer that meets a backdrop pane or popup material publishes the Solid fill above the blur.
     - [ ] L2: a `W5.5` layout glide is ignored (suspected).
     - [ ] L3: layer bytes are miscounted.
@@ -376,13 +388,13 @@ source file do not run at the same time.
   - **Change**: a new catalog control `Expander`: a header row (title, optional leading icon, optional trailing
     summary) and one content child, with `SetExpanded`/`IsExpanded`, a changed callback, and the caller-acknowledged
     mode of the disclosure contract in [controls and layout](../../UI/UI_ControlsAndLayout.md). It reuses
-    `DrawDisclosureChevron`. On a toggle the layout commits once to the final state; the content is revealed or hidden
-    through `W5.3` clip and opacity on `spring.spatial`, and the siblings below glide through `W5.5`, so no layout
-    runs during the motion. Collapsed content leaves navigation, input, ticking, painting and the UI Automation tree
-    (`W3.4`). The header exposes ExpandCollapse only, named from its title; Enter and Space toggle; focus moves to the
-    header when focused content collapses. As a new control it lands with its catalog and factory entry, interaction
-    tests, a populated gallery tile, a `docs/controls.md` entry and a design-system guideline and preview. A group that
-    keeps only one section open is not part of this item.
+    `DrawDisclosureChevron` (`src/Controls/DxUi.Controls.cpp:1383`). On a toggle the layout commits once to the final
+    state; the content is revealed or hidden through `W5.3` clip and opacity on `spring.spatial`, and the siblings
+    below glide through `W5.5`, so no layout runs during the motion. Collapsed content leaves navigation, input,
+    ticking, painting and the UI Automation tree (`W3.4`). The header exposes ExpandCollapse only, named from its
+    title; Enter and Space toggle; focus moves to the header when focused content collapses. As a new control it lands
+    with its catalog and factory entry, interaction tests, a populated gallery tile, a `docs/controls.md` entry and a
+    design-system guideline and preview. A group that keeps only one section open is not part of this item.
   - **Assumes**: `A11`; the one exception to `A14`, at the developer's request.
   - **Gate**: interaction tests for pointer, keyboard and focus, and UI Automation ExpandCollapse state and events
     through the test client; an `Expander` above ten siblings added to `FX11`: one toggle starts one motion per moved
@@ -417,12 +429,14 @@ source file do not run at the same time.
     "Once, at the drop": one reorder, one layout, one `onTabReordered(original, final)` at the drop; none for a cancel
     or a drop at the start. "Escape only": Escape or a lost capture cancels; a release anywhere drops at the gap. "Yes,
     add the keys": Ctrl+Shift+Left and Right move the selected tab one place, mirrored right to left, only while
-    reordering is enabled. "Yes, keep it": finger and pen drag tabs as today; untested on a real touch screen.
+    reordering is enabled (`TabControl::SetTabReorderingEnabled` (`src/Controls/DxUi.Controls.cpp:10762`)). "Yes, keep
+    it": finger and pen drag tabs as today; untested on a real touch screen.
   - **Change**, in five slices:
     - [x] 1: one reorder at the drop, Escape and every change of the tabs or of the control cancel, the strip scrolls
-      near its edge ([fragment](../../../Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag
-      through the bounds change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a
-      drag (no test shows a jump); touch and pen reach the same handlers, and no test drives them.
+      near its edge (`TabControl::TickDragAutoScroll` (`src/Controls/DxUi.Controls.cpp:11608`))
+      ([fragment](../../../Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag through the bounds
+      change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a drag (no test shows a
+      jump); touch and pen reach the same handlers, and no test drives them.
     - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
     - [ ] 4: the picture in a compositor layer (needs `W5.9`).
