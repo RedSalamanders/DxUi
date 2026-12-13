@@ -7165,20 +7165,13 @@ void TestGridPressOfAPendingRowReadsNoCell()
     fixture.Paint();
     const D2D1_RECT_F cell     = fixture.grid->GetVisibleCellRect(3u, 2u).value();
     const D2D1_POINT_2F center = D2D1::Point2F((cell.left + cell.right) * 0.5f, (cell.top + cell.bottom) * 0.5f);
-    // The selection's accessibility snapshot reads cells itself (a later slice of W10.3 stops that). A right press never reads the
-    // pressed cell, so its reads are that snapshot's alone: the left press must read no more than it.
-    const D2D1_RECT_F otherCell = fixture.grid->GetVisibleCellRect(4u, 2u).value();
-    const D2D1_POINT_2F other   = D2D1::Point2F((otherCell.left + otherCell.right) * 0.5f, (otherCell.top + otherCell.bottom) * 0.5f);
+    // The selection's accessibility snapshot reads no content of a pending row either (W10.3 slice 3): the press reads nothing.
     fixture.model.ResetCounts();
-    static_cast<void>(fixture.grid->OnMouseDown(host, other, true, 0u));
-    static_cast<void>(fixture.grid->OnMouseUp(host, other, true, 0u));
-    const uint64_t snapshotReads = fixture.model.cellReads;
-    fixture.model.ResetCounts();
-
     static_cast<void>(fixture.grid->OnMouseDown(host, center, false, 0u));
     static_cast<void>(fixture.grid->OnMouseUp(host, center, false, 0u));
-    Require(fixture.model.cellReads <= snapshotReads,
-            std::format("a press on a pending row reads no cell ({} reads, {} by the snapshot alone)", fixture.model.cellReads, snapshotReads).c_str());
+    Require(
+        fixture.model.pendingCellReads == 0u && fixture.model.pendingStyleReads == 0u,
+        std::format("a press on a pending row reads no cell ({} cells, {} styles)", fixture.model.pendingCellReads, fixture.model.pendingStyleReads).c_str());
     fixture.model.ResetCounts();
     Require(fixture.grid->GetFocusedRowId() == 1003u && fixture.grid->GetSelectionModel().GetCount() == 1u, "the press selects and focuses the row");
     Require(delegate.toggled == 0u, "a pending cell is not a checkbox");
@@ -7273,9 +7266,8 @@ void TestGridInspectionAndMetricsOfPendingRowsReadNoContent()
 }
 
 // Step 6: a pending row's identity is synchronous, so hit testing, a Shift range, select-all and arrow-key navigation over pending
-// rows behave as over ready rows. Hit testing reads no content. The paths that change the selection or the focus also refresh
-// the accessibility snapshot, which reads cells until its own slice of W10.3, so for them the proof is the same outcome as a
-// grid whose rows are all ready.
+// rows behave as over ready rows. Hit testing reads no content, and neither do the paths that change the selection or the focus,
+// with the accessibility snapshot they refresh (W10.3 slice 3); their outcome is that of a grid whose rows are all ready.
 struct PendingPathOutcome
 {
     std::optional<size_t> hit;
@@ -7286,7 +7278,7 @@ struct PendingPathOutcome
     bool operator==(const PendingPathOutcome&) const = default;
 };
 
-PendingPathOutcome RunPendingPaths(bool ready, uint64_t& hitTestReads)
+PendingPathOutcome RunPendingPaths(bool ready, uint64_t& hitTestReads, uint64_t& pendingPathReads)
 {
     PendingGridWindow fixture(100u);
     auto& host = fixture.window.Host();
@@ -7309,6 +7301,7 @@ PendingPathOutcome RunPendingPaths(bool ready, uint64_t& hitTestReads)
     outcome.focusedAfterDown = fixture.grid->GetFocusedRowId().value_or(0u);
     Require(fixture.grid->OnKeyDown(host, VK_DOWN, MK_CONTROL), "Ctrl+Down moves the focus alone");
     outcome.focusedAfterCtrlDown = fixture.grid->GetFocusedRowId().value_or(0u);
+    pendingPathReads             = fixture.model.pendingCellReads + fixture.model.pendingStyleReads;
     return outcome;
 }
 
@@ -7316,10 +7309,14 @@ void TestGridUnchangedPathsOverPendingRows()
 {
     uint64_t pendingReads            = 0u;
     uint64_t readyReads              = 0u;
-    const PendingPathOutcome pending = RunPendingPaths(false, pendingReads);
-    const PendingPathOutcome ready   = RunPendingPaths(true, readyReads);
+    uint64_t pendingPathReads        = 0u;
+    uint64_t readyPathReads          = 0u;
+    const PendingPathOutcome pending = RunPendingPaths(false, pendingReads, pendingPathReads);
+    const PendingPathOutcome ready   = RunPendingPaths(true, readyReads, readyPathReads);
     Require(pending.hit == std::optional<size_t>(3u), "hit testing finds a pending row");
     Require(pendingReads == 0u && readyReads == 0u, "hit testing reads no content");
+    Require(pendingPathReads == 0u,
+            std::format("selection, select-all and focus over pending rows read no content of them ({} reads)", pendingPathReads).c_str());
     Require(pending.range == std::vector<uint64_t>{1001u, 1002u, 1003u, 1004u, 1005u}, "a Shift range spans the pending rows");
     Require(pending.selectAllCount == 100u, "select all selects the pending rows");
     Require(pending == ready, "hit testing, ranges, select-all and arrow keys give the outcome of ready rows");
