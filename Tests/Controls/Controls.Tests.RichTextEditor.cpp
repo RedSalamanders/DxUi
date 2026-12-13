@@ -1052,7 +1052,8 @@ void TestRichTextEditorFocusPreservesReadingPosition()
     auto* raw   = editor.get();
     window.Host().SetRoot(std::move(editor));
     RenderEditor(window);
-    Require(raw->OnMouseWheel(window.Host(), {}, -WHEEL_DELTA, 0), "wheel handled");
+    // Not a whole notch, so the editor scrolls at once (W5.7): the reading position below is at rest, no spring moving it.
+    Require(raw->OnMouseWheel(window.Host(), {}, -WHEEL_DELTA + 1, 0), "wheel handled");
     RenderEditor(window);
     Require(raw->DebugGetState().scrollOffsetDip > 0, "wheel scrolls bounded viewport");
     const auto readingOffset = raw->DebugGetState().scrollOffsetDip;
