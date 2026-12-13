@@ -241,10 +241,14 @@ source file do not run at the same time.
   - [ ] `Grid::SetModel` forgets the row availability when an availability model is assigned while the
     asynchronous-row state exists (the second assignment, even of the same model): pending rows are then read as
     ready, without a placeholder and without a want.
-  - [ ] Nine tests declare their model after their host, so the model dies first (`Controls.Tests.RetainedTextLayouts`,
-    `Embedded.Tests.EmbeddedAccessibility`, `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`): to
-    reorder, so every test keeps the contract. Two more were corrected on 13 December 2026
-    (`Embedded.Tests.PaintRegions`), the ones the sanitizer met.
+  - [x] Nine tests declared their model after their host, so the model died first (`Controls.Tests.RetainedTextLayouts`,
+    `Embedded.Tests.EmbeddedAccessibility`, `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`):
+    reordered on 13 December 2026, with one more in `Embedded.Tests.EmbeddedTextInput` and the two the sanitizer met
+    (`Embedded.Tests.PaintRegions`).
+  - [ ] The same order remains in about 290 places under `Tests/Controls` (a local model declared after its
+    `WindowHost` or attached window, mostly in the `Grid`, `Tree`, accessibility, rendering and animation tests), and
+    for one tree delegate in `Embedded.Tests.EmbeddedAccessibility`. Not reordered: a pass of its own, by script. The
+    sanitizer runs of those suites pass, and the product correction above is what protects an application.
   - [x] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
     suite passes whole. It passed whole on 13 December 2026, with the two tests corrected.
 
