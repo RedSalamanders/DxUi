@@ -976,6 +976,16 @@ HRESULT FormPanel::ApplyLayout(const ControlHost& host) noexcept
     _overflow    = overflow || content.height > bounds.bottom - bounds.top;
     return S_OK;
 }
+void FormPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    _layoutTransitionEnabled = enabled;
+    if (! enabled)
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a glide in flight lands; the block is released
+}
+bool FormPanel::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
+}
 HRESULT FormPanel::PrepareIntrinsicLayout(const MeasureContext& context) noexcept
 {
     return ApplyLayout(context.host);

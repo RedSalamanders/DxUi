@@ -1834,6 +1834,14 @@ HRESULT FlexPanel::ApplyLayout(const ControlHost& host) noexcept
         content.height = (std::max)(content.height, static_cast<float>(height));
     }
     auto& mutableHost = const_cast<ControlHost&>(host);
+    // W5.5: the children's places before the pass, when the glide is on; every exit below commits (a pass that stopped lands).
+    const bool glide     = PaintExtentAccess::BeginLayoutGlide(*this, _layoutTransitionEnabled);
+    bool glideCompleted  = false;
+    const auto glideExit = wil::scope_exit([&]() noexcept
+    {
+        if (glide && ! lifetime.expired())
+            PaintExtentAccess::CommitLayoutGlide(*this, glideCompleted);
+    });
     mutableHost.BeginIntrinsicArrange(*this);
     for (size_t index = 0u; index < count; ++index)
     {
@@ -1877,6 +1885,7 @@ HRESULT FlexPanel::ApplyLayout(const ControlHost& host) noexcept
     _contentSize    = content;
     _layoutOverflow = desired.overflow || geometryOverflow || content.width > bounds.right - bounds.left || content.height > bounds.bottom - bounds.top;
     LayoutScopeAccess::SetArrangementIncomplete(*this, false);
+    glideCompleted = true;
     return S_OK;
 }
 
@@ -1900,6 +1909,18 @@ uint64_t FlexPanel::DebugGetMeasureCount() const noexcept
     return _measureCount;
 }
 
+void FlexPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    _layoutTransitionEnabled = enabled;
+    if (! enabled)
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a glide in flight lands; the block is released
+}
+
+bool FlexPanel::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
+}
+
 void FlexPanel::ClearChildren() noexcept
 {
     const Failure::Scope outerFailureScope;
@@ -1914,6 +1935,8 @@ void FlexPanel::ClearChildren() noexcept
 
 void FlexPanel::OnBoundsChanged() noexcept
 {
+    if (_layoutTransitionEnabled) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlideIfResized(*this); // W5.5
     ++_layoutRevision;
     RequestIntrinsicLayout();
 }

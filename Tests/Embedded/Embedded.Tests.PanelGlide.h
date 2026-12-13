@@ -1000,6 +1000,331 @@ inline void TestStackGlideCrispOnAHorizontalMove(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.5 B2 test 12: a label that only translates in X is drawn as its unmoved pixels moved by whole device pixels");
 }
 
+// ---- Slice B2: FlexPanel and FormPanel ----------------------------------------------------------------------------------------
+// The view and clock of a panel under test: a Panel root, one glide panel, WARP, the clock driven by the test.
+struct Rig
+{
+    GraphicsFixture& gpu;
+    DxUi::EmbeddedHost view;
+    uint64_t clockMs = 1'000'000u;
+    float dpi        = 96.0f;
+    UINT width       = 0u;
+    UINT height      = 0u;
+    std::vector<DxUi::Control*> children;
+
+    explicit Rig(GraphicsFixture& device, float viewDpi, bool reducedMotion) : gpu(device), dpi(viewDpi)
+    {
+        width  = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
+        height = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.5 B2 graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.5 B2 attach");
+        SetReducedMotion(reducedMotion);
+    }
+    Rig(const Rig&)            = delete;
+    Rig& operator=(const Rig&) = delete;
+    Rig(Rig&&)                 = delete;
+    Rig& operator=(Rig&&)      = delete;
+    ~Rig()
+    {
+        view.Controls().SetRoot({});
+    }
+    void SetReducedMotion(bool reduced)
+    {
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = reduced;
+        view.Controls().SetTheme(theme);
+    }
+    void Frame()
+    {
+        Hr(view.Prepare(width, height, dpi), "W5.5 B2 prepare");
+    }
+    [[nodiscard]] bool TickRequested() const noexcept
+    {
+        return AnimationRequested(view.GetAnimationRequest());
+    }
+    void Advance(uint64_t stepMs)
+    {
+        clockMs += stepMs;
+        if (TickRequested())
+            static_cast<void>(view.AdvanceAnimation(clockMs));
+        Frame();
+    }
+    size_t Settle()
+    {
+        size_t frames = 0u;
+        for (; frames < 300u && TickRequested(); ++frames)
+            Advance(16u);
+        return frames;
+    }
+    [[nodiscard]] std::vector<uint8_t> Pixels()
+    {
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "W5.5 B2 surface read");
+        return std::move(surface.bgraPixels);
+    }
+    [[nodiscard]] uint32_t PixelAt(const std::vector<uint8_t>& pixels, float xDip, float yDip) const
+    {
+        const float scale = dpi / 96.0f;
+        const auto x      = static_cast<size_t>(std::floor(xDip * scale));
+        const auto y      = static_cast<size_t>(std::floor(yDip * scale));
+        const size_t at   = (y * width + x) * 4u;
+        return (static_cast<uint32_t>(pixels[at + 3u]) << 24u) | (static_cast<uint32_t>(pixels[at + 2u]) << 16u) |
+               (static_cast<uint32_t>(pixels[at + 1u]) << 8u) | pixels[at];
+    }
+    [[nodiscard]] DxUi::Panel* Root() const
+    {
+        return static_cast<DxUi::Panel*>(const_cast<DxUi::Control*>(view.Controls().GetRoot()));
+    }
+    // The child's drawn offset now (0 when it does not glide).
+    [[nodiscard]] float DrawnDx(size_t child) const
+    {
+        DxUi::RenderEffectsAccess::Sample sample{};
+        return DxUi::PaintExtentAccess::LayoutGlideSample(*children[child], sample) ? sample.matrix._31 : 0.0f;
+    }
+    [[nodiscard]] float DrawnDy(size_t child) const
+    {
+        DxUi::RenderEffectsAccess::Sample sample{};
+        return DxUi::PaintExtentAccess::LayoutGlideSample(*children[child], sample) ? sample.matrix._32 : 0.0f;
+    }
+    [[nodiscard]] bool Gliding() const
+    {
+        for (size_t child = 0u; child < children.size(); ++child)
+            if (DrawnDx(child) != 0.0f || DrawnDy(child) != 0.0f)
+                return true;
+        return false;
+    }
+    [[nodiscard]] D2D1_POINT_2F Centre(size_t child) const
+    {
+        const D2D1_RECT_F b = children[child]->GetBounds();
+        return D2D1::Point2F((b.left + b.right) * 0.5f, (b.top + b.bottom) * 0.5f);
+    }
+};
+
+[[nodiscard]] inline DxUi::FlexChildOptions FlexFixed(float width, float height)
+{
+    return {.explicitSizeDip = D2D1::SizeF(width, height), .alignment = DxUi::LayoutAlignment::Start};
+}
+
+// A FlexPanel at (20, 20) to (width, 260) DIP holding three 40 x 40 DIP swatches (red, green, blue), gap 8, laid out twice.
+struct FlexRig : Rig
+{
+    DxUi::FlexPanel* flex = nullptr;
+
+    FlexRig(GraphicsFixture& device, bool glide, float panelRightDip = 220.0f, float viewDpi = 96.0f, bool reducedMotion = false, bool wrap = false)
+        : Rig(device, viewDpi, reducedMotion)
+    {
+        auto root = std::make_unique<DxUi::Panel>();
+        flex      = root->AddChild<DxUi::FlexPanel>();
+        flex->SetBounds(D2D1::RectF(20.0f, 20.0f, panelRightDip, 260.0f));
+        Hr(flex->SetOrientation(DxUi::StackOrientation::Horizontal), "W5.5 B2 flex orientation");
+        Hr(flex->SetGap(8.0f), "W5.5 B2 flex gap");
+        Hr(flex->SetWrap(wrap), "W5.5 B2 flex wrap");
+        flex->SetLayoutTransitionEnabled(glide);
+        for (const uint32_t color : {kRed, kGreen, kBlue})
+        {
+            DxUi::Control* child = flex->AddChild<DxUi::ColorSwatch>(color);
+            Hr(flex->SetChildOptions(child, FlexFixed(40.0f, 40.0f)), "W5.5 B2 flex child options");
+            children.push_back(child);
+        }
+        view.Controls().SetRoot(std::move(root));
+        Layout();
+        Frame();
+        // The first frame set the view's DPI (which lands a glide): this pass is the one a change glides from.
+        Layout();
+        Frame();
+        static_cast<void>(view.AdvanceAnimation(clockMs));
+        Settle();
+    }
+    FlexRig(const FlexRig&)            = delete;
+    FlexRig& operator=(const FlexRig&) = delete;
+    FlexRig(FlexRig&&)                 = delete;
+    FlexRig& operator=(FlexRig&&)      = delete;
+    void Layout()
+    {
+        Hr(flex->ApplyLayout(view.Controls()), "W5.5 B2 flex layout");
+    }
+    // The change: the red child gets another width and the panel lays out again.
+    void Widen(float widthDip)
+    {
+        Hr(flex->SetChildOptions(children[0], FlexFixed(widthDip, 40.0f)), "W5.5 B2 flex widen");
+        Layout();
+    }
+};
+
+// ---- 13. FlexPanel: off by default --------------------------------------------------------------------------------------------
+inline void TestFlexGlideOffByDefault(GraphicsFixture& gpu)
+{
+    FlexRig rig(gpu, false);
+    Check(! rig.flex->IsLayoutTransitionEnabled(), "W5.5 B2 test 13: the FlexPanel's layout transition is off by default");
+    std::cout << "W5.5 B2 sizeof(FlexPanel) " << sizeof(DxUi::FlexPanel) << ", sizeof(FormPanel) " << sizeof(DxUi::FormPanel) << "\n";
+    const D2D1_POINT_2F greenBefore = rig.Centre(1);
+    rig.Widen(80.0f);
+    const D2D1_POINT_2F greenAfter = rig.Centre(1);
+    const bool asked               = rig.TickRequested();
+    const size_t bytes             = DxUi::PaintExtentAccess::LayoutGlideBytes(*rig.flex);
+    rig.Frame();
+    const std::vector<uint8_t> pixels = rig.Pixels();
+    const uint32_t atGreen            = rig.PixelAt(pixels, greenAfter.x, greenAfter.y);
+    std::cout << "W5.5 B2 test 13 (off): tick asked " << asked << ", block " << bytes << " bytes, green moved " << greenAfter.x - greenBefore.x
+              << " DIP, its new centre " << Hex(atGreen) << "\n";
+    Check(greenAfter.x == greenBefore.x + 40.0f && ! asked && bytes == 0u && Near(atGreen, kGreen) && ! rig.Gliding(),
+          "W5.5 B2 test 13: with the setter off the change is drawn at once, asks for no frame and allocates no block");
+}
+
+// ---- 14. FlexPanel: a row glides in X -----------------------------------------------------------------------------------------
+inline void TestFlexGlideRowMovesInX(GraphicsFixture& gpu)
+{
+    FlexRig rig(gpu, true);
+    const D2D1_POINT_2F greenBefore = rig.Centre(1);
+    const D2D1_POINT_2F blueBefore  = rig.Centre(2);
+    rig.Widen(80.0f);
+    const D2D1_POINT_2F greenAfter = rig.Centre(1);
+    const D2D1_POINT_2F blueAfter  = rig.Centre(2);
+    Check(greenAfter.x == greenBefore.x + 40.0f && blueAfter.x == blueBefore.x + 40.0f && greenAfter.y == greenBefore.y,
+          "W5.5 B2 test 14: the children's bounds are final at the change");
+    rig.Frame();
+    std::vector<uint8_t> pixels = rig.Pixels();
+    const uint32_t firstGreen   = rig.PixelAt(pixels, greenBefore.x, greenBefore.y);
+    const uint32_t firstBlue    = rig.PixelAt(pixels, blueBefore.x, blueBefore.y);
+    const bool firstAsked       = rig.TickRequested();
+    std::cout << "W5.5 B2 test 14 (on): first frame: green's old centre " << Hex(firstGreen) << ", blue's " << Hex(firstBlue) << ", tick asked " << firstAsked
+              << ", drawn dx " << rig.DrawnDx(1) << ", dy " << rig.DrawnDy(1) << "\n";
+    Check(firstAsked && rig.DrawnDx(1) == -40.0f && rig.DrawnDy(1) == 0.0f && Near(firstGreen, kGreen) && Near(firstBlue, kBlue),
+          "W5.5 B2 test 14: the first frame draws the moved children where they were drawn");
+    const DxUi::Control* atFinal = rig.view.Controls().DebugHitTestControl(greenAfter);
+    const DxUi::Control* atDrawn = rig.view.Controls().DebugHitTestControl(greenBefore);
+    Check(atFinal == rig.children[1] && atDrawn == rig.children[0], "W5.5 B2 test 14: hit testing uses the final layout during the glide");
+    bool between = false;
+    for (size_t frame = 0u; frame < 120u && ! between; ++frame)
+    {
+        rig.Advance(16u);
+        const float dx = rig.DrawnDx(1);
+        if (dx < -10.0f && dx > -30.0f)
+        {
+            pixels                 = rig.Pixels();
+            const uint32_t drawn   = rig.PixelAt(pixels, greenAfter.x + dx, greenAfter.y);
+            const uint32_t blueMid = rig.PixelAt(pixels, blueAfter.x + rig.DrawnDx(2), blueAfter.y);
+            Check(Near(drawn, kGreen) && Near(blueMid, kBlue) && rig.DrawnDy(1) == 0.0f,
+                  "W5.5 B2 test 14: a mid-glide frame draws the children between their places");
+            between = true;
+        }
+    }
+    Check(between, "W5.5 B2 test 14: a frame draws the green child between its two places");
+    rig.Settle();
+    pixels = rig.Pixels();
+    Check(! rig.TickRequested() && ! rig.Gliding() && Near(rig.PixelAt(pixels, greenAfter.x, greenAfter.y), kGreen) &&
+              Near(rig.PixelAt(pixels, blueAfter.x, blueAfter.y), kBlue),
+          "W5.5 B2 test 14: at the settle instant the children are at their layout and no further frame is asked");
+}
+
+// ---- 15. FlexPanel: a wrapped child glides in X and in Y ----------------------------------------------------------------------
+// The panel is 100 DIP wide and wraps: red and green share the first line. The red child grows to 60 DIP, so green no longer fits
+// beside it and moves to the second line (left, down), while blue moves along the second line (right).
+inline void TestFlexGlideWrapMovesInXAndY(GraphicsFixture& gpu)
+{
+    FlexRig rig(gpu, true, 120.0f, 96.0f, false, true);
+    const D2D1_POINT_2F greenBefore = rig.Centre(1);
+    const D2D1_POINT_2F blueBefore  = rig.Centre(2);
+    rig.Widen(60.0f);
+    const D2D1_POINT_2F greenAfter = rig.Centre(1);
+    const D2D1_POINT_2F blueAfter  = rig.Centre(2);
+    rig.Frame();
+    const float dx = rig.DrawnDx(1);
+    const float dy = rig.DrawnDy(1);
+    std::cout << "W5.5 B2 test 15 (wrap): green from (" << greenBefore.x << ", " << greenBefore.y << ") to (" << greenAfter.x << ", " << greenAfter.y
+              << "), drawn offset (" << dx << ", " << dy << "); blue from (" << blueBefore.x << ", " << blueBefore.y << ") to (" << blueAfter.x << ", "
+              << blueAfter.y << "), drawn offset (" << rig.DrawnDx(2) << ", " << rig.DrawnDy(2) << ")\n";
+    Check(greenAfter.x < greenBefore.x && greenAfter.y > greenBefore.y, "W5.5 B2 test 15: the green child moved to the next line (bounds final)");
+    Check(dx == greenBefore.x - greenAfter.x && dy == greenBefore.y - greenAfter.y && dx > 0.0f && dy < 0.0f,
+          "W5.5 B2 test 15: the first frame draws the wrapped child where it was drawn, offset in X and in Y");
+    Check(rig.DrawnDx(2) == blueBefore.x - blueAfter.x && rig.DrawnDy(2) == blueBefore.y - blueAfter.y,
+          "W5.5 B2 test 15: the child that moved along the next line glides from its drawn place");
+    rig.Settle();
+    Check(! rig.TickRequested() && ! rig.Gliding(), "W5.5 B2 test 15: the glide settles at the layout");
+}
+
+// ---- 16. FlexPanel: never animates, lands at once -----------------------------------------------------------------------------
+inline void TestFlexGlideNeverAnimatesAndLands(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto never = [&](const char* what, auto&& prepare, float panelRight, bool reduced)
+    {
+        FlexRig rig(gpu, true, panelRight, 96.0f, reduced);
+        prepare(rig);
+        rig.Widen(80.0f);
+        const bool moving = rig.Gliding();
+        const bool asked  = rig.TickRequested();
+        rig.Frame();
+        std::cout << "W5.5 B2 test 16 (never: " << what << "): gliding " << moving << ", tick asked " << asked << "\n";
+        if (moving || asked)
+            failures.push_back(std::format("{} glides", what));
+    };
+    {
+        FlexRig rig(gpu, true);
+        auto* second = rig.Root()->AddChild<DxUi::FlexPanel>();
+        second->SetBounds(D2D1::RectF(240.0f, 20.0f, 300.0f, 200.0f));
+        second->SetLayoutTransitionEnabled(true);
+        DxUi::Control* child = second->AddChild<DxUi::ColorSwatch>(kRed);
+        Hr(second->SetChildOptions(child, FlexFixed(40.0f, 40.0f)), "W5.5 B2 test 16 options");
+        Hr(second->ApplyLayout(rig.view.Controls()), "W5.5 B2 test 16 first layout");
+        DxUi::RenderEffectsAccess::Sample sample{};
+        const bool moving = DxUi::PaintExtentAccess::LayoutGlideSample(*child, sample);
+        std::cout << "W5.5 B2 test 16 (never: first layout): gliding " << moving << ", tick asked " << rig.TickRequested() << "\n";
+        if (moving || rig.TickRequested())
+            failures.push_back("the first layout glides");
+    }
+    never("size changed", [](FlexRig& rig) { rig.flex->SetBounds(D2D1::RectF(20.0f, 20.0f, 240.0f, 280.0f)); }, 220.0f, false);
+    never("reduced motion", [](FlexRig& rig) { rig.SetReducedMotion(true); }, 220.0f, false);
+    never("reduced motion from the start", [](FlexRig&) {}, 220.0f, true);
+    const auto lands = [&](const char* what, auto&& cause)
+    {
+        FlexRig rig(gpu, true);
+        rig.Widen(80.0f);
+        rig.Frame();
+        rig.Advance(16u);
+        rig.Advance(16u);
+        const bool before = rig.Gliding();
+        cause(rig);
+        const bool after = rig.Gliding();
+        rig.Advance(16u);
+        const bool asked = rig.TickRequested();
+        std::cout << "W5.5 B2 test 16 (lands: " << what << "): gliding before " << before << ", after " << after << ", a frame later tick asked " << asked
+                  << ", block " << DxUi::PaintExtentAccess::LayoutGlideBytes(*rig.flex) << " bytes\n";
+        if (! before || after || asked)
+            failures.push_back(std::format("{} does not land the glide at once", what));
+    };
+    lands("own size changed", [](FlexRig& rig) { rig.flex->SetBounds(D2D1::RectF(20.0f, 20.0f, 240.0f, 280.0f)); });
+    lands("reduced motion", [](FlexRig& rig) { rig.SetReducedMotion(true); });
+    lands("setter off", [](FlexRig& rig) { rig.flex->SetLayoutTransitionEnabled(false); });
+    lands("hidden",
+          [](FlexRig& rig)
+    {
+        rig.flex->SetVisible(false);
+        rig.flex->SetVisible(true);
+    });
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B2 test 16: " << failure << '\n';
+    Check(failures.empty(), "W5.5 B2 test 16: nothing glides where it must not, and every landing cause lands at once");
+}
+
+// ---- 17. FlexPanel: a pass that fails leaves no glide in flight ---------------------------------------------------------------
+inline void TestFlexGlideFailedPassLeavesNoGlide(GraphicsFixture& gpu)
+{
+    FlexRig rig(gpu, true);
+    Hr(rig.flex->SetChildOptions(rig.children[0], FlexFixed(80.0f, 40.0f)), "W5.5 B2 test 17 options");
+    // More children than the panel lays out: the pass is refused.
+    for (size_t extra = 0u; extra < DxUi::FlexPanel::kMaxLayoutChildren; ++extra)
+        static_cast<void>(rig.flex->AddChild<DxUi::ColorSwatch>(kRed));
+    const HRESULT hr = rig.flex->ApplyLayout(rig.view.Controls());
+    const bool asked = rig.TickRequested();
+    rig.Frame();
+    std::cout << "W5.5 B2 test 17: the pass returned " << std::format("{:#x}", static_cast<unsigned long>(hr)) << ", gliding " << rig.Gliding()
+              << ", tick asked " << asked << ", block " << DxUi::PaintExtentAccess::LayoutGlideBytes(*rig.flex) << " bytes\n";
+    Check(FAILED(hr), "W5.5 B2 test 17: the pass over more children than the panel lays out fails");
+    Check(! rig.Gliding() && ! rig.TickRequested(), "W5.5 B2 test 17: the failed pass leaves no glide in flight and asks no frame");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -1013,6 +1338,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideReusedAddressAppears", &TestStackGlideReusedAddressAppears},
     {L"TestStackGlideKeepsTheChildsOwnEffects", &TestStackGlideKeepsTheChildsOwnEffects},
     {L"TestStackGlideCrispOnAHorizontalMove", &TestStackGlideCrispOnAHorizontalMove},
+    {L"TestFlexGlideOffByDefault", &TestFlexGlideOffByDefault},
+    {L"TestFlexGlideRowMovesInX", &TestFlexGlideRowMovesInX},
+    {L"TestFlexGlideWrapMovesInXAndY", &TestFlexGlideWrapMovesInXAndY},
+    {L"TestFlexGlideNeverAnimatesAndLands", &TestFlexGlideNeverAnimatesAndLands},
+    {L"TestFlexGlideFailedPassLeavesNoGlide", &TestFlexGlideFailedPassLeavesNoGlide},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

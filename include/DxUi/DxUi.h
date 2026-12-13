@@ -5749,6 +5749,18 @@ public:
     [[nodiscard]] bool GetLayoutOverflow() const noexcept;
     [[nodiscard]] uint64_t DebugGetMeasureCount() const noexcept;
 
+    // Layout transition (off by default). The same contract as StackPanel::SetLayoutTransitionEnabled: when on, a layout change
+    // made by ApplyLayout glides the fields it moves (a field whose height grows moves the fields below it; with several columns
+    // only the fields after it in its column and a field that changes column move) from where they were drawn to their new places
+    // on the design system's spatial spring, and a field shown for the first time fades in and grows from 92 % at its place. Only
+    // the drawing moves: every field's bounds are final at the change, so hit testing, focus, keyboard navigation and UI
+    // Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI, the flow
+    // direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel is hidden
+    // or in no host; a removed field disappears at once. Under reduced motion every change is drawn at once and asks for no frame.
+    // Turning it off lands a glide in flight.
+    void SetLayoutTransitionEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
+
 protected:
     HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& desired) const noexcept override;
     HRESULT PrepareIntrinsicLayout(const MeasureContext& context) noexcept override;
@@ -5785,6 +5797,7 @@ private:
     uint64_t _layoutRevision                = 0;
     D2D1_SIZE_F _contentSize                = {};
     bool _overflow                          = false;
+    bool _layoutTransitionEnabled           = false;
 };
 #pragma warning(pop)
 
@@ -5836,6 +5849,17 @@ public:
     // Each child keeps its options.
     size_t CompactChildren() noexcept override;
 
+    // Layout transition (off by default). The same contract as StackPanel::SetLayoutTransitionEnabled: when on, a layout change
+    // made by ApplyLayout glides the children it moves (also from one line to the next when wrapping) from where they were drawn to
+    // their new places on the design system's spatial spring, and a child shown for the first time fades in and grows from 92 % at
+    // its place. Only the drawing moves: every child's bounds are final at the change, so hit testing, focus, keyboard navigation
+    // and UI Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI,
+    // the flow direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel
+    // is hidden or in no host; a removed child disappears at once. Under reduced motion every change is drawn at once and asks for
+    // no frame. Turning it off lands a glide in flight.
+    void SetLayoutTransitionEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
+
 protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
     [[nodiscard]] HRESULT PrepareIntrinsicLayout(const MeasureContext& context) noexcept override;
@@ -5872,7 +5896,8 @@ private:
     StackOrientation _orientation = StackOrientation::Vertical;
     float _gapDip                 = 0.0f;
     D2D1_RECT_F _padding{};
-    bool _wrap = false;
+    bool _wrap                    = false;
+    bool _layoutTransitionEnabled = false;
     mutable std::vector<ChildRecord> _records;
     mutable std::vector<LineRecord> _lines;
     mutable uint64_t _measureCount    = 0u;
