@@ -117,8 +117,11 @@ source file do not run at the same time.
     `SetLayoutTransitionEnabled` (off by default) ([fragment](../../../Changes/2026-12-08-layout-transitions.md)).
   - **Why**: panels, `Grid` rows and `TabControl` reorder still jump.
   - **Change**:
-    - [ ] `FlexPanel` and `FormPanel` adopt the recorder, opt-in per panel (in pull request 406 at the time of
-      writing).
+    - [x] `FlexPanel` and `FormPanel` adopt the recorder, opt-in per panel (`SetLayoutTransitionEnabled`, off by
+      default). Built in part 1 (13 December 2026): a wrapped `FlexPanel` child glides in X and in Y; in a `FormPanel`
+      the rows below a field that grows glide. Not tested: a layout pass that stops midway (only passes refused
+      before any bounds are set); the size of the two panels before the change was not measured (the new flag sits
+      in existing padding by reading).
     - [ ] A removed child fades out as a short-lived picture from `W5.6`'s snapshot (today it is removed at once).
     - [ ] `Grid` visible rows glide after a sort or an insert.
     - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
