@@ -224,9 +224,13 @@ source file do not run at the same time.
     today: every frame).
   - **Change**: first the open points of the third independent review of slice 1, whose verdict is "not yet safe to
     build slice 2 on, though it is close":
-    - [ ] M1: clips pushed by ancestors (a `ScrollPanel` viewport, a rectangular clip effect) are neither refused nor
-      reproduced in the layer (in pull request 406 at the time of writing).
-    - [ ] M2: the result of `Commit` is ignored under the next-frame rule (in pull request 406 at the time of writing).
+    - [x] M1: clips pushed by ancestors. Not a defect: a layer's owner is a `PopupLayer` child, painted in the overlay
+      pass, where neither a `ScrollPanel` viewport nor a clip effect clips; the main surface shows the card outside
+      those clips too, and a test compares every frame (0 pixels beyond 1 level). Left open: a clip an application's
+      own `PaintOverlay` pushes around a `PopupLayer` is unknown to the library.
+    - [x] M2: a commit that fails confirms nothing: every layer leaves (one never shown at once, a shown one through
+      the protocol), a device loss goes to the host's loss handling at the next frame, another failure is retried at
+      most 8 frames in a row.
     - [ ] M3: at the start of a page transition the card is shown twice, in different places, for about three
       presented frames.
     - [ ] M4: the owner's own render effects are not refused.
