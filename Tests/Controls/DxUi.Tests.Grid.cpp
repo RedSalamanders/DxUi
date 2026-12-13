@@ -6472,14 +6472,14 @@ public:
     }
     [[nodiscard]] size_t GetColumnCount() const noexcept override
     {
-        return 3u;
+        return columnCount;
     }
     [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
     {
         DxUi::GridColumnDesc desc;
         desc.id            = std::to_wstring(column);
         desc.title         = L"C" + desc.id;
-        desc.widthDip      = column == 2u ? 60.0f : 150.0f;
+        desc.widthDip      = column == 2u ? 60.0f : columnWidthDip;
         desc.multiline     = false;
         desc.kind          = column == 2u ? DxUi::GridColumnKind::Checkbox : DxUi::GridColumnKind::Text;
         desc.textAlignment = column == 1u ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING;
@@ -6554,8 +6554,10 @@ public:
     mutable std::set<size_t> rowsRead;
     std::vector<Request> requests;
     std::function<void(size_t)> onGetCellData;
-    bool spinners = false; // column 0 of every row is a spinner (W10.3 slice 2)
-    bool tooltips = false; // every text cell has an explicit tooltip
+    bool spinners        = false;  // column 0 of every row is a spinner (W10.3 slice 2)
+    bool tooltips        = false;  // every text cell has an explicit tooltip
+    size_t columnCount   = 3u;     // columns past the third are text columns (the slice 1b measurement has six)
+    float columnWidthDip = 150.0f; // the width of the text columns
 
 private:
     std::vector<DxUi::ModelRowState> _states;
@@ -7739,6 +7741,191 @@ void TestGridPlaceholderPulseInAnUnseenWindow()
     }
 }
 
+// Point 5: what the pulse costs, measured on request only (DXUI_W103_PULSE_MEASUREMENTS=1; nothing is asserted about the numbers).
+// A Grid of 30 visible rows by 6 columns in a 1,200 by 800 DIP window, light theme, at 96 and 144 DPI, on WARP and on the default
+// adapter: for 200 pulse steps the time on the UI thread of the tick plus the frame it causes (median, 95th percentile, maximum),
+// the pixels presented per step, and the same for 200 whole repaints; with all 30 rows pending, then 3. The lines go to standard
+// error and to the file DXUI_W103_PULSE_LOG names (.build/w10-3-slice1b/pulse-cost.log under the current directory by default).
+void TestGridPlaceholderPulseCostIsMeasured()
+{
+    std::array<wchar_t, 8> measure{};
+    if (GetEnvironmentVariableW(L"DXUI_W103_PULSE_MEASUREMENTS", measure.data(), static_cast<DWORD>(measure.size())) == 0u || measure[0] != L'1')
+    {
+        std::cout << "    [EVIDENCE ONLY] W10.3 pulse costs not measured: set DXUI_W103_PULSE_MEASUREMENTS=1 to measure\n";
+        return;
+    }
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("the pulse measurement presents to a window");
+        return;
+    }
+    std::array<wchar_t, MAX_PATH> logPath{};
+    const DWORD logLength = GetEnvironmentVariableW(L"DXUI_W103_PULSE_LOG", logPath.data(), static_cast<DWORD>(logPath.size()));
+    std::ofstream log(logLength != 0u && logLength < logPath.size() ? std::wstring(logPath.data()) : std::wstring(L".build\\w10-3-slice1b\\pulse-cost.log"),
+                      std::ios::app);
+    const auto emit = [&](const std::string& line)
+    {
+        std::cerr << line << '\n';
+        if (log)
+            log << line << '\n' << std::flush;
+    };
+    std::string adapterName = "unknown";
+    {
+        wil::com_ptr<IDXGIFactory1> factory;
+        wil::com_ptr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) && SUCCEEDED(factory->EnumAdapters1(0u, adapter.put())) &&
+            SUCCEEDED(adapter->GetDesc1(&desc)))
+        {
+            adapterName.clear();
+            for (const wchar_t c : std::wstring_view(desc.Description))
+                adapterName += c < 128 ? static_cast<char>(c) : '?';
+            if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u)
+                adapterName += " (software)";
+        }
+    }
+#if defined(_DEBUG)
+    const char* const build = "Debug";
+#else
+    const char* const build = "Release";
+#endif
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const auto microseconds = [&](const LARGE_INTEGER& from, const LARGE_INTEGER& to)
+    { return static_cast<double>(to.QuadPart - from.QuadPart) * 1'000'000.0 / static_cast<double>(frequency.QuadPart); };
+    const auto summary = [](std::vector<double> samples)
+    {
+        std::sort(samples.begin(), samples.end());
+        const size_t p95 = (samples.size() * 95u + 99u) / 100u - 1u;
+        return std::format("median {:.1f} us, p95 {:.1f} us, max {:.1f} us", samples[samples.size() / 2u], samples[p95], samples.back());
+    };
+    constexpr size_t kSteps = 200u;
+    for (const bool warp : {true, false})
+        for (const UINT dpi : {96u, 144u})
+            for (const size_t pendingRows : {size_t{30u}, size_t{3u}})
+            {
+                const bool ran = RegionFrameProbe::RunOnProbeThread([&]
+                {
+                    const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+                    Require(awareness.Applied(), "the measurement window is per-monitor DPI aware");
+                    const float scale = static_cast<float>(dpi) / 96.0f;
+                    PendingRowsGridModel model(100u);
+                    model.columnCount    = 6u;
+                    model.columnWidthDip = 190.0f;
+                    if (pendingRows != 30u)
+                    {
+                        model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+                        for (const size_t row : {size_t{5u}, size_t{15u}, size_t{25u}})
+                            model.SetState(row, 1u, DxUi::ModelRowState::Pending);
+                    }
+                    AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, warp);
+                    auto& host = window.Host();
+                    auto root  = std::make_unique<DxUi::Panel>();
+                    auto* grid = root->AddChild<DxUi::Grid>();
+                    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 1200.0f, 24.0f + 30.0f * 25.0f)); // 30 rows in view
+                    grid->SetRowHeightDip(25.0f);
+                    grid->SetHeaderHeightDip(24.0f);
+                    grid->SetModel(&model);
+                    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+                    theme.reducedMotion      = false;
+                    host.SetTheme(theme);
+                    host.SetRoot(std::move(root));
+                    host.DebugSetAnimationClockOwnsWakesForTest(true);
+                    host.DebugSetAnimationClockForTest(10'000u);
+                    const bool verifying = DxUi::Detail::GetPaintRegionVerificationForTest();
+                    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+                    const auto restore = wil::scope_exit([&]
+                    {
+                        DxUi::Detail::SetPaintRegionVerificationForTest(verifying);
+                        host.DebugSetAnimationClockForTest(std::nullopt);
+                        host.DebugSetAnimationClockOwnsWakesForTest(false);
+                    });
+                    const SIZE clientPx{static_cast<LONG>(std::lround(1200.0f * scale)), static_cast<LONG>(std::lround(800.0f * scale))};
+                    window.AllowOuterSizeBeyondDesktop(SIZE{8192, 8192});
+                    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx),
+                            "the measurement window shows off-screen without activation");
+                    RECT outer{};
+                    GetWindowRect(window.Hwnd(), &outer);
+                    bool handled = false;
+                    static_cast<void>(host.HandleMessage(window.Hwnd(), WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&outer), handled));
+                    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the measurement window keeps its size");
+                    Require(host.GetDpi() == static_cast<float>(dpi), "the measurement window paints at its DPI");
+                    for (const uint64_t nowMs : {10'000u, 10'200u})
+                    {
+                        host.DebugSetAnimationClockForTest(nowMs);
+                        for (int round = 0; round < 16; ++round)
+                        {
+                            const DxUi::Detail::WorkCounterScope settle;
+                            static_cast<void>(host.DebugAnimationTickForTest(nowMs));
+                            RegionFrameProbe::PumpFrames(window);
+                            if (settle.Delta().frame.presents == 0u)
+                                break;
+                        }
+                    }
+                    const size_t barRows = grid->DebugGetPlaceholderRowRects().size();
+                    std::vector<double> steps, wholes;
+                    uint64_t stepPixels = 0u, wholePixels = 0u, stepPresents = 0u, wholePresents = 0u;
+                    FILETIME created{}, exited{}, kernelBefore{}, userBefore{}, kernelAfter{}, userAfter{};
+                    GetThreadTimes(GetCurrentThread(), &created, &exited, &kernelBefore, &userBefore);
+                    for (size_t step = 0u; step < kSteps; ++step)
+                    {
+                        const auto wake = host.DebugGetFrameScheduleWakeForTest();
+                        Require(wake.kind == 2u, "the resting Grid asks its next pulse step");
+                        host.DebugSetAnimationClockForTest(wake.dueTickMs);
+                        Require(AwaitFrameCreditForTest(host), "a credit for the step's frame");
+                        const DxUi::Detail::WorkCounterScope work;
+                        LARGE_INTEGER start{}, end{};
+                        QueryPerformanceCounter(&start);
+                        static_cast<void>(host.DebugAnimationTickForTest(wake.dueTickMs));
+                        static_cast<void>(UpdateWindow(window.Hwnd()));
+                        QueryPerformanceCounter(&end);
+                        steps.push_back(microseconds(start, end));
+                        RegionFrameProbe::PumpFrames(window);
+                        stepPixels += work.Delta().frame.presentPixels;
+                        stepPresents += work.Delta().frame.presents;
+                    }
+                    GetThreadTimes(GetCurrentThread(), &created, &exited, &kernelAfter, &userAfter);
+                    const auto ticks = [](const FILETIME& time) { return (static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime; };
+                    const double stepThreadCpuUs = static_cast<double>((ticks(kernelAfter) - ticks(kernelBefore)) + (ticks(userAfter) - ticks(userBefore))) /
+                                                   10.0 / static_cast<double>(kSteps);
+                    for (size_t sample = 0u; sample < kSteps; ++sample)
+                    {
+                        Require(AwaitFrameCreditForTest(host), "a credit for the whole frame");
+                        const DxUi::Detail::WorkCounterScope work;
+                        LARGE_INTEGER start{}, end{};
+                        QueryPerformanceCounter(&start);
+                        static_cast<void>(InvalidateRect(window.Hwnd(), nullptr, FALSE));
+                        static_cast<void>(UpdateWindow(window.Hwnd()));
+                        QueryPerformanceCounter(&end);
+                        wholes.push_back(microseconds(start, end));
+                        RegionFrameProbe::PumpFrames(window);
+                        wholePixels += work.Delta().frame.presentPixels;
+                        wholePresents += work.Delta().frame.presents;
+                    }
+                    emit(std::format("[W10.3 1b pulse cost] {} build, {} ({}), {} DPI, {} pending rows in view ({} bar rows kept), {}x{} px: pulse step "
+                                     "(tick + its frame) {}; {} pixels per step ({} presents); UI thread CPU {:.1f} us per step | whole repaint {}; {} "
+                                     "pixels per repaint ({} presents)",
+                                     build,
+                                     warp ? "WARP" : "default adapter",
+                                     warp ? "forced" : adapterName,
+                                     dpi,
+                                     pendingRows,
+                                     barRows,
+                                     clientPx.cx,
+                                     clientPx.cy,
+                                     summary(steps),
+                                     stepPixels / kSteps,
+                                     stepPresents,
+                                     stepThreadCpuUs,
+                                     summary(wholes),
+                                     wholePixels / kSteps,
+                                     wholePresents));
+                });
+                if (! ran)
+                    emit("[W10.3 1b pulse cost] no interactive window station: not measured");
+            }
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7765,6 +7952,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholderPulseRepaintsOnlyTheBarsRows);
     DXUI_RUN_TEST(TestGridPlaceholderPulseStaysInPhase);
     DXUI_RUN_TEST(TestGridPlaceholderPulseInAnUnseenWindow);
+    DXUI_RUN_TEST(TestGridPlaceholderPulseCostIsMeasured);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
