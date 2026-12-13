@@ -1727,6 +1727,7 @@ void Grid::SetModel(IGridModel* model) noexcept
         _rowState->want          = {};
         _rowState->deferredWant  = {};
         _rowState->episode       = PendingEpisode::None;
+        _rowState->pulseDueMs    = 0u;
         _rowState->placeholderRowRects.clear();
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
@@ -2026,6 +2027,7 @@ void Grid::CancelRowWant() const noexcept
         return;
     _rowState->deferredWant = {};
     _rowState->episode      = PendingEpisode::None;
+    _rowState->pulseDueMs   = 0u;
     _rowState->placeholderRowRects.clear();
     if (_rowState->availability && _rowState->want.count != 0u)
         SendRowWant(RowWant{0u, 0u, _modelRevision}); // once: the empty want leaves none to cancel
@@ -5581,7 +5583,7 @@ void Grid::Paint(ControlHost& host) const
                                                      .selected        = rowSelected,
                                                      .failed          = rowState == ModelRowState::Failed,
                                                      .showBars        = rows.showBars,
-                                                     .record          = ! verifierPaint});
+                                                     .record          = ! verifierPaint && rowState == ModelRowState::Pending});
                 if (! guard.IsCurrent())
                 {
                     return;
@@ -5880,6 +5882,7 @@ void Grid::Paint(ControlHost& host) const
                 // Grid shares its phase, and a bar that shows later in the episode joins in phase.
                 _rowState->episode        = PendingEpisode::Shown;
                 _rowState->episodeStartMs = rows.nowMs;
+                _rowState->pulseDueMs     = 0u;
             }
             else if (! rows.paintedPending && wholePaint)
                 _rowState->episode = PendingEpisode::None;
@@ -5887,6 +5890,16 @@ void Grid::Paint(ControlHost& host) const
             {
                 const uint64_t graceEndMs = _rowState->episodeStartMs + kPlaceholderGraceMs;
                 MotionScheduleAccess::RequestAt(host, *this, graceEndMs, false, graceEndMs);
+            }
+            // Slice 1b: a shown episode with pulsing bars drawn asks its next pulse step, one tick at the next 50 ms boundary from
+            // the origin (never every frame); a step already asked is kept, so a paint between steps moves nothing. None under
+            // reduced motion. Unseen, the request is held and wakes nothing (settle 0): the next paint asks again.
+            if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && ! host.GetTheme().reducedMotion)
+            {
+                if (_rowState->pulseDueMs == 0u)
+                    _rowState->pulseDueMs =
+                        _rowState->episodeStartMs + (PlaceholderPulseStep(_rowState->episodeStartMs, rows.nowMs) + 1u) * kPlaceholderPulseStepMs;
+                MotionScheduleAccess::RequestAt(host, *this, _rowState->pulseDueMs, false, 0u);
             }
             // The want: the rows in view with one viewport of rows before and after, asked when a pending row painted lies
             // outside the last want (or that want's generation is gone). While the list moves fast (a fling, a thumb drag, or a
@@ -6136,6 +6149,24 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
             Invalidate(host);
         else
             MotionScheduleAccess::RequestAt(host, *this, due, false, due);
+    }
+    // Slice 1b: the pulse step comes due: the rows whose bars pulse are repainted alone, and their paint asks the next step. No
+    // model call, no row request, the episode and the want untouched; each invalidation is a declared one (nothing changed for a
+    // screen reader). An early wake asks the same step again.
+    if (_rowState->pulseDueMs != 0u)
+    {
+        if (nowTickMs < _rowState->pulseDueMs)
+            MotionScheduleAccess::RequestAt(host, *this, _rowState->pulseDueMs, false, 0u);
+        else
+        {
+            _rowState->pulseDueMs = 0u;
+            if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
+                for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
+                {
+                    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+                    PaintExtentAccess::InvalidateInk(host, *this, rect);
+                }
+        }
     }
 }
 

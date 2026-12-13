@@ -5,6 +5,8 @@
 #include "Support.Tests.FatalChildren.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
+#include <crtdbg.h>
+
 #include <atomic>
 #include <cmath>
 #include <fstream>
@@ -7386,6 +7388,177 @@ void TestGridPlaceholderPulseShape()
     }
 }
 
+// C++ heap allocations on this thread's CRT while counted (Debug CRT only; 0 where the hook is unavailable).
+thread_local uint64_t pulseAllocations  = 0u;
+thread_local bool countPulseAllocations = false;
+#if defined(_DEBUG)
+int CountPulseAllocation(int type, void*, size_t, int, long, const unsigned char*, int) noexcept
+{
+    if (countPulseAllocations && (type == _HOOK_ALLOC || type == _HOOK_REALLOC))
+        ++pulseAllocations;
+    return TRUE;
+}
+// The hook never throws (it only counts); the CRT's typedef cannot say so.
+#pragma warning(push)
+#pragma warning(disable : 5039)
+_CRT_ALLOC_HOOK InstallPulseAllocationHook(_CRT_ALLOC_HOOK hook) noexcept
+{
+    return _CrtSetAllocHook(hook);
+}
+#pragma warning(pop)
+#endif
+
+// The Grid's deadline in the host's frame schedule: its due time, or none when the schedule waits for nothing.
+std::optional<uint64_t> ScheduledDeadline(DxUi::WindowHost& host)
+{
+    const auto wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind != 1u, "the schedule never asks for every frame for a resting pending Grid");
+    return wake.kind == 2u ? std::optional<uint64_t>(wake.dueTickMs) : std::nullopt;
+}
+
+// A fixture shown past its grace: the bars show at 1,150 ms, the pulse's origin.
+void ShowPlaceholders(PendingGridWindow& fixture)
+{
+    fixture.Paint();
+    fixture.At(1'150u);
+    static_cast<void>(fixture.window.Host().DebugAnimationTickForTest(1'150u));
+    fixture.Paint();
+}
+
+// Point 2: steps, not frames. Over 2,000 ms of driven clock a Grid resting on placeholders asks 40 deadlines, one every 50 ms
+// from the origin (the 40th at the end of the period: the step at the origin itself is the paint that showed the bars), each a
+// RequestAt that the schedule serves; none under reduced motion, none with no pulsing bar in view (failed rows alone, or ready
+// rows), none hidden or out of its host, none once every row has arrived, and during the grace none but the grace's own tick. A
+// step allocates nothing, sends no row request, moves no episode and republishes nothing for UI Automation.
+void TestGridPlaceholderPulseAsksForStepsNotFrames()
+{
+    PendingGridWindow fixture(100u);
+    auto& host = fixture.window.Host();
+    fixture.Paint();
+    Require(ScheduledDeadline(host) == std::optional<uint64_t>(1'150u), "during the grace the Grid asks the grace's own tick alone");
+    ShowPlaceholders(fixture);
+    const size_t requestsBefore = fixture.model.requests.size();
+    size_t steps                = 0u;
+    uint64_t allocations        = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        for (;;)
+        {
+            const std::optional<uint64_t> due = ScheduledDeadline(host);
+            Require(due.has_value(), std::format("the resting Grid asks its next pulse step (after {} steps)", steps).c_str());
+            if (*due > 1'150u + 2'000u)
+                break;
+            Require(*due == 1'150u + 50u * (steps + 1u), std::format("step {} is due 50 ms after the last ({} ms)", steps + 1u, *due).c_str());
+            fixture.At(*due);
+            const uint64_t invalidations = host.DebugGetInvalidateCount();
+#if defined(_DEBUG)
+            const _CRT_ALLOC_HOOK previous = InstallPulseAllocationHook(&CountPulseAllocation);
+            pulseAllocations               = 0u;
+            countPulseAllocations          = true;
+#endif
+            static_cast<void>(host.DebugAnimationTickForTest(*due));
+#if defined(_DEBUG)
+            countPulseAllocations = false;
+            static_cast<void>(InstallPulseAllocationHook(previous));
+            allocations += pulseAllocations;
+#endif
+            Require(host.DebugGetInvalidateCount() > invalidations, std::format("step {} repaints the bars", steps + 1u).c_str());
+            fixture.Paint();
+            ++steps;
+        }
+        const auto delta = work.Delta();
+        Require(steps == 40u, std::format("2,000 ms of pulse are 40 steps ({})", steps).c_str());
+        Require(delta.lists.gridRowRequests == 0u && fixture.model.requests.size() == requestsBefore, "a pulse step sends no row request");
+        Require(delta.accessibility.undeclaredInvalidations == 0u && delta.accessibility.recordsMarked == 0u,
+                std::format("a pulse step republishes nothing for UI Automation ({} undeclared, {} marked)",
+                            delta.accessibility.undeclaredInvalidations,
+                            delta.accessibility.recordsMarked)
+                    .c_str());
+        std::cout << std::format("    [W10.3 1b] {} steps in 2,000 ms: {} ticks, {} invalidations, {} allocations in the ticks\n",
+                                 steps,
+                                 delta.frame.tickCalls,
+                                 delta.frame.invalidations,
+                                 allocations);
+    }
+    Require(allocations == 0u, std::format("a pulse step allocates nothing ({} allocations)", allocations).c_str());
+
+    // Every row arrives: nothing more is asked.
+    fixture.model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 100u, fixture.grid->GetRowRequestGeneration()), "the arrival is accepted");
+    fixture.Paint();
+    if (const std::optional<uint64_t> due = ScheduledDeadline(host))
+    {
+        fixture.At(*due);
+        static_cast<void>(host.DebugAnimationTickForTest(*due));
+        fixture.Paint();
+    }
+    Require(! ScheduledDeadline(host).has_value(), "once every row has arrived the Grid asks nothing");
+
+    // Reduced motion: no step.
+    PendingGridWindow reduced(100u);
+    DxUi::ThemePalette theme = reduced.window.Host().GetTheme();
+    theme.reducedMotion      = true;
+    reduced.window.Host().SetTheme(theme);
+    ShowPlaceholders(reduced);
+    Require(! ScheduledDeadline(reduced.window.Host()).has_value(), "under reduced motion the bars ask for no step");
+
+    // Failed rows alone in view: their bars do not pulse, so nothing is asked.
+    PendingGridWindow failed(100u);
+    failed.model.SetState(0u, 100u, DxUi::ModelRowState::Failed);
+    ShowPlaceholders(failed);
+    Require(! ScheduledDeadline(failed.window.Host()).has_value(), "failed rows' bars ask for no step");
+
+    // Pending rows out of view: the ready rows in view ask nothing.
+    PendingGridWindow scrolled(100u);
+    ShowPlaceholders(scrolled);
+    scrolled.model.SetState(0u, 20u, DxUi::ModelRowState::Ready);
+    Require(scrolled.grid->NotifyRowStatesChanged(0u, 20u, scrolled.grid->GetRowRequestGeneration()), "the arrival is accepted");
+    scrolled.Paint();
+    if (const std::optional<uint64_t> due = ScheduledDeadline(scrolled.window.Host()))
+    {
+        scrolled.At(*due);
+        static_cast<void>(scrolled.window.Host().DebugAnimationTickForTest(*due));
+        scrolled.Paint();
+    }
+    Require(! ScheduledDeadline(scrolled.window.Host()).has_value(), "with no placeholder row in view the Grid asks nothing");
+
+    // Hidden, then out of its host: a step that comes due repaints nothing and asks no next one.
+    PendingGridWindow hidden(100u);
+    auto& hiddenHost = hidden.window.Host();
+    ShowPlaceholders(hidden);
+    Require(ScheduledDeadline(hiddenHost).has_value(), "the shown Grid pulses");
+    hidden.grid->SetVisible(false);
+    for (int round = 0; round < 3; ++round)
+    {
+        const std::optional<uint64_t> due = ScheduledDeadline(hiddenHost);
+        if (! due)
+            break;
+        hidden.At(*due);
+        const uint64_t invalidations = hiddenHost.DebugGetInvalidateCount();
+        static_cast<void>(hiddenHost.DebugAnimationTickForTest(*due));
+        Require(hiddenHost.DebugGetInvalidateCount() == invalidations, "a step due while the Grid is hidden repaints nothing");
+        hidden.Paint();
+    }
+    Require(! ScheduledDeadline(hiddenHost).has_value(), "the hidden Grid asks for no step");
+
+    PendingGridWindow taken(100u);
+    auto& takenHost = taken.window.Host();
+    ShowPlaceholders(taken);
+    Require(ScheduledDeadline(takenHost).has_value(), "the shown Grid pulses");
+    std::unique_ptr<DxUi::Control> removed = taken.panel->TakeChild(0u);
+    Require(removed.get() == taken.grid, "the Grid is taken out of its host");
+    for (int round = 0; round < 3; ++round)
+    {
+        const std::optional<uint64_t> due = ScheduledDeadline(takenHost);
+        if (! due)
+            break;
+        taken.At(*due);
+        static_cast<void>(takenHost.DebugAnimationTickForTest(*due));
+        taken.Paint();
+    }
+    Require(! ScheduledDeadline(takenHost).has_value(), "out of its host the Grid asks for no step");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7408,6 +7581,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridInspectionAndMetricsOfPendingRowsReadNoContent);
     DXUI_RUN_TEST(TestGridUnchangedPathsOverPendingRows);
     DXUI_RUN_TEST(TestGridPlaceholderPulseShape);
+    DXUI_RUN_TEST(TestGridPlaceholderPulseAsksForStepsNotFrames);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);

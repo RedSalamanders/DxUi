@@ -7121,12 +7121,14 @@ private:
         DWORD ownerThreadId                = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
         PendingEpisode episode             = PendingEpisode::None;
         uint64_t episodeStartMs            = 0u; // on the host's animation clock: the grace's start, then the pulse's origin
+        uint64_t pulseDueMs                = 0u; // the pulse step asked of the schedule (0: none), served by the Grid's Tick
         RowWant want;                            // the last want sent
         RowWant deferredWant;                    // a want held while the list moves fast, sent once it has rested 50 ms
         uint64_t deferredWantAtMs    = 0u;
         double deferredWantOffsetDip = 0.0; // the vertical offset the held want was made at
         std::wstring pendingStateText;
-        // The rows whose placeholders the paints drew, clipped to the body, each once: what a pulse repaints alone (W10.3).
+        // The pending rows whose placeholders the paints drew, clipped to the body, each once: what a pulse step repaints alone
+        // (W10.3; a failed row's bars do not pulse and are not kept).
         std::vector<D2D1_RECT_F> placeholderRowRects;
     };
     std::unique_ptr<RowAvailabilityState> _rowState;
