@@ -1246,8 +1246,10 @@ void TestNativeDiagramLabelBackdrops()
         {L"sequenceDiagram\nparticipant A\nparticipant B\nA->>B: Review\n"},
         {L"classDiagram\nDraft \"1\" --> \"*\" Review : reviews\n"},
         {L"erDiagram\nDRAFT ||--o{ REVIEW : contains\n"},
-        {L"flowchart LR\nsubgraph Team\nA[Draft]-->|Review|B[Reviewed]\nend\n"},
-        {L"flowchart TD\nsubgraph Team\nA[Draft]-->|Review|B[Reviewed]\nend\n"},
+        {L"flowchart LR\nsubgraph Team\nA[Draft]-->|Review|B[Reviewed]\nend\n", true},
+        {L"flowchart LR\nsubgraph Team\nA --> B\nend\nB ---->|Review| C\n"},
+        {L"flowchart TD\nsubgraph Team\nA[Draft]-->|Review|B[Reviewed]\nend\n", true},
+        {L"flowchart TD\nsubgraph Team\nA --> B\nend\nB ---->|Review| C\n"},
         {L"flowchart TD\nsubgraph Team[Notebook review team with a long summary]\nA[Draft]-->|Review|B[Reviewed]\nend\n", true},
         {L"sequenceDiagram\nparticipant A\nNote right of A: Review\n", true},
     };
@@ -1275,6 +1277,19 @@ void TestNativeDiagramLabelBackdrops()
         PreparedFlowchartTests::Complete(prepared, Require, calls.Get());
         const auto plan = prepared.Geometry();
         Require(prepared.Ready() && plan && plan->issue == FlowchartLayoutIssue::None, "label fixture prepares bounded native geometry");
+        // A shared enclosure surrounds the complete route. An outgoing caption must clear the frame.
+        for (const auto& group : plan->groups)
+            for (const auto& edge : plan->edges)
+                if (edge.hasLabel)
+                {
+                    const auto& text = edge.label;
+                    const auto& box  = group.bounds;
+                    const bool inside =
+                        text.x >= box.x && text.y >= box.y && text.x + text.width <= box.x + box.width && text.y + text.height <= box.y + box.height;
+                    const bool outside =
+                        text.x + text.width <= box.x || text.y + text.height <= box.y || text.x >= box.x + box.width || text.y >= box.y + box.height;
+                    Require(fixture.contained ? inside : outside, "the entire caption belongs to its expected surface");
+                }
         const auto generation = prepared.Generation();
         const auto layouts    = calls->layouts;
         for (const UINT dpi : {96u, 192u})
