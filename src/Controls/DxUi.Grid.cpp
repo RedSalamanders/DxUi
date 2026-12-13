@@ -6204,7 +6204,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
     }
-    // W10.3: the end of the placeholders' grace and a want held while the list moved; neither is motion.
+    // W10.3: the end of the placeholders' grace, a want held while the list moved, and the placeholders' pulse steps (deadlines
+    // 50 ms apart, never frames); none is looping motion.
     if (RowAvailability())
     {
         AdvanceRowAvailability(host, nowTickMs);
