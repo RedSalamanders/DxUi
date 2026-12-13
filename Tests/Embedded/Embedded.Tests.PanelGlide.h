@@ -439,6 +439,118 @@ inline void TestStackGlideAppearsAndRemoves(GraphicsFixture& gpu)
     }
 }
 
+// ---- 7. Never animates, and lands at once -------------------------------------------------------------------------------
+// No glide at the first layout, with the panel's size changed, at another DPI, with the flow direction changed, under reduced
+// motion, while hidden or in no host. Mid-glide, each landing cause draws every child at its layout at once and asks no further
+// frame: hidden, out of its host, a DPI change, its own size changed, reduced motion turned on, the setter turned off.
+inline void TestStackGlideNeverAnimatesAndLands(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto gliding = [](StackView& view) { return view.DrawnDy(1) != 0.0f || view.DrawnDy(2) != 0.0f; };
+    const auto never   = [&](const char* what, auto&& prepare)
+    {
+        StackView view(gpu, true);
+        prepare(view);
+        view.Grow();
+        const bool moving = gliding(view);
+        const bool asked  = view.TickRequested();
+        view.Frame();
+        std::cout << "W5.5 B1 test 7 (never: " << what << "): gliding " << moving << ", tick asked " << asked << "\n";
+        if (moving || asked)
+            failures.push_back(std::format("{} glides", what));
+    };
+    {
+        // The first layout: the scene's own first ApplyLayout.
+        StackView view(gpu, true);
+        auto* stack = view.view.Controls().GetRoot() ? static_cast<DxUi::Panel*>(view.view.Controls().GetRoot())->AddChild<DxUi::StackPanel>() : nullptr;
+        Check(stack != nullptr, "W5.5 B1 test 7: a second panel");
+        stack->SetBounds(D2D1::RectF(240.0f, 20.0f, 300.0f, 200.0f));
+        stack->SetLayoutTransitionEnabled(true);
+        DxUi::Control* child = stack->AddChild<DxUi::ColorSwatch>(kRed);
+        stack->SetChildExtent(child, 40.0f);
+        stack->ApplyLayout();
+        DxUi::RenderEffectsAccess::Sample sample{};
+        const bool moving = DxUi::PaintExtentAccess::LayoutGlideSample(*child, sample);
+        std::cout << "W5.5 B1 test 7 (never: first layout): gliding " << moving << ", tick asked " << view.TickRequested() << "\n";
+        if (moving || view.TickRequested())
+            failures.push_back("the first layout glides");
+    }
+    never("size changed", [](StackView& view) { view.stack->SetBounds(D2D1::RectF(20.0f, 20.0f, 240.0f, 280.0f)); });
+    never("DPI changed",
+          [](StackView& view)
+    {
+        view.dpi = 120.0f;
+        view.Frame();
+    });
+    never("flow direction changed",
+          [](StackView& view)
+    {
+        view.stack->SetChildExtent(view.children[0], 80.0f); // laid out by the flow change's own pass
+        view.stack->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+    });
+    never("reduced motion", [](StackView& view) { view.SetReducedMotion(true); });
+    never("hidden", [](StackView& view) { view.stack->SetVisible(false); });
+    {
+        DxUi::StackPanel alone; // in no host
+        alone.SetBounds(D2D1::RectF(0.0f, 0.0f, 100.0f, 200.0f));
+        alone.SetLayoutTransitionEnabled(true);
+        DxUi::Control* first = alone.AddChild<DxUi::ColorSwatch>(kRed);
+        alone.SetChildExtent(first, 40.0f);
+        static_cast<void>(alone.AddChild<DxUi::ColorSwatch>(kGreen));
+        alone.ApplyLayout();
+        alone.SetChildExtent(first, 80.0f);
+        alone.ApplyLayout();
+        const size_t bytes = DxUi::PaintExtentAccess::LayoutGlideBytes(alone);
+        std::cout << "W5.5 B1 test 7 (never: in no host): block " << bytes << " bytes\n";
+        if (bytes != 0u)
+            failures.push_back("a panel in no host holds a glide");
+    }
+    const auto lands = [&](const char* what, auto&& cause)
+    {
+        StackView view(gpu, true);
+        view.Grow();
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+        const bool before = gliding(view);
+        cause(view);
+        const bool after = gliding(view);
+        view.Advance(16u);
+        const bool asked = view.TickRequested();
+        std::cout << "W5.5 B1 test 7 (lands: " << what << "): gliding before " << before << ", after " << after << ", a frame later tick asked " << asked
+                  << ", block " << DxUi::PaintExtentAccess::LayoutGlideBytes(*view.stack) << " bytes\n";
+        if (! before || after || asked)
+            failures.push_back(std::format("{} does not land the glide at once", what));
+    };
+    lands("hidden",
+          [](StackView& view)
+    {
+        view.stack->SetVisible(false);
+        view.stack->SetVisible(true);
+    });
+    std::unique_ptr<DxUi::Control> taken;
+    lands("out of its host",
+          [&taken](StackView& view)
+    {
+        auto* root = static_cast<DxUi::Panel*>(view.view.Controls().GetRoot());
+        taken      = root->TakeChild(0u);
+        static_cast<void>(root->CompactChildren());
+    });
+    taken.reset();
+    lands("DPI changed",
+          [](StackView& view)
+    {
+        view.dpi = 144.0f;
+        view.Frame();
+    });
+    lands("own size changed", [](StackView& view) { view.stack->SetBounds(D2D1::RectF(20.0f, 20.0f, 240.0f, 280.0f)); });
+    lands("reduced motion", [](StackView& view) { view.SetReducedMotion(true); });
+    lands("setter off", [](StackView& view) { view.stack->SetLayoutTransitionEnabled(false); });
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 B1 test 7: " << failure << '\n';
+    Check(failures.empty(), "W5.5 B1 test 7: nothing glides where it must not, and every landing cause lands at once");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -446,6 +558,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideLaysOutNothingAndAllocatesNothing", &TestStackGlideLaysOutNothingAndAllocatesNothing},
     {L"TestStackGlideRetargetKeepsPlaceAndVelocity", &TestStackGlideRetargetKeepsPlaceAndVelocity},
     {L"TestStackGlideAppearsAndRemoves", &TestStackGlideAppearsAndRemoves},
+    {L"TestStackGlideNeverAnimatesAndLands", &TestStackGlideNeverAnimatesAndLands},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
