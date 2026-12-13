@@ -7222,6 +7222,56 @@ void TestGridCopyIsRefusedWithAPendingRowSelected()
     Require(fixture.model.cellReads == 0u, "and reads no cell");
 }
 
+// Step 5: inspection, metrics and debug state read no content of a pending row.
+void TestGridInspectionAndMetricsOfPendingRowsReadNoContent()
+{
+    PendingGridWindow fixture(100u);
+    auto& host = fixture.window.Host();
+    fixture.model.SetState(0u, 1u, DxUi::ModelRowState::Ready);
+    fixture.model.SetState(5u, 1u, DxUi::ModelRowState::Failed);
+    fixture.Paint();
+    const D2D1_RECT_F cell     = fixture.grid->GetVisibleCellRect(3u, 0u).value();
+    const D2D1_POINT_2F center = D2D1::Point2F((cell.left + cell.right) * 0.5f, (cell.top + cell.bottom) * 0.5f);
+    static_cast<void>(fixture.grid->OnMouseDown(host, center, false, 0u)); // focuses the pending row 3
+    static_cast<void>(fixture.grid->OnMouseUp(host, center, false, 0u));
+    Require(fixture.grid->GetFocusedRowId() == 1003u, "the pending row is focused");
+    fixture.model.ResetCounts();
+
+    Require(! fixture.grid->InspectFocusedCell() && ! fixture.grid->IsFocusedCellClipped(), "a pending focused cell inspects nothing and is not clipped");
+    Require(fixture.model.cellReads == 0u, std::format("inspection reads no cell ({} reads)", fixture.model.cellReads).c_str());
+
+    const DxUi::GridCellLayoutMetrics pendingCheckbox = fixture.grid->GetCellLayoutMetrics(host, 3u, 2u);
+    const DxUi::GridCellLayoutMetrics readyCheckbox   = fixture.grid->GetCellLayoutMetrics(host, 0u, 2u);
+    Require(! pendingCheckbox.hasCheckbox && readyCheckbox.hasCheckbox, "a pending cell has the metrics of an empty text cell");
+    Require(fixture.model.pendingCellReads == 0u, "the layout metrics read no cell of a pending row");
+
+    fixture.model.ResetCounts();
+    const DxUi::GridVisibleWorkMetrics work = fixture.grid->GetVisibleWorkMetrics();
+    Require(fixture.model.pendingCellReads == 0u,
+            std::format("the work metrics read no cell of a pending row ({} reads)", fixture.model.pendingCellReads).c_str());
+    Require(
+        work.visibleCellDataReadCount == 3u && work.visiblePendingCellCount == (work.visibleRowCount - 1u) * 3u &&
+            work.visibleCellCount == work.visibleRowCount * 3u,
+        std::format("the work metrics count pending cells apart ({} read, {} pending)", work.visibleCellDataReadCount, work.visiblePendingCellCount).c_str());
+
+    fixture.model.ResetCounts();
+    const DxUi::ThemePalette& theme = host.GetTheme();
+    DxUi::GridDebugRowVisualState ready, pending, failed;
+    Require(fixture.grid->DebugGetRowVisualState(theme, 0u, ready) && fixture.grid->DebugGetRowVisualState(theme, 3u, pending) &&
+                fixture.grid->DebugGetRowVisualState(theme, 5u, failed),
+            "the row visual states resolve");
+    Require(fixture.model.pendingStyleReads == 0u,
+            std::format("the row visual state reads no style of a pending row ({} reads)", fixture.model.pendingStyleReads).c_str());
+    Require(! ready.pending && pending.pending && ! pending.failed && failed.pending && failed.failed, "the row state reports pending and failed");
+    Require(pending.placeholderOutlineArgb != 0u || pending.placeholderFillArgb != 0u, "and the placeholder's colours");
+    DxUi::GridDebugCellVisualState readyCell, pendingCell;
+    Require(fixture.grid->DebugGetCellVisualState(theme, 0u, 2u, readyCell) && fixture.grid->DebugGetCellVisualState(theme, 3u, 2u, pendingCell),
+            "the cell visual states resolve");
+    Require(fixture.model.pendingCellReads == 0u && fixture.model.pendingStyleReads == 0u, "the cell visual state reads nothing of a pending row");
+    Require(readyCell.hasCheckbox && ! readyCell.pending && pendingCell.pending && ! pendingCell.hasCheckbox,
+            "the cell state reports pending, with no checkbox");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7241,6 +7291,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridPressOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridCopyIsRefusedWithAPendingRowSelected);
+    DXUI_RUN_TEST(TestGridInspectionAndMetricsOfPendingRowsReadNoContent);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);

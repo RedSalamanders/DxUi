@@ -811,6 +811,9 @@ struct GridVisibleWorkMetrics
     // The vertical offset in full precision (W5.7): verticalScrollDip rounds it to a float beyond 2^24 DIP. Last, so positional
     // initialisation of the fields before it keeps its meaning.
     double verticalScrollOffsetDip = 0.0;
+    // W10.3: the visible cells of rows the model reports Pending or Failed. Their content is not read, so they are in
+    // visibleCellCount and in no other count.
+    uint64_t visiblePendingCellCount = 0;
 };
 
 struct GridDebugRowVisualState
@@ -829,6 +832,12 @@ struct GridDebugRowVisualState
     bool current         = false;
     bool showFocus       = false;
     bool showCurrentCell = false;
+    // W10.3: the model reports the row Pending or Failed (failed: the failed one of those); its style is not read, and the
+    // placeholder's colours (ARGB, 0 where it draws none) stand in for the text colours.
+    bool pending                    = false;
+    bool failed                     = false;
+    uint32_t placeholderFillArgb    = 0u;
+    uint32_t placeholderOutlineArgb = 0u;
 };
 
 struct GridDebugCellVisualState
@@ -846,6 +855,12 @@ struct GridDebugCellVisualState
     bool hasSwatch                       = false;
     bool hasBadge                        = false;
     bool selected                        = false;
+    // W10.3: the cell's row is Pending or Failed: no cell was read, so no checkbox, icon, swatch or badge; the placeholder's
+    // colours (ARGB, 0 where it draws none).
+    bool pending                    = false;
+    bool failed                     = false;
+    uint32_t placeholderFillArgb    = 0u;
+    uint32_t placeholderOutlineArgb = 0u;
 };
 
 struct TreeDebugRowVisualState
@@ -7054,6 +7069,8 @@ private:
     // Whether the model reports the row Pending or Failed (one GetRowRun); false at once, with no call, for a model that is not
     // an availability. A pending row's content is never read (W10.3).
     [[nodiscard]] bool IsRowContentPending(size_t rowIndex) const;
+    // The same question with its answer: Ready without a call for a model that is not an availability.
+    [[nodiscard]] ModelRowState GetRowContentState(size_t rowIndex) const;
     // The model's availability, or null: the one test of every reader that walks rows.
     [[nodiscard]] IGridRowAvailability* RowAvailability() const noexcept
     {

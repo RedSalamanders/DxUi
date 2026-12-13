@@ -2014,11 +2014,16 @@ void Grid::CancelRowWant() const noexcept
 
 bool Grid::IsRowContentPending(size_t rowIndex) const
 {
+    return GetRowContentState(rowIndex) != ModelRowState::Ready;
+}
+
+ModelRowState Grid::GetRowContentState(size_t rowIndex) const
+{
     IGridRowAvailability* const availability = RowAvailability();
     if (! availability)
-        return false;
+        return ModelRowState::Ready;
     ++Detail::Work().lists.gridRowRuns;
-    return availability->GetRowRun(rowIndex, 1u).state != ModelRowState::Ready;
+    return availability->GetRowRun(rowIndex, 1u).state;
 }
 
 void Grid::SendRowWant(const RowWant& want) const noexcept
@@ -2738,11 +2743,34 @@ GridVisibleWorkMetrics Grid::GetVisibleWorkMetrics() const
     metrics.visibleColumnCount = visibleColumns.endIndex - visibleColumns.beginIndex;
     metrics.visibleCellCount   = metrics.visibleRowCount * static_cast<uint64_t>(metrics.visibleColumnCount);
     GridCellData cellData;
+    // W10.3: the cells of pending rows are counted apart and not read (one GetRowRun per run; none without an availability).
+    RowRunCursor rowCursor{.availability = RowAvailability()};
+    if (rowCursor.availability)
+    {
+        for (const VisibleBodyItem& item : visibleBodyItems)
+        {
+            if (item.kind == VisibleBodyItem::Kind::Row)
+                rowCursor.lastRow = (std::max)(rowCursor.lastRow, item.rowIndex);
+        }
+    }
     for (const VisibleBodyItem& item : visibleBodyItems)
     {
         if (item.kind != VisibleBodyItem::Kind::Row)
         {
             continue;
+        }
+        if (rowCursor.availability)
+        {
+            const bool pendingRow = rowCursor.IsPending(item.rowIndex);
+            if (! guard.IsCurrent())
+            {
+                return {};
+            }
+            if (pendingRow)
+            {
+                metrics.visiblePendingCellCount += static_cast<uint64_t>(visibleColumns.endIndex - visibleColumns.beginIndex);
+                continue;
+            }
         }
 
         for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
@@ -2844,10 +2872,19 @@ GridCellLayoutMetrics Grid::GetCellLayoutMetrics(const ControlHost& host, size_t
     const GridColumnDesc& columnDesc = *cachedColumn;
     GridCellData cellData;
     ResetGridCellData(cellData);
-    model->GetCellData(rowIndex, columnIndex, cellData);
+    // W10.3: a pending cell is the place of an empty text cell; its content is not read.
+    const bool pendingRow = IsRowContentPending(rowIndex);
     if (! guard.IsCurrent())
     {
         return metrics;
+    }
+    if (! pendingRow)
+    {
+        model->GetCellData(rowIndex, columnIndex, cellData);
+        if (! guard.IsCurrent())
+        {
+            return metrics;
+        }
     }
     return ComputeCellLayoutMetrics(host, cellRect, columnDesc, cellData);
 }
@@ -3613,8 +3650,14 @@ bool Grid::DebugGetRowVisualState(const ThemePalette& theme, size_t rowIndex, bo
         return false;
     }
     const bool rowSelected = _selectionModel.IsSelected(rowId);
+    // W10.3: a pending row's style is not read; the placeholder's colours are reported with the row's own.
+    const ModelRowState rowState = GetRowContentState(rowIndex);
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
     GridRowStyle style{};
-    if (! TryControlCallback([&] { style = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent())
+    if (rowState == ModelRowState::Ready && (! TryControlCallback([&] { style = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent()))
     {
         return false;
     }
@@ -3634,6 +3677,19 @@ bool Grid::DebugGetRowVisualState(const ThemePalette& theme, size_t rowIndex, bo
     out.selected                                = rowSelected;
     out.current                                 = current;
     out.showFocus                               = visuals.showFocus;
+    if (rowState != ModelRowState::Ready)
+    {
+        const GridPlaceholderVisualStyle placeholder =
+            ResolveGridPlaceholderVisualStyle(theme,
+                                              CompositeOverBackground(visuals.fill, ResolveGridSurfaceVisualStyle(theme).fill),
+                                              visuals.text,
+                                              rowSelected,
+                                              rowState == ModelRowState::Failed);
+        out.pending                = true;
+        out.failed                 = rowState == ModelRowState::Failed;
+        out.placeholderFillArgb    = placeholder.fill.a > 0.0f ? PackColor(placeholder.fill) : 0u;
+        out.placeholderOutlineArgb = placeholder.outline.a > 0.0f ? PackColor(placeholder.outline) : 0u;
+    }
     if (! TryControlCallback([&] { EnsureColumnWidths(); }) || ! guard.IsCurrent())
     {
         return false;
@@ -3657,8 +3713,15 @@ bool Grid::DebugGetCellVisualState(const ThemePalette& theme, size_t rowIndex, s
         return false;
     }
 
+    // W10.3: a pending cell is read as nothing: no cell data, no row style; the placeholder's colours stand in.
+    const ModelRowState rowState = GetRowContentState(rowIndex);
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
+    const bool rowReady = rowState == ModelRowState::Ready;
     GridCellData cellData{};
-    if (! TryControlCallback([&] { model->GetCellData(rowIndex, columnIndex, cellData); }) || ! guard.IsCurrent())
+    if (rowReady && (! TryControlCallback([&] { model->GetCellData(rowIndex, columnIndex, cellData); }) || ! guard.IsCurrent()))
     {
         return false;
     }
@@ -3671,9 +3734,25 @@ bool Grid::DebugGetCellVisualState(const ThemePalette& theme, size_t rowIndex, s
     const bool selected = _selectionModel.IsSelected(rowId);
     const bool hovered  = _hoveredRow && _hoveredRow.value() == rowIndex;
     GridRowStyle rowStyle{};
-    if (! TryControlCallback([&] { rowStyle = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent())
+    if (rowReady && (! TryControlCallback([&] { rowStyle = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent()))
     {
         return false;
+    }
+    if (! rowReady)
+    {
+        const GridResolvedRowVisuals pendingVisuals = ResolveGridRowVisuals(theme, rowStyle, rowIndex, selected, HasFocus(), hovered, _visualMode);
+        const GridPlaceholderVisualStyle placeholder =
+            ResolveGridPlaceholderVisualStyle(theme,
+                                              CompositeOverBackground(pendingVisuals.fill, ResolveGridSurfaceVisualStyle(theme).fill),
+                                              pendingVisuals.text,
+                                              selected,
+                                              rowState == ModelRowState::Failed);
+        out.pending                = true;
+        out.failed                 = rowState == ModelRowState::Failed;
+        out.placeholderFillArgb    = placeholder.fill.a > 0.0f ? PackColor(placeholder.fill) : 0u;
+        out.placeholderOutlineArgb = placeholder.outline.a > 0.0f ? PackColor(placeholder.outline) : 0u;
+        out.selected               = selected;
+        return true;
     }
     const GridResolvedRowVisuals rowVisuals = ResolveGridRowVisuals(theme, rowStyle, rowIndex, selected, HasFocus(), hovered, _visualMode);
     const GridResolvedCellVisuals visuals   = ResolveGridCellVisuals(theme, rowVisuals, selected, hovered, cellData);
@@ -4211,6 +4290,11 @@ try
         return false;
     }
     const auto [row, column] = *cell;
+    // W10.3: a pending row has nothing to inspect.
+    if (IsRowContentPending(row) || ! guard.IsCurrent())
+    {
+        return false;
+    }
     GridCellData cellData{};
     model->GetCellData(row, column, cellData);
     if (! guard.IsCurrent())
@@ -4259,7 +4343,12 @@ try
     {
         return false;
     }
-    const auto [row, column]                  = *cell;
+    const auto [row, column] = *cell;
+    // W10.3: nothing of a pending row is drawn as content, so nothing of it is clipped.
+    if (IsRowContentPending(row) || ! guard.IsCurrent())
+    {
+        return false;
+    }
     const GridCellLayoutMetrics layoutMetrics = GetCellLayoutMetrics(*host, row, column);
     GridCellData cellData{};
     model->GetCellData(row, column, cellData);
