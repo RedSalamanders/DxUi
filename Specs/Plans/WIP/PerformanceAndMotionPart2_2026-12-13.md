@@ -370,7 +370,10 @@ source file do not run at the same time.
     add the keys": Ctrl+Shift+Left and Right move the selected tab one place, mirrored right to left, only while
     reordering is enabled. "Yes, keep it": finger and pen drag tabs as today; untested on a real touch screen.
   - **Change**, in five slices:
-    - [ ] 1: one reorder at the drop, Escape cancels (in pull request 406 at the time of writing).
+    - [x] 1: one reorder at the drop, Escape and every change of the tabs or of the control cancel, the strip scrolls
+      near its edge ([fragment](../../../Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag
+      through the bounds change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a
+      drag (no test shows a jump); touch and pen reach the same handlers, and no test drives them.
     - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
     - [ ] 4: the picture in a compositor layer (needs `W5.9`).
