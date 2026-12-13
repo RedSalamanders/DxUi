@@ -192,8 +192,8 @@ struct EmbeddedAccessibilityAccess
     }
 
     // W10.3: the Grid's model as a row availability, or null for a model that is not one (the one test the readers of rows
-    // make), and the text that stands for a row whose content is not there. A Failed row has no text of its own: it answers
-    // the same text.
+    // make), and the texts that stand for a row whose content is not there: the pending-state text for a Pending row, the
+    // failed-state text for a Failed one.
     [[nodiscard]] static IGridRowAvailability* GridRowAvailability(const Grid& grid) noexcept
     {
         return grid.RowAvailability();
@@ -203,6 +203,12 @@ struct EmbeddedAccessibilityAccess
         if (grid._rowState && ! grid._rowState->pendingStateText.empty())
             return grid._rowState->pendingStateText;
         return L"Loading";
+    }
+    [[nodiscard]] static std::wstring_view GridFailedStateText(const Grid& grid) noexcept
+    {
+        if (grid._rowState && ! grid._rowState->failedStateText.empty())
+            return grid._rowState->failedStateText;
+        return L"Unavailable";
     }
 };
 
@@ -915,6 +921,7 @@ struct AccessibilityGridRowSnapshotRecord
     uint64_t rowId  = 0u;
     std::wstring gridRowAccessibleName;
     bool gridRowPending = false; // W10.3: the model reported the row Pending or Failed; its name is the pending-state text
+    bool gridRowFailed  = false; // W10.3: of those, Failed; its name is the failed-state text instead
 };
 
 struct AccessibilityGridCellStateSnapshotRecord
@@ -931,15 +938,17 @@ struct AccessibilityGridCellStateSnapshotRecord
     bool gridCellSupportsValue      = false;
     bool gridCellSupportsRangeValue = false;
     bool gridCellPending            = false; // W10.3: not read; no Name, no pattern, the pending-state text as ItemStatus
+    bool gridCellFailed             = false; // W10.3: of those, a Failed row's: the failed-state text as ItemStatus instead
     double gridCellRangeValue       = 0.0;
 };
 
 // W10.3: a cell of a row the model reports Pending or Failed, read from nothing: no Name, no Toggle, Value or RangeValue
-// pattern (what its column would offer is unknown without its content), and the pending-state text as its ItemStatus.
-[[nodiscard]] AccessibilityGridCellStateSnapshotRecord MakePendingGridCellRecord(size_t rowIndex, uint64_t rowId, size_t columnIndex) noexcept
+// pattern (what its column would offer is unknown without its content), and the pending-state text as its ItemStatus, or
+// the failed-state text for a Failed row.
+[[nodiscard]] AccessibilityGridCellStateSnapshotRecord MakePendingGridCellRecord(size_t rowIndex, uint64_t rowId, size_t columnIndex, bool failed) noexcept
 {
     return AccessibilityGridCellStateSnapshotRecord{
-        .rowIndex = rowIndex, .rowId = rowId, .columnIndex = columnIndex, .gridCellEnabled = true, .gridCellPending = true};
+        .rowIndex = rowIndex, .rowId = rowId, .columnIndex = columnIndex, .gridCellEnabled = true, .gridCellPending = true, .gridCellFailed = failed};
 }
 
 // W10.3: the states of rows asked in increasing order, one GetRowRun per run of rows that share a state.
@@ -1144,6 +1153,7 @@ struct AccessibilityGridRecord
     std::vector<uint64_t> selectedGridRowIds;
     // W10.3: what a pending or failed row and its cells answer; empty for a model that is not an IGridRowAvailability.
     std::wstring gridPendingStateText;
+    std::wstring gridFailedStateText; // W10.3: what a failed row and its cells answer instead
 };
 struct AccessibilityTreeRecord
 {
@@ -2630,7 +2640,7 @@ struct WindowHostSnapshotChanges
                      AccessibilityVectorBytes(part.gridRows) + AccessibilityVectorBytes(part.gridCells) + AccessibilityVectorBytes(part.gridVisibleColumns) +
                      AccessibilityVectorBytes(part.gridColumnDisplayOrder) + AccessibilityVectorBytes(part.gridVisibleRows) +
                      AccessibilityVectorBytes(part.gridVisibleRowIds) + AccessibilityVectorBytes(part.selectedGridRowIds) +
-                     AccessibilityStringBytes(part.gridPendingStateText);
+                     AccessibilityStringBytes(part.gridPendingStateText) + AccessibilityStringBytes(part.gridFailedStateText);
             for (const auto& header : part.gridHeaders)
                 bytes += AccessibilityStringBytes(header.gridHeaderName);
             for (const auto& row : part.gridRows)
@@ -3402,8 +3412,12 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         return x.columnIndex == y.columnIndex && x.gridHeaderName == y.gridHeaderName;
     }))
         return "gridHeaders";
-    if (! std::ranges::equal(a.Grid().gridRows, b.Grid().gridRows, [](const auto& x, const auto& y) {
-        return x.rowIndex == y.rowIndex && x.rowId == y.rowId && x.gridRowAccessibleName == y.gridRowAccessibleName && x.gridRowPending == y.gridRowPending;
+    if (! std::ranges::equal(a.Grid().gridRows,
+                             b.Grid().gridRows,
+                             [](const auto& x, const auto& y)
+    {
+        return x.rowIndex == y.rowIndex && x.rowId == y.rowId && x.gridRowAccessibleName == y.gridRowAccessibleName && x.gridRowPending == y.gridRowPending &&
+               x.gridRowFailed == y.gridRowFailed;
     }))
         return "gridRows";
     if (! std::ranges::equal(a.Grid().gridCells,
@@ -3414,10 +3428,11 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
                x.gridCellAccessibleText == y.gridCellAccessibleText && x.gridCellHelpText == y.gridCellHelpText && x.gridCellEnabled == y.gridCellEnabled &&
                x.gridCellChecked == y.gridCellChecked && x.gridCellSupportsToggle == y.gridCellSupportsToggle &&
                x.gridCellSupportsValue == y.gridCellSupportsValue && x.gridCellSupportsRangeValue == y.gridCellSupportsRangeValue &&
-               x.gridCellPending == y.gridCellPending && x.gridCellRangeValue == y.gridCellRangeValue;
+               x.gridCellPending == y.gridCellPending && x.gridCellFailed == y.gridCellFailed && x.gridCellRangeValue == y.gridCellRangeValue;
     }))
         return "gridCells";
     DXUI_SAME_PART_FIELD(Grid, gridPendingStateText)
+    DXUI_SAME_PART_FIELD(Grid, gridFailedStateText)
     DXUI_SAME_PART_FIELD(Grid, gridVisibleColumns)
     DXUI_SAME_PART_FIELD(Grid, gridColumnDisplayOrder)
     DXUI_SAME_PART_FIELD(Grid, gridVisibleRows)
@@ -5143,7 +5158,10 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                 // read. A model that is not an availability costs this one test per row.
                 const IGridRowAvailability* const rowAvailability = EmbeddedAccessibilityAccess::GridRowAvailability(*grid);
                 if (rowAvailability)
+                {
                     record.BuildingGrid().gridPendingStateText = std::wstring(EmbeddedAccessibilityAccess::GridPendingStateText(*grid));
+                    record.BuildingGrid().gridFailedStateText  = std::wstring(EmbeddedAccessibilityAccess::GridFailedStateText(*grid));
+                }
                 GridRowStateCursor rowStates{.availability = rowAvailability};
                 for (size_t rowOrdinal = 0u; rowOrdinal < record.BuildingGrid().gridVisibleRows.size(); ++rowOrdinal)
                 {
@@ -5154,12 +5172,15 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                     {
                         if (! isCurrent())
                             return false;
+                        const bool failed = rowStates.state == ModelRowState::Failed;
                         for (size_t columnIndex = 0u; columnIndex < record.BuildingGrid().gridColumnCount; ++columnIndex)
-                            record.BuildingGrid().gridCells.push_back(MakePendingGridCellRecord(rowIndex, rowId, columnIndex));
+                            record.BuildingGrid().gridCells.push_back(MakePendingGridCellRecord(rowIndex, rowId, columnIndex, failed));
                         if (rowOrdinal < record.BuildingGrid().gridRows.size())
                         {
-                            record.BuildingGrid().gridRows[rowOrdinal].gridRowAccessibleName = record.BuildingGrid().gridPendingStateText;
-                            record.BuildingGrid().gridRows[rowOrdinal].gridRowPending        = true;
+                            record.BuildingGrid().gridRows[rowOrdinal].gridRowAccessibleName =
+                                failed ? record.BuildingGrid().gridFailedStateText : record.BuildingGrid().gridPendingStateText;
+                            record.BuildingGrid().gridRows[rowOrdinal].gridRowPending = true;
+                            record.BuildingGrid().gridRows[rowOrdinal].gridRowFailed  = failed;
                         }
                         continue;
                     }
@@ -5222,11 +5243,14 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                             AccessibilityGridRowSnapshotRecord rowRecord{.rowIndex = selectedRowIndex.value(), .rowId = rowId};
                             if (rowAvailability && rowStates.IsPending(selectedRowIndex.value(), 1u))
                             {
-                                // W10.3: listed by its id and named by the pending-state text; none of its cells is read.
+                                // W10.3: listed by its id and named by the pending-state text (the failed-state text for a
+                                // Failed row); none of its cells is read.
                                 if (! isCurrent())
                                     return false;
-                                rowRecord.gridRowAccessibleName = record.BuildingGrid().gridPendingStateText;
-                                rowRecord.gridRowPending        = true;
+                                rowRecord.gridRowFailed = rowStates.state == ModelRowState::Failed;
+                                rowRecord.gridRowAccessibleName =
+                                    rowRecord.gridRowFailed ? record.BuildingGrid().gridFailedStateText : record.BuildingGrid().gridPendingStateText;
+                                rowRecord.gridRowPending = true;
                                 record.BuildingGrid().gridRows.push_back(std::move(rowRecord));
                                 continue;
                             }
@@ -5573,8 +5597,10 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
         if (const IGridRowAvailability* const availability = EmbeddedAccessibilityAccess::GridRowAvailability(*grid))
         {
             // W10.3: a requested row the model reports Pending or Failed answers as one in view does; none of it is read.
-            const bool pending = availability->GetRowRun(rowIndex.value(), 1u).state != ModelRowState::Ready;
-            grid               = resolveLiveGrid();
+            const ModelRowState rowState = availability->GetRowRun(rowIndex.value(), 1u).state;
+            const bool pending           = rowState != ModelRowState::Ready;
+            const bool failed            = rowState == ModelRowState::Failed;
+            grid                         = resolveLiveGrid();
             if (! grid)
             {
                 RemoveRequestedGridRow(target, requestIndex);
@@ -5584,9 +5610,11 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
             {
                 record->BuildingGrid().gridCells.reserve(record->BuildingGrid().gridCells.size() + currentColumnCount);
                 for (size_t columnIndex = 0u; columnIndex < currentColumnCount; ++columnIndex)
-                    record->BuildingGrid().gridCells.push_back(MakePendingGridCellRecord(rowIndex.value(), request.rowId, columnIndex));
-                rowRecord.gridRowAccessibleName = std::wstring(EmbeddedAccessibilityAccess::GridPendingStateText(*grid));
-                rowRecord.gridRowPending        = true;
+                    record->BuildingGrid().gridCells.push_back(MakePendingGridCellRecord(rowIndex.value(), request.rowId, columnIndex, failed));
+                rowRecord.gridRowAccessibleName =
+                    std::wstring(failed ? EmbeddedAccessibilityAccess::GridFailedStateText(*grid) : EmbeddedAccessibilityAccess::GridPendingStateText(*grid));
+                rowRecord.gridRowPending = true;
+                rowRecord.gridRowFailed  = failed;
                 record->BuildingGrid().gridRows.push_back(std::move(rowRecord));
                 ++requestIndex;
                 continue;
@@ -11563,9 +11591,11 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
             case UIA_ControlTypePropertyId: *outValue = VariantFromInt(cellRecord->gridCellControlTypeId); return S_OK;
             case UIA_NamePropertyId: return SetVariantFromString(outValue, cellRecord->gridCellAccessibleText);
             case UIA_ItemStatusPropertyId:
-                // W10.3: a cell of a pending or failed row says so; a ready cell reports no status.
+                // W10.3: a cell of a pending or failed row says so, each by its own text; a ready cell reports no status.
                 if (cellRecord->gridCellPending && cell->controlRecord)
-                    return SetVariantFromString(outValue, cell->controlRecord->Grid().gridPendingStateText);
+                    return SetVariantFromString(outValue,
+                                                cellRecord->gridCellFailed ? cell->controlRecord->Grid().gridFailedStateText
+                                                                           : cell->controlRecord->Grid().gridPendingStateText);
                 return S_OK;
             case UIA_HelpTextPropertyId:
                 if (! cellRecord->gridCellHelpText.empty())

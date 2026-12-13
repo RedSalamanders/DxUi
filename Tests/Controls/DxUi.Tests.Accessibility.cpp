@@ -12307,13 +12307,13 @@ void TestAccessibilityPendingGridRowsReadNoContent()
     // The rows in view are three runs: pending rows 0 and 1, failed row 2, pending rows 3 and on.
     Require(model.runCalls <= 3u, std::format("one GetRowRun per run of rows ({} calls)", model.runCalls).c_str());
     Require(ReadPendingStringProperty(*row.get(), UIA_NamePropertyId) == L"Loading", "a pending row's Name is the pending-state text");
-    Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Loading", "a failed row's Name is the pending-state text");
+    Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Unavailable", "a failed row's Name is the failed-state text");
     const auto text  = fixture.Cell(1u, 0u);
     const auto check = fixture.Cell(1u, 2u);
     Require(ReadPendingStringProperty(*text.get(), UIA_NamePropertyId).value_or(L"?").empty(), "a pending cell has no Name");
     Require(ReadPendingStringProperty(*text.get(), UIA_ItemStatusPropertyId) == L"Loading", "a pending cell's ItemStatus is the pending-state text");
     Require(ReadPendingStringProperty(*check.get(), UIA_ItemStatusPropertyId) == L"Loading", "so is a pending checkbox cell's");
-    Require(ReadPendingStringProperty(*fixture.Cell(2u, 1u).get(), UIA_ItemStatusPropertyId) == L"Loading", "and a failed cell's");
+    Require(ReadPendingStringProperty(*fixture.Cell(2u, 1u).get(), UIA_ItemStatusPropertyId) == L"Unavailable", "a failed cell's is the failed-state text");
     Require(! PendingCellHasPattern(*check.get(), UIA_TogglePatternId), "a pending checkbox cell has no Toggle pattern");
     Require(! PendingCellHasPattern(*text.get(), UIA_ValuePatternId), "a pending text cell has no Value pattern");
     Require(! PendingCellHasPattern(*text.get(), UIA_RangeValuePatternId), "a pending cell has no RangeValue pattern");
@@ -12406,6 +12406,89 @@ void TestAccessibilityOnDemandPendingGridCellReadsNothing()
     Require(fixture.grid->GetFocusedRowId() == 1002u, "SetFocus focuses the pending cell's row");
     Require(model.pendingCellReads == 0u, std::format("the cell's on-demand read reads nothing of a pending row ({} cells)", model.pendingCellReads).c_str());
     Require(ReadPendingStringProperty(*cell.get(), UIA_ItemStatusPropertyId) == L"Loading", "and gives the snapshot's answer");
+}
+
+// A failed row has its own text, "Unavailable" by default or SetFailedStateText's, in view, selected out of view and through
+// GetItem; a pending row keeps the pending-state text; none of either is read.
+void TestAccessibilityFailedGridRowsSayTheFailedStateText()
+{
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 2u, DxUi::ModelRowState::Ready);
+    model.SetState(3u, 1u, DxUi::ModelRowState::Failed);
+    model.SetState(60u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.AttachAndRebuild(model);
+    const auto requireNames = [&](const std::wstring& failedText, const char* when)
+    {
+        Require(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId) == failedText,
+                std::format("the failed row is named by the failed-state text ({})", when).c_str());
+        for (size_t column = 0u; column < 3u; ++column)
+        {
+            const auto cell = fixture.Cell(3u, column);
+            Require(ReadPendingStringProperty(*cell.get(), UIA_NamePropertyId).value_or(L"?").empty(),
+                    std::format("a failed cell has no Name ({})", when).c_str());
+            Require(ReadPendingStringProperty(*cell.get(), UIA_ItemStatusPropertyId) == failedText,
+                    std::format("a failed cell's ItemStatus is the failed-state text ({})", when).c_str());
+        }
+        Require(! PendingCellHasPattern(*fixture.Cell(3u, 2u).get(), UIA_TogglePatternId), "a failed checkbox cell has no Toggle pattern");
+        Require(! PendingCellHasPattern(*fixture.Cell(3u, 0u).get(), UIA_ValuePatternId), "a failed text cell has no Value pattern");
+        Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Loading", "a pending row keeps the pending-state text");
+        Require(ReadPendingStringProperty(*fixture.Cell(2u, 0u).get(), UIA_ItemStatusPropertyId) == L"Loading", "and so do its cells");
+        const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+        Require(readyName.has_value() && readyName->find(L"Row 1 0") != std::wstring::npos, "a ready row is named by its cells");
+        Require(
+            model.pendingCellReads == 0u && model.pendingStyleReads == 0u,
+            std::format("no cell or style of a pending or failed row is read ({}: {} cells, {} styles)", when, model.pendingCellReads, model.pendingStyleReads)
+                .c_str());
+    };
+    requireNames(L"Unavailable", "default");
+
+    // Through GetItem, a failed row out of view answers the same.
+    const auto gridPattern = fixture.GridPattern<IGridProvider>(UIA_GridPatternId);
+    wil::com_ptr_nothrow<IRawElementProviderSimple> offscreen;
+    RequireSucceeded(gridPattern->GetItem(60, 1, offscreen.put()), "GetItem answers a failed row out of view");
+    Require(offscreen != nullptr, "GetItem gives the failed cell");
+    Require(ReadPendingStringProperty(*offscreen.get(), UIA_ItemStatusPropertyId) == L"Unavailable", "the requested failed cell's ItemStatus");
+    Require(ReadPendingStringProperty(*PendingAccessibilityGridWindow::Parent(*offscreen.get()).get(), UIA_NamePropertyId) == L"Unavailable",
+            "the requested failed row is named by the failed-state text");
+    Require(model.pendingCellReads == 0u, "GetItem reads no cell of a failed row");
+
+    fixture.grid->SetFailedStateText(L"Could not load");
+    model.ResetCounts();
+    fixture.grid->NotifyDataChanged();
+    requireNames(L"Could not load", "translated");
+
+    fixture.grid->SetFailedStateText(L"");
+    model.ResetCounts();
+    fixture.grid->NotifyDataChanged();
+    requireNames(L"Unavailable", "empty restores the default");
+
+    // A selected failed row out of view is listed by its id and named by the failed-state text.
+    PendingAccessibilityGridAvailability selectedModel(100u);
+    selectedModel.SetState(99u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow selectedFixture(selectedModel);
+    selectedFixture.grid->SetFailedStateText(L"Could not load");
+    selectedFixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    Require(selectedFixture.grid->OnSelectAll(selectedFixture.window.Host()), "select all is handled");
+    selectedFixture.AttachAndRebuild(selectedModel);
+    const auto selection = selectedFixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    DxUi::unique_safearray selected;
+    RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+    Require(selected != nullptr, "the selection is an array");
+    LONG last = -1;
+    RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+    Require(last == 99, "every selected row is listed");
+    const auto selectedName = [&](LONG index)
+    {
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(SafeArrayGetElement(selected.get(), &index, unknown.put()), "a selected row is read");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> row;
+        RequireSucceeded(unknown.query_to(row.put()), "a selected row has a simple provider");
+        return ReadPendingStringProperty(*row.get(), UIA_NamePropertyId);
+    };
+    Require(selectedName(99) == L"Could not load", "an off-screen selected failed row is named by the failed-state text");
+    Require(selectedName(98) == L"Loading", "an off-screen selected pending row keeps the pending-state text");
+    Require(selectedModel.pendingCellReads == 0u && selectedModel.pendingStyleReads == 0u, "no cell of a selected failed row is read");
 }
 
 struct PendingGridRecordedEvents final
@@ -12557,6 +12640,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityReadyGridRowsAreReadAsBefore);
     DXUI_RUN_TEST(TestAccessibilityOffscreenSelectedPendingGridRowReadsNoCell);
     DXUI_RUN_TEST(TestAccessibilityOnDemandPendingGridCellReadsNothing);
+    DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);

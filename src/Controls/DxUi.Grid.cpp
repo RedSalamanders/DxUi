@@ -2113,7 +2113,22 @@ void Grid::SetPendingStateText(std::wstring text)
         _rowState = std::make_unique<RowAvailabilityState>();
     }
     _rowState->pendingStateText = std::move(text);
-    if (! _rowState->availability && _rowState->pendingStateText.empty())
+    if (! _rowState->availability && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
+}
+
+void Grid::SetFailedStateText(std::wstring text)
+{
+    // Read by the accessibility of failed rows (W10.3); empty means the English default "Unavailable".
+    // Kept in the asynchronous-row block beside the pending-state text, with the same rules.
+    if (! _rowState)
+    {
+        if (text.empty())
+            return;
+        _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    _rowState->failedStateText = std::move(text);
+    if (! _rowState->availability && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
         _rowState.reset();
 }
 

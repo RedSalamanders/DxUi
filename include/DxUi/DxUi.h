@@ -6684,6 +6684,7 @@ public:
     }
     // Per-instance accessible status of pending rows; empty restores the English default "Loading".
     void SetPendingStateText(std::wstring text);
+    void SetFailedStateText(std::wstring text);
 
     [[nodiscard]] GridSelectionModel& GetSelectionModel() noexcept;
     [[nodiscard]] const GridSelectionModel& GetSelectionModel() const noexcept;
@@ -7127,6 +7128,7 @@ private:
         uint64_t deferredWantAtMs    = 0u;
         double deferredWantOffsetDip = 0.0; // the vertical offset the held want was made at
         std::wstring pendingStateText;
+        std::wstring failedStateText;
         // The pending rows whose placeholders the paints drew, clipped to the body, each once: what a pulse step repaints alone
         // (W10.3; a failed row's bars do not pulse and are not kept).
         std::vector<D2D1_RECT_F> placeholderRowRects;
