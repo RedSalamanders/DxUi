@@ -1838,12 +1838,12 @@ void TestWindowHostBatchingStopsAfterCompactionAndTabReorder()
             const D2D1_POINT_2F finish = D2D1::Point2F(secondTab.right - 1.0f, (secondTab.top + secondTab.bottom) * 0.5f);
             Require(tabs->OnMouseDown(*host, start, false, 0u), "public tab mouse-down starts the first-tab drag");
             Require(tabs->OnMouseMove(*host, finish, MK_LBUTTON), "public tab mouse-move processes the drag");
+            // W5.9: a drag commits its reorder once, at the drop, so the release is what reorders the tabs during this paint.
+            static_cast<void>(tabs->OnMouseUp(*host, finish, false, 0u));
         };
         window.Host().DebugSimulateDeviceLoss();
         WindowHostBitmapCapture changedFrame;
         const bool completedMixedFrame = window.Host().DebugCaptureBitmap(changedFrame);
-        const D2D1_RECT_F reorderedTab = tabs->DebugGetTabRect(1u);
-        static_cast<void>(tabs->OnMouseUp(window.Host(), D2D1::Point2F(reorderedTab.right - 1.0f, (reorderedTab.top + reorderedTab.bottom) * 0.5f), false, 0u));
         Require(reorderCallbackCount == 1u && reorderedFrom == 0u && reorderedTo == 1u,
                 "the public drag path actually reorders tab zero to tab one during paint");
         Require(tabs->GetLogicalChild(0u) == secondPage && tabs->GetLogicalChild(1u) == firstPage, "the public drag path changes the logical page order");

@@ -1491,6 +1491,41 @@ void TestTabControlDragPreviewsTheOrderWithoutChangingIt()
     Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: the model is still untouched");
 }
 
+// W5.9: the order changes once, at the drop: one reorder, one callback with the starting and the final index, wherever the
+// pointer is let go (here far below the strip); a tab dropped where it started changes nothing and calls nothing. During the
+// drag nothing is published to UI Automation; the drop publishes the new order.
+void TestTabControlDropCommitsTheReorderOnce()
+{
+    using DxUi::Detail::WorkCounterScope;
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    fixture.Start(0u);
+    const WorkCounterScope dragScope;
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(1u) + 2.0f), 0u) && tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), 0u),
+            "W5.9: the drag moves are handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: a drag past two neighbours makes no callback before the drop");
+    Require(dragScope.Delta().accessibility.mutations == 0u, "W5.9: a drag publishes nothing to UI Automation before the drop");
+    const WorkCounterScope dropScope;
+    static_cast<void>(tabs->OnMouseUp(fixture.host, D2D1::Point2F(fixture.Mid(2u) + 2.0f, 1000.0f), false, 0u));
+    Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 2u}}, "W5.9: the drop makes exactly one callback, with the starting and final index");
+    Require(fixture.Model() == L"Bravo,Charlie,Alpha,Delta" && tabs->GetSelectedIndex() == 2u, "W5.9: the drop moves the tab, its page and the selection");
+    Require(fixture.Shown() == L"Bravo,Charlie,Alpha,Delta", "W5.9: after the drop the strip shows the model's order");
+    Require(dropScope.Delta().accessibility.mutations >= 1u, "W5.9: the drop publishes the new order to UI Automation");
+
+    // A drag that ends where it started: no reorder, no callback.
+    const D2D1_RECT_F bravo   = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F charlie = tabs->DebugGetTabRect(1u);
+    const float bravoMid      = (bravo.left + bravo.right) * 0.5f;
+    Require(tabs->OnMouseDown(fixture.host, fixture.At(bravoMid), false, 0u), "W5.9: a second drag starts on Bravo");
+    Require(tabs->OnMouseMove(fixture.host, fixture.At((charlie.left + charlie.right) * 0.5f + 2.0f), 0u) && fixture.Shown() == L"Charlie,Bravo,Alpha,Delta",
+            "W5.9: the second drag passes a neighbour");
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(bravo.left + 2.0f), 0u) && fixture.Shown() == L"Bravo,Charlie,Alpha,Delta",
+            "W5.9: the second drag comes back to its own slot");
+    static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(bravo.left + 2.0f), false, 0u));
+    Require(fixture.moves.size() == 1u && fixture.Model() == L"Bravo,Charlie,Alpha,Delta",
+            "W5.9: a tab dropped where it started makes no callback and no reorder");
+}
+
 // W5.9: the slot skips hidden tabs, and in right-to-left the midpoint comparison is mirrored.
 void TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft()
 {
@@ -4102,10 +4137,13 @@ void TestTabControlDragReorderClearsPreDragPressState()
     const D2D1_POINT_2F over = D2D1::Point2F(second.right - 2.0f, y);
 
     Require(tabs->OnMouseDown(host, from, false, 0u) && selectionChanges == 1u && tabs->GetSelectedIndex() == 0u, "pressing tab 0 selects Alpha once");
-    Require(tabs->OnMouseMove(host, over, 0u), "dragging across tab 1 midpoint reorders Alpha past Bravo");
-    Require(tabs->GetTabTitle(1u) == L"Alpha" && tabs->GetSelectedIndex() == 1u, "Alpha moved to slot 1 and remains selected");
+    Require(tabs->OnMouseMove(host, over, 0u), "dragging across tab 1 midpoint moves Alpha's slot past Bravo");
+    // W5.9: the order changes at the drop; during the drag Alpha keeps its index and the selection.
+    Require(tabs->GetTabTitle(0u) == L"Alpha" && tabs->GetSelectedIndex() == 0u && tabs->DebugGetTabRect(0u).left > tabs->DebugGetTabRect(1u).left,
+            "Alpha is shown in slot 1, keeps its index and remains selected until the drop");
 
-    // Releasing inside slot 0 (which now holds Bravo) must NOT re-select the pre-drag pressed slot 0.
+    // Releasing inside slot 0's place (which now shows Bravo) drops Alpha in slot 1 and must NOT re-select the pre-drag pressed
+    // slot 0.
     static_cast<void>(tabs->OnMouseUp(host, from, false, 0u));
     Require(tabs->GetSelectedIndex() == 1u && tabs->GetTabTitle(1u) == L"Alpha" && selectionChanges == 1u,
             "DXUI-SM-07 drag reorder clears pre-drag press state before release");
@@ -4189,6 +4227,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlReorderingReportsStableMove);
     DXUI_RUN_TEST(TestTabControlDragPreviewsTheOrderWithoutChangingIt);
     DXUI_RUN_TEST(TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft);
+    DXUI_RUN_TEST(TestTabControlDropCommitsTheReorderOnce);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);

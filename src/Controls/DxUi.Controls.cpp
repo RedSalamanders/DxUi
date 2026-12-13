@@ -11541,6 +11541,41 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     Invalidate(host);
 }
 
+void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept
+{
+    const auto& children = AccessChildren();
+    if (fromIndex >= _tabs.size() || toIndex >= _tabs.size() || fromIndex >= children.size() || ! children[fromIndex])
+    {
+        RequestVisualContentPreparation(false);
+        Invalidate(host);
+        return;
+    }
+    Control* const movedPage                   = children[fromIndex].get();
+    const std::weak_ptr<int> movedPageLifetime = GetControlLifetimeToken(*movedPage);
+    const std::weak_ptr<int> ownerLifetime     = GetLifetimeToken();
+    ReorderTab(fromIndex, toIndex);
+    if (! SyncLayout() || ownerLifetime.expired())
+    {
+        return;
+    }
+    const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
+    if (! currentIndex)
+    {
+        return;
+    }
+    Invalidate(host);
+    if (ownerLifetime.expired())
+    {
+        return;
+    }
+    const auto onTabReordered = _onTabReordered;
+    if (onTabReordered)
+    {
+        // Application code inside this noexcept drop: a throwing callback leaves the committed order as it is.
+        static_cast<void>(TryControlCallback([&] { (*onTabReordered)(fromIndex, currentIndex.value()); }));
+    }
+}
+
 void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
 {
     const D2D1_RECT_F dividerRect = GetHeaderDividerRect();
@@ -11934,6 +11969,22 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     const HeaderHitInfo hit     = HitTestHeader(point);
     const HeaderGesture gesture = _headerGesture;
     _headerGesture.Reset();
+
+    if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive && gesture.index.has_value())
+    {
+        // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
+        // where it started changes nothing.
+        if (gesture.targetIndex != gesture.index.value())
+        {
+            DropDraggedTab(host, gesture.index.value(), gesture.targetIndex);
+        }
+        else
+        {
+            RequestVisualContentPreparation(false);
+            Invalidate(host);
+        }
+        return false;
+    }
 
     if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && gesture.index == hit.index)
     {
