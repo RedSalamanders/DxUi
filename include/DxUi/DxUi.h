@@ -3934,6 +3934,11 @@ private:
     void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept;
     // W5.9: repaints the header strip alone (with its attach fill and focus-ring reach), declared, never the page.
     void InvalidateHeaderBand(ControlHost& host) noexcept;
+    // W5.9: the auto-scroll of a reorder drag whose pointer rests at `x`: the signed change of the header scroll offset per
+    // second (0 outside the edge zones or when the strip does not overflow).
+    [[nodiscard]] float GetDragAutoScrollSpeed(float x) const noexcept;
+    // W5.9: one auto-scroll step of a reorder drag on the animation clock; true while it goes on.
+    [[nodiscard]] bool TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexcept;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
     // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
     // moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated
@@ -3980,14 +3985,17 @@ private:
         // The pressed tab; for a reorder drag, its index in the model, which keeps its order until the drop (W5.9). 32-bit
         // indices and the press's x alone keep the gesture, and the control, at their size before W5.9.
         std::optional<uint32_t> index;
-        // The pointer's x at the press, from which the 6 DIP threshold is measured.
+        // The pointer's x at the press, from which the 6 DIP threshold is measured; once a reorder drag is active, the pointer's
+        // last x, from which the auto-scroll and its slot are computed between moves.
         float pressX = 0.0f;
         // A reorder drag (W5.9): the pointer's x minus the tab's left edge at the press, and the index the tab lands at if
         // dropped now (its target slot; `index` while it has not moved). Paint and hit testing show the tabs in that order.
         float grabOffsetDip  = 0.0f;
         uint32_t targetIndex = 0u;
-        Kind kind            = Kind::None;
-        bool reorderActive   = false;
+        // The animation clock (low 32 bits) of the last auto-scroll tick of a reorder drag resting near the strip's edge.
+        std::optional<uint32_t> autoScrollTickMs;
+        Kind kind          = Kind::None;
+        bool reorderActive = false;
 
         [[nodiscard]] bool IsActive() const noexcept
         {
@@ -4000,6 +4008,7 @@ private:
             pressX        = 0.0f;
             grabOffsetDip = 0.0f;
             targetIndex   = 0u;
+            autoScrollTickMs.reset();
             kind          = Kind::None;
             reorderActive = false;
         }

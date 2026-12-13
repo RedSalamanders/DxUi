@@ -10341,7 +10341,8 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
     // they change, from where the last frame drew the indicator to where this one draws it with the ring around it, and never
     // the page under it (Detail::AdvanceAnimatedInk). Without a selection there is no ring to draw: it lands. Then the
     // children, as Panel::Tick does.
-    bool more = false;
+    // W5.9: a reorder drag resting near the strip's edge scrolls it.
+    bool more = TickDragAutoScroll(host, nowTickMs);
     if (_motion)
     {
         if (! _selectedIndex)
@@ -10360,7 +10361,7 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
                                (std::max)(was.right, is.right) + reach,
                                (std::max)(was.bottom, is.bottom) + kTabAttachFillExtensionDip + reach);
         };
-        more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus);
+        more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus) || more;
         if (lifetime.expired())
             return false;
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
@@ -11582,6 +11583,70 @@ void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
         host, *this, D2D1::RectF(header.left - reach, header.top - reach, header.right + reach, header.bottom + kTabAttachFillExtensionDip + reach));
 }
 
+float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
+{
+    // W5.9: within 24 DIP of the viewport's edge the strip scrolls toward that edge, in proportion to the depth, at most
+    // 600 DIP per second, reached at the edge and beyond it (over an overflow button). The scroll offset grows toward the
+    // strip's end, which is the right edge in left-to-right and the left edge in right-to-left.
+    constexpr float kZoneDip           = 24.0f;
+    constexpr float kMaxSpeedDipPerSec = 600.0f;
+    const auto& layout                 = EnsureTabHeaderLayoutCache();
+    if (! layout.needsOverflowButtons || layout.viewportRightDip <= layout.viewportLeftDip)
+        return 0.0f;
+    const float towardEnd = IsRightToLeft() ? -1.0f : 1.0f;
+    if (x > layout.viewportRightDip - kZoneDip)
+        return towardEnd * kMaxSpeedDipPerSec * (std::min)(1.0f, (x - (layout.viewportRightDip - kZoneDip)) / kZoneDip);
+    if (x < layout.viewportLeftDip + kZoneDip)
+        return -towardEnd * kMaxSpeedDipPerSec * (std::min)(1.0f, ((layout.viewportLeftDip + kZoneDip) - x) / kZoneDip);
+    return 0.0f;
+}
+
+bool TabControl::TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    const float speed         = _tabReorderingEnabled && IsTabReorderPreviewShown() ? GetDragAutoScrollSpeed(_headerGesture.pressX) : 0.0f;
+    const auto& layout        = EnsureTabHeaderLayoutCache();
+    const float viewportWidth = (std::max)(0.0f, layout.viewportRightDip - layout.viewportLeftDip);
+    const float maxOffset     = (std::max)(0.0f, layout.totalTabWidthDip - viewportWidth);
+    // Nothing to do outside the zones, or at the end the strip scrolls toward: the clock is dropped and the ticks stop.
+    if (speed == 0.0f || (speed > 0.0f ? _headerScrollOffsetDip >= maxOffset : _headerScrollOffsetDip <= 0.0f))
+    {
+        _headerGesture.autoScrollTickMs.reset();
+        return false;
+    }
+    const auto now = static_cast<uint32_t>(nowTickMs);
+    if (! _headerGesture.autoScrollTickMs)
+    {
+        // The first tick only starts the clock: the scroll is proportional to the time spent in the zone.
+        _headerGesture.autoScrollTickMs = now;
+        return true;
+    }
+    // A long gap between ticks (a stalled frame) scrolls at most 50 ms' worth.
+    const uint32_t elapsedMs        = (std::min)(now - _headerGesture.autoScrollTickMs.value(), 50u);
+    _headerGesture.autoScrollTickMs = now;
+    const float oldOffset           = _headerScrollOffsetDip;
+    _headerScrollOffsetDip          = (std::clamp)(oldOffset + speed * static_cast<float>(elapsedMs) / 1000.0f, 0.0f, maxOffset);
+    const float delta               = _headerScrollOffsetDip - oldOffset;
+    if (delta == 0.0f)
+        return true;
+    // The tabs move by the change, in place in the cached layout (nothing is measured again): left as the offset grows in
+    // left-to-right, right in right-to-left.
+    const float shift = IsRightToLeft() ? delta : -delta;
+    for (D2D1_RECT_F& rect : _tabHeaderLayoutCache.tabRects)
+    {
+        if (rect.right > rect.left)
+        {
+            rect.left += shift;
+            rect.right += shift;
+        }
+    }
+    // The headers' rectangles moved: a geometry change of this tab control's record, marked for UI Automation (W8.2).
+    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Geometry);
+    // The slot follows the tabs moving under the resting pointer, and the strip repaints.
+    UpdateDragReorder(host, D2D1::Point2F(_headerGesture.pressX, 0.0f));
+    InvalidateHeaderBand(host);
+    return true;
+}
+
 void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept
 {
     const auto& children = AccessChildren();
@@ -11953,7 +12018,12 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
         }
         if (_headerGesture.reorderActive)
         {
+            _headerGesture.pressX = point.x; // the pointer's last x, for the auto-scroll between moves
             UpdateDragReorder(host, point);
+            // Near the strip's edge (or over an overflow button) the strip scrolls on the animation clock (also under reduced
+            // motion: it follows the pointer, it is no transition).
+            if (GetDragAutoScrollSpeed(point.x) != 0.0f)
+                host.RequestAnimation(*this);
             return true;
         }
     }

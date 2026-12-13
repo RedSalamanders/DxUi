@@ -1647,6 +1647,47 @@ void TestTabControlDragFramesAreQuiet()
     static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(0u)), false, 0u));
 }
 
+// W5.9: while the pointer rests within 24 DIP of the strip viewport's edge (or over an overflow button), the control's Tick
+// scrolls an overflowing strip toward that edge, at most 600 DIP per second, until its end; the slot follows the tabs moving
+// under the pointer, nothing jumps before the drop, and right-to-left is mirrored.
+void TestTabControlDragAutoScrollsAnOverflowingStrip()
+{
+    for (const bool rtl : {false, true})
+    {
+        TabDragFixture fixture(rtl ? DxUi::FlowDirection::RightToLeft : DxUi::FlowDirection::LeftToRight, 220.0f);
+        auto* const tabs = fixture.tabs;
+        Require(tabs->DebugHasOverflowButtons() && tabs->DebugGetHeaderScrollOffsetDip() == 0.0f, "W5.9: the narrow strip overflows, scrolled to its start");
+        fixture.Start(0u);
+        const D2D1_RECT_F forward = tabs->DebugGetForwardButtonRect();
+        // 6 DIP inside the viewport from its end edge (the viewport ends 4 DIP before the forward button).
+        const float x = rtl ? forward.right + 6.0f : forward.left - 6.0f;
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(x), 0u), "W5.9: the move into the edge zone is handled");
+        Require(tabs->DebugGetHeaderScrollOffsetDip() == 0.0f, "W5.9: the strip does not jump before the drop");
+        uint64_t now  = 10'000u;
+        float offset  = 0.0f;
+        bool advanced = false;
+        size_t frames = 0u;
+        for (; frames < 400u; ++frames)
+        {
+            now += 16u;
+            const bool more   = tabs->Tick(fixture.host, now);
+            const float shown = tabs->DebugGetHeaderScrollOffsetDip();
+            Require(shown >= offset && shown - offset <= 600.0f * 0.016f + 1e-3f,
+                    "W5.9: the strip scrolls toward the edge, never faster than 600 DIP per second");
+            advanced = advanced || shown > offset;
+            offset   = shown;
+            if (! more)
+                break;
+        }
+        Require(advanced && frames < 400u, "W5.9: the strip scrolls over ticks, then stops at its end");
+        Require(offset > 1.0f && ! tabs->Tick(fixture.host, now + 16u) && tabs->DebugGetHeaderScrollOffsetDip() == offset, "W5.9: at its end the strip stays");
+        Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: the auto-scroll changes no order before the drop");
+        Require(fixture.Shown() == L"Bravo,Charlie,Delta,Alpha", "W5.9: the slot follows the tabs moving under the pointer");
+        static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(x), false, 0u));
+        Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 3u}}, "W5.9: the drop lands the tab in the slot the auto-scroll reached");
+    }
+}
+
 // W5.9: the slot skips hidden tabs, and in right-to-left the midpoint comparison is mirrored.
 void TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft()
 {
@@ -4351,6 +4392,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlDropCommitsTheReorderOnce);
     DXUI_RUN_TEST(TestTabControlDragCancelsKeepTheOrder);
     DXUI_RUN_TEST(TestTabControlDragFramesAreQuiet);
+    DXUI_RUN_TEST(TestTabControlDragAutoScrollsAnOverflowingStrip);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);
