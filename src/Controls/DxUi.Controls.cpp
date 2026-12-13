@@ -11566,9 +11566,20 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     {
         return;
     }
-    // The selected tab's chrome is prepared where the strip now shows it.
-    RequestVisualContentPreparation(false);
-    Invalidate(host);
+    // The strip repaints the tabs in their new places (the selected chrome is drawn there unprepared during the drag).
+    InvalidateHeaderBand(host);
+}
+
+void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
+{
+    // W5.9: a drag's slot change moves tabs within the header strip only: the strip, with the selected tab's attach fill below
+    // it and the focus ring's reach around it, is repainted, never the page under it. The strip clips its titles, and the
+    // model and its accessibility records are unchanged until the drop, so the repaint is declared.
+    const D2D1_RECT_F header = GetHeaderRect();
+    constexpr float reach    = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
+    const AttestedInvalidation declared(&host);
+    PaintExtentAccess::InvalidateInk(
+        host, *this, D2D1::RectF(header.left - reach, header.top - reach, header.right + reach, header.bottom + kTabAttachFillExtensionDip + reach));
 }
 
 void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept
@@ -11666,6 +11677,9 @@ void TabControl::Paint(ControlHost& host) const
     std::optional<D2D1_RECT_F> indicator;
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetTabRect(_selectedIndex.value());
+    // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
+    // prepares nothing (a preparation repaints the whole control, the page under the strip included).
+    const bool dragChrome = ! indicatorMoving && indicator && IsTabReorderPreviewShown();
     // Where this paint draws the chrome: the next motion frame repaints from there (a paint the Tick did not sample, such as a
     // capture at a frozen progress, is still covered).
     if (indicatorMoving)
@@ -11755,7 +11769,7 @@ void TabControl::Paint(ControlHost& host) const
     // W5.13: the clip's edges on whole device pixels, as the tab's snapped border: a clip between pixels would cut part of it.
     const D2D1_RECT_F clipRect = SnapRectToPixel(host, D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom));
     dc->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    if (indicatorMoving && indicator && ! restChrome)
+    if ((indicatorMoving || dragChrome) && indicator && ! restChrome)
     {
         // In flight the chrome has no prepared geometry (it is prepared for the selected tab): the same top-rounded card and
         // border, drawn as a rounded rectangle whose lower corners a clip cuts off, which creates nothing per frame.
@@ -11802,7 +11816,7 @@ void TabControl::Paint(ControlHost& host) const
         }
         else if (selected)
         {
-            if (! indicatorMoving)
+            if (! indicatorMoving && ! dragChrome)
                 DrawPreparedTopRoundedAttachedRect(host, _selectedHeaderGeometry, fill, theme.borderDefault);
         }
         else if (hovered)
@@ -11921,6 +11935,29 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
 
 bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
+    // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
+    // nothing; only a slot change repaints, the header band alone.
+    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
+    {
+        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
+        {
+            _headerGesture.reorderActive = true;
+            // A tooltip shown or pending starts its hide delay once, as the drag begins, and the hover highlight (a close
+            // button shown on hover included) drops until the drag ends.
+            static_cast<void>(host.BeginTooltipHideDelay());
+            if (_hoveredTabIndex.has_value())
+            {
+                _hoveredTabIndex.reset();
+                InvalidateHeaderBand(host);
+            }
+        }
+        if (_headerGesture.reorderActive)
+        {
+            UpdateDragReorder(host, point);
+            return true;
+        }
+    }
+
     const HeaderHitInfo hit = HitTestHeader(point);
     const std::optional<size_t> nextHover =
         (hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton) ? std::optional<size_t>{hit.index} : std::nullopt;
@@ -11942,19 +11979,6 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
     else if (tooltipChanged)
     {
         Invalidate(host);
-    }
-
-    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
-    {
-        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
-        {
-            _headerGesture.reorderActive = true;
-        }
-        if (_headerGesture.reorderActive)
-        {
-            UpdateDragReorder(host, point);
-            return true;
-        }
     }
 
     return hit.part != HeaderPart::None;

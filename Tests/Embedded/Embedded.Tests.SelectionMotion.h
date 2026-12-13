@@ -888,6 +888,79 @@ inline bool TestRequestOnceKeepsMotionTags(GraphicsFixture& gpu)
     return held == 0u && asked == 0u;
 }
 
+// W5.9 tab drag, slice 1: a reorder drag repaints the header band only, and only when its slot changes: a move within a slot
+// repaints nothing, a slot change never repaints the page. A DPI change ends the drag with the order unchanged.
+inline bool TestTabControlDragRepaintsTheHeaderBandOnly(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  TabControl drag: " << what << '\n';
+            held = false;
+        }
+    };
+    Scene scene;
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.9 tab drag graphics");
+    scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+    Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock()), "W5.9 tab drag attach");
+    auto root         = std::make_unique<DxUi::Panel>();
+    auto* const tabs  = root->AddChild<DxUi::TabControl>();
+    scene.control     = tabs;
+    auto* const first = tabs->AddTab<DxUi::Panel>(L"One");
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"A much longer title"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Six"));
+    auto* const deep = first->AddChild<DxUi::Button>(L"Deep in the page");
+    tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kTabsWidth), static_cast<float>(kTabsHeight)));
+    deep->SetBounds(D2D1::RectF(20.0f, 80.0f, 160.0f, 110.0f));
+    ControlMotionCatalog::View(scene).Controls().SetRoot(std::move(root));
+    Hr(ControlMotionCatalog::View(scene).Prepare(kTabsWidth, kTabsHeight), "W5.9 tab drag prepare");
+    TabsFrames(scene, 60u);
+    DxUi::ControlHost& host = ControlMotionCatalog::View(scene).Controls();
+    const D2D1_RECT_F tab0  = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F tab1  = tabs->DebugGetTabRect(1u);
+    const float y           = (tab0.top + tab0.bottom) * 0.5f;
+    const float mid0        = (tab0.left + tab0.right) * 0.5f;
+    const float mid1        = (tab1.left + tab1.right) * 0.5f;
+    require(tabs->OnMouseDown(host, D2D1::Point2F(mid0, y), false, 0u) && tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 8.0f, y), 0u),
+            "the drag starts on the selected tab");
+    // The press focuses the control: its focus ring fades in (W5.4) before the frames are counted.
+    TabsFrames(scene, 60u);
+
+    PaintCount tabPaints{tabs, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &tabPaints);
+    require(tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 10.0f, y), 0u), "a move within the slot is handled");
+    TabsFrames(scene, 1u);
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    if (tabPaints.paints != 0u)
+        std::cout << "  TabControl drag move within the slot: " << tabPaints.paints << " paints\n";
+    require(tabPaints.paints == 0u, "a drag move that does not change the slot repaints nothing");
+
+    PaintCount pagePaints{deep, 0u};
+    const uint64_t fullBefore = DxUi::Detail::Work().frame.paintRegionFull;
+    DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &pagePaints);
+    require(tabs->OnMouseMove(host, D2D1::Point2F(mid1 + 2.0f, y), 0u), "a move past the neighbour's midpoint is handled");
+    tabPaints.paints = 0u;
+    TabsFrames(scene, 1u);
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    if (pagePaints.paints != 0u || DxUi::Detail::Work().frame.paintRegionFull != fullBefore)
+        std::cout << "  TabControl drag slot change: page paints " << pagePaints.paints << ", whole-region frames "
+                  << DxUi::Detail::Work().frame.paintRegionFull - fullBefore << '\n';
+    require(pagePaints.paints == 0u && DxUi::Detail::Work().frame.paintRegionFull == fullBefore,
+            "a slot change repaints the header band only, never the page under it");
+    require(tabs->DebugGetTabRect(0u).left > tabs->DebugGetTabRect(1u).left && tabs->GetTabTitle(0u) == L"One",
+            "the strip shows the new slot, the model is unchanged");
+
+    // A DPI change ends the drag: the strip shows the original order, and the release drops nothing.
+    Hr(ControlMotionCatalog::View(scene).Prepare(kTabsWidth, kTabsHeight, 144.0f), "W5.9 tab drag DPI change");
+    require(tabs->DebugGetTabRect(0u).left < tabs->DebugGetTabRect(1u).left, "a DPI change shows the original order again");
+    static_cast<void>(tabs->OnMouseUp(host, D2D1::Point2F(mid1 + 2.0f, y), false, 0u));
+    require(tabs->GetTabTitle(0u) == L"One" && tabs->GetTabTitle(1u) == L"A much longer title", "the release after a DPI change drops nothing");
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -906,6 +979,8 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestSliderMouseAfterTouchKeepsTheShownLook(gpu), "W5.4 Slider: a mouse after a touch retargets to the hover look from the look shown (fixes 2, L1)");
     Check(TestHiddenPanelProgressSweepIsNotTicked(gpu), "W5.4: an indeterminate ProgressBar in a hidden panel is not ticked, and sweeps again once shown");
     Check(TestRequestOnceKeepsMotionTags(gpu), "W5.4: RequestOnce keeps the motion tags of the control's request (fixes 2, L3)");
+    Check(TestTabControlDragRepaintsTheHeaderBandOnly(gpu),
+          "W5.9 TabControl: a reorder drag repaints the header band only and only on a slot change; a DPI change ends it with the order unchanged");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

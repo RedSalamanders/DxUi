@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <crtdbg.h>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -1589,6 +1590,61 @@ void TestTabControlDragCancelsKeepTheOrder()
     if (! failed.empty())
         std::cout << "  W5.9 cancels that failed: " << failed << '\n';
     Require(failed.empty(), "W5.9: every cancel cause ends the drag with the order unchanged, no callback and the original order shown");
+}
+
+#if defined(_DEBUG)
+// C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
+thread_local uint64_t tabDragAllocations  = 0u;
+thread_local bool tabDragCountAllocations = false;
+int CountTabDragAllocation(int type, void*, size_t, int, long, const unsigned char*, int) noexcept
+{
+    if (tabDragCountAllocations && (type == _HOOK_ALLOC || type == _HOOK_REALLOC))
+        ++tabDragAllocations;
+    return TRUE;
+}
+#pragma warning(push)
+#pragma warning(disable : 5039) // the hook never throws; the CRT's typedef cannot say so
+_CRT_ALLOC_HOOK InstallTabDragAllocationHook(_CRT_ALLOC_HOOK hook) noexcept
+{
+    return _CrtSetAllocHook(hook);
+}
+#pragma warning(pop)
+#endif
+
+// W5.9: during an active drag no hover highlight follows the pointer, no tooltip is scheduled, and a pointer move allocates
+// nothing.
+void TestTabControlDragFramesAreQuiet()
+{
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+    {
+        tabs->SetTabClosable(index, true); // an unselected tab shows its close button only while hovered
+        tabs->SetTabTooltip(index, L"A tab's help");
+    }
+    for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+        fixture.rest[index] = tabs->DebugGetTabRect(index);
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(3u)), 0u) && tabs->DebugIsCloseButtonVisible(3u) &&
+                ! fixture.host.DebugGetPendingTooltipText().empty(),
+            "W5.9: without a drag the hovered tab shows its close button and schedules its tooltip");
+    fixture.Start(0u);
+    static_cast<void>(fixture.host.ClearTooltip());
+#if defined(_DEBUG)
+    const _CRT_ALLOC_HOOK previous = InstallTabDragAllocationHook(&CountTabDragAllocation);
+    tabDragAllocations             = 0u;
+    tabDragCountAllocations        = true;
+#endif
+    for (const float x : {fixture.Mid(0u) + 12.0f, fixture.Mid(2u) - 10.0f, fixture.Mid(3u) - 10.0f, fixture.Mid(3u) - 9.0f})
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(x), 0u), "W5.9: the drag move is handled");
+#if defined(_DEBUG)
+    tabDragCountAllocations = false;
+    static_cast<void>(InstallTabDragAllocationHook(previous));
+    Require(tabDragAllocations == 0u, "W5.9: a pointer move of an active drag allocates nothing");
+#endif
+    Require(fixture.host.DebugGetPendingTooltipText().empty(), "W5.9: an active drag schedules no tooltip");
+    for (size_t index = 1u; index < tabs->GetTabCount(); ++index)
+        Require(! tabs->DebugIsCloseButtonVisible(index), "W5.9: during an active drag no hover highlight follows the pointer");
+    static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(0u)), false, 0u));
 }
 
 // W5.9: the slot skips hidden tabs, and in right-to-left the midpoint comparison is mirrored.
@@ -4294,6 +4350,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft);
     DXUI_RUN_TEST(TestTabControlDropCommitsTheReorderOnce);
     DXUI_RUN_TEST(TestTabControlDragCancelsKeepTheOrder);
+    DXUI_RUN_TEST(TestTabControlDragFramesAreQuiet);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);

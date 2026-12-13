@@ -3932,6 +3932,8 @@ private:
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     // W5.9: the drop of a reorder drag: one ReorderTab, one SyncLayout and one onTabReordered(fromIndex, final index).
     void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept;
+    // W5.9: repaints the header strip alone (with its attach fill and focus-ring reach), declared, never the page.
+    void InvalidateHeaderBand(ControlHost& host) noexcept;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
     // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
     // moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated
