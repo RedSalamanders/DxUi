@@ -124,7 +124,8 @@ source file do not run at the same time.
     - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
   - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5. Known defects to correct or
     to state as limits: in the `Tree`, a collapse glide runs one frame early under a moving ancestor, and an empty band
-    `[1,1)` occurs; a `ScrollPanel` clamp jump is untested; a child held in a compositor layer is not glided.
+    `[1,1)` occurs; a `ScrollPanel` clamp jump is untested; a child held in a compositor layer is not glided. The
+    one-frame lead was left out of part 1 on purpose (13 December 2026): a pixel comparison finds it, an eye does not.
   - **Needs**: `W5.6` (the snapshot). **Size**: M.
 
 - [ ] **W5.6 Connected transitions (rest).**
@@ -223,6 +224,20 @@ source file do not run at the same time.
 - [ ] The embedded host delivers a pointer move twice.
 - [ ] UI Automation raises no bounds-changed event for rich elements.
 - [ ] Thumb sizes at 150 and 175%.
+- [ ] Found while proving part 1 with the sanitizer (13 December 2026), in pull request 406 at the time of writing:
+  - [ ] The `Grid` asks its model from its pointer leave while the host resets its interaction state (detach, root
+    replacement, `ResetInteractionState`), which `main` did not. A caller whose model dies before its host breaks the
+    contract of `SetModel`, but it was harmless before: now a window that closes with the pointer over a row reads a
+    destroyed model. To correct: the leave asks the model nothing during the reset; the same check for the `Tree`.
+  - [ ] `Grid::SetModel` forgets the row availability when an availability model is assigned while the
+    asynchronous-row state exists (the second assignment, even of the same model): pending rows are then read as
+    ready, without a placeholder and without a want.
+  - [ ] Nine tests declare their model after their host, so the model dies first (`Controls.Tests.RetainedTextLayouts`,
+    `Embedded.Tests.EmbeddedAccessibility`, `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`): to
+    reorder, so every test keeps the contract. Two more were corrected on 13 December 2026
+    (`Embedded.Tests.PaintRegions`), the ones the sanitizer met.
+  - [ ] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
+    suite passes whole.
 
 ## B — Compositor
 
