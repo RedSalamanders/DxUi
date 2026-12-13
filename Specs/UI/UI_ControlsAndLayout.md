@@ -701,8 +701,32 @@ distance from rest at which a band lands (the `Tree` gives half a device pixel, 
 at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the token's 0.001 DIP, and a 5,600 DIP band
 after 884 ms instead of 1,334 ms.
 Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
-form ([below](#tree-expansion-and-collapse-motion)); panels, the `TabControl` tab reorder and the `Grid` rows are later
-slices of `W5.5`, and nothing public adopts the recorder yet.
+form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
+glide below; the other panels, the `TabControl` tab reorder and the `Grid` rows are later slices of `W5.5`.
+
+**Panels.** A panel glides its children through one block it shares with every panel (`DxUi.PanelLayoutGlide.h`): the
+recorder, one entry per shown child (its address, its lifetime token and a stable id) and the last pass's bounds, pixel
+scale, density and flow direction. The block lives in the panel's lazily allocated side state, so a panel that never
+glides pays nothing, not one byte in `Control`, `Panel` or `StackPanel`. The `StackPanel` opts in with
+`SetLayoutTransitionEnabled(true)` (off by default; off draws the same pixels, allocates nothing and asks no frame). Its
+`ApplyLayout` brackets the pass: before it, each shown child is recorded at the rectangle it is drawn at (relative to the
+panel's origin, so a panel moved with its parent does not glide its children); after it, at its new layout. A child is
+matched by address and lifetime token, so a new child built at a destroyed child's address appears and never glides
+from the other's place. Moved children glide, a child added fades in and grows from 0.92, a child removed or hidden is
+gone at once (no ghost), and nothing staggers. The glide is drawn only: bounds, hit testing, focus, keyboard navigation
+and UI Automation follow the final layout from the change on. Each glide frame composes the child's render effects with
+its glide sample (its own translation and opacity are kept, the opacity applied once); a translation is snapped to whole
+device pixels, so a child that only translates is drawn as its unmoved pixels. The panel's painted extent holds its
+children's drawn places, and each frame repaints the moving children's drawn places before and after it, never more; a
+child drawn away from its bounds is repainted there when only that place is invalid. The glide lands, every child at
+its layout at once, once no child is drawn away from its layout by a device pixel nor moves half a pixel in a frame.
+Nothing glides at the first layout, when the panel's own size, the DPI, the flow direction or the density changed since
+the last pass, under reduced motion, while the panel is hidden, or outside a host; a glide in flight lands at a
+layout change that does not animate, when the panel is hidden, leaves or changes its host, at a DPI change, when its own
+size changes, under reduced motion and when the setter turns it off (which also frees the block). A child that a
+compositor layer draws is drawn by its layer at its layout. The block holds a fixed part and two entry buffers of 40
+bytes per child, and the recorder its items' buffers: 1,696 bytes for 3 children, 4,496 for 10 and 40,400 for 100. A
+change of the same size allocates nothing and no frame allocates. A panel adopts it by calling `BeginLayoutGlide` before its pass and `CommitLayoutGlide` after it.
 
 ## Painted extent
 

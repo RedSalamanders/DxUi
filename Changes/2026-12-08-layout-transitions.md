@@ -39,3 +39,7 @@
     how far the rows have travelled. A collapse requested at the very instant of the expand it reverses (before any
     frame moved the rows) no longer animates, since the rows are already where the collapse leaves them.
   - Fixed: a `Tree` asked for one more animation tick after any of its motions (chevron, expansion) had landed.
+  - New: `StackPanel::SetLayoutTransitionEnabled(true)` (off by default) glides the children an `ApplyLayout` moved from
+    where they were drawn on `spring.spatial`, fades in and grows an added child from 0.92, and removes a child at once;
+    hit testing, focus and UI Automation use the final layout at once. Nothing glides at the first layout, after a
+    size, DPI or flow direction change, under reduced motion or while hidden; off, nothing changes and nothing is held.

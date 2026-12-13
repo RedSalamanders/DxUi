@@ -367,6 +367,23 @@ inline void TestStackGlideLaysOutNothingAndAllocatesNothing(GraphicsFixture& gpu
           "W5.5 B1 test 4: between the change and the settle nothing lays out and no child's bounds change");
     Check(frameAllocations == 0u, "W5.5 B1 test 4: an animated frame allocates nothing");
     Check(view.TickRequested() && glideSecond == plainSecond, "W5.5 B1 test 4: a second change of the same size glides and allocates nothing of its own");
+    // What the glide costs: the panels' sizes, and the block's bytes with 3, 10 and 100 children gliding.
+    std::cout << "W5.5 B1 test 4: sizeof Control " << sizeof(DxUi::Control) << ", Panel " << sizeof(DxUi::Panel) << ", StackPanel " << sizeof(DxUi::StackPanel)
+              << "; block with 3 children " << DxUi::PaintExtentAccess::LayoutGlideBytes(*view.stack) << " bytes";
+    for (const size_t count : {10u, 100u})
+    {
+        StackView many(gpu, true);
+        many.stack->SetGap(0.0f);
+        for (size_t child = 3u; child < count; ++child)
+            many.stack->SetChildExtent(many.stack->AddChild<DxUi::ColorSwatch>(kBlue), 1.0f);
+        many.stack->ApplyLayout();
+        many.Frame();
+        many.Settle();
+        many.Grow();
+        std::cout << ", with " << count << " children " << DxUi::PaintExtentAccess::LayoutGlideBytes(*many.stack) << " bytes";
+        many.Settle();
+    }
+    std::cout << "\n";
 }
 
 // ---- 5. Retarget ----------------------------------------------------------------------------------------------------------
