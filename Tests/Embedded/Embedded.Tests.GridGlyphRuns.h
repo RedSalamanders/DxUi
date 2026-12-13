@@ -435,8 +435,8 @@ public:
 
 struct GridScene
 {
-    DxUi::EmbeddedHost view;
     ScriptGridModel model;
+    DxUi::EmbeddedHost view;
     DxUi::Grid* grid = nullptr;
     UINT dpi         = 96u;
 
@@ -620,8 +620,8 @@ __declspec(noinline) inline void TestGridGlyphRunCellsAtTheTextLayoutEntryLimit(
     {
         DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns);
         const auto restore = wil::scope_exit([] { DxUi::Grid::DebugSetGlyphRunCellsEnabled(true); });
-        DxUi::EmbeddedHost view;
         DistinctValueGridModel model;
+        DxUi::EmbeddedHost view;
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         CheckHr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "entry limit scene graphics");
         CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "entry limit scene attachment");
@@ -836,11 +836,11 @@ __declspec(noinline) inline void TestGridTransformedAndRtlPrefixSafety(GraphicsF
     const auto renderTransformed = [&](GridTransformKind kind, bool glyphRuns)
     {
         DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns);
+        PrefixSafetyGridModel model(std::wstring(ScriptGridModel::LongCaptionUnits, L'w'));
         DxUi::EmbeddedHost view;
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         CheckHr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "transformed grid graphics");
         CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "transformed grid attach");
-        PrefixSafetyGridModel model(std::wstring(ScriptGridModel::LongCaptionUnits, L'w'));
         auto root  = std::make_unique<TransformGridPanel>(kind);
         auto* grid = root->AddChild<DxUi::Grid>();
         grid->SetBounds(D2D1::RectF(4.0f, 3.5f, 300.0f, 160.0f));
@@ -873,11 +873,11 @@ __declspec(noinline) inline void TestGridTransformedAndRtlPrefixSafety(GraphicsF
     const auto renderSafety = [&](const std::wstring& text, DxUi::FlowDirection flow, bool glyphRuns)
     {
         DxUi::Grid::DebugSetGlyphRunCellsEnabled(glyphRuns);
+        PrefixSafetyGridModel model(text);
         DxUi::EmbeddedHost view;
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         CheckHr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "RTL prefix-safety graphics");
         CheckHr(view.Attach(std::move(graphics), StoppedTestClock()), "RTL prefix-safety attach");
-        PrefixSafetyGridModel model(text);
         auto root  = std::make_unique<DxUi::Panel>();
         auto* grid = root->AddChild<DxUi::Grid>();
         grid->SetFlowDirection(flow);

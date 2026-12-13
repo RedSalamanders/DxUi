@@ -1863,12 +1863,12 @@ SlideTotals SlideTreeRows(bool nominalBox)
     RequireSucceeded(gpu.Create(), "slide WARP device");
     std::shared_ptr<GraphicsDevice> graphics;
     RequireSucceeded(GraphicsDevice::Create(gpu.device.get(), graphics), "slide graphics device");
+    MutableTreeModel model;
     EmbeddedHost view;
     RequireSucceeded(view.Attach(std::move(graphics), StoppedTestClock()), "slide view attaches");
     auto theme          = MakeDefaultThemePalette(true);
     theme.reducedMotion = true;
     view.Controls().SetTheme(theme);
-    MutableTreeModel model;
     model.SetVisibleItems({TreeItemData{.id = 1, .text = L"Folder", .hasChildren = true, .expanded = true},
                            TreeItemData{.id = 2, .parentId = 1, .text = L"First item", .depth = 1},
                            TreeItemData{.id = 3, .parentId = 1, .text = L"Second item", .depth = 1}});

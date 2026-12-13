@@ -568,11 +568,11 @@ static void TestEmbeddedWheelReadsTheCurrentLinesPerNotch(GraphicsFixture& gpu)
         }
     };
 
+    Rows model;
     DxUi::EmbeddedHost view;
     std::shared_ptr<DxUi::GraphicsDevice> pool;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), pool), "wheel lines fixture pool");
     Hr(view.Attach(pool, StoppedTestClock()), "wheel lines fixture attach");
-    Rows model;
     std::wstring text;
     for (int line = 0; line < 40; ++line)
         text += L"line " + std::to_wstring(line) + L"\n";
