@@ -1966,6 +1966,124 @@ void StepShownOnce(AttachedHostWindow& window, const char* phase, std::string& f
 }
 } // namespace
 
+void TestCompositionLayerFailedCommitConfirmsNothingOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto restore = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugFailNextLayerCommitForTest(S_OK);
+        });
+        std::string failures;
+        const auto note = [&failures](const std::string& what) { failures += std::format("{}{}", failures.empty() ? "" : "; ", what); };
+        // (1) An ordinary failure: the promotion's commit fails. A commit that failed shows nothing new: the screen keeps what the last
+        // commit that succeeded showed, so the model's layers shown are put back after the frame whose commit failed.
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            ScreenModel model = StartModel(host);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+            DxUi::Detail::DebugFailNextLayerCommitForTest(E_FAIL);
+            uint64_t failed = 0u;
+            for (int frame = 0; frame < 16 && (GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE || host.DebugGetFramePacerStateForTest().deferred);
+                 ++frame)
+            {
+                const size_t shownBefore = model.shown;
+                const uint64_t before    = Layers(host).failedCommits;
+                Require(AwaitFrameCreditForTest(host), "a credit for the layer frame");
+                static_cast<void>(UpdateWindow(window->Hwnd()));
+                Observe(host, *scene.card, model, std::format("the failed commit's promotion frame {}", frame));
+                const auto after = Layers(host);
+                if (after.layersObject && after.failedCommits != before)
+                {
+                    ++failed;
+                    model.shown = shownBefore;
+                }
+                const std::string found = CardShownOnce(*window, std::format("the failed commit's promotion frame {}", frame));
+                t_cardPaints.clear(); // the reads' own paints are not the next frame's
+                if (! found.empty())
+                    note(found);
+                if (! after.layers.empty() && after.layers.front().promoted && model.shown == 0u)
+                    note(std::format("frame {}: the layer is promoted while no commit has shown it", frame));
+            }
+            if (failed != 1u)
+                note(std::format("the forced commit failure was met {} times (1 expected)", failed));
+            if (! model.failures.empty())
+                note(model.failures);
+            if (! CardInMainSurface(*window))
+                note("after the failed commit the card is not in the main surface");
+            // A later promotion works (its commit succeeds); tried only when the failed one left no layer behind.
+            if (! Layers(host).layers.empty())
+                note("a layer remains after the failed commit, so the later promotion is not tried");
+            else if (const ScreenModel again = PromoteObserved(*window, *scene.card); ! again.failures.empty())
+                note(std::format("the later promotion: {}", again.failures));
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        // (2) A device loss reported by the promotion's commit: the host's loss handling runs once, nothing is committed after it on
+        // the lost device, and the card is in the main surface once the host has recovered.
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+            DxUi::Detail::DebugFailNextLayerCommitForTest(DXGI_ERROR_DEVICE_REMOVED);
+            const uint64_t releaseCommits = DxUi::Detail::DebugLayerReleaseCommitsForTest();
+            const DxUi::Detail::WorkCounterScope work;
+            uint64_t commitsAtLoss = 0u;
+            bool lossSeen          = false;
+            for (int frame = 0; frame < 32 && (GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE || host.DebugGetFramePacerStateForTest().deferred);
+                 ++frame)
+            {
+                Step(*window);
+                const auto layers = Layers(host);
+                std::cerr << std::format("    [W5.9] the commit's device loss, frame {}: layers object {}, {} failed commit(s), {} commit(s), {} whole "
+                                         "frame(s) of a recovered chain so far\n",
+                                         frame,
+                                         layers.layersObject,
+                                         layers.failedCommits,
+                                         layers.commits,
+                                         work.Delta().frame.wholeFramesBufferReset);
+                if (! lossSeen && layers.layersObject && layers.failedCommits != 0u)
+                {
+                    lossSeen      = true;
+                    commitsAtLoss = layers.commits;
+                }
+                else if (lossSeen && layers.layersObject && layers.commits != commitsAtLoss)
+                    note(std::format("frame {}: the layers committed after the commit reported a device loss", frame));
+            }
+            // The host recovers at its next paint (its retry timer is not waited for here).
+            static_cast<void>(InvalidateRect(window->Hwnd(), nullptr, FALSE));
+            PumpFrames(*window);
+            if (! lossSeen)
+                note("the forced device loss of the commit was not met");
+            if (Layers(host).layersObject)
+                note("the commit's device loss did not reach the host's loss handling (the layers object remains)");
+            if (DxUi::Detail::DebugLayerReleaseCommitsForTest() != releaseCommits)
+                note("the layers' release committed on a device reported lost");
+            const uint64_t resets = work.Delta().frame.wholeFramesBufferReset;
+            if (resets != 1u)
+                note(std::format("{} whole frames of a recovered swap chain followed the commit's device loss (1 expected: one loss handling)", resets));
+            if (! CardInMainSurface(*window))
+                note("after the device loss the card is not in the main surface");
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a failed commit of the layers: {}", failures).c_str());
+    });
+}
+
 void TestCompositionLayerLeavesAPageInTransitionOnWarp()
 {
     if (! DxUi::TestSupport::HasInteractiveWindowStation())

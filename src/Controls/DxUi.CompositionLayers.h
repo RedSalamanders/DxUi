@@ -67,6 +67,8 @@ struct CompositionLayersForTest final
     size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
     // Commits made while a visual in the tree held a surface whose last update was not wholly drawn (review M4: never).
     uint64_t undrawnCommits = 0u;
+    // Round 2g: the layers' commits that reported a failure (a failed commit shows nothing new and confirms nothing).
+    uint64_t failedCommits = 0u;
     // Round 2b: the last refusal (a promotion refused, or a layer sent back to the main surface), None if there was none.
     LayerRefusalForTest lastRefusal = LayerRefusalForTest::None;
     // Round 2d: the layers whose part of the visual tree (content, offset, the visual's place) is on the shared composition device
@@ -214,6 +216,9 @@ void DebugSetPopupMaterialOnLayerForTest(bool enabled) noexcept;
 // Forces the next wait for a promotion's commit on the calling thread (once) to report `hr` (round 2a, review finding 5). Only the
 // Wait rule waits (round 2f: a test selects it).
 void DebugFailNextLayerCommitWaitForTest(HRESULT hr) noexcept;
+// Forces the next commit of the layers on the calling thread (once) to report `hr` without committing (round 2g): what the layers
+// changed on the device stays there uncommitted, as after a commit that failed. S_OK disarms it.
+void DebugFailNextLayerCommitForTest(HRESULT hr) noexcept;
 // While true (on the calling thread), the compositor is taken as not composing (its last frame long past): no wait is entered (the
 // Wait rule; the default rule enters none).
 void DebugSetCompositorIdleForTest(bool idle) noexcept;

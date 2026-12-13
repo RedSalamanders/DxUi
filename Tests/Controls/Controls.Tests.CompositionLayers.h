@@ -85,6 +85,11 @@ void TestCompositionLayerRefusesABackdropPaneOnWarp();
 // every frame from the promotion on shows the card once and the composed read at rest is within K1 of the main surface alone; both
 // are refused, Describe naming the ancestor's transform (round 2d: the scale too).
 void TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp();
+// Round 2g, point 1: the commit that shows a promotion's visual fails. (1) E_FAIL: every frame shows the card once (the failed
+// commit showing nothing), the layer never becomes promoted with no commit having shown it, the card is in the main surface
+// afterwards and a later promotion works. (2) A device-loss code: the host's loss handling runs once (one whole frame of a
+// recovered chain), the layers commit nothing after it, their release commits nothing, and the card is in the main surface.
+void TestCompositionLayerFailedCommitConfirmsNothingOnWarp();
 // Round 2d, point 1: a card painting itself with the Solid popup material (its shadow over content, no backdrop pane), asked into
 // a layer near the right and bottom edges of a 480x320 view, in a 240x160 view, away from the edges, and at 144 DPI: every frame
 // shows the card once, no layer holds it at rest (Describe names the popup material) and the composed read is the main surface's.

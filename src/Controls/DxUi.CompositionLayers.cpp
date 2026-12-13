@@ -36,6 +36,7 @@ thread_local Detail::PromotionConfirmForTest t_promotionConfirm = Detail::Promot
 thread_local Detail::LayerPaintFailureForTest t_failNextPaint   = Detail::LayerPaintFailureForTest::None;
 thread_local HRESULT t_failNextPaintHr                          = E_FAIL;
 thread_local HRESULT t_failNextWaitHr                           = S_OK;
+thread_local HRESULT t_failNextCommitHr                         = S_OK; // round 2g: the next commit of the layers reports it (once)
 thread_local bool t_compositorIdle                              = false;
 thread_local bool t_demotionInPresentFrame                      = false; // round 2e, measurement only
 thread_local bool t_popupMaterialOnLayer                        = false; // round 2f, measurement only
@@ -259,6 +260,8 @@ struct CompositionLayers final
     uint64_t commits                        = 0u; // diagnostics: the layers' commits, and the visuals with painted content each left on screen
     size_t shownVisuals                     = 0u;
     uint64_t undrawnCommits                 = 0u;   // diagnostics: commits made while a visual in the tree held a surface not wholly drawn
+    uint64_t failedCommits                  = 0u;   // diagnostics (round 2g): the layers' commits that reported a failure
+    uint32_t commitRetries                  = 0u;   // round 2g: frames asked in a row to retry a failed commit (bounded)
     HRESULT lost                            = S_OK; // a device-loss result a layer paint met; Render's loss handling reads it (DeviceLoss)
     Detail::LayerRefusalForTest lastRefusal = Detail::LayerRefusalForTest::None; // diagnostics (Describe, round 2b)
     uint64_t backdropPanes                  = 0u;                                // round 2c: panes SurfaceBackdropAccess::Prepare met (NoteBackdropPane)
@@ -371,12 +374,26 @@ void ApplyTree(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
     }
 }
 
+// The device's Commit, or the failure a test forced on it (DebugFailNextLayerCommitForTest: nothing is committed then).
+[[nodiscard]] HRESULT CommitDevice(IDCompositionDevice2& device) noexcept
+{
+    const HRESULT forced = std::exchange(t_failNextCommitHr, S_OK);
+    return FAILED(forced) ? forced : device.Commit();
+}
+
 // Commits what the layers changed on the device (made there first, ApplyTree), and notes what the compositor then shows.
-void CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device, IDCompositionVisual2* root) noexcept
+// Round 2g: a commit that fails shows nothing this host can count on and confirms nothing: no layer is marked committed, and what
+// the layers changed on the device stays there, pending (the next commit on the device publishes it); the caller retires the layers.
+[[nodiscard]] HRESULT CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device, IDCompositionVisual2* root) noexcept
 {
     ApplyTree(layers, root);
-    static_cast<void>(device.Commit());
+    if (const HRESULT failed = CommitDevice(device); FAILED(failed))
+    {
+        ++layers.failedCommits;
+        return failed;
+    }
     layers.commitPending = false;
+    layers.commitRetries = 0u;
     ++layers.commits;
     layers.removalsOnDevice = 0u;
     for (const auto& layer : layers.layers)
@@ -392,6 +409,48 @@ void CommitLayers(CompositionLayers& layers, IDCompositionDevice2& device, IDCom
         return layer->visualAdded && layer->undrawn && layer->content == layer->shown;
     }))
         ++layers.undrawnCommits;
+    return S_OK;
+}
+
+// Round 2g: the layers' commit failed (the composition device lost, memory short). Every layer leaves through the protocol: one that
+// no commit has shown goes at once (the main surface has held its subtree all along; its visual, if made on the device, is taken out
+// at the next commit), a shown one is demoted (the main surface paints the subtree from the next frame; its visual goes as the
+// protocol says, after a later commit that succeeds). A device loss goes to Render's loss handling at the next frame (DeviceLoss),
+// and nothing more is committed on that device (EndFrame, ReleasePromoted). A failure that is not a loss asks a frame to retry the
+// commit a bounded number of times; what stays pending is published by the next commit that succeeds. The frame to ask for.
+enum class AfterFailedCommit : uint8_t
+{
+    Nothing,
+    WholeFrame,
+    RetryFrame,
+};
+[[nodiscard]] AfterFailedCommit RetireAfterFailedCommit(CompositionLayers& layers, HRESULT failure, IDCompositionVisual2* root) noexcept
+{
+    const bool lost = IsDeviceLossHResult(failure);
+    if (lost)
+        layers.lost = failure;
+    bool changed = false;
+    for (size_t index = layers.layers.size(); index-- > 0u;)
+    {
+        CompositionLayer& layer = *layers.layers[index];
+        if (! layer.committed)
+        {
+            RemoveLayer(layers, index, root);
+            changed = true;
+        }
+        else if (layer.state != LayerState::Demoting)
+        {
+            layer.state          = LayerState::Demoting;
+            layer.mainShown      = 0u;
+            layer.confirmPending = false;
+            layer.removalPending = false;
+            changed              = true;
+        }
+    }
+    constexpr uint32_t kCommitRetries = 8u;
+    if (lost || changed)
+        return AfterFailedCommit::WholeFrame; // the main surface paints every subtree whole again; a loss is handled in that frame
+    return ++layers.commitRetries <= kCommitRetries ? AfterFailedCommit::RetryFrame : AfterFailedCommit::Nothing;
 }
 
 // The layer is `control`'s (review M1): same address AND the same live lifetime token, so a control made at a destroyed owner's
@@ -1043,29 +1102,42 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     });
     if (presented)
         ++layers.presentedFrames;
-    if (presented && layers.commitPending && host._dcompDevice && ! undrawnShown)
+    // Round 2g: nothing is committed on a device reported lost (the frame that reads it releases the layers).
+    if (presented && layers.commitPending && host._dcompDevice && ! undrawnShown && SUCCEEDED(layers.lost))
     {
-        CommitLayers(layers, *host._dcompDevice, host._dcompVisual.get());
-        // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; the subtree leaves the
-        // main surface once this commit is confirmed (below). The time the commit returned is what the compositor's frames are
-        // counted from (variant c); a later commit of a layer still promoting (its content changed) restarts the count.
-        const int64_t committed = Ticks();
-        for (const auto& entry : layers.layers)
+        if (const HRESULT failed = CommitLayers(layers, *host._dcompDevice, host._dcompVisual.get()); FAILED(failed))
         {
-            CompositionLayer& layer = *entry;
-            // Round 2d: a layer whose tree change failed right before the commit (ApplyTree) is not confirmed; it leaves next frame.
-            if (layer.state != LayerState::Promoting || layer.paintedFrame != layers.frame || layer.retiring)
-                continue;
-            if (! layer.confirmPending)
+            // Round 2g: a failed commit confirms nothing (below: no layer is Promoting any more).
+            switch (RetireAfterFailedCommit(layers, failed, host._dcompVisual.get()))
             {
-                layer.confirmPending     = true;
-                layer.confirmAsks        = 0u;
-                layer.promotionTicks     = 0u;
-                layer.promotionWaitTicks = 0u;
-                layer.commitPresented    = layers.presentedFrames;
-                layer.promotionMeasured  = false;
+                case AfterFailedCommit::WholeFrame: invalidate = true; break;
+                case AfterFailedCommit::RetryFrame: host.RequestRegionFrame(); break;
+                case AfterFailedCommit::Nothing: break;
             }
-            layer.commitTicks = committed;
+        }
+        else
+        {
+            // Design 3.4, promotion: this frame painted the layer while the main surface still held the subtree; the subtree leaves the
+            // main surface once this commit is confirmed (below). The time the commit returned is what the compositor's frames are
+            // counted from (variant c); a later commit of a layer still promoting (its content changed) restarts the count.
+            const int64_t committed = Ticks();
+            for (const auto& entry : layers.layers)
+            {
+                CompositionLayer& layer = *entry;
+                // Round 2d: a layer whose tree change failed right before the commit (ApplyTree) is not confirmed; it leaves next frame.
+                if (layer.state != LayerState::Promoting || layer.paintedFrame != layers.frame || layer.retiring)
+                    continue;
+                if (! layer.confirmPending)
+                {
+                    layer.confirmPending     = true;
+                    layer.confirmAsks        = 0u;
+                    layer.promotionTicks     = 0u;
+                    layer.promotionWaitTicks = 0u;
+                    layer.commitPresented    = layers.presentedFrames;
+                    layer.promotionMeasured  = false;
+                }
+                layer.commitTicks = committed;
+            }
         }
     }
     // Round 2a (review finding 5): a committed promotion is confirmed before the next frame takes the subtree out of the main
@@ -1157,11 +1229,13 @@ void CompositionLayersAccess::ReleasePromoted(ControlHost& host, bool commit) no
         return;
     // Review L2: the subtrees are back in the main surface only after a whole frame, asked for here, not left to the caller.
     host.Invalidate();
-    if (commit && ! lost && host._dcompDevice)
-    {
-        static_cast<void>(host._dcompDevice->Commit());
+    // Round 2g: a release whose commit fails leaves the compositor showing the visuals it last committed, their surfaces held by the
+    // device's committed tree, until the next commit on the device. DiscardDeviceResources drops the host's target, root visual and
+    // device right after, and the host's recovery (a new target and its first content commit, on the shared device or a new one)
+    // publishes the removal made here; a lost device frees everything with itself. An unseen release commits here only without a
+    // root visual, which no layer visual can then be in.
+    if (commit && ! lost && host._dcompDevice && SUCCEEDED(CommitDevice(*host._dcompDevice)))
         g_releaseCommits.fetch_add(1u, std::memory_order_relaxed);
-    }
 }
 
 void CompositionLayersAccess::DemoteAllPromoted(ControlHost& host) noexcept
@@ -1270,6 +1344,7 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
     described.commits        = host._compositionLayers->commits;
     described.shownVisuals   = host._compositionLayers->shownVisuals;
     described.undrawnCommits = host._compositionLayers->undrawnCommits;
+    described.failedCommits  = host._compositionLayers->failedCommits;
     described.lastRefusal    = host._compositionLayers->lastRefusal;
     for (const auto& layer : host._compositionLayers->layers)
     {
@@ -1489,6 +1564,11 @@ void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr
 void DebugFailNextLayerCommitWaitForTest(HRESULT hr) noexcept
 {
     t_failNextWaitHr = hr;
+}
+
+void DebugFailNextLayerCommitForTest(HRESULT hr) noexcept
+{
+    t_failNextCommitHr = hr;
 }
 
 void DebugSetCompositorIdleForTest(bool idle) noexcept
