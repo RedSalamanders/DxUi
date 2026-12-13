@@ -1521,7 +1521,8 @@ struct ModelRowRun
 // toggle. Ctrl+C with any selected row pending or failed is refused: the key stays unhandled and nothing is requested.
 // InspectFocusedCell and IsFocusedCellClipped answer false for it, GetCellLayoutMetrics gives the metrics of an empty text
 // cell, and GetVisibleWorkMetrics counts its cells apart in visiblePendingCellCount. The animation probe skips it. UI Automation
-// names it, and gives its cells' ItemStatus, by the Grid's pending-state text, and announces only the focused row's arrival.
+// names it, and gives its cells' ItemStatus, by the Grid's pending-state text (its failed-state text for a Failed row), and
+// announces only the focused row's changes of state.
 class IGridRowAvailability
 {
 public:
@@ -6684,6 +6685,7 @@ public:
     }
     // Per-instance accessible status of pending rows; empty restores the English default "Loading".
     void SetPendingStateText(std::wstring text);
+    // Per-instance accessible status of failed rows; empty restores the English default "Unavailable".
     void SetFailedStateText(std::wstring text);
 
     [[nodiscard]] GridSelectionModel& GetSelectionModel() noexcept;
@@ -7114,8 +7116,9 @@ private:
         Shown,
     };
     // Everything the asynchronous rows need, in one block behind one pointer: allocated by SetModel when the model is an
-    // IGridRowAvailability (or by SetPendingStateText with a text), so a Grid without such a model pays one pointer. The
-    // block outlives a model that is not an availability only to keep a pending-state text set before any model.
+    // IGridRowAvailability (or by SetPendingStateText or SetFailedStateText with a text), so a Grid without such a model pays
+    // one pointer. The block outlives a model that is not an availability only to keep a pending-state or failed-state text
+    // set before any model.
     struct RowAvailabilityState final
     {
         IGridRowAvailability* availability = nullptr; // _model as an availability, found once by SetModel

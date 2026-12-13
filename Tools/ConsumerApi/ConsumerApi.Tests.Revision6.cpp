@@ -345,6 +345,7 @@ static_assert(std::is_same_v<decltype(&DxUi::IGridRowAvailability::RequestRows),
 static_assert(std::is_same_v<decltype(&DxUi::Grid::NotifyRowStatesChanged), bool (DxUi::Grid::*)(size_t, size_t, uint64_t) noexcept>);
 static_assert(std::is_same_v<decltype(&DxUi::Grid::GetRowRequestGeneration), uint64_t (DxUi::Grid::*)() const noexcept>);
 static_assert(std::is_same_v<decltype(&DxUi::Grid::SetPendingStateText), void (DxUi::Grid::*)(std::wstring)>);
+static_assert(std::is_same_v<decltype(&DxUi::Grid::SetFailedStateText), void (DxUi::Grid::*)(std::wstring)>);
 
 // The smallest availability: every row pending until the application's loader answers through NotifyRowStatesChanged.
 class PendingRows final : public DxUi::IGridRowAvailability

@@ -2152,13 +2152,15 @@ A Grid whose model is also an `IGridRowAvailability` (plan W10.3) asks the model
 reads it, once per run of rows that share a state; a model that is not one is read exactly as before. A row the model
 reports Pending or Failed is still a row to a screen reader: it keeps its index, its id, its place in the row count and its
 selection and focus. Its content is not read, for the rows in view, a selected row out of view, a row a client asks for
-through `GetItem`, or a cell's action. Its Name is the Grid's pending-state text (`SetPendingStateText`, by default
-"Loading"); a Failed row has no text of its own and says the same. Each of its cells has an empty Name, the pending-state
-text as its ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its
-content. When rows in view arrive (`NotifyRowStatesChanged`), the next publication reads them. If the focused row is among
-them, its Name change is raised from the row's element; nothing else is raised: no event for the other arrived rows, no
-structure change (the rows existed), no focus or selection change. Rows that become pending because the list scrolled raise
-nothing either.
+through `GetItem`, or a cell's action. The Name of a Pending row is the Grid's pending-state text
+(`SetPendingStateText`, by default "Loading"); the Name of a Failed row is its failed-state text
+(`SetFailedStateText`, by default "Unavailable"). Each of its cells has an empty Name, its row's text as its
+ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its content.
+When rows in view change state (`NotifyRowStatesChanged`), the next publication reads them. If the focused row's name
+changed between two publications and the row was not Ready in at least one of them (it arrived, failed, or is pending
+again after a failure), its Name change is raised from the row's element; nothing else is raised: no event for the
+other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because the
+list scrolled raise nothing either.
 
 For a native HWND host, a foreign-thread `GetItem` that needs an uncached row dispatches a bounded request
 to the window thread, which must pump messages. In an embedded host, snapshot-backed requests for rows

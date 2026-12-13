@@ -406,7 +406,8 @@ No code change is needed for any of these:
 - `StackPanel::SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` (off by default): glide the children a
   layout moved.
 - Asynchronous `Grid` rows (`DXUI_HAS_ASYNC_MODELS`): `ModelRowState`, `ModelRowRun`, `IGridRowAvailability`,
-  `Grid::NotifyRowStatesChanged`, `GetRowRequestGeneration` and `SetPendingStateText`. A model that does not derive
+  `Grid::NotifyRowStatesChanged`, `GetRowRequestGeneration`, `SetPendingStateText` and `SetFailedStateText`. A model
+  that does not derive
   from `IGridRowAvailability` is read as before. See [Grid rows that load
   later](controls.md#grid-rows-that-load-later).
 - `PointerDetails::timeUs`, each pointer sample's time for a fling's speed; left at 0, the host stamps the event.

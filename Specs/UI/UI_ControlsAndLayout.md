@@ -2032,6 +2032,8 @@ query text, focus or callbacks. DxUi does not load consumer numeric resource IDs
 process-global language. Each product/module provides its current translated strings.
 `Grid::SetPendingStateText` sets the accessible status of the rows its model reports Pending
 ([Grid asynchronous rows](#grid-asynchronous-rows)); empty restores the English default (Loading).
+`Grid::SetFailedStateText` does the same for the rows reported Failed; empty restores the English
+default (Unavailable).
 
 ## Intended rich-text editor contract
 

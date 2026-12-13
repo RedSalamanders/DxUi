@@ -16,7 +16,8 @@
     painted lies outside the last want, holds the request until a fast scroll has rested 50 ms, and sends an empty want
     when hidden or removed from its host; nothing is sent to a replaced model. `Grid::NotifyRowStatesChanged` repaints
     only the arrived rows in view and reads nothing; a stale generation (`GetRowRequestGeneration`), a model that is not
-    an availability, or a call from another thread is refused. `SetPendingStateText` stores the accessible status text.
+    an availability, or a call from another thread is refused. `SetPendingStateText` and `SetFailedStateText` store the
+  accessible status texts.
   - New counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`, `gridStaleArrivals`,
     `gridPlaceholderCells`. A model that does not opt in makes the same calls as before. Not yet: the Tree, tokens and
     documentation.
@@ -33,9 +34,10 @@
     debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
   - UI Automation reads no content of a pending or failed row either (the snapshot, a selected row out of view,
     `GetItem` and a cell's actions), one `GetRowRun` per run. The row keeps its index, id and count; its Name is the
-    pending-state text ("Loading" by default; a failed row has no text of its own and says the same); its cells have no
-    Name, that text as ItemStatus, and no Toggle, Value or RangeValue pattern.
-  - Rows that arrive in view publish again; only the focused row raises its Name change. No other row, no structure,
-    focus or selection change; rows that become pending by scrolling raise nothing.
+    pending-state text ("Loading" by default), or for a failed row the failed-state text ("Unavailable" by
+    default); its cells have no Name, that text as ItemStatus, and no Toggle, Value or RangeValue pattern.
+  - Rows that change state in view publish again; only the focused row raises its Name change, when it arrives, fails,
+    or is pending again after a failure. No other row, no structure, focus or selection change; rows that become
+    pending by scrolling raise nothing.
   - The Grid keeps its asynchronous-row state in one block allocated for a model that is an `IGridRowAvailability`:
     a Grid without such a model grows by one pointer.

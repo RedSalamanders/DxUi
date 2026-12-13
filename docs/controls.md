@@ -305,7 +305,8 @@ grid. A row you report Ready must stay readable until control returns to your me
 
 While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
 shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
-for it, "Loading" by default; translate it with `SetPendingStateText`. Only the focused row announces its arrival. The
+for it, "Loading" by default; translate it with `SetPendingStateText`. A failed row says its own text, "Unavailable" by
+default; translate it with `SetFailedStateText`. Only the focused row announces its arrival or failure. The
 `Tree` has no such interface. See the [contract](../Specs/UI/UI_ControlsAndLayout.md#grid-asynchronous-rows).
 
 ## Editable values
