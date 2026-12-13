@@ -16,6 +16,13 @@ Changes in API 6:
 4. [Semantic document records and display map read on demand](#semantic-document-records-and-display-map-read-on-demand)
 5. [Pointer identity in embedded dispatch](#pointer-identity-in-embedded-dispatch)
 
+Behaviour an existing application meets without changing its code, and the additive surface, follow the source breaks:
+[scrolling motion](#scrolling-motion), [paint scale inside translated
+controls](#paint-scale-inside-translated-controls), [hairlines and popup shadows](#hairlines-and-popup-shadows), [touch
+and pen as pointer input](#touch-and-pen-as-pointer-input), [control motion](#control-motion), [page
+transitions](#page-transitions), [overlay materials](#overlay-materials), [public structures that
+grew](#public-structures-that-grew) and [additive surface](#additive-surface).
+
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
 layout differs from revision 5's; rebuild every module that includes DxUi headers against the same headers and library.
 A native host now presents a frame only when the previous one has left the swap chain's queue, so `UpdateWindow` on its
@@ -34,14 +41,13 @@ module needs anyway, gives every control its kind.
 
 A `PageIndicator` enters the default tab order once it has at least two pages. Set its page count before restoring focus to it.
 
-Not compile breaks either (additive, W2.4): a blurred popup (`ComboBox` list or menu popup with `OverlayMaterial::Mica`,
-`MicaAlt` or `Acrylic`) keeps its backdrop blur as a bitmap made when it opens, so its pixels may differ by one level on
-some pixels from earlier builds (`Solid` popups are unchanged), and the backdrop does not follow content that changes behind
-an open popup (see [popup backdrops](controls.md#popup-backdrops)). While an `EmbeddedHost` is attached on a thread, the
-native device stack of that thread's popups is kept between menus, and released 30 seconds after the thread's last native
-popup or window host closed (on a thread that dispatches messages); `DxUi::ReleaseRetainedNativeDeviceStack()` gives the
-memory back earlier (see [hosting](hosting.md#device-recovery-and-ownership)). `TransientSurfaceBackdrop` gains retained members
-and `ReleaseRetainedBlur`, so its layout differs too.
+Not compile breaks either (W2.4, then W5.12): a blurred popup (`ComboBox` list or menu popup with
+`OverlayMaterial::Mica`, `MicaAlt` or `Acrylic`) looks different, see [Overlay materials](#overlay-materials). While an
+`EmbeddedHost` is attached on a thread, the native device stack of that thread's popups is kept between menus, and
+released 30 seconds after the thread's last native popup or window host closed (on a thread that dispatches messages);
+`DxUi::ReleaseRetainedNativeDeviceStack()` gives the memory back earlier (see
+[hosting](hosting.md#device-recovery-and-ownership)). `TransientSurfaceBackdrop` gains retained members and
+`ReleaseRetainedBlur`, so its layout differs too.
 
 Not a compile break either (additive, W9.4): `EmbeddedStatistics` gains `retainedGlyphRunCells`
 (`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), the `Grid` cells drawn from the glyph runs captured from their layouts. Such a
@@ -259,6 +265,152 @@ long press: a touch that stays within 8 DIP and lifts at least 800 ms after its 
 lifts (nothing happens while it is held), except on a control whose press is a held gesture (a `Slider`, a `Splitter`,
 a scrollbar thumb), where the lift is an ordinary release; a pen's long press is no right click; the mouse, the touchpad, menu popups and non-client pointer messages are unchanged.
 `ControlHost` gains data members, so rebuild every module against the same headers and library.
+
+### Scrolling motion
+
+Behaviour change (no code change needed; see [scrolling](controls.md#scrolling)). A whole wheel notch in a
+`ScrollPanel`, `Grid`, `Tree` or `RichTextEditor` now animates on a spring (`spring.spatial`): the offset moves over
+the next frames, the scroller's `Tick` returns true while it moves, and notches turned in a row add up exactly. A
+fraction of a notch (a precision touchpad) still moves at once. Code and tests that read an offset right after a wheel
+event (`ScrollPanel::GetScrollOffset`, its callback, `GridVisibleWorkMetrics`) see the old value: advance the host's
+animation clock until the scroller rests, or turn on reduced motion, where every scroll stays immediate. `Grid` now
+scrolls by pixel (keys still bring the focused row fully into view and land on a row), and `ComboBox` lists scroll the
+user's wheel lines of items per notch. A touch contact, or a pen without its barrel button, now pans `ScrollPanel`,
+`Grid` and `Tree` once it moves 8 DIP and flings at the release, taking the gesture from the child it pressed (that
+child gets no click) unless the child keeps its drag; `Grid` and `Tree` press a touch row at its release. `Grid` and
+`Tree` paint 16 DIP edge fades over scrolled content (`ThemePalette::scrollEdgeFadeDip`; 0 turns them off).
+
+A class that derives from `ScrollPanel` and overrides `Tick` must call its base class's `Tick` (`ScrollPanel::Tick` or
+`Panel::Tick`): the wheel spring, the fling and the bounce advance there, and without that call they never move the
+content.
+
+### Paint scale inside translated controls
+
+Behaviour change for an application's own paint code. A render transform that is a pure translation now moves its
+subtree by whole device pixels vertically, and at 125, 150 and 175% such a subtree, also at rest under a static
+translation, is painted with the device context at 96 DPI and the display scale in its world transform, so text keeps
+its pixel row. A control whose paint code reads the scale from the device context (`GetDpi` of the context) gets 96
+there: a bitmap it sizes from it is too small and blurs, and a line it snaps to "device pixels" from it lands between
+pixels. Code that reads the scale out of the world transform, or replaces the world transform instead of drawing into
+the one it finds, is wrong there too. What to do: draw in DIPs into the world you find and take the scale from
+`ControlHost::GetPaintScale()`, the surface's device pixels per DIP (exact also at an embedded view's fractional DPI,
+which `GetDpi()` rounds to a whole number); `GetDpi`, `DipsToPixels` and `PixelsToDip` are unchanged. A `Grid` icon
+delegate (`GetGridIconBitmap`) still gets a context at the surface's DPI. Where nothing translates a control, and at
+100% and 200%, nothing changes. See [render effects](../Specs/UI/UI_ControlsAndLayout.md#render-effects).
+
+Inside such a subtree a scaled control is antialiased differently than before, its text above all (measured at a scale
+of 1.5: up to 1,490 pixels by up to 169 levels a channel, no shape moved by a pixel); a rotated one is drawn as before.
+Under a translation of whole DIPs the pixels are the same as before (colour emoji can differ by a few levels);
+elsewhere text is drawn on its row and so differs. A pixel comparison of such a screen needs a new baseline.
+
+### Hairlines and popup shadows
+
+Behaviour change (no code change needed). Control outlines, separators and the other 1 DIP borders are now drawn on
+whole device pixels, inside the pixel-snapped outline: one pixel at 100% and 125%, two at 150% and 175%. Every outline
+sits half a pixel further in than before, a shape whose border has its fill's colour is 1 DIP smaller (the
+`ProgressBar` track is 2 DIP, the `ComboBox` focus accent 3 DIP, the `Tree` reorder marker 2 DIP), and the `Grid`'s
+scroll bar thumbs are one border width narrower or shorter (one device pixel up to 125%, two at 150% and 175%) so they
+stay inside its outline. The shadow of a menu, a `ComboBox` list or a flyout drawn with an offset (inside a shifted
+panel, a translated parent) now lies under its surface; before, it was shifted a second time and showed beside it, so
+its pixels changed. Pixel baselines of controls change at every scale.
+
+### Touch and pen as pointer input
+
+Behaviour change for controls written for the mouse only (the native host part is in [pointer
+identity](#pointer-identity-in-embedded-dispatch)). A touch or pen contact that presses while nothing else is pressed
+reaches a control through the same mouse handlers as the mouse (a press, moves and a release with the primary button; a
+pen's barrel button makes it the secondary button), with `ControlHost::GetPointerDetails()` naming it. A second contact
+is delivered too, to the control under it, which it holds as its own capture: while it is handled,
+`GetCapturedControl`, `CaptureMouse` and `ReleaseMouseCapture` act on that contact's capture, so a control may see a
+press while another control holds the window's capture. A control serves one pointer at a time; another pointer's press
+on it is consumed. A contact that Windows cancels (a palm) ends with `OnCaptureLost`, never a release or a click. On a
+native window host a touch held still for 800 ms cancels its press (`OnCaptureLost`) and then clicks the secondary
+button at its lift; an application's own control cannot opt out. A touch drag on a `Tree` pans and never reorders rows
+any more (a pen reorders with its barrel button or its eraser). A touch press and release on a `Slider` never show its
+hover look: the thumb goes between its rest and pressed sizes directly.
+
+### Control motion
+
+Behaviour change (no code change needed). The state changes of `Button`, `Toggle`, `Checkbox`, `RadioButton`, `Slider`,
+`ProgressBar`, `ThroughputGraph`, `PageIndicator`, `TabControl`, `Splitter`, `NumericStepper`, `ColorSwatch` and
+`ColorPicker` move on the design system's springs: hover, focus and press follow `spring.micro` (150 ms response)
+instead of a fixed 140 ms, the disclosure chevron `spring.control` instead of 240 ms, and a press, which snapped, now
+eases. A control whose `Paint` your application calls itself (not through a `Panel` or the host's root) never animates:
+every change of it lands at once. `Slider::SetValue` with the value the slider already has does nothing (it used to
+stop a pending thumb animation), and no public call stops a running thumb motion.
+`ThroughputGraph::SetTransitionDuration` has no effect. `Button::DebugGetHoverAnimationProgress`,
+`DebugGetFocusAnimationProgress` and `DebugGetDisclosureAnimationProgress`, and
+`Slider::DebugGetHoverAnimationProgress` and `DebugGetPressAnimationProgress`, return the progress the control's last
+tick showed (the target at rest) and drive nothing. `EvaluateEasing` results change by at most 2e-4. A `Tree`'s expand
+and collapse slide its rows as one block on `spring.spatial` (about 300 ms at 60 Hz instead of 320 ms),
+`Tree::DebugGetExpansionRecords` always returns an empty span, and before each `GetVisibleItem` call every field of the
+row record is back at its declared default: a model may set only the fields it uses, and must not rely on values from
+an earlier row.
+
+### Page transitions
+
+Behaviour change (no code change needed). A `PageHost` page change now shows the pages themselves: the outgoing page
+fades out from a snapshot, the incoming page fades and slides in, and the control named by `SetPage`'s connected key
+flies to its new place. A connected transition lasts until the flight lands (about 620 ms instead of 250 ms), and until
+then a pointer inside the `PageHost` reaches nothing. At `SetPage` the outgoing page's input ends: its captures and
+contacts are cancelled, a focus inside it is cleared, its scrollers stop. The library sets no new focus: set it into
+the incoming page yourself. Snapshots take at most 16 MiB per `PageHost` (`EmbeddedStatistics::pageSnapshotBytes`); a
+larger page is painted live instead. A hidden page of a `PageHost` is no longer drawn. See [page
+transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
+
+### Overlay materials
+
+Behaviour change (no code change needed; see [popup backdrops](controls.md#popup-backdrops)). DxUi reads no screen
+pixels any more. A context menu or `MenuBar` popup window takes DWM's transient backdrop for every overlay material,
+with small rounded corners and DWM's border and shadow; a menu for which DWM refuses part of this draws the `Solid`
+material. A blurred `ComboBox` list blurs the view behind it in every paint, so content that changes behind it shows
+through. `CaptureTransientSurfaceBackdrop` still compiles but captures nothing (it returns a backdrop without a
+capture), so a transient surface no longer shows anything from outside the view, such as the desktop; a
+`TransientSurfaceBackdrop` without a capture, which drew no backdrop, now blurs the view behind the surface. An
+application that fills the capture fields itself keeps its picture. Pixel baselines of blurred popups change.
+
+### Public structures that grew
+
+Not a compile break: these public structures gained fields at their end, so positional initialisation of the fields
+before them keeps its meaning and the new fields take their defaults. `ThemePalette` gains `scrollEdgeFadeDip` (16): a
+palette you build yourself now paints edge fades in `Grid` and `Tree`; set it to 0 to keep the old look.
+`GridVisibleWorkMetrics` gains `verticalScrollOffsetDip` and `visiblePendingCellCount`; `GridDebugRowVisualState` and
+`GridDebugCellVisualState` gain `pending`, `failed`, `placeholderFillArgb` and `placeholderOutlineArgb`;
+`EmbeddedStatistics` gains `pageSnapshotBytes`; `PageHostDebugState` gains the connected cross-fade, the pages'
+velocities, `outgoingFromSnapshot` and `snapshotBytes`. Check code that compares or copies these structures as bytes,
+or passes them between modules built against different headers: their sizes changed, so rebuild every module.
+
+An override of `Control::PrepareContent` that calls a library control's `PrepareContent` must return that call's
+success code unchanged: with a borrowed scheduler the library may return a private success code there, which the host
+treats as `S_FALSE` when no scheduler is lent.
+
+### Additive surface
+
+No code change is needed for any of these:
+
+- Render effects (`DXUI_HAS_RENDER_EFFECTS`): `Control::SetRenderTransform`, `SetOpacity`, `SetClip` (a rectangle or a
+  rounded rectangle), `ClearClip` and their getters, each at once or animated under a `PropertyMotion` token. See
+  [transform, opacity and clip](controls.md#transform-opacity-and-clip).
+- `ControlHost::GetPaintScale()`, see [above](#paint-scale-inside-translated-controls).
+- `StackPanel::SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` (off by default): glide the children a
+  layout moved.
+- Asynchronous `Grid` rows (`DXUI_HAS_ASYNC_MODELS`): `ModelRowState`, `ModelRowRun`, `IGridRowAvailability`,
+  `Grid::NotifyRowStatesChanged`, `GetRowRequestGeneration` and `SetPendingStateText`. A model that does not derive
+  from `IGridRowAvailability` is read as before. See [Grid rows that load
+  later](controls.md#grid-rows-that-load-later).
+- `PointerDetails::timeUs`, each pointer sample's time for a fling's speed; left at 0, the host stamps the event.
+- `EmbeddedStatistics::pageSnapshotBytes` (`DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`).
+- `ThemePalette::scrollEdgeFadeDip` and `GridVisibleWorkMetrics::verticalScrollOffsetDip` and
+  `visiblePendingCellCount`, see [above](#public-structures-that-grew).
+- `ScrollPanel` overrides `ResolveCursorKind` (a `TextField`, `Splitter` or `Grid` column edge inside it shows its own
+  cursor) and `Tick`; `Grid` and `Tree` override `OnMouseMiddleDown` (a middle press stops a moving list, then is not
+  handled) and `Tree` overrides `OnHidden`.
+- `Tree::NotifyDataChanged` after rows were inserted or removed above the viewport keeps the rows in view where they
+  were.
+- Diagnostics builds: `ControlHost::DebugSetPointerDetails`, `Grid::DebugGetVerticalScrollOffsetDip`,
+  `DebugSetVerticalScrollOffset`, `DebugGetHoveredRow`, `DebugGetPaintBookkeeping`, `DebugGetPlaceholderRowRects`,
+  `DebugHoldsCellData`, `DebugCellDataCapacity`, `Tree::DebugGetVerticalScrollOffsetDip`,
+  `DebugSetVerticalScrollOffset` and `DebugGetReorderDrop`.
 
 ## API 5
 
