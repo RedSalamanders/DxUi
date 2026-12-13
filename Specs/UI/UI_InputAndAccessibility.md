@@ -1096,7 +1096,11 @@ RemoveFromSelection of the selected one return `UIA_E_INVALIDOPERATION`; SetFocu
 control. A focused tab control's focus element is its selected tab, and each tab reports its place among the visible
 tabs as PositionInSet and SizeOfSet. A header scrolled out of the strip is offscreen,
 and a closed or hidden tab's element is gone. A change of tab raises ElementSelected and the IsSelected changes, and a
-tab added, closed, hidden, moved or renamed invalidates the structure. A page indicator with at least
+tab added, closed, hidden, moved or renamed invalidates the structure. A tab dragged to a new place (W5.9) moves once,
+at the drop: during the drag nothing is published (the order, the selection and the records are unchanged, and a
+query of a tab's rectangle reads where the strip shows it), except a geometry change when the strip auto-scrolls; the
+drop publishes the move through the tab control's layout. Escape cancels a drag while the tab control has the focus, and a
+touch or pen contact drags a tab through the same handlers as the mouse. A page indicator with at least
 two pages is a Slider element whose RangeValue is the page, from 1 to the page count; SetValue chooses the nearest
 whole page as an arrow key does and refuses a value outside the pages. Its name is the application's: it no longer
 replaces it with an English "Page 2 of 5".

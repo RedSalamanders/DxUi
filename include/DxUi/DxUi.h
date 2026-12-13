@@ -3797,6 +3797,9 @@ public:
     void SetOnSelectionChanged(std::function<void(size_t)> onSelectionChanged);
     void SetOnTabCloseRequested(std::function<bool(size_t)> onTabCloseRequested);
     void SetOnTabClosed(std::function<void(size_t)> onTabClosed);
+    // Called once per tab drag, at the drop (W5.9), with the dragged tab's index before the drag and its index after the
+    // move; not called when the tab is dropped where it started or the drag is cancelled (Escape, a lost capture, a change of
+    // the tabs or of the control). The order, the pages and the selection are already committed when it runs.
     void SetOnTabReordered(std::function<void(size_t, size_t)> onTabReordered);
 
     void Paint(ControlHost& host) const override;

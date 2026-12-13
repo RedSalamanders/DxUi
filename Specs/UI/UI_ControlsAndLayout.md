@@ -349,6 +349,26 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `NumericStepper`: each step button's hover and press (its field's focus is the `TextField`'s): `spring.micro`.
   - `ColorSwatch`: hover, press, focus border and ring: `spring.micro`.
   - `ColorPicker`: its focus ring: `spring.micro`.
+- A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
+  which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
+  (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached
+  rectangles without rebuilding the header layout, while the tabs, their pages and the selection keep their order. Paint,
+  hit testing and UI Automation's pull queries read the tabs where the strip shows them. The slot passes a visible
+  neighbour when the pointer crosses that neighbour's midpoint as the strip shows it, mirrored in right-to-left; hidden
+  tabs are skipped and a fast move passes several. Letting go anywhere, even far from the strip, drops the tab in the slot
+  shown: one `ReorderTab`, one layout and one `SetOnTabReordered` callback with the starting and final index, none when
+  the tab lands where it started. Escape while the control has the focus (the key is handled), losing the capture,
+  `SetTabReorderingEnabled(false)`, a tab added, removed, hidden, shown, retitled or made closable or not, the control
+  disabled, hidden or leaving its host, and a DPI, density, flow-direction or bounds change end the drag with the order
+  unchanged and no callback. During an active drag no hover highlight follows the pointer, no tooltip is scheduled (a
+  shown one starts its hide delay), a move allocates nothing, a move within the slot invalidates nothing and a slot
+  change invalidates the header band only: the selected chrome is drawn where the strip shows its tab without a
+  preparation pass, which would repaint the whole control. While the pointer rests within 24 DIP of an overflowing
+  strip's viewport edge, or beyond it over an overflow button, the control's `Tick` on the host's animation clock scrolls
+  the strip toward that edge in proportion to the depth, at most 600 DIP per second, also under reduced motion (it follows
+  the pointer; it is no transition); the cached rectangles move in place, the slot follows the tabs moving under the
+  pointer, and the scroll is marked as a geometry change for UI Automation. Touch and pen contacts reach the same
+  handlers.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the
