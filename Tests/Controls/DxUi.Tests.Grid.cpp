@@ -7559,6 +7559,101 @@ void TestGridPlaceholderPulseAsksForStepsNotFrames()
     Require(! ScheduledDeadline(takenHost).has_value(), "out of its host the Grid asks for no step");
 }
 
+// Point 3: only the bars' rows. Native region frames at 96 DPI, rows 1 and 4 ready among pending rows and row 6 failed: a pulse
+// step invalidates the pending rows' rectangles alone; its frame paints no cell of a ready row, reads no cell and no row style of
+// the model, presents within those rectangles, and leaves the window as a whole paint of the same state draws it.
+void TestGridPlaceholderPulseRepaintsOnlyTheBarsRows()
+{
+    const bool ran = RegionFrameProbe::RunOnProbeThread([]
+    {
+        PendingRowsGridModel model(200u);
+        model.SetState(1u, 1u, DxUi::ModelRowState::Ready);
+        model.SetState(4u, 1u, DxUi::ModelRowState::Ready);
+        model.SetState(6u, 1u, DxUi::ModelRowState::Failed);
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness; // the presented-image capture reads an unscaled window
+        Require(awareness.Applied(), "the pulse window is per-monitor DPI aware");
+        AttachedHostWindow window;
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+        grid->SetRowHeightDip(24.0f);
+        grid->SetHeaderHeightDip(24.0f);
+        grid->SetModel(&model);
+        window.Host().SetRoot(std::move(root));
+        window.Host().DebugSetAnimationClockOwnsWakesForTest(true);
+        window.Host().DebugSetAnimationClockForTest(10'000u);
+        const auto restoreClock = wil::scope_exit([&]
+        {
+            window.Host().DebugSetAnimationClockForTest(std::nullopt);
+            window.Host().DebugSetAnimationClockOwnsWakesForTest(false);
+        });
+        RegionFrameProbe::PlaceAt96Dpi(window, SIZE{320, 220});
+        for (const uint64_t nowMs : {10'000u, 10'200u})
+        {
+            window.Host().DebugSetAnimationClockForTest(nowMs);
+            for (int round = 0; round < 16; ++round)
+            {
+                const DxUi::Detail::WorkCounterScope settle;
+                static_cast<void>(window.Host().DebugAnimationTickForTest(nowMs));
+                RegionFrameProbe::PumpFrames(window);
+                if (settle.Delta().frame.presents == 0u)
+                    break;
+            }
+        }
+        const std::vector<D2D1_RECT_F> rects(grid->DebugGetPlaceholderRowRects().begin(), grid->DebugGetPlaceholderRowRects().end());
+        Require(! rects.empty(), "past the grace, the pending rows show their placeholders");
+        uint64_t rectPixels = 0u;
+        for (const D2D1_RECT_F& rect : rects)
+        {
+            Require(! grid->GetVisibleCellRect(1u, 0u) || rect.top != grid->GetVisibleCellRect(1u, 0u)->top, "a ready row is no bar row");
+            Require(! grid->GetVisibleCellRect(6u, 0u) || rect.top != grid->GetVisibleCellRect(6u, 0u)->top, "a failed row's bars do not pulse");
+            rectPixels +=
+                static_cast<uint64_t>(std::ceil(rect.right) - std::floor(rect.left)) * static_cast<uint64_t>(std::ceil(rect.bottom) - std::floor(rect.top));
+        }
+        // The frame verifier's whole reference paint of each region frame reads every ready row in view: it is off for the counted
+        // frames (the presented image is compared with a whole draw below instead).
+        const bool verifying = DxUi::Detail::GetPaintRegionVerificationForTest();
+        DxUi::Detail::SetPaintRegionVerificationForTest(false);
+        const auto restoreVerification = wil::scope_exit([verifying] { DxUi::Detail::SetPaintRegionVerificationForTest(verifying); });
+        for (int step = 0; step < 3; ++step)
+        {
+            const auto wake = window.Host().DebugGetFrameScheduleWakeForTest();
+            Require(wake.kind == 2u, "the resting Grid asks its next pulse step");
+            window.Host().DebugSetAnimationClockForTest(wake.dueTickMs);
+            model.ResetCounts();
+            const DxUi::Detail::WorkCounterScope work;
+            static_cast<void>(window.Host().DebugAnimationTickForTest(wake.dueTickMs));
+            RegionFrameProbe::PumpFrames(window);
+            const auto delta = work.Delta();
+            std::cout << std::format("    [W10.3 1b] pulse step at {} ms: {} present(s), {} partial, {} pixels ({} in the bar rows), {} bars\n",
+                                     wake.dueTickMs,
+                                     delta.frame.presents,
+                                     delta.frame.presentsPartial,
+                                     delta.frame.presentPixels,
+                                     rectPixels,
+                                     delta.lists.gridPlaceholderCells);
+            Require(delta.frame.presentsPartial >= 1u && delta.frame.presentPixels > 0u && delta.frame.presentPixels <= rectPixels,
+                    std::format("the step presents within the bar rows ({} pixels, {} in the rows)", delta.frame.presentPixels, rectPixels).c_str());
+            Require(delta.lists.gridPlaceholderCells > 0u, "the step draws the bars");
+            std::string readRows;
+            for (const size_t row : model.rowsRead)
+                readRows += std::format(" {}", row);
+            Require(model.cellReads == 0u && model.styleReads == 0u && model.runCalls <= rects.size(),
+                    std::format("the step reads no cell and no row style ({} cells, {} styles; rows read:{}; {} dirty rectangles presented)",
+                                model.cellReads,
+                                model.styleReads,
+                                readRows,
+                                delta.frame.presentDirtyRects)
+                        .c_str());
+            Require(delta.text.gridCellGlyphRunDraws == 0u && delta.text.gridCellLayoutDraws == 0u, "the step paints no cell of a ready row");
+            const std::string mismatch = RegionFrameProbe::PresentedAgainstWholeDraw(window, false);
+            Require(mismatch.empty(), std::format("painted incrementally, the step's frame equals a whole paint: {}", mismatch).c_str());
+        }
+    });
+    if (! ran)
+        std::cout << "    [W10.3 1b] no interactive window station: the pulse's region frames were not run\n";
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -7582,6 +7677,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridUnchangedPathsOverPendingRows);
     DXUI_RUN_TEST(TestGridPlaceholderPulseShape);
     DXUI_RUN_TEST(TestGridPlaceholderPulseAsksForStepsNotFrames);
+    DXUI_RUN_TEST(TestGridPlaceholderPulseRepaintsOnlyTheBarsRows);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);
