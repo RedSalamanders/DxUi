@@ -1122,14 +1122,15 @@ Outcome RunPopupRowHighlightCase(bool forceWarp, std::vector<ForegroundSample>& 
             return;
         }
         // W5.12: the popup window is its surface's tight bounds. A pixel of window around the surface shows DWM's backdrop bare.
-        RECT popupWindow{};
-        if (GetWindowRect(popup, &popupWindow) == FALSE || EqualRect(&popupWindow, &state.surfaceRectPx) == FALSE)
+        // Both rectangles are the popup's own, in physical pixels: this thread is not per-monitor DPI aware, so it does not ask the
+        // system for the window's rectangle.
+        if (EqualRect(&state.windowRectPx, &state.surfaceRectPx) == FALSE)
         {
             failure = std::format("W5.12: the menu popup window is its surface's tight bounds (window {},{} to {},{}, surface {},{} to {},{}, {} dpi)",
-                                  popupWindow.left,
-                                  popupWindow.top,
-                                  popupWindow.right,
-                                  popupWindow.bottom,
+                                  state.windowRectPx.left,
+                                  state.windowRectPx.top,
+                                  state.windowRectPx.right,
+                                  state.windowRectPx.bottom,
                                   state.surfaceRectPx.left,
                                   state.surfaceRectPx.top,
                                   state.surfaceRectPx.right,
