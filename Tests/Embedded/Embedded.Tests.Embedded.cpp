@@ -95,6 +95,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.PerformanceHeapRetention.h"
 // After the performance fixtures: the W2.2 gate drives FX2, the W0.7 attribution runs catalog fixtures.
 #include "Embedded.Tests.AssignSetters.h"
+#include "Embedded.Tests.BorrowedScheduler.h"
 #include "Embedded.Tests.ChunkPlacementFx8.h"
 #include "Embedded.Tests.CodeBlocksFx8.h"
 #include "Embedded.Tests.ComboBoxPopupLayout.h"
@@ -102,16 +103,23 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.GridGlyphRuns.h"
 #include "Embedded.Tests.MathDiagramsFx8.h"
 #include "Embedded.Tests.MathPaintAllocations.h"
+#include "Embedded.Tests.PointerContacts.h"
 #include "Embedded.Tests.PointerHit.h"
 #include "Embedded.Tests.PopupSurfaces.h"
+#include "Embedded.Tests.ScrollFeel.h"
 #include "Embedded.Tests.TablesFx8.h"
 // After the performance fixtures: the W2.1 gate drives FX5.
 #include "Embedded.Tests.AccessibilityBuildCost.h"
 #include "Embedded.Tests.AccessibilityResidency.h"
 #include "Embedded.Tests.CaretFlipRegions.h"
+#include "Embedded.Tests.ControlMotionCatalog.h"
+#include "Embedded.Tests.CrispGeometry.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
+#include "Embedded.Tests.MotionValueFx11.h"
+#include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
+#include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -124,6 +132,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.RichSemanticResources.h"
 #include "Embedded.Tests.RichTextInputCopies.h"
 #include "Embedded.Tests.RichTextResources.h"
+#include "Embedded.Tests.SelectionMotion.h"
 #include "Embedded.Tests.SemanticConcurrentReads.h"
 #include "Embedded.Tests.SemanticProjection.h"
 #include "Embedded.Tests.TextFieldPaint.h"
@@ -137,6 +146,10 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Support.Tests.RichSemantic.h"
 #include "Support.Tests.RichSemanticEditor.h"
 #include "Support.Tests.RichSemanticGeometry.h"
+
+// After the Tree data path tests, whose allocation stacks it uses.
+#include "Embedded.Tests.PanelGlide.h"
+
 #if defined(DXUI_HAS_INTRINSIC_LAYOUT)
 #include "Embedded.Tests.FormLayoutBenchmark.h"
 #endif
@@ -527,7 +540,7 @@ __declspec(noinline) static void TestPointerGesturesOnPaintDirtyView(GraphicsFix
     Check(scene.enabled, "a second contact on the still-dirty view activates again");
 }
 
-// The application says which device a contact came from (PointerEvent::device): a touch contact that drags the slider shows
+// The application says which device a contact came from (PointerEvent::pointer.device): a touch contact that drags the slider shows
 // its touch halo until it lifts, and an event that names no device is the mouse, whose drag shows none.
 __declspec(noinline) static void TestEmbeddedTouchDragShowsTheSliderTouchHalo(GraphicsFixture& gpu)
 {
@@ -537,10 +550,10 @@ __declspec(noinline) static void TestEmbeddedTouchDragShowsTheSliderTouchHalo(Gr
     const D2D1_RECT_F thumb = scene.slider->DebugGetThumbRect();
     const float x           = (thumb.left + thumb.right) * 0.5f;
     const float y           = (thumb.top + thumb.bottom) * 0.5f;
-    Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, x, y, 0u, 0.0f, DxUi::PointerDevice::Touch}), "a touch contact grabs the slider");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, x, y, 0u, 0.0f, {DxUi::PointerDevice::Touch}}), "a touch contact grabs the slider");
     Check(scene.view.Controls().GetPointerDevice() == DxUi::PointerDevice::Touch, "the host keeps the device of the event it handles");
     Check(scene.slider->DebugGetTouchHaloProgress() == 1.0f, "the slider shows its touch halo while the contact drags (reduced motion snaps it)");
-    Check(scene.view.DispatchPointer({DxUi::PointerAction::Up, x, y, 0u, 0.0f, DxUi::PointerDevice::Touch}), "the contact lifts");
+    Check(scene.view.DispatchPointer({DxUi::PointerAction::Up, x, y, 0u, 0.0f, {DxUi::PointerDevice::Touch}}), "the contact lifts");
     Check(scene.slider->DebugGetTouchHaloProgress() == 0.0f, "and the halo is gone");
     Check(scene.view.DispatchPointer({DxUi::PointerAction::Down, x, y}), "a press that names no device grabs the slider");
     Check(scene.view.Controls().GetPointerDevice() == DxUi::PointerDevice::Mouse, "an event that names no device is the mouse");
@@ -1983,6 +1996,10 @@ __declspec(noinline) static int RunFunctionalTests()
     // -CandidateEnvironment compares one executable with itself under it).
     if (wchar_t value[8]{}; GetEnvironmentVariableW(L"DXUI_PAINT_REGIONS", value, 8u) == 1u && value[0] == L'0')
         DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+    // W6.5: DXUI_TEXT_GLYPH_RUNS=0 keeps every retained host string as its layout for the whole process (performance-timing.ps1
+    // -CandidateEnvironment compares one executable with itself under it; the memory probe --measure-text-layout-bound too).
+    if (wchar_t value[8]{}; GetEnvironmentVariableW(L"DXUI_TEXT_GLYPH_RUNS", value, 8u) == 1u && value[0] == L'0')
+        DxUi::Detail::SetTextGlyphRunsEnabledForTest(false);
     // The failed-check self-test (Tools/tests/Test-TestWatchdog.ps1): a check that fails while a window host and a UI Automation
     // provider are alive must end the run at once with its message, exit code 1 and no dump or fail-fast from the failure host.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--failed-check-self-test")
@@ -2431,6 +2448,7 @@ __declspec(noinline) static int RunFunctionalTests()
         MemoryMetricsTests::TestTextHistoryAndCacheStatistics();
         MemoryMetricsTests::TestComplexUiTeardownReturnsTrackedMemory();
         PerformanceFixtures::TestFx5G13Budgets();
+        PerformanceFixtures::TestFx5G13AfterInteraction();
         PerformanceFixtures::TestFx13G13Budgets();
         return 0;
     }
@@ -2480,12 +2498,27 @@ __declspec(noinline) static int RunFunctionalTests()
         return FormatBrushCacheTests::RunTestCommand();
     if (__argc >= 2 && std::wstring_view(__wargv[1]) == L"--test-grid-data-paths")
         return GridDataPathTests::RunGateCommand(__argc, __wargv);
+    // W10.1: the FX9 Grid hover allocation gate alone.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-hover-allocations")
+    {
+        GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
+        return 0;
+    }
+    // W10.1 slice E: the FX9 Grid hover region gate alone.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-hover-rows")
+    {
+        GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
+        return 0;
+    }
     // W2.6: the Tree data path gates alone, and the frame hashes its receipt compares before and after the change.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tree-data-paths")
     {
         TreeDataPathTests::Run();
         return 0;
     }
+    // W5.5 review corrections, one by name or "all".
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tree-glide")
+        return TreeDataPathTests::RunCorrection(__wargv[2]);
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--tree-motion-frames")
         return TreeDataPathTests::WriteMotionFrames(__wargv[2]);
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-performance-fixtures")
@@ -2504,6 +2537,7 @@ __declspec(noinline) static int RunFunctionalTests()
         MathPaintAllocations::Run();
         CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
         TablesFx8::TestFx8TableWorkPerEdit();
+        BorrowedSchedulerTests::TestFx8ScheduledMatchesCooperative();
         PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
         return 0;
     }
@@ -2532,6 +2566,12 @@ __declspec(noinline) static int RunFunctionalTests()
         CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
         return 0;
     }
+    // Plan W10.2 alone: the borrowed scheduler's FX8 gate, cancellation, teardown, misbehaving schedulers and completion orders.
+    if ((__argc == 2 || __argc == 3) && std::wstring_view(__wargv[1]) == L"--test-borrowed-scheduler")
+    {
+        BorrowedSchedulerTests::RunAll(__argc == 3 ? std::wstring_view(__wargv[2]) : std::wstring_view{});
+        return 0;
+    }
     // Plan W7.5 alone: the FX8 table gates (table layouts and units compared per edit, measurements per width step).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tables")
     {
@@ -2557,6 +2597,74 @@ __declspec(noinline) static int RunFunctionalTests()
         GraphicsFixture gpu;
         Hr(gpu.Create(true), "unseen motion WARP device");
         UnseenMotionTests::RunAll(gpu);
+        return 0;
+    }
+    // Plans W5.1 and W5.2 alone: the allocation clauses over FX11 (the core without a device; animated assignment on a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-motion-allocations")
+    {
+        MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
+        MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
+        return 0;
+    }
+    // Plan W5.4 alone: the control motion catalog (its rows over FX11's rates on a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-control-motion")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "control motion WARP device");
+        ControlMotionCatalog::TestControlMotionCatalog(gpu);
+        ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+        SelectionMotionTests::RunAll(gpu);
+        return 0;
+    }
+    // Plan W5.4: the catalog's pictures frozen at progress 0, 0.5 and 1, written as PNG files plus tiles.tsv under the directory
+    // (--capture-control-motion=<directory>; WARP, no window).
+    constexpr std::wstring_view kCaptureControlMotion = L"--capture-control-motion=";
+    if (__argc == 2 && std::wstring_view(__wargv[1]).starts_with(kCaptureControlMotion) && std::wstring_view(__wargv[1]).size() > kCaptureControlMotion.size())
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "control motion capture WARP device");
+        return ControlMotionCatalog::CaptureControlMotion(gpu, std::filesystem::path(std::wstring_view(__wargv[1]).substr(kCaptureControlMotion.size()))) ? 0
+                                                                                                                                                          : 1;
+    }
+    // Plan W5.3 alone: render effects (transform, opacity, clip), their gate and their oracle script.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-render-effects")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "render effects WARP device");
+        RenderEffectsTests::RunAll(gpu);
+        return 0;
+    }
+    // Plan W5.5 slice B1 alone: a panel's children glide after a layout change (StackPanel), one test by name or "all"
+    // (WARP, no window; a trailing --no-activate is accepted and changes nothing).
+    if ((__argc == 3 || (__argc == 4 && std::wstring_view(__wargv[3]) == L"--no-activate")) && std::wstring_view(__wargv[1]) == L"--test-panel-glide")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "panel glide WARP device");
+        return PanelGlideTests::Run(gpu, __wargv[2]);
+    }
+    // Plan W5.3 part F (point 1), measurement only: the cost of the effect census per pointer dispatch and of the paint extents
+    // of a deep, wide tree (no window; run it in Release).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-render-effects-cost")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "render effects cost WARP device");
+        RenderEffectsTests::MeasureRenderEffectsCost(gpu);
+        return 0;
+    }
+    // Plan W5.13 alone: hairlines in whole device pixels, translations of text snapped (crisp geometry in motion).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-crisp-geometry")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "crisp geometry WARP device");
+        CrispGeometryTests::RunAll(gpu);
+        return 0;
+    }
+    // Plan W5.6 alone: page transitions drawn from content, their gate and their oracle script.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-page-transitions")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "page transitions WARP device");
+        PageTransitionTests::RunAll(gpu);
         return 0;
     }
     // W3.4: what a wake costs with 1,000 held requests at depth 8 (measured, not judged; run it in Release).
@@ -2622,6 +2730,12 @@ __declspec(noinline) static int RunFunctionalTests()
     CleanPrepareTimerDiagnostic::RunOracle();
     FrameTiming::SelfTest();
     FrameAttribution::SelfTest();
+    // Plan W5.12 receipt: GPU time of the overlay backdrop on the hardware adapter or on WARP.
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--measure-surface-backdrop")
+        return PopupSurfaceTests::MeasureSurfaceBackdrop(std::wstring_view(__wargv[2]) == L"Hardware");
+    // Review N8 receipt: the cost of a pyramid build's edge padding on the hardware adapter or on WARP.
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--measure-surface-backdrop-padding")
+        return PopupSurfaceTests::MeasureSurfaceBackdropPadding(std::wstring_view(__wargv[2]) == L"Hardware");
     GraphicsFixture gpu;
     Hr(gpu.Create(), "supplied WARP device");
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-combobox-popup-layout")
@@ -2652,6 +2766,12 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-paint-regions")
     {
         PaintRegionTests::RunAll(gpu);
+        return 0;
+    }
+    // W10.1 review H2, M1 and M2 alone: the Grid a viewport or the view's edge cuts.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-cut-regions")
+    {
+        GridCutRegions::Run(gpu);
         return 0;
     }
     // Plan W4.7 alone: a caret blink flip repaints only the caret's ink.
@@ -2871,6 +2991,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestCatalogIsDeterministic(L".build/test-artifacts/performance-fixtures");
     PerformanceFixtures::TestFx5MatchesWorkCounterReceipt();
     PerformanceFixtures::TestFx5G13Budgets();
+    PerformanceFixtures::TestFx5G13AfterInteraction();
     PerformanceFixtures::TestFx13G13Budgets();
     HeapRetentionTests::TestHeapWalkProbeMeasuresKnownAllocations();
     HeapRetentionTests::TestHeapWalkWalksOnlyHeapsWhoseLockExcludesOthers();
@@ -2887,10 +3008,22 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestFrameScheduleGatesOnFixtures();
     PerformanceFixtures::TestTooltipDeadlineGatesOnFx14();
     GridDataPathTests::TestFx3GridDataPathGate(gpu);
+    GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
+    GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
+    MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
+    MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
+    MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
+    ControlMotionCatalog::TestControlMotionCatalog(gpu);
+    ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+    SelectionMotionTests::RunAll(gpu);
+    RenderEffectsTests::RunAll(gpu);
+    PanelGlideTests::RunAll(gpu);
+    PageTransitionTests::RunAll(gpu);
+    CrispGeometryTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
     RichReuseAcrossEditsEmbedded::TestFx8CarriesObjectsAcrossEdits();
     RichReuseAcrossEditsEmbedded::TestEmbeddedCarryAcrossDeviceReplacement(gpu);
@@ -2904,6 +3037,7 @@ __declspec(noinline) static int RunFunctionalTests()
     MathPaintAllocations::Run();
     CodeBlocksFx8::TestFx8CodeBlockLayoutsPerEdit();
     TablesFx8::TestFx8TableWorkPerEdit();
+    BorrowedSchedulerTests::RunAll();
     ComboBoxPopupLayoutTests::Run(gpu);
     PopupSurfaceTests::Run(gpu);
     TextFieldPaintTests::Run(gpu);
@@ -3230,6 +3364,8 @@ __declspec(noinline) static int RunFunctionalTests()
     TestEmbeddedMultilineGridFrenchCells(gpu);
     TestPointerGesturesOnPaintDirtyView(gpu);
     TestEmbeddedTouchDragShowsTheSliderTouchHalo(gpu);
+    EmbeddedPointerContacts::Run(gpu);
+    EmbeddedScrollFeel::Run(gpu);
     TestEmbeddedFailedSurfaceRecreationIsReportedAndRecovers(gpu);
     TestEmbeddedCaptureEndsWithTheLastButtonUp(gpu);
     TestEmbeddedScrollPanelForwardsTheMiddleRelease(gpu);

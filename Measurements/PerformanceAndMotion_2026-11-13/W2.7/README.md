@@ -1,6 +1,6 @@
 # W2.7 Text field paint: before and after on FX1
 
-Plan item `W2.7` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); contract
+Plan item `W2.7` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); contract
 "Text field layouts" in [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md#text-field-layouts).
 
 - **Scenario**: fixture `FX1` ([definition](../../../Tests/Embedded/Embedded.Tests.PerformanceFixtureFx1.h)), variant

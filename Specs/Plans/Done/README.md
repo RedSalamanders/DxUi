@@ -4,6 +4,10 @@ Completed plans are history: they record sequencing, rationale, and evidence, ne
 added here, newest first, in the change that moves it to Done, as a bullet that links its title to its file and
 ends with an em dash and its outcome.
 
+## Closed scopes — 13 December 2026
+
+- [Performance and motion: speed, frame rate, memory and animation](PerformanceAndMotion_2026-11-13.md) — Closed by the developer with what was built: 69 of 92 items in full (measurement, correctness, quick wins, the frame clock and API revision 6, the region fallback after the `W4.0` no-go, the motion core, text, rich documents, accessibility, memory and the borrowed scheduler), 8 delivered in part and 8 closed unbuilt or as written; everything that remains moved to the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md) under the same item numbers.
+
 ## Completed scopes — 9 December 2026
 
 - [F02 and dense-join routing](F02AndDenseJoinRouting_2026-12-09.md) — Clear lanes for long horizontal feedback and skip links, straight outer dense joins, measured label clearance, and the F01–F04 native comparison.
@@ -20,7 +24,7 @@ ends with an em dash and its outcome.
 
 ## Superseded studies — 13 November 2026
 
-Archived as records when the [performance and motion plan](../WIP/PerformanceAndMotion_2026-11-13.md) replaced them. None was implemented.
+Archived as records when the performance and motion plan (closed scopes, 13 December 2026) replaced them. None was implemented.
 
 - [Runtime efficiency and rendering quality](RuntimeEfficiency_2026-11-07.md) — the 7 November study, re-audited on 11 November and corrected for fact on 12 November: the full 84-row evidence ledger with its re-read verdicts, the external reference studies, and items `P0`–`P8`, `V1`–`V8` and `B1`–`B6` with their `Challenged` notes.
 

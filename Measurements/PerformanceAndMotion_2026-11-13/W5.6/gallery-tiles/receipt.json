@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "workloadOwner": "DxUi",
+  "fixture": "dxui-gallery-tiles",
+  "command": "gallery.ps1 -Configuration 'Release' -Platform x64 -Scale 100,150,200 -Tiles 'pagehost-transition' -Warp",
+  "sourceCommit": "3949664a847af90637f56423d530723345c1aad4",
+  "sourceDirty": false,
+  "configuration": "Release",
+  "platform": "x64",
+  "nativeArchitecture": "X64",
+  "benchmarkInputs": {
+    "gallery.ps1": "3e159f7d6abf6fd18bd548b8a0f4f10b881bb2aa3ed4782a1f4cec5197bd8fa8",
+    "Tools/GalleryCapture.psm1": "15f150485530506fb7ad044e5e5254956be5718ada29e19c81a20a0527cd254b",
+    "Tests/Controls/DxUi.Tests.Gallery.cpp": "63cfd81a1ff67628b45334de8f29039febd9b90c769097fbccbee621310e89c6",
+    "Tests/Controls/DxUi.Tests.Runner.cpp": "783793a1ac507618e05f7d9dd3aeaecc5196591b25ffe7220cb923d8b5d784ae"
+  },
+  "adapter": "WARP (forced)",
+  "forceWarp": true,
+  "scales": [
+    {
+      "percent": 100,
+      "dpi": 96
+    },
+    {
+      "percent": 150,
+      "dpi": 144
+    },
+    {
+      "percent": 200,
+      "dpi": 192
+    }
+  ],
+  "themes": [
+    "light",
+    "dark",
+    "rainbow-light",
+    "rainbow-dark",
+    "high-contrast"
+  ],
+  "tileFilters": [
+    "pagehost-transition"
+  ],
+  "tileCount": 15,
+  "tilesFile": "tiles.tsv",
+  "pixelDigest": "SHA-256 of the PNG decoded to 32-bit BGRA rows, top to bottom (Tools/GalleryCapture.psm1, Get-GalleryPixelDigest)"
+}

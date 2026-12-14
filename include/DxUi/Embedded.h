@@ -63,9 +63,15 @@ struct PointerEvent
     float yPixels        = 0;
     UINT modifiers       = 0;
     float wheelDelta     = 0;
-    // The contact's device; a touch drag shows touch feedback (PointerDeviceFromMessageExtraInfo for mouse messages).
-    PointerDevice device = PointerDevice::Mouse;
+    // The pointer, as controls read it from ControlHost::GetPointerDetails (API revision 6; it replaced PointerDevice device,
+    // which is now pointer.device). For a mouse message fill only pointer.device
+    // (PointerDeviceFromMessageExtraInfo). For WM_POINTER input give each touch or pen contact its pointer id, so two contacts
+    // down at once keep separate capture, and its pen pressure, tilt and barrel button; Cancel or Leave with that id ends that
+    // contact only. Pointer id 0 names no contact: it is never tracked and acts as the mouse.
+    PointerDetails pointer{};
 };
+// Header capability: PointerEvent carries PointerDetails (pointer identity, device, pen pressure and tilt; API revision 6).
+#define DXUI_HAS_POINTER_DETAILS 1
 // Owned snapshot for an application-side text service; never pass this C++ record across a plugin ABI.
 // The revision belongs to this EmbeddedHost instance and is invalidated by any view change.
 struct EmbeddedTextInputSnapshot
@@ -148,6 +154,10 @@ struct EmbeddedStatistics
     // Undo and redo history of the TextField or ComboBox that holds the most: entry storage by capacity plus the text
     // buffers its entries keep that the control's current text does not share. 0 without an editor.
     uint64_t largestTextHistoryBytes = 0;
+    // Pixel bytes of the snapshots PageHost transitions hold (the outgoing page and the connected source, W5.6); also counted
+    // in retainedBitmaps and retainedBitmapBytes. 0 when no PageHost is in a transition. Last, so the fields before it keep
+    // their places.
+    uint64_t pageSnapshotBytes = 0;
 };
 // Header capability: EmbeddedStatistics reports retained text layouts and bitmaps.
 #define DXUI_HAS_RETAINED_RESOURCE_STATISTICS 1
@@ -155,6 +165,8 @@ struct EmbeddedStatistics
 #define DXUI_HAS_RETAINED_CACHE_STATISTICS 1
 // Header capability: EmbeddedStatistics reports the Grid cells drawn from captured glyph runs.
 #define DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS 1
+// Header capability: EmbeddedStatistics reports the bytes of PageHost transition snapshots (pageSnapshotBytes).
+#define DXUI_HAS_PAGE_SNAPSHOT_STATISTICS 1
 
 // When the view next needs the application's clock (API revision 6). DxUi owns no timer and no worker: the application
 // reads the request, decides when to call AdvanceAnimation, and calls it then (docs/hosting.md, "Input, DPI and animation").
@@ -241,6 +253,10 @@ public:
     HRESULT Composite(ID3D11DeviceContext* context, const D3D11_VIEWPORT& viewport) noexcept;
     // Prepare, or arrange and PrepareInteraction, before a gesture after interaction geometry changes. Captured continuation remains live
     // until geometry/tree/availability changes, which cancels capture and requires preparation.
+    // Touch and pen contacts (pointer.id != 0): end every contact with its Up or Cancel. A contact whose end never comes stays
+    // tracked (pressed as primary, it consumes the mouse); a Down or Cancel for that id, Detach, or a reset recovers the host.
+    // A mouse Down a control handled, like a contact, must be ended by an Up (MiddleUp) or a Cancel: until then a touch or pen
+    // pressed meanwhile is secondary.
     bool DispatchPointer(const PointerEvent& event) noexcept;
     // Application-converted view-local DIPs. No HWND or focus is acquired.
     [[nodiscard]] bool PreviewFileDrop(D2D1_POINT_2F point) noexcept;
@@ -316,7 +332,8 @@ private:
     bool DispatchKeyImpl(UINT virtualKey, bool down, UINT modifiers, EmbeddedKeyDispatchReceipt* receipt) noexcept;
     // traceFrameReason names why, for the trace provider (src/Support/Trace.h, FrameReason).
     void RequestPreparation(uint8_t traceFrameReason) noexcept;
-    void CancelPointer(bool clearPendingDoubleClick = true) noexcept;
+    // allContacts false: a primary touch or pen contact's own Cancel, which leaves the other contacts' gestures alone (W5.8).
+    void CancelPointer(bool clearPendingDoubleClick = true, bool allContacts = true) noexcept;
     // A drag may continue across a bounds revision while its control is still in the tree and it and every ancestor
     // are enabled and visible. Hiding or disabling it or an ancestor, removing it, or resizing the view still cancels.
     [[nodiscard]] bool CapturedDragContinues() const noexcept;

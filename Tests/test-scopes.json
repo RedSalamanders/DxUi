@@ -618,6 +618,14 @@
       "reason": "performance fixtures run on the embedded host (Embedded) and the window host (Rendering)"
     },
     {
+      "pattern": "Tests/Embedded/Embedded.Tests.CrispMotion.h",
+      "scopes": [
+        "Embedded",
+        "Rendering"
+      ],
+      "reason": "the W5.13 sliding-card pixel test runs on the embedded host (Embedded) and the window host (Rendering)"
+    },
+    {
       "pattern": "Tests/Controls/Controls.Tests.PerformanceFixtures.*",
       "scopes": [
         "Rendering"

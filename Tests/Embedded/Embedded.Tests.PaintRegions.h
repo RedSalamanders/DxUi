@@ -1442,6 +1442,136 @@ inline void StepScrolledPopup(EmbeddedParityScene& scene, Rng&, size_t step)
     }
 }
 
+// --- W5.12 (seed 0x5EED10AC of layout-scopes): the pointer moves from one TextField to another inside the same ScrollPanel.
+// The host's hovered control stays the ScrollPanel; only the hover the ScrollPanel tracks itself changes, and that change
+// alone must ask for the frame that repaints both fields.
+inline void BuildScrolledFields(EmbeddedParityScene& scene)
+{
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* scroll = root->AddChild<DxUi::ScrollPanel>();
+    auto* first  = scroll->AddChild<DxUi::TextField>(L"First");
+    first->SetBounds(D2D1::RectF(40, 40, 300, 72));
+    auto* second = scroll->AddChild<DxUi::TextField>(L"Second");
+    second->SetBounds(D2D1::RectF(40, 90, 300, 122));
+    scroll->SetContentHeight(400.0f);
+    scroll->SetBounds(D2D1::RectF(20, 20, 470, 300));
+    scene.slots[0] = root.get();
+    scene.slots[1] = first;
+    scene.slots[2] = second;
+    scene.SetRoot(std::move(root));
+}
+inline void StepScrolledFields(EmbeddedParityScene& scene, Rng&, size_t step)
+{
+    NoteStep(step % 2u == 1u ? "pointer onto the first TextField" : "pointer onto the second TextField, in the same ScrollPanel");
+    scene.Pointer(ParityPointer::Move, CenterOf(*scene.slots[step % 2u == 1u ? 1u : 2u]));
+}
+
+__declspec(noinline) inline void TestScrollPanelInnerHoverAsksForAFrame(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
+    using Script    = IncrementalParity::ParityScript<EmbeddedParityScene>;
+    RunParityScript(Script{"scrolled-field-to-field-hover", kSeed, 4u, &BuildScrolledFields, &StepScrolledFields}, make, "embedded", kReplay);
+    std::cout << "PASS W5.12 a hover that moves between two children of one ScrollPanel repaints both, 0 differences\n";
+}
+
+// --- W5.12 (seed 0x5EED100A of layout-scopes): a hidden row becomes a PageHost's page. Hidden, it was never arranged at its
+// new bounds, so its children still stand where the row was. A whole frame must not paint the hidden page either: a region
+// frame culls the PageHost by its own extent and never reaches those children.
+inline void BuildHiddenPage(EmbeddedParityScene& scene)
+{
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* column = root->AddChild<DxUi::FlexPanel>();
+    auto* row    = column->AddChild<DxUi::FlexPanel>();
+    static_cast<void>(row->SetOrientation(DxUi::StackOrientation::Horizontal));
+    row->AddChild<DxUi::Label>(L"Row");
+    row->AddChild<DxUi::Button>(L"Go");
+    column->SetBounds(D2D1::RectF(20, 20, 400, 60));
+    auto* pages = root->AddChild<DxUi::PageHost>();
+    pages->SetBounds(D2D1::RectF(20, 100, 400, 140));
+    auto* probe = root->AddChild<DxUi::Label>(L"Probe");
+    probe->SetBounds(D2D1::RectF(20, 20, 400, 60));
+    scene.slots[0] = column;
+    scene.slots[1] = row;
+    scene.slots[2] = pages;
+    scene.slots[3] = probe;
+    scene.SetRoot(std::move(root));
+}
+inline void StepHiddenPage(EmbeddedParityScene& scene, Rng&, size_t step)
+{
+    switch (step)
+    {
+        case 1u:
+            NoteStep("the row hides");
+            scene.slots[1]->SetVisible(false);
+            break;
+        case 2u:
+        {
+            NoteStep("the hidden row becomes the PageHost's page");
+            auto* column                       = static_cast<DxUi::FlexPanel*>(scene.slots[0]);
+            std::unique_ptr<DxUi::Control> row = column->TakeChild(0u);
+            static_cast<void>(column->CompactChildren());
+            static_cast<DxUi::PageHost*>(scene.slots[2])->SetPage(std::move(row));
+            break;
+        }
+        default:
+            NoteStep("a Label where the row stood changes");
+            static_cast<DxUi::Label*>(scene.slots[3])->SetText(std::format(L"Probe {}", step));
+            break;
+    }
+}
+
+__declspec(noinline) inline void TestHiddenPageIsNotPainted(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
+    using Script    = IncrementalParity::ParityScript<EmbeddedParityScene>;
+    RunParityScript(Script{"hidden-page", kSeed, 4u, &BuildHiddenPage, &StepHiddenPage}, make, "embedded", kReplay);
+    std::cout << "PASS W5.12 a hidden PageHost page paints nothing, in region and whole frames, 0 differences\n";
+}
+
+// W5.12 round 2: B1 on the transition path. A hidden page that comes in by a transition paints nothing during it: the frame
+// half way equals the same transition to an empty page.
+[[nodiscard]] inline IncrementalParity::ParityFrame CaptureTransitionHalfWay(GraphicsFixture& gpu, std::unique_ptr<DxUi::Control> incoming)
+{
+    EmbeddedParityScene scene(gpu.device.get());
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.reducedMotion      = false;
+    scene.Host().SetTheme(theme);
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* pages = root->AddChild<DxUi::PageHost>();
+    pages->SetBounds(D2D1::RectF(20, 40, 420, 240));
+    auto outgoing = std::make_unique<DxUi::Label>(L"Outgoing page");
+    outgoing->SetBounds(D2D1::RectF(20, 40, 420, 80));
+    pages->SetPage(std::move(outgoing));
+    scene.SetRoot(std::move(root));
+    static_cast<void>(scene.Capture(false));
+    pages->SetPage(std::move(incoming));
+    Check(pages->HasActiveTransition(), "W5.12: a page set with motion on starts a transition");
+    pages->DebugFreezeTransitionProgress(0.5f);
+    return scene.Capture(true);
+}
+
+__declspec(noinline) inline void TestHiddenIncomingPageIsNotPaintedInTransition(GraphicsFixture& gpu)
+{
+    auto hidden = std::make_unique<DxUi::Button>(L"Hidden incoming page");
+    hidden->SetBounds(D2D1::RectF(20, 40, 420, 240));
+    hidden->SetVisible(false);
+    IncrementalParity::ParityFrame withHidden = CaptureTransitionHalfWay(gpu, std::move(hidden));
+    auto empty                                = std::make_unique<DxUi::Panel>();
+    empty->SetBounds(D2D1::RectF(20, 40, 420, 240));
+    IncrementalParity::ParityFrame withEmpty = CaptureTransitionHalfWay(gpu, std::move(empty));
+    // The pixels alone: the two trees differ (a hidden Button, an empty Panel) by design.
+    withHidden.controls.clear();
+    withHidden.uia.clear();
+    withEmpty.controls.clear();
+    withEmpty.uia.clear();
+    const std::string difference = IncrementalParity::FirstDifference(withHidden, withEmpty, 0u, EmbeddedParityScene::kKnownDifferences, nullptr);
+    Check(difference.empty(),
+          std::format("W5.12: a hidden incoming page paints nothing during a PageHost transition (against an empty page): {}", difference).c_str());
+    std::cout << "PASS W5.12 a hidden incoming page paints nothing during a PageHost transition\n";
+}
+
 __declspec(noinline) inline void TestRoundTwoScripts(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
@@ -1942,9 +2072,63 @@ __declspec(noinline) inline void TestPageHostCulling(GraphicsFixture& gpu)
     std::cout << "PASS W4.10 PageHost pages follow the culling rules (undeclared page, a reach into the view, a transition in flight)\n";
 }
 
+// W10.1 round G2: the two scenes of a parity script start at one instant of animation time, however far apart in wall time
+// they are made. An attachment continues the host's timeline from the clock it read before, which for a new host is the
+// process's clock (EmbeddedHost::Attach): the incremental and the fresh scene, made one after the other, began that far
+// apart, and a spinner cell's first frame ("grid-hover", step 0) differed whenever a 120 ms frame edge fell between them.
+__declspec(noinline) inline void TestParityScenesShareTheirClock(GraphicsFixture& gpu)
+{
+    const auto first        = std::make_unique<EmbeddedParityScene>(gpu.device.get());
+    const uint64_t madeAtMs = GetTickCount64();
+    while (GetTickCount64() < madeAtMs + 130u) // past a spinner frame (120 ms): waits on the time it means, bounded by the watchdog
+        Sleep(10u);
+    const auto second         = std::make_unique<EmbeddedParityScene>(gpu.device.get());
+    const uint64_t firstTick  = first->Host().GetAnimationTickMs();
+    const uint64_t secondTick = second->Host().GetAnimationTickMs();
+    Check(firstTick == secondTick,
+          std::format("two parity scenes made {} ms apart start at animation times {} and {}", GetTickCount64() - madeAtMs, firstTick, secondTick).c_str());
+    std::cout << "PASS W10.1 the two scenes of a parity script start at one animation time (" << firstTick << " ms)\n";
+}
+
+// --- W10.1 slice E: a change of a Grid's hovered row alone repaints the rows concerned (Support.Tests.PaintRegions.h,
+// "grid-hover"), in the standard look and the folder view, at 96, 120 and 144 DPI (scrolled between device pixels at the
+// last two); the native suite runs the same scripts on whole frames (TestNativeIncrementalParityGridHover).
+__declspec(noinline) inline void TestGridHoverScripts(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParityScene>(gpu.device.get()); };
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(PaintRegionScript::GridHoverScript<96u, false, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<120u, false, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, false, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<96u, true, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, true, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    // W10.1 review L7: multiline cells whose ink overflows their rows, beside the hovered ones.
+    RunParityScript(PaintRegionScript::GridMultilineInkScript<96u, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridMultilineInkScript<120u, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridMultilineInkScript<144u, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    // W10.1 review M2: the Grid a ScrollPanel's viewport cuts, the Grid past the view's edge and the translated Grid.
+    using PaintRegionScript::HoverGridPlace;
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<96u, HoverGridPlace::ScrollPanel, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<144u, HoverGridPlace::ScrollPanel, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<96u, HoverGridPlace::ViewEdge, EmbeddedParityScene>(), make, "embedded 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<120u, HoverGridPlace::ViewEdge, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<120u, HoverGridPlace::Translated, EmbeddedParityScene>(), make, "embedded 120 DPI", kReplay);
+    RunParityScript(PaintRegionScript::PlacedGridHoverScript<144u, HoverGridPlace::Translated, EmbeddedParityScene>(), make, "embedded 144 DPI", kReplay);
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    std::cout << "  grid hover: " << work.frame.paintRegionRects << " region rectangles, " << work.frame.paintRegionFull << " whole frames\n";
+    Check(work.frame.paintRegionRects > 0u, "W10.1: the grid-hover scripts compare region frames");
+    std::cout << "PASS W10.1 Grid hover scripts: rows, selection, focus ring, checkbox cell, group header, spinner, leave; cut by a "
+                 "ScrollPanel viewport, past the view's edge, translated; 0 differences\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestHiddenIncomingPageIsNotPaintedInTransition(gpu);
     TestRoundTwoScripts(gpu);
+    TestScrollPanelInnerHoverAsksForAFrame(gpu);
+    TestHiddenPageIsNotPainted(gpu);
+    TestParityScenesShareTheirClock(gpu);
+    TestGridHoverScripts(gpu);
     TestPageHostCulling(gpu);
     TestFractionalDpiRegions(gpu);
     TestWholeFramesEqualRegionsOff(gpu);
@@ -1955,6 +2139,623 @@ inline void Run(GraphicsFixture& gpu)
 }
 } // namespace PaintRegionRoundTwo
 
+// W10.1 review H2: a Grid that a ScrollPanel's viewport or the view's edge cuts. Its own invalidation paints all of it that
+// can be seen, so that paint does the Grid's whole bookkeeping (a text generation, the sweep of retained cell layouts and
+// glyph runs, the animated-cells flag): a spinner scrolled out of the Grid's view ends the motion loop, and what the Grid
+// retains stays bounded by the cells it shows. Region frames on; the scenario runs with the frame verifier off (as the
+// counter test of slice E) and on (review M1: its reference paints must change nothing of the Grid).
+namespace GridCutRegions
+{
+using EmbeddedParity::EmbeddedParityScene;
+using IncrementalParity::ParityPointer;
+using PaintRegionTests::RegionsSwitch;
+
+enum class Cut
+{
+    ScrollPanel, // the Grid's lower half lies outside a ScrollPanel's viewport
+    ViewEdge,    // the Grid's lower part lies past the view's bottom edge
+};
+
+[[nodiscard]] inline const char* CutName(Cut cut) noexcept
+{
+    return cut == Cut::ScrollPanel ? "ScrollPanel viewport" : "view edge";
+}
+
+// A Grid over the grid-hover model (a spinner in row 3), cut as `cut` says, motion on.
+inline DxUi::Grid& BuildCutGrid(EmbeddedParityScene& scene, Cut cut)
+{
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.reducedMotion      = false;
+    // No edge fades: a fade the viewport cuts is a clip-dependent drawing, which turns a scroll's region frame whole and so
+    // would hide what a region paint leaves undone.
+    theme.scrollEdgeFadeDip = 0.0f;
+    scene.Host().SetTheme(theme);
+    auto root        = std::make_unique<DxUi::Panel>();
+    DxUi::Grid* grid = nullptr;
+    if (cut == Cut::ScrollPanel)
+    {
+        auto* viewport = root->AddChild<DxUi::ScrollPanel>();
+        grid           = viewport->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+        viewport->SetContentHeight(470.0f);
+        viewport->SetBounds(D2D1::RectF(20.0f, 12.0f, 520.0f, 240.0f));
+    }
+    else
+    {
+        grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 300.0f, 500.0f, 756.0f));
+    }
+    grid->SetModel(&PaintRegionScript::g_hoverGridModel);
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, EmbeddedParity::kSceneDip.width, EmbeddedParity::kSceneDip.height));
+    scene.SetRoot(std::move(root));
+    return *grid;
+}
+
+// Prepares until the view asks for nothing more.
+inline void Frame(EmbeddedParityScene& scene)
+{
+    for (int turn = 0; turn < 64; ++turn)
+    {
+        const HRESULT prepared = scene.view.Prepare(scene.WidthPx(), scene.HeightPx(), scene.paintDpi);
+        Check(SUCCEEDED(prepared) || prepared == E_ABORT, "the cut Grid's scene prepares");
+        if (! scene.view.NeedsPreparation())
+            return;
+    }
+    Check(false, "the cut Grid's scene settles");
+}
+
+// Every check of every case runs, so that one failure does not hide another; the test fails at the end with all of them.
+inline std::vector<std::string> g_cutGridFailures;
+inline void Expect(bool condition, Cut cut, bool verifying, std::string_view what)
+{
+    if (condition)
+        return;
+    std::string failure = std::format("cut Grid ({}, verifier {}): {}", CutName(cut), verifying ? "on" : "off", what);
+    std::cerr << "  " << failure << '\n';
+    g_cutGridFailures.push_back(std::move(failure));
+}
+
+// The cell layouts and glyph runs the Grid retains, against the cells it shows.
+inline void CheckRetainedWithinVisible(const DxUi::Grid& grid, Cut cut, bool verifying, const char* when)
+{
+    const DxUi::Grid::GridDebugTextLayoutStatistics held = grid.DebugGetTextLayoutStatistics();
+    const DxUi::GridVisibleWorkMetrics shown             = grid.GetVisibleWorkMetrics();
+    const size_t retained                                = held.retainedLayouts + held.glyphRunCells;
+    Expect(retained <= shown.visibleCellCount,
+           cut,
+           verifying,
+           std::format("{}: {} layouts and {} glyph-run cells retained for {} cells shown (the bound)",
+                       when,
+                       held.retainedLayouts,
+                       held.glyphRunCells,
+                       shown.visibleCellCount));
+}
+
+inline void CheckCutGrid(GraphicsFixture& gpu, Cut cut, bool verifying)
+{
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(verifying);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    EmbeddedParityScene scene(gpu.device.get());
+    DxUi::Grid& grid = BuildCutGrid(scene, cut);
+    Frame(scene);
+    Expect(AnimationRequested(scene.view.GetAnimationRequest()), cut, verifying, "the visible spinner loops");
+    scene.Advance(16u);
+    Frame(scene);
+
+    // b: hover and scroll frames over the whole list; each scroll is the Grid's own invalidation, a region frame.
+    uint64_t regionRects = 0u;
+    for (size_t row = 0u; row < PaintRegionScript::HoverGridModel::kRows; row += 7u)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        grid.EnsureRowVisible(row);
+        Frame(scene);
+        if (const std::optional<D2D1_RECT_F> cell = grid.GetVisibleCellRect(row, 0u))
+        {
+            scene.Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+            Frame(scene);
+        }
+        regionRects += scope.Delta().frame.paintRegionRects;
+        CheckRetainedWithinVisible(grid, cut, verifying, std::format("after a scroll to row {} and a hover", row).c_str());
+    }
+    Expect(regionRects > 0u, cut, verifying, "the scroll and hover frames are region frames");
+
+    // a: the spinner's row is out of the Grid's view: ticks end the loop and invalidate nothing.
+    grid.EnsureRowVisible(PaintRegionScript::HoverGridModel::kRows - 1u);
+    Frame(scene);
+    Expect(! grid.GetVisibleCellRect(3u, 2u).has_value(), cut, verifying, "the spinner's row is scrolled out of the Grid's view");
+    for (int tick = 0; tick < 4 && AnimationRequested(scene.view.GetAnimationRequest()); ++tick)
+    {
+        scene.Advance(16u);
+        Frame(scene);
+    }
+    Expect(! AnimationRequested(scene.view.GetAnimationRequest()),
+           cut,
+           verifying,
+           "the spinner left its view, and still the Grid asks for frames after four ticks");
+    scene.Advance(16u);
+    Expect(! scene.view.NeedsPreparation(), cut, verifying, "a tick after the loop should have ended invalidates the view");
+    CheckRetainedWithinVisible(grid, cut, verifying, "after the loop ended");
+}
+
+__declspec(noinline) inline void TestCutGridBookkeeping(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    g_cutGridFailures.clear();
+    for (const Cut cut : {Cut::ScrollPanel, Cut::ViewEdge})
+        for (const bool verifying : {false, true})
+            CheckCutGrid(gpu, cut, verifying);
+    Check(g_cutGridFailures.empty(), "a Grid cut by a ScrollPanel viewport or the view's edge sweeps what it no longer shows and ends its motion loop");
+    std::cout << "PASS W10.1 a Grid cut by a ScrollPanel viewport or the view's edge sweeps and ends its motion loop (verifier off and on)\n";
+}
+
+// W10.1 review M1: the frame verifier's reference paint (and its repaint of a differing frame) changes nothing of the Grid: after
+// each region frame of hover changes, the Grid's text generation and its animated-cells flag are the same with the verifier
+// on as with it off. Debug builds verify frames; elsewhere both scenes are the same run.
+__declspec(noinline) inline void TestVerifierLeavesGridBookkeeping(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    const auto restoreVerify  = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::array<std::unique_ptr<EmbeddedParityScene>, 2u> scenes;
+    std::array<DxUi::Grid*, 2u> grids{};
+    for (size_t index = 0u; index < scenes.size(); ++index)
+    {
+        scenes[index] = std::make_unique<EmbeddedParityScene>(gpu.device.get());
+        grids[index]  = &BuildCutGrid(*scenes[index], Cut::ScrollPanel);
+        DxUi::Detail::SetPaintRegionVerificationForTest(index == 1u);
+        Frame(*scenes[index]);
+    }
+    std::vector<std::string> differences;
+    for (const size_t row : {1u, 2u, 5u, 4u})
+    {
+        uint64_t regionRects = 0u;
+        for (size_t index = 0u; index < scenes.size(); ++index)
+        {
+            DxUi::Detail::SetPaintRegionVerificationForTest(index == 1u);
+            const DxUi::Detail::WorkCounterScope scope;
+            const std::optional<D2D1_RECT_F> cell = grids[index]->GetVisibleCellRect(row, 0u);
+            Check(cell.has_value(), "the hovered row is visible");
+            scenes[index]->Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+            Frame(*scenes[index]);
+            if (index == 0u)
+                regionRects = scope.Delta().frame.paintRegionRects;
+        }
+        Check(regionRects > 0u, "a hover change of the cut Grid is a region frame");
+        const DxUi::Grid::GridDebugPaintBookkeeping off = grids[0]->DebugGetPaintBookkeeping();
+        const DxUi::Grid::GridDebugPaintBookkeeping on  = grids[1]->DebugGetPaintBookkeeping();
+        const auto flag                                 = [](const std::optional<bool>& value) { return value ? (*value ? "true" : "false") : "unknown"; };
+        if (off.textGeneration != on.textGeneration || off.animatedVisibleCells != on.animatedVisibleCells)
+            differences.push_back(std::format("hover onto row {}: verifier off: generation {}, animated cells {}; on: generation {}, animated cells {}",
+                                              row,
+                                              off.textGeneration,
+                                              flag(off.animatedVisibleCells),
+                                              on.textGeneration,
+                                              flag(on.animatedVisibleCells)));
+    }
+    // W10.1 round G2: what the reference paints may still change, the retained cell layouts and glyph runs (created, or their
+    // last use refreshed, by a paint the region frame did not make): a scroll in steps takes rows out of the Grid's view and
+    // brings others in, each step followed by a hover; after each, what the Grid retains and what its sweep left are the same
+    // with the verifier on as with it off.
+    const auto retained = [](const DxUi::Grid& grid)
+    {
+        const DxUi::Grid::GridDebugTextLayoutStatistics held = grid.DebugGetTextLayoutStatistics();
+        return std::format("{} layouts in {} entries, {} omitted tails in {}, {} glyph-run cells, {} refused, {} spares, {} text units, generation {}",
+                           held.retainedLayouts,
+                           held.capacity,
+                           held.displayLayouts,
+                           held.displayCapacity,
+                           held.glyphRunCells,
+                           held.glyphRunRefusals,
+                           held.glyphRunSpares,
+                           held.textUnits,
+                           grid.DebugGetPaintBookkeeping().textGeneration);
+    };
+    size_t retainedSteps = 0u;
+    // The grid-hover rows (single-line cells: glyph runs), then the multiline-ink rows (retained multiline layouts).
+    constexpr std::array<size_t, 11u> kScrollRows{12u, 24u, 36u, 48u, 59u, 30u, 0u, 8u, 15u, 4u, 0u};
+    for (size_t step = 0u; step < kScrollRows.size(); ++step)
+    {
+        const size_t row = kScrollRows[step];
+        for (size_t index = 0u; index < scenes.size(); ++index)
+        {
+            DxUi::Detail::SetPaintRegionVerificationForTest(index == 1u);
+            if (step == 7u)
+            {
+                grids[index]->SetModel(&PaintRegionScript::g_multilineInkGridModel);
+                Frame(*scenes[index]);
+            }
+            grids[index]->EnsureRowVisible(row);
+            Frame(*scenes[index]);
+            if (const std::optional<D2D1_RECT_F> cell = grids[index]->GetVisibleCellRect(row, 0u))
+            {
+                scenes[index]->Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+                Frame(*scenes[index]);
+            }
+        }
+        const std::string off = retained(*grids[0]), on = retained(*grids[1]);
+        std::cout << "  scroll to row " << row << " and a hover: verifier off: " << off << "\n";
+        if (off != on)
+            differences.push_back(std::format("scroll to row {} and a hover: verifier off: {}; on: {}", row, off, on));
+        ++retainedSteps;
+    }
+    for (const std::string& difference : differences)
+        std::cerr << "  " << difference << '\n';
+    Check(differences.empty(), "the frame verifier's reference paints leave the Grid's bookkeeping as the region frames left it");
+    std::cout << "PASS W10.1 the frame verifier's reference paints change nothing of the Grid's bookkeeping (" << retainedSteps
+              << " scroll steps: retained layouts, glyph runs and the sweep's result the same)\n";
+}
+
+// The grid-hover model, counting the cells it is asked for.
+class CountingHoverGridModel final : public DxUi::IGridModel
+{
+public:
+    mutable size_t cellCalls = 0u;
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetRowCount();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetColumnCount();
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetColumn(column);
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        ++cellCalls;
+        PaintRegionScript::g_hoverGridModel.GetCellData(row, column, cell);
+    }
+    [[nodiscard]] size_t GetGroupCount() const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetGroupCount();
+    }
+    [[nodiscard]] DxUi::GridGroupDesc GetGroup(size_t groupIndex) const override
+    {
+        return PaintRegionScript::g_hoverGridModel.GetGroup(groupIndex);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return PaintRegionScript::g_hoverGridModel.FindRowByStableId(id);
+    }
+};
+
+// W10.1 review M2: the counter test of slice E with rows between device pixels. At 120 and 144 DPI, the Grid scrolled 7.3 DIP,
+// the pointer moves from one row to the next. The region is the two rows' rectangles snapped outward to device pixels, and
+// the Grid draws every row whose rectangle meets it: the bound on the cells it asks the model for is the columns times the
+// rows whose rectangle meets that snapped region (the two rows and at most one neighbour on each side, which shares a pixel
+// row with them), plus the hovered cell's own two queries of the move (Grid::OnMouseMove, once from ControlHost::UpdateHover
+// and once from EmbeddedHost::DispatchPointer). The frame verifier is off, as in the counter test of slice E.
+__declspec(noinline) inline void TestGridHoverCountsBetweenPixels(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify       = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    constexpr size_t kHoverQueries = 2u;
+    for (const UINT dpi : {120u, 144u})
+    {
+        // Declared before the scene, so it outlives the Grid: the scene's destructor detaches the host, and the Grid, still
+        // hovered then, asks its model for the row the pointer leaves.
+        CountingHoverGridModel model;
+        EmbeddedParityScene scene(gpu.device.get());
+        scene.SetDpi(dpi);
+        DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+        theme.scrollEdgeFadeDip  = 0.0f; // no clip-dependent fade grows the region
+        scene.Host().SetTheme(theme);
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* grid = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+        grid->SetModel(&model);
+        scene.SetRoot(std::move(root));
+        Frame(scene);
+        grid->DebugSetVerticalScrollOffset(7.3);
+        scene.Host().Invalidate();
+        Frame(scene);
+        const float scale  = static_cast<float>(dpi) / 96.0f;
+        const auto rowRect = [&](size_t row)
+        {
+            const std::optional<D2D1_RECT_F> rect = grid->GetVisibleRowRect(row);
+            Check(rect.has_value(), "the hovered row is visible");
+            return *rect;
+        };
+        const auto moveTo = [&](size_t row)
+        {
+            const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, 0u);
+            Check(cell.has_value(), "the hovered cell is visible");
+            scene.Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+            Frame(scene);
+        };
+        moveTo(7u);
+        size_t most = 0u, mostBound = 0u;
+        for (size_t row = 7u; row < 12u; ++row)
+        {
+            const D2D1_RECT_F left = rowRect(row), entered = rowRect(row + 1u);
+            const float regionTop    = std::floor((std::min)(left.top, entered.top) * scale) / scale;
+            const float regionBottom = std::ceil((std::max)(left.bottom, entered.bottom) * scale) / scale;
+            size_t rowsMet           = 0u;
+            for (size_t other = 0u; other < PaintRegionScript::HoverGridModel::kRows; ++other)
+                if (const std::optional<D2D1_RECT_F> rect = grid->GetVisibleRowRect(other); rect && rect->top < regionBottom && regionTop < rect->bottom)
+                    ++rowsMet;
+            const size_t bound = rowsMet * grid->GetVisibleColumnCount() + kHoverQueries;
+            const DxUi::Detail::WorkCounterScope scope;
+            model.cellCalls = 0u;
+            moveTo(row + 1u);
+            const DxUi::Detail::WorkCounters work = scope.Delta();
+            std::cout << "  Grid hover at " << dpi << " DPI, row " << row << " to " << row + 1u << ": " << work.frame.paintRegionRects << " region rectangles, "
+                      << work.frame.pixelsPainted << " pixels, " << model.cellCalls << " cells asked (bound " << bound << ", " << rowsMet
+                      << " rows meet the region)\n";
+            Check(work.frame.paintRegionFull == 0u && work.frame.paintRegionRects != 0u, "a hover change between pixel rows repaints a region");
+            Check(model.cellCalls <= bound, "a hover change asks only for the cells of the rows that meet its snapped region");
+            most      = (std::max)(most, model.cellCalls);
+            mostBound = (std::max)(mostBound, bound);
+        }
+        std::cout << "  Grid hover at " << dpi << " DPI between pixel rows: at most " << most << " cells asked (bound at most " << mostBound << ")\n";
+    }
+    std::cout << "PASS W10.1 a Grid hover change between pixel rows asks only for the rows its snapped region meets (120 and 144 DPI)\n";
+}
+
+// W10.1 re-review finding 2: a hover's partial paint skips the spinner's row, and a Grid whose last whole paint drew the spinner
+// knows that one is shown: the paint keeps that answer (it only adds to it). Were it forgotten, the next tick would ask the
+// model about the visible cells, one by one, until it met the spinner (HasAnimatedVisibleCells), and allocate their list.
+// The spinner is in row 3; the pointer moves over rows 8 to 12, and after each move the tick of the next frame asks the model no
+// more than a tick with no hover before it does (the control measured first). Before the correction it also read the rows above
+// the spinner's, one cell after the other.
+__declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    // Declared before the scene, so it outlives the Grid, which is still hovered when the scene's destructor detaches the host.
+    CountingHoverGridModel model;
+    EmbeddedParityScene scene(gpu.device.get());
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.reducedMotion      = false;
+    theme.scrollEdgeFadeDip  = 0.0f;
+    scene.Host().SetTheme(theme);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+    grid->SetModel(&model);
+    scene.SetRoot(std::move(root));
+    Frame(scene);
+    Check(grid->DebugGetPaintBookkeeping().animatedVisibleCells == std::optional<bool>{true},
+          "the whole paint that draws the spinner knows an animated cell is shown");
+    const size_t columns = grid->GetVisibleColumnCount();
+    const auto moveTo    = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, 0u);
+        Check(cell.has_value(), "the hovered cell is visible");
+        scene.Pointer(ParityPointer::Move, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+        Frame(scene);
+    };
+    // The control: a tick and its frame with no hover before them (the flag is known from the whole paint). What the frame asks of
+    // the model is whatever the spinner's animation repaints; a tick that also had to find the answer asks more than that.
+    model.cellCalls = 0u;
+    scene.Advance(16u);
+    Frame(scene);
+    const size_t baseline = model.cellCalls;
+    Check(baseline != 0u, "a tick of the motion loop repaints the spinner's cells (the control asks the model)");
+    moveTo(8u);
+    size_t most = 0u;
+    for (size_t row = 9u; row <= 12u; ++row)
+    {
+        moveTo(row);
+        const std::optional<bool> answer = grid->DebugGetPaintBookkeeping().animatedVisibleCells;
+        model.cellCalls                  = 0u;
+        scene.Advance(16u);
+        Frame(scene); // the tick of the motion loop, then the spinner's repaint
+        std::cout << "  hover onto row " << row << ": animated cells answer " << (answer ? (*answer ? "true" : "false") : "unknown")
+                  << ", the next tick and frame asked " << model.cellCalls << " cells (" << baseline << " with no hover before it, " << columns
+                  << " columns)\n";
+        Check(model.cellCalls <= baseline, "after a hover's partial paint the next tick asks the model no more than a tick with no hover before it");
+        most = (std::max)(most, model.cellCalls);
+    }
+    std::cout << "PASS W10.1 a hover's partial paint keeps a Grid's known animated-cells answer (the next tick asks at most " << most << " cells)\n";
+}
+
+// The grid-hover model, counting every IGridModel call made of it.
+class CountingEveryCallGridModel final : public DxUi::IGridModel
+{
+public:
+    mutable size_t calls = 0u;
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetRowCount();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetColumnCount();
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetColumn(column);
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        ++calls;
+        PaintRegionScript::g_hoverGridModel.GetCellData(row, column, cell);
+    }
+    [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetRowStyle(row);
+    }
+    [[nodiscard]] size_t GetGroupCount() const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetGroupCount();
+    }
+    [[nodiscard]] DxUi::GridGroupDesc GetGroup(size_t groupIndex) const override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetGroup(groupIndex);
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.GetStableRowId(row);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        ++calls;
+        return PaintRegionScript::g_hoverGridModel.FindRowByStableId(id);
+    }
+};
+
+// A flat Tree model of 200 rows, counting every ITreeModel call made of it.
+class CountingEveryCallTreeModel final : public DxUi::ITreeModel
+{
+public:
+    mutable size_t calls = 0u;
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        ++calls;
+        return 200u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        ++calls;
+        item      = {};
+        item.id   = 1u + visibleIndex;
+        item.text = L"Row " + std::to_wstring(visibleIndex);
+    }
+    [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
+    {
+        ++calls;
+        return itemId >= 1u && itemId <= 200u ? std::optional<size_t>(static_cast<size_t>(itemId - 1u)) : std::nullopt;
+    }
+    [[nodiscard]] std::shared_ptr<const DxUi::IPreparedTreeAccessibilityRows> CapturePreparedAccessibilityRows() const noexcept override
+    {
+        ++calls;
+        return {};
+    }
+};
+
+enum class ResetCaller
+{
+    Detach,      // EmbeddedHost::Detach, as a scene's destructor makes it
+    ReplaceRoot, // ControlHost::SetRoot with another root
+    Reset,       // ControlHost::ResetInteractionState
+};
+
+[[nodiscard]] inline const char* ResetCallerName(ResetCaller caller) noexcept
+{
+    switch (caller)
+    {
+        case ResetCaller::Detach: return "detach";
+        case ResetCaller::ReplaceRoot: return "root replaced";
+        case ResetCaller::Reset: return "ResetInteractionState";
+    }
+    return "?";
+}
+
+inline void ApplyResetCaller(EmbeddedParityScene& scene, ResetCaller caller)
+{
+    switch (caller)
+    {
+        case ResetCaller::Detach: scene.view.Detach(); break;
+        case ResetCaller::ReplaceRoot: scene.SetRoot(std::make_unique<DxUi::Panel>()); break;
+        case ResetCaller::Reset: scene.Host().ResetInteractionState(); break;
+    }
+}
+
+// Grid close round, point 2: the host resetting its interaction state (detach, a root replaced, ResetInteractionState) tells the
+// hovered, focused or captured Grid, which then asks its model nothing: a caller's model may already be gone at a detach (a
+// model declared after its host), and the other two callers repaint the whole host. The Tree is held to the same.
+__declspec(noinline) inline void TestInteractionResetAsksNoModel(GraphicsFixture& gpu)
+{
+    enum class GridState
+    {
+        Hovered,
+        HoveredFocused,
+        Captured,
+    };
+    constexpr std::array<ResetCaller, 3u> kCallers{ResetCaller::Detach, ResetCaller::ReplaceRoot, ResetCaller::Reset};
+    std::vector<std::string> failures;
+    for (const GridState state : {GridState::Hovered, GridState::HoveredFocused, GridState::Captured})
+    {
+        const char* const stateName = state == GridState::Hovered          ? "row hovered"
+                                      : state == GridState::HoveredFocused ? "row hovered, Grid focused"
+                                                                           : "press captured";
+        for (const ResetCaller caller : kCallers)
+        {
+            CountingEveryCallGridModel model;
+            EmbeddedParityScene scene(gpu.device.get());
+            scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+            auto root  = std::make_unique<DxUi::Panel>();
+            auto* grid = root->AddChild<DxUi::Grid>();
+            grid->SetBounds(D2D1::RectF(20.0f, 12.0f, 500.0f, 468.0f));
+            grid->SetModel(&model);
+            scene.SetRoot(std::move(root));
+            Frame(scene);
+            const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(7u, 0u);
+            Check(cell.has_value(), "the row to hover is visible");
+            const D2D1_POINT_2F point = D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f);
+            scene.Pointer(ParityPointer::Move, point);
+            Frame(scene);
+            if (state == GridState::HoveredFocused)
+            {
+                scene.Host().SetFocusControl(grid, false);
+                Frame(scene);
+                Check(scene.Host().GetFocusControl() == grid, "the Grid is focused");
+            }
+            if (state == GridState::Captured)
+            {
+                scene.Pointer(ParityPointer::Down, point);
+                Frame(scene);
+                Check(scene.Host().GetCapturedControl() == grid, "the press on a row captures the pointer for the Grid");
+            }
+            Check(grid->DebugGetHoveredRow().has_value() && scene.Host().DebugGetHoveredControl() == grid, "the Grid is hovered");
+            model.calls = 0u;
+            ApplyResetCaller(scene, caller);
+            std::cout << "  Grid, " << stateName << ", " << ResetCallerName(caller) << ": " << model.calls << " model calls\n";
+            if (model.calls != 0u)
+                failures.push_back(std::format("Grid, {}, {}: {} model calls", stateName, ResetCallerName(caller), model.calls));
+        }
+    }
+    for (const ResetCaller caller : kCallers)
+    {
+        CountingEveryCallTreeModel model;
+        EmbeddedParityScene scene(gpu.device.get());
+        scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+        auto root  = std::make_unique<DxUi::Panel>();
+        auto* tree = root->AddChild<DxUi::Tree>();
+        tree->SetBounds(D2D1::RectF(20.0f, 12.0f, 400.0f, 468.0f));
+        tree->SetModel(&model);
+        scene.SetRoot(std::move(root));
+        Frame(scene);
+        scene.Pointer(ParityPointer::Move, D2D1::Point2F(80.0f, 120.0f));
+        Frame(scene);
+        Check(scene.Host().DebugGetHoveredControl() == tree, "the Tree is hovered");
+        model.calls = 0u;
+        ApplyResetCaller(scene, caller);
+        std::cout << "  Tree, row hovered, " << ResetCallerName(caller) << ": " << model.calls << " model calls\n";
+        if (model.calls != 0u)
+            failures.push_back(std::format("Tree, row hovered, {}: {} model calls", ResetCallerName(caller), model.calls));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "the host resetting its interaction state asks the Grid's or the Tree's model nothing");
+    std::cout << "PASS Grid close round: a reset of the interaction state asks no model (detach, root replaced, ResetInteractionState)\n";
+}
+
+inline void Run(GraphicsFixture& gpu)
+{
+    TestCutGridBookkeeping(gpu);
+    TestVerifierLeavesGridBookkeeping(gpu);
+    TestGridHoverCountsBetweenPixels(gpu);
+    TestGridHoverKeepsTheAnimatedCellsAnswer(gpu);
+    TestInteractionResetAsksNoModel(gpu);
+}
+} // namespace GridCutRegions
+
 namespace PaintRegionTests
 {
 // Every paint-regions test: the gates and the first round's (Run), then the second round's.
@@ -1962,5 +2763,6 @@ inline void RunAll(GraphicsFixture& gpu)
 {
     Run(gpu);
     PaintRegionRoundTwo::Run(gpu);
+    GridCutRegions::Run(gpu);
 }
 } // namespace PaintRegionTests

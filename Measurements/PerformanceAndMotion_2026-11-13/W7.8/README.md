@@ -1,6 +1,6 @@
 # W7.8 image decode: before and after
 
-Plan item: `W7.8` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item: `W7.8` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: the rich image decode bound in [UI_ControlsAndLayout.md](../../../Specs/UI/UI_ControlsAndLayout.md) and
 [Core_PerformanceAndResources.md](../../../Specs/Core/Core_PerformanceAndResources.md).
 

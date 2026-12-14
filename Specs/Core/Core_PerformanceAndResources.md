@@ -327,6 +327,14 @@ snapshot, delta and receipt.
   or merged into the pending one; `pointerMoveOwedRenders` renders a second move brought forward (the frame the previous
   move owed); `pointerFlushesStale` posted pointer-move flushes ignored by their identity. `pacerInvariantViolations` also
   counts a pending move left without a wake.
+- **Touch and pen contacts** ([input](../UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)).
+  `pointerContactMessages` counts `WM_POINTER*` messages a window host handled as touch or pen contacts;
+  `promotedMouseMessages` mouse messages it handled that Windows promoted from a contact (0 for its own window's
+  contacts, which are never promoted).
+- **Render effects** ([controls](../UI/UI_ControlsAndLayout.md#render-effects)). `renderEffectLayers` counts the layers a
+  control's effects pushed (an opacity below 1, a rounded clip or one the world transform turns), each with no layer
+  object, so `resources.layer` stays 0; `renderEffectSkips` the subtrees not painted at opacity 0 or under a
+  non-invertible transform.
 - **Wakes by source.** `animationTimer` (the animation dispatcher's periodic `WM_TIMER`), `deadlineTimer` (its one-shot
   wake for the earliest deadline), `menuHoverTimer`, `paintMessage`
   (`WM_PAINT`), `pacedFrame` (a paced-frame message from the pacer's thread-pool wait, stale ones included), `pacerTimer`
@@ -341,10 +349,19 @@ snapshot, delta and receipt.
   creation is not counted. D3D11 devices are counted where `Detail::CreateD3D11DeviceWithWarpFallback` receives one from
   its creator. `DrawText` lays out its whole string on every call, so each call counts one implicit text layout created
   and destroyed. GDI backdrop captures count `popups.backdropCaptures` and their pixels, and each blur drawn over such a
-  capture counts `popups.backdropBlurPasses`; each filter of an editable `ComboBox`'s popup items counts
+  capture counts `popups.backdropBlurPasses` (since W5.12 DxUi captures nothing, so `popups.backdropCaptures` stays 0; a
+  blur pass is counted only over a capture an application supplied); each copy and downsampling of the view's own surface for [overlay backdrops](#overlay-backdrops) counts
+  `popups.backdropPyramidBuilds` and its copied pixels `popups.backdropPyramidPixels`, each copy command that pads such a
+  copy with the view's edge pixels `popups.backdropPaddingCopies` (one per padding column and row at the view's right and
+  bottom edges, and for a corner padded at both one into the padding run and one per corner row: at most 22 per build at a
+  factor of 8), and each pane blurred from it
+  `popups.backdropSurfaceBlurs`; each filter of an editable `ComboBox`'s popup items counts
   `popups.comboBoxPopupRebuilds`, each popup text width a `ComboBox` measures counts `popups.comboBoxItemWidthMeasurements`
   (one per item when its retained widths are stale, the no-matches text once) and each popup placement it computes because
-  an input changed counts `popups.comboBoxPopupLayouts`. Each `MenuPopup` content paint counts `popups.menuPopupPaints` and adds the rows it drew
+  an input changed counts `popups.comboBoxPopupLayouts`. `popups.comboBoxPopupRowsRead` counts each row a `ComboBox`
+  popup reads from its filtered list (W10.1): a row a paint draws, the row a hit test or a key lands on, and each row a
+  binary search for an item's place compares, so a paint, a hit test or a key costs the rows in view plus a logarithm of
+  the item count. Each `MenuPopup` content paint counts `popups.menuPopupPaints` and adds the rows it drew
   to `popups.menuRowsPainted`.
 - **Text.** `text.formatEvictions` counts the configured text formats `ControlHost::TrimCaches` evicted above the key
   bound, `text.formatCacheTrims` each trim that evicted one, and `text.formatCacheOverBound` each trim that left the
@@ -362,11 +379,24 @@ snapshot, delta and receipt.
 - **Lists.** A `Tree` counts each model row it reads outside `Paint` (`treeItemReads`; `ITreeModel`'s default
   `FindVisibleItemById` scan counts its reads too), each `FindVisibleItemById` it asks of its model (`treeModelLookups`),
   each build of its [id index](../UI/UI_ControlsAndLayout.md#tree-item-lookup-and-model-notifications)
-  (`treeIdIndexBuilds`), and per expand or collapse animation the whole row records it keeps (`treeExpansionRecords`) and
-  those it copied (`treeExpansionRecordCopies`). On `FX9` each of the 24 navigation keys of its `tree-keys` phase reads one
-  row, the one that takes the focus, and builds no index (its model answers lookups itself); on `FX11` every expand keeps
-  no record and every collapse the six rows it removes, and none copies a record (`Embedded.Tests.TreeDataPaths.h`;
-  receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6`).
+  (`treeIdIndexBuilds`). On `FX9` each of the 24 navigation keys of its `tree-keys` phase reads one row, the one that
+  takes the focus, and builds no index (its model answers lookups itself). On `FX11` an expand or collapse keeps and copies
+  no row record (W5.5): it reads its toggled item, the id index of that default-lookup model and, for a collapse, the
+  removed rows its picture shows, and its own frame allocates the same at every rate (`Embedded.Tests.TreeDataPaths.h`).
+  The receipt `Measurements/PerformanceAndMotion_2026-11-13/W2.6` was taken when the Tree still counted the records an
+  animation kept and copied (`treeExpansionRecords`, `treeExpansionRecordCopies`); both counters are retired.
+  `listExtentsSteps` counts the search steps of the private list extents a `Tree` and a `Grid` place their rows with (W10.1): binary-search halvings over its exceptions and boundary
+  corrections; a query over a million exceptions takes about 20. `gridRowExtentsBuilds` counts each build of a `Grid`'s
+  cached row extents (its groups, row count or a row or header height changed); `gridGroupWalks` now also counts the
+  extents a `Grid` builds for groups that are not its cached layout. A paint, a hover change, a Page Down and a scroll
+  step of a grouped million-row `Grid` build nothing and read the same rows as at a thousand rows
+  (`Controls.Tests.GridVirtualRows.h`). A hover change of that `Grid` allocates nothing of DxUi's own once the brush of
+  the hovered row's fill exists, and it repaints only the row left and the row entered: on `FX9`'s `rows-1m-lean`
+  variant, whose model writes its cells without allocating, a hover frame after the first repaints a region of 45,920 of
+  the 921,600 pixels (`frame.paintRegionFull` 0), paints the root and the `Grid` only (2 executions; the `Tree` beside it
+  is neither painted nor asked for a row), draws 10 cells (`text.gridCellGlyphRunDraws`), asks the `Grid` model for those
+  10 cells and twice for the hovered cell (the embedded host calls `OnMouseMove` twice per move), and allocates nothing (`Embedded.Tests.PerformanceGridDataPaths.h`; the fixture's
+  `model.cellDataAllocations` and `model.treeItemAllocations` give the models' share of every step's `cppAllocations`).
 - **Rich documents.** `hoveredTitleCalls` counts each `RichTextEditor::HoveredTitle` resolution (the hover title under a
   point, asked for by the host's supplemental tooltip), and `hoverScanElements` each semantic element a pointer-hover
   lookup tests one by one. Hover lookups go through the prepared hover index, so the latter stays 0.
@@ -398,7 +428,11 @@ snapshot, delta and receipt.
   each table cell layout it prepares for drawing rather than reuses or carries (`tableCellLayouts`), and the source units
   it compares to decide whether a table's cells may be reused or its sizing carried (`tableReuseUnitsCompared`).
   Document layout counts each text chunk it lays out rather than reuses (`chunksLaid`) and each whole-document layout it builds (`wholeLayoutsLaid`). Each owner turn of a
-  `RichTextEditor`'s cooperative content preparation counts `preparationTurns`.
+  `RichTextEditor`'s cooperative content preparation counts `preparationTurns`; each work item it hands to a borrowed
+  scheduler counts `scheduledWorkItems` (see [Borrowed scheduler](#borrowed-scheduler)). Each Markdown parse step that
+  has work to do counts `markdownAdvances`, and each semantic build step `semanticAdvances`, on the thread that runs it.
+  Each `RichImage::Decode`,
+  `LoadFile`, `CreateSvg` or `CreatePbgra` call counts `imageDecodes` on the thread that makes it.
   A publication stores one immutable block per top-level block behind a two-level index, and a semantic build shares every
   unchanged block (and index leaf) with the publication it was built from. It counts the top-level blocks it takes from
   that publication instead of building (`semanticBlocksReused`) and the bytes it copies from the previous publication
@@ -439,7 +473,8 @@ snapshot, delta and receipt.
   `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
   `immediateContextFlushes` counts each `Flush` DxUi issues on a D3D11 immediate context it owns (a `ClearState` goes with it,
   except for the `Flush` that submits a released chain's destruction where the trim is skipped). An
-  embedded view never adds to `deviceTrims` or `immediateContextFlushes`.
+  embedded view never adds to `deviceTrims` or `immediateContextFlushes`. `pageSnapshotBytes` counts the pixel bytes of
+  the `PageHost` transition snapshots made (`W5.6`, [page transition snapshots](#page-transition-snapshots)).
 
 Destruction is observed only by a test-owned `ResourceLifetimeTracker`, in storage the test supplies: while installed on
 a thread it holds one extra reference to each resource the helpers create there, and `Sweep` counts and releases those
@@ -1274,8 +1309,9 @@ invalidates a capture. A font, typography or theme change that changes the text 
 the layout.
 
 Each draw reproduces `DrawTextLayout` with the options the cell used (`D2D1_DRAW_TEXT_OPTIONS_CLIP | ENABLE_COLOR_FONT`):
-- the baseline's y is rounded to whole device pixels through the current transform and DPI, and x is not snapped, as
-  DirectWrite's draw of a layout does;
+- the baseline's y is rounded through the current transform and DPI, and x is not snapped, as DirectWrite's draw of a
+  layout does (the rounding is the one [Retained text glyph runs](#retained-text-glyph-runs) describes: the transform's
+  translation is not scaled by the DPI);
 - each run is drawn with the measuring mode the layout gave it;
 - the layout's box is clipped with a per-primitive axis-aligned clip, which is what the CLIP option does.
 
@@ -1437,6 +1473,72 @@ entries, against 9,000 without the table). The table holds only what the last pa
 FX13 21 layouts (about 0.4 MB), FX5 34 (about 0.65 MB), FX1 none. Releasing it when a visible host goes idle is
 planned with `W9.2`. Text measurement reads the first line's metrics into a 16-line stack buffer, so a `Label`
 measure makes no C++ allocation; text with more lines reads them into a heap buffer (`text.lineMetricsHeapFallbacks`).
+Since `W6.5` most retained strings no longer keep that layout: see the next section.
+
+### Retained text glyph runs
+
+Plan item `W6.5`. When the host's table creates a layout for a string, it captures the layout's glyph runs with the
+private renderer of [Grid cell glyph runs](#grid-cell-glyph-runs) (`src/Controls/DxUi.GridGlyphRuns.h`, the same
+capture and the same draw, generalised to any render target) and releases the layout. The entry then holds the runs
+(per run a font face, em size, unsnapped baseline, bidi level and measuring mode; per glyph its index and advance, and
+its offset only when one is not zero) and the layout's overhang, read before the release. Every later draw of the
+string replays the runs with `DrawGlyphRun` and the caller's brush: the baseline's y is rounded through the current
+transform and DPI as DirectWrite's draw of a layout into Direct2D rounds it, and the box is clipped per primitive when the
+caller's options hold `D2D1_DRAW_TEXT_OPTIONS_CLIP`, and not clipped otherwise. DirectWrite rounds `y * scale *
+pixelsPerDip + translation`, the transform's translation not scaled by the DPI; that is not the device pixel grid where
+the translation is not a whole number of DIPs at a DPI above 96, and the shared draw (`SnapCellGlyphRunAxis`, which the
+`Grid` uses too) rounds the same way since the `W6.5` correction round. The entry stores its layout or its runs in one
+tagged pointer (`Detail::RetainedTextInk`), so it keeps its 128 bytes in Release. A released entry's runs are cleared and
+kept for the table's next capture, at most 64 (`ControlHost::_textGlyphRunSpares`, counted in the table's resident bytes
+and released with it), as the `Grid` keeps its own: a scroll step that lays out one string and releases another captures
+without allocating. In Debug builds every hit compares the format drawn with against a hash of the properties the key
+does not hash (trimming, line spacing, flow direction, tab stop, locale, family), taken from the entry's layout when it
+was made, whether the entry then holds its layout or runs; Release builds keep no such field.
+
+What keeps its layout and `DrawTextLayout`:
+- a layout that draws more than plain outline glyph runs on one line: two or more lines, an inline object (a trimming
+  sign, when the text is trimmed), an underline or strikethrough, a drawing effect, a sideways run, a colour font or a face
+  with bitmap or SVG glyph images (an emoji). Host text formats have no underline, strikethrough or trimming of their own;
+  DirectWrite draws no mnemonic, so an ampersand is an ordinary glyph. The refusal stands until the entry is released or
+  re-keyed;
+- a string whose first draw is under a transform that is not axis-aligned with positive scales (a rotation, a skew, a
+  mirror) or with `D2D1_DRAW_TEXT_OPTIONS_NO_SNAP`: it is not captured;
+- an entry held as runs that later meets such a draw gets its layout back, rebuilt once (`text.textGlyphRunRebuilds`) and
+  kept until the entry is released, so a rotating chevron does not rebuild per frame.
+
+Nothing hit-tests, places a caret or selects through this table: editors, fields, labels with a typography override, the
+Grid and the tooltip keep their own layouts, which `W6.5` does not change. A layout is needed again only for a draw the
+runs cannot make, at the cost of one layout creation (as a miss), and every other question about the string (its
+measurement) is answered by its control's own measuring path, not by the table.
+
+On WARP the runs draw exactly what `DrawTextLayout` draws (0 differing pixels): Latin, right-to-left, CJK through font
+fallback, combining marks, and Devanagari and Thai fallback fonts, every alignment, a box the text fits and one it
+overflows, with `kTextDrawOptions`, `CLIP` alone and no option, at 96, 144 and 192 DPI on the embedded host
+(`TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws`, which also proves the refusals and the rebuild), and the 1,782
+cases of the equivalence oracle above at 96 to 192 DPI and with ClearType on a native window. One entry captured under
+one draw state and drawn again under another is exact too (`TestRetainedTextGlyphRunsKeepDrawingAcrossDrawStates`, 65
+frames of 10 strings, the counters proving which path drew): scales 1.25 and 2 and a fractional translation carried by
+the transform, in both orders; 96 DPI, then 144 and 192 DPI on the same host; another brush colour and opacity;
+`NO_SNAP` and a mirror, each rebuilding the layout once, which the entry keeps afterwards. Far from the origin, with the
+box 10,000, 100,000 and 1,000,000 DIP down and the transform scrolling it back, at the identity and under scale 1.25 and
+at 96 to 192 DPI, every frame is exact (`TestRetainedTextGlyphRunsDrawFarFromTheOrigin`) but one: a million DIPs out
+under scale 1.25 at 144 DPI, the 10 strings differ in 659 pixels. There one float step of the baseline is about a
+tenth of a pixel, and the float arithmetic rounds to DirectWrite's pixel but does not reproduce its last bits (no order
+of operations tried does), so the glyphs rasterize a subpixel apart; the test reports that case without requiring it.
+
+Memory, measured with `DxUi.EmbeddedTests.exe --measure-text-layout-bound FX<N> 2048 30 Warp|Hardware runs|layouts`
+(x64 Release; the live heap that releasing the table returns, the same to the byte on the RTX 5080 and on WARP and in
+three runs): a retained string costs 434 B (FX12) to 439 B (FX5) all-in with runs, against 17,952 B and 18,048 B with
+its layout: of those 434 B, 176 B are the runs and the rest is the table's entry and key share. FX12's 1,014 strings
+hold 440,647 B against 18,203,544 B, at 1080p and at 4K alike; FX5's 34 strings 14,951 B against 613,655 B. The
+process's private bytes on FX12 fall by about 20 MB on both adapters. The registry row `ControlHost._textLayoutCache`
+now counts the runs and the spare run storage in its resident bytes. A steady frame makes no more C++ allocations than
+before (0 on FX12, 2 on FX5, with runs and with layouts), and neither does a scroll step that replaces a string
+(`TestScrollStepGlyphRunsAllocateNothingMore`; 4 more per step before the spares). The work counters are `text.textGlyphRunCaptures`, `text.textGlyphRunRefusals`,
+`text.textGlyphRunDraws` and `text.textGlyphRunRebuilds`; `Detail::SetTextGlyphRunsEnabledForTest(false)`, or
+`DXUI_TEXT_GLYPH_RUNS=0` in the embedded test program, keeps every string as its layout, as before, for same-binary
+comparisons. The CPU clause of `W6.5` (FX12 frame CPU lower by more than the `W0.2` noise floor, hardware and WARP) waits
+for a judged run on a quiet machine.
 
 ### Retained drawing
 
@@ -1839,20 +1941,27 @@ matches the map's current format prepares once again. A retained layout keyed wi
 layout) stays valid because a configured format is a pure function of its key and the host's typography revision.
 Raw format and brush pointers are borrowed only within the call that obtained them.
 
-A color transition in progress (a `Tree` row's fade, a `Button`, `Toggle`, `Checkbox` or `RadioButton` hover or focus
-blend) paints under a `TransitionBrushScope`: a color the keyed map does not hold is then drawn through the host's
+A color transition in progress (a `Tree` row's fade, or the hover, press or focus blend of a `Button`, `Toggle`, `Checkbox`
+or `RadioButton`) paints under a `TransitionBrushScope`: a color the keyed map does not hold is then drawn through the host's
 transition brushes instead of becoming a keyed entry. Each such request in a frame takes a brush no earlier request of
 that frame took and sets its color with `SetColor`; the next frame reuses the same brushes (`frame.brushColorReuses`),
 so a running transition creates no brush after its first frame and the keyed map stops growing by one brush per
-animated color. Brushes are keyed by color quantized to 8 bits per channel, and a key draws the exact color it was
+animated color. Under a plain scope (the `Tree` rows' fade, plan item `W5.5`) a request for exactly a color an earlier
+plain request of the frame took a brush for takes that same brush, which already holds it (up to 16 colors a frame): the
+rows of one fade share their colors, so a row that slides into view during an expand takes no brush of its own and the
+glide's need is its first drawn frame's. Brushes are keyed by color quantized to 8 bits per channel, and a key draws the exact color it was
 first asked for with, whoever asks for it later; a key only transitions drew keeps that color without a brush (evicted
 by last use like any entry), so a transition and a steady paint of one key draw identical pixels. Because no transition brush is set twice within a frame, a brush that a deferred Direct2D path records
 (the shadow mask command list, a layer, a text layout drawing effect) keeps its color until the frame ends. A keyed
 brush is never given another color; code that sets its own colors before each draw (`DrawButtonChrome`) takes a
 transition brush. Nothing may retain a transition brush beyond the frame; drawing retained across frames (a command
 list kept between frames) uses keyed brushes, which a control that keeps one holds by `com_ptr` (as the rich editor's
-callout, properties and diagram label brushes are). At most 64 transition brushes exist per host; beyond them requests
-use the keyed map.
+callout, properties and diagram label brushes are). The pool grows once to a frame's need, at most 1,024 brushes per host
+(`kTransitionBrushPoolLimit`, about 140 Button-family controls moving in one frame), so the frames of a motion after its
+first create none; past the limit a request is served by one shared fallback brush and counted in
+`frame.transitionBrushFallbacks`, never by a keyed entry. At the end of a painted frame that drew no transition color
+(`EndTransitionBrushFrame`) the pool returns to its first 64 brushes when that frame was whole, when no motion is pending
+in the frame schedule, or after 8 such frames in a row.
 
 Both maps are dropped exactly where they were before: a detached host keeps neither; a device loss, a shared device
 generation change, a theme change and an embedded device replacement release every brush (keyed and transition); DPI
@@ -1866,24 +1975,25 @@ The material surface of a popup (the `ComboBox` list, a native menu popup) is on
 the base fill, a glaze and a bottom-shade gradient, the rim and two borders. Each popup retains what it draws with
 (`PopupSurfaceCache`, plan item `W2.4`). The code before W2.4 stays callable as the oracle (`SetPopupSurfacesUncachedForTest`).
 
-- Blurred backdrop: the capture is blurred once into a bitmap of the capture's size, before the surface draws, and every
-  paint, the first included, draws that bitmap in the rounded layer (Direct2D's pooled one, `PushLayer(..., nullptr)`). The
-  bitmap is made again only when its inputs change: a new capture (a popup opened, and a menu popup moved or resized, which
-  captures again in `RefreshMenuPopupBackdrop`), the blur radius (material or theme), the DPI, and a device or
+- Blurred backdrop over a picture (a capture an application supplies to `TransientSurfaceBackdrop`, or the menu's debug
+  capture; since W5.12 no DxUi control captures the screen, see [Overlay backdrops](#overlay-backdrops)): the capture is
+  blurred once into a bitmap of the capture's size, before the surface draws, and every paint, the first included, draws
+  that bitmap in the rounded layer (Direct2D's pooled one, `PushLayer(..., nullptr)`). The bitmap is made again only when
+  its inputs change: a new capture, the blur radius (material or theme), the DPI, and a device or
   device-context change (device loss, an embedded `ReplaceDevice`). Reason: Direct2D's blur result depends on the paint
   clip, so a blur drawn for each paint is not exact under region painting (W4.10): a frame that repaints a region over a
   blurred popup differed from the whole frame by one level in a column of pixels. A kept result draws the same pixels in
   every frame, whole or region. The kept form differs from the per-paint blur of a whole frame by at most one level on some
   pixels of a blurred popup (developer's decision of 25 November 2026).
-- The backdrop does not follow content: a popup's blurred backdrop is the content captured when the popup opened (and when a
-  menu popup is moved or resized), kept as that bitmap; content that changes behind an open popup is neither captured nor
-  blurred again, and the popup keeps showing the captured picture until it closes. Plan item `W5.12` replaces the capture.
+- Since W5.12 the backdrop follows content: the `ComboBox` list blurs the view's own surface in every paint
+  ([Overlay backdrops](#overlay-backdrops)), and a menu popup window takes DWM's transient backdrop. The capture-time rule
+  above applies only to a picture supplied through `TransientSurfaceBackdrop`.
 - Shadow passes: each pass keeps its mask command list and shadow effect while its shape and the transform it was recorded
   under stay the same; a blur or opacity change only sets the effect's property, and each pass drawn is preceded by a flush,
   as the per-paint pass's target switch to record its mask flushed the batch. Both passes are rendered once into a bitmap
   starting at the target's device pixel (0,0) under the same transform and drawn back unscaled, then flushed, when the
-  popup is blurred, or is a menu popup window on its composition swap chain (cleared to transparent, the shadow the first
-  thing it draws). Over transparent pixels that gives the per-paint pixels exactly; over content it differs by at most one
+  popup is blurred. (Before W5.12 a menu popup window drew its shadow too, on its composition swap chain; it now draws none:
+  its window is the surface's tight bounds and DWM draws its border, rounded corners and shadow.) Over transparent pixels that gives the per-paint pixels exactly; over content it differs by at most one
   level, which a blurred popup's accepted change covers. A `Solid` popup over content (the `ComboBox` list in a view) runs
   its two passes every paint from the retained objects: no retained form gives its per-paint pixels exactly (a bitmap,
   `D2D1_PROPERTY_CACHED` or a 16- or 32-bit float intermediate holds the effect's output quantized before the blend), and the
@@ -1905,6 +2015,147 @@ rows `ComboBox._popupSurfaceCache` and `MenuPopup.surfaceCache` count it and its
 rules, released by `ReleaseRetainedBlur`, `SetCapture` and `Reset`. A steady popup frame creates no effect, command list,
 layer, geometry, gradient stop collection, brush or bitmap and runs no blur pass (`popups.backdropBlurPasses`);
 `frame.shadowPasses` counts the two passes a `Solid` popup over content still runs.
+
+### Overlay backdrops
+
+Plan item `W5.12`. DxUi reads no screen pixels; the GDI capture (`BitBlt` with `CAPTUREBLT`) is gone. The public
+`CaptureTransientSurfaceBackdrop` is kept for source compatibility only and does nothing: it makes no capture and returns a
+backdrop without one, so a surface painted with its result blurs the view like a surface painted without a capture, and a
+surface no longer shows anything from outside the view (for example the desktop behind the window). An application that
+fills `TransientSurfaceBackdrop`'s capture fields itself keeps that picture.
+
+- Popup windows: a `MenuPopup` window takes DWM's transient backdrop (`DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW`)
+  whatever the overlay material, with `DWMWCP_ROUNDSMALL` corners and its frame extended into the client area, and its window
+  is the surface's tight bounds: no transparent shadow margin and no window region, so DWM draws the border, the rounded
+  corners and the shadow and no rectangle of backdrop shows around the surface. The surface draws no shadow of its own
+  (`PopupMaterialStyle::drawShadow` is false); its translucent fill lies over DWM's backdrop. DWM's light or dark mode
+  (`DWMWA_USE_IMMERSIVE_DARK_MODE`, which its backdrop tint and border follow) is the theme's, set on each popup window when it
+  is made (a menu session keeps its theme). When DWM refuses any of these steps (the backdrop type, the corners, the frame's
+  extension or the light or dark mode), the popup's material is `Solid` (an almost opaque fill), never its translucent fill
+  over the raw desktop or over the window's own surface. `ContextMenuPopupDebugState` reports `usesSystemBackdrop`.
+- In-window and embedded overlays (the `ComboBox` list, a `PaintTransientSurface` whose backdrop holds no capture) blur the
+  view's own surface as it stands in the paint pass that draws the overlay, never a picture kept from the open, so content
+  that changes behind an overlay shows through it in the frame that shows the change. Each pane, at its own paint, copies
+  its own read extent (its box and the blur's reach, on the factor's grid, clamped to the view) from the target and halves
+  it into a pyramid of at most three levels (a factor of at most 8, chosen so the blur's deviation at the smallest level
+  stays at least two pixels), blurs the smallest level cropped to the extent with a hard border, and draws the result scaled
+  up inside its rounded clip at the material's backdrop opacity. A pane copies its own read extent and nothing more, so the
+  work of a frame is bounded by the panes' own areas; no copy is joined with another pane's or an earlier frame's extent,
+  and no pane reuses a pyramid made for another pane (controls draw on the device context directly, so what was drawn
+  between two panes, a panel's fill drawn before its children for example, is not known). So the picture of a pane depends
+  only on the content under its read extent and on its own blur factor. Everything is drawn on a Direct2D context of the
+  cache's own into scratch bitmaps, retained and shared by the panes (one pane uses them at a time), so the frame's paint
+  clip, layers and transform touch none of it.
+- Region frames: a pane's read extent is recorded as a clip-dependent drawing (W4.9), so a region rectangle that meets it
+  grows to cover it, and a pane blurs only in a pass whose area encloses its extent; a region frame under a blurred surface
+  therefore draws what the whole frame draws. A pane that reads the target before present is the case W4.9 names: a pass
+  that cannot enclose the extent repaints the whole frame. A pass that does not reach a pane's read extent at all (a region
+  rectangle elsewhere, a caret blinking beside an open list) repaints none of the pane's pixels: the pane keeps its
+  requested material and draws no blur there, and none of its retained objects (gradients, brushes, shadow) is remade. A
+  pass that meets the extent only in part (a rectangle the region was not grown for, the pane's first paint there) is a
+  failure for that pass: the pane is the `Solid` surface in it, and the frame then repaints whole (the cut of W4.9), so that
+  pass is painted over.
+- High Contrast draws the solid themed fill: no pyramid, no blur, the `Solid` pixels.
+- When a pane's blur cannot be made in a paint (its read extent over the bound, the copy refused or failed, a target that
+  is not a readable bitmap, a device lost in the pass), the overlay is the `Solid` material for that paint: the
+  `ComboBox` list and a `PaintTransientSurface` draw exactly the `Solid` pixels, never their translucent fill over sharp
+  content.
+- A control's render transform (W5.3) moves and scales the pane's box; the blur's deviation scales with it. Overlay content
+  is never faded or clipped by its control's opacity or clip.
+- A pane is blurred only on the host's own surface of the paint pass: the target the device context had when the pass
+  started (the verifier's reference paints included) is compared with its target at the pane, and on any other target (a
+  `PageHost` transition's snapshot of its outgoing page, an application's off-screen bitmap, a capture) the pane is the
+  `Solid` surface for that paint.
+- A pane painted while a layer the library pushed is open on the target (W5.3 render effects: a control at an opacity
+  below 1, or under a rounded or rotated clip, and that control's subtree; a `PageHost` transition's fading page or
+  connected element; a popup's backdrop layer) cannot read what was drawn inside the layer, which reaches the target only
+  when the layer closes. Every such layer is pushed and popped through one counted helper, and such a pane draws no blur:
+  it is the `Solid` surface for that paint. So during a page transition a transient surface in either page is the `Solid`
+  surface, and blurs again from the first frame after it. Overlay content (the `ComboBox` list) paints outside these
+  layers and is not affected. Limit: a layer pushed by application code is not detected; a pane inside one blurs the
+  target without the layer's content.
+- Retained scratch: `ControlHost::_surfaceBackdropCache` (registry row `ControlHost._surfaceBackdropCache`) holds the copy,
+  the levels, the blur's input (one pane's extent of the smallest level) and its result, the crop and blur effects and the
+  context. Scratch bitmaps have power-of-two sides (so a
+  linear sample at exactly half scale weighs its four pixels exactly, wherever they lie), and the region a level halves is
+  padded to a multiple of the factor with copies of its last column and row (transparent padding read as opaque black on a
+  target that ignores alpha, the native swap chain, and darkened the blur at the view's right and bottom edges). Each
+  padding column and row is one copy command from the view's surface; the corner block, padded at both edges, is copied
+  row by row from a padding run of the copy's format (one padding row of the corner pixel, filled from the copy itself), so
+  a build pads with at most 2 (factor - 1) + factor commands (22 at a factor of 8), never a copy of a bitmap onto itself
+  (should the padding run not be made, the corner is copied pixel by pixel; the pane still blurs).
+  Each scratch bitmap has its own bound, counted at its
+  power-of-two size and enforced where it is made: the copy 16 MiB (`SurfaceBackdropCache::kMaxCopyBytes`), the level at
+  half, quarter and eighth scale a quarter, a sixteenth and a sixty-fourth of that, the blur's input and its result 8 MiB
+  each (`kMaxPaneBytes`), the padding run 32 bytes (`kMaxPaddingBytes`, 8 by 1 pixels). A bitmap asked larger than its
+  bound is not made, and a bitmap that grows takes the larger of
+  what it held and what is asked only while that stays within its bound, else exactly what is asked (a landscape copy then
+  a portrait one never makes their square). So the row's resident bytes stay below 7/3 of 16 MiB and the padding run
+  (`kMaxResidentBytes`, about 37.3 MiB). A pane whose extent alone exceeds the copy's bound, or whose blur at its factor
+  would exceed `kMaxPaneBytes` (only at a factor of 1, a deviation under 4 device pixels, over an extent above 8 MiB), draws
+  no blur (it is the `Solid` surface). The scratch only grows while panes are drawn. The cache keeps the read extents of
+  the panes that asked for it and that no pass has painted over since (at most four rectangles; past four, the last is
+  their union): a pass whose area encloses an extent removes it, and a pane still there asks again in that pass. The
+  scratch is released at the end of a frame that leaves no such extent (the frame that closes the last overlay, without
+  another frame), kept through region frames that do not reach an overlay's extent (a culled overlay still shows its blur,
+  and its next paint makes no bitmap, effect or context), and released when a native host is hidden or minimised, at
+  device loss and surface release, and by the registry. The frame verifier's reference paint (test programs) uses a cache
+  of its own, made for that paint and released at its end: the frame's cache is neither read nor written, so the resident
+  bytes and the frame's picture do not depend on whether the verifier runs.
+- Counters: `popups.backdropPyramidBuilds`, `popups.backdropPyramidPixels`, `popups.backdropPaddingCopies`,
+  `popups.backdropSurfaceBlurs`; a steady frame,
+  and a frame that repaints an overlay culled by region frames elsewhere, makes no bitmap, effect or context.
+
+### Page transition snapshots
+
+A `PageHost` transition (plan item `W5.6`; Specs/UI/UI_ControlsAndLayout.md, "Page transitions") holds at most two bitmaps:
+the outgoing page and, with a connected element, its source, both premultiplied BGRA at device scale (4 bytes per device
+pixel of the rectangle they cover), made at the transition's first painted frame on a device context of the `PageHost`'s own,
+made then from the frame's device and released with the snapshots: nothing of a transition, the context included, is
+held at rest, so no old device is kept alive after a device loss or an embedded `ReplaceDevice`. After that frame a transition creates no layer,
+bitmap or context and its ticks and paints allocate nothing; the incoming page uses Direct2D's pooled layer
+(`PushLayer(parameters, nullptr)`). Each transition frame repaints the `PageHost`'s bounds only (a region frame), and its
+landing frame repaints the whole view once (the outgoing page leaves the host). On `FX11`'s page slide at 30, 60, 144 and
+240 Hz no frame after the first creates a layer, and none allocates except the incoming page's first visible frame, which
+lays out the new page's own title (a string new to the host's text table: its layout's glyph runs are captured there, 4
+allocations in Debug); the landing frame, which repaints the `Tree` beside the `PageHost`, allocates nothing.
+
+- **Budget.** 16 MiB per `PageHost` for both bitmaps together (`kPageSnapshotBudgetBytes` in
+  `src/Controls/DxUi.PageTransition.h`, a private constant that the `W9.8` cap replaces). The source is snapshotted first;
+  an outgoing page whose bytes would not fit beside it is not snapshotted and is painted live for its transition (at full
+  quality, under the pooled layer): a 4K page (3840 x 2160, 31.6 MiB) never is, a 1920 x 1080 page (7.9 MiB) is. The composite of a retarget covers the `PageHost`'s bounds and is always made:
+  when its full-size picture would not fit, at the largest scale whose bytes fit (a bitmap of a lower DPI, drawn
+  stretched with linear interpolation), so the budget holds after it; while it is rendered, the interrupted transition's
+  own bitmaps are still held, and they are released at once after it.
+- **Tree collapse picture.** A `Tree` collapse (plan item `W5.5`; Specs/UI/UI_ControlsAndLayout.md, "Tree expansion and
+  collapse motion") makes one snapshot the same way, at the toggle, of the removed rows the viewport shows: at most the
+  tree's content width by its viewport height, 4 bytes per device pixel, within a 16 MiB budget of its own: the bytes
+  the view's `PageHost` snapshots hold are not counted against it (a picture that would not fit is not made and the
+  rows go at once). A typical collapse in `FX11`'s view (the 10,000-row model in a
+  300 DIP wide tree, a folder of 49 rows that fill its viewport below the folder) holds one 284 x 312 picture: 354,432
+  bytes at 100 %. It is released when the glide
+  lands, on the next toggle that glides, `SetModel`, detach, when the tree is hidden (the glide lands), the tree's first paint after a device loss or replacement
+  (no hook tells a control of it at once) and destruction; a toggle that does not glide keeps no picture of its own and,
+  unless it changes the row count or publishes a change that may have changed the rows, leaves the picture of a glide in
+  flight as it is. A toggle while the tree is not shown
+  (it or an ancestor hidden, or on the page a `PageHost` is changing away from) makes no picture, and a collapse that
+  clamps the scroll offset by more than the viewport keeps none (it lands at once). The glide's
+  own block is 584 bytes in x64 Release at any model size.
+- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
+  outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work
+  counter `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike, the `Tree`'s
+  pictures included).
+- **Lifetime.** The snapshots and their context are released when the transition ends (its last motion lands, or it
+  lands at once on a size, DPI, flow direction or device change), when the `PageHost` is hidden (it lands then), when it
+  leaves its host, and when the device they were made
+  on is lost or replaced; a transition that has ended holds nothing. A retarget replaces the outgoing bitmap with one
+  picture of what was shown (the old ones go at that paint), so between paints a chain of retargets holds no more than
+  one transition does. During the one paint that makes the composite, the interrupted transition's snapshots are still
+  held, because the composite is drawn from them: the composite is bounded by the budget alone, so that paint peaks at
+  up to twice the budget (32 MiB per `PageHost`) and drops back to one budget when it ends. Counting the old snapshots
+  against the composite's budget instead would shrink or refuse the composite of every page larger than half the
+  budget, which the rule "a composite of what is shown is always made" does not allow. They are not a retained cache: nothing rebuilds them and no frame at rest reads them. The retained-cache registry
+  (`src/Controls/DxUi.RetainedCaches.cpp`) exempts them as `PageHost._transitionState`, with that reason.
 
 ### Retained native device stack
 
@@ -2263,6 +2514,98 @@ suspension or display availability changes. Native flip-model hosts do not infer
 arbitrary coverage by other windows and add no polling or global tracking hook.
 Embedded visibility remains application-owned through `EmbeddedHost::SetVisible`.
 
+## Borrowed scheduler
+
+Content preparation owns no worker, thread pool, timer or wait; it may borrow an application-supplied scheduler (plan item `W10.2`).
+`DxUi::IWorkScheduler` is set on a host with `ControlHost::SetWorkScheduler`, by the application, on the owner thread,
+exactly as the device is lent; `DXUI_HAS_WORK_SCHEDULER` marks it. Without one every preparation stays cooperative on the
+owner thread, unchanged.
+
+- **What moves.** A `RichTextEditor`'s Markdown parse and semantic build, after the first slice of each request, and
+  nothing else. The owner thread begins every request (the parse's `Begin`, which copies the edit window out of the
+  immutable `SourceSnapshot`, and the build's `Begin`, which reads editor state) and runs its first slice, the cooperative
+  budget of `4096` units, exactly as without a scheduler. Only the work that slice leaves goes to a work item, at once, in
+  the same turn: the item runs the remaining `Advance` steps. A request that its first slice completes (a one-character
+  edit) submits nothing; a larger one takes one round trip for the rest of its parse and one for the rest of its build.
+  The item holds the parser or builder, begun or part-way through, by unique ownership; the editor touches neither until
+  the item returns, and reads the publication it had when the item left. DirectWrite text layout and geometry, Direct2D
+  and Direct3D resources, painting, UI Automation and every control stay on the owner thread. Image decoding is the
+  application's own work: the library never decodes; the application receives image requests and completes them.
+- **The first slice belongs to the request.** Every request begins on the owner with `PreparationSlice::Owner`: a new
+  revision or region, a submission the editor superseded, and every cancellation that does not go through layout
+  retirement (an edit, a read-only snapshot synchronisation, an adoption) reset it, for the parse and for the build. An
+  edit made while an item is held, executed or running therefore runs exactly one owner step of the new request before
+  anything is submitted, and a one-character edit made mid-request submits nothing. A dropped item turns its slice
+  `Cooperative`: the editor does that request on the owner.
+- **Publication.** `Complete` runs on the owner thread and asks for a turn as that host's cooperative continuation does.
+  An embedded view calls `requestPreparation`, with no whole repaint and no UI Automation invalidation of its own. A
+  window host invalidates for a continuation frame, which repaints the whole window and raises an undeclared UI
+  Automation invalidation, as every window host continuation does. The result is reclaimed and published at the next
+  preparation, and only when it was prepared for the current request; for every completion order the published result
+  equals cooperative preparation. An edit withdraws an item that has not started, takes back an executed one at once,
+  and cancels a running one (it stops at its next step boundary, at most `4096` units); a stale result is discarded,
+  whatever way the item came back (withdrawn, dropped or executed), and the current request begins again on the owner.
+- **Waiting.** Waiting holds the whole host's frame. While an item is away the host presents no new frame, as during a
+  cooperative preparation, for as long as the scheduler takes: a window host does not paint the frame, and an embedded
+  view's `Prepare` returns `S_FALSE`. Meanwhile the last frame stays, text and keyboard input stay open, and edits are
+  accepted. An item that is never completed holds the frame until the scheduler is replaced or removed. The editor
+  reports its content waiting only while an item is really away (submitted and not yet returned). An embedded view also
+  refuses pointer input and cancels a gesture captured over the waiting control, and `PrepareInteraction` keeps that
+  state. The host asks for no turn of its own: an embedded view's `NeedsPreparation` is false and a window host
+  schedules no frame until the completion or another change. An embedded view's preparation that sees content still
+  pending after a completion during its own walk reports it pending, against the revision it observed before the walk,
+  so the completion's request is not swallowed.
+- **Misbehaving schedulers.** A scheduler that runs `Execute` and `Complete` inside `Submit` is valid; the work is
+  reclaimed before `Submit` returns. A failed `Submit` returns the work to the owner, which does it cooperatively. An
+  item completed without `Execute` is dropped and its request runs cooperatively. A `Submit` may edit or destroy the
+  editor, or replace or remove the scheduler: the editor never waits on a scheduler that is no longer its host's. A
+  scheduler that never runs an item leaves the host waiting until the scheduler is replaced or removed. An edit withdraws
+  the unstarted item and begins a new request on the owner: it ends the wait only when that request's parse and build
+  both fit in its owner slice; work it leaves after the slice goes to the same scheduler, and the wait goes on.
+  `SetWorkScheduler` takes back unstarted and executed items and resumes waiting editors, the Source view included; a
+  running item finishes alone and its result is discarded, and the request begins again on a fresh parser or builder. A
+  fresh parser starts a new document identity, and every replacement of a running parser is reported to the editor: at
+  a preparation start, and in an adoption of a read-only snapshot's syntax, which may replace a running parser. The editor
+  drops the disclosure states it kept when the replacement is not followed by a successful adoption (the preparation
+  start, or a refused adoption); a successful adoption keeps them, as before this item, because the adopted syntax carries
+  the node identities of the application's parser (stable only while every adoption comes from that same parser). Begin
+  and Advance never replace a running parser. An edit made inside `Submit` while the item runs, even one whose item then
+  runs to its end and is completed inside `Submit`, supersedes it: its result is never used for the current request.
+  Until the fresh object publishes, the editor reads the publication
+  the left item started from, as a cooperative parser keeps its publication while it prepares, so heading demotion
+  before preparation completes behaves as without a scheduler. The host holds every submitted item until it returns: a
+  scheduler that lets go of one without calling it frees nothing. `SetWorkScheduler` from another thread is refused once
+  the host has an owner thread; a host without one (a window host before `Attach` or after `Detach`, an embedded view
+  before its first `Attach`) accepts it from any thread. `Complete` off the owner thread or twice, or while `Execute`
+  runs, is a contract failure. An item that runs or completes after its editor or host is gone owns everything it reads
+  and reports nowhere.
+- **The scheduler's thread.** `Execute` runs `MarkdownParser::Advance` or `SemanticBuilder::Advance` there, and each
+  opens its own `Failure::Scope` as on any thread that calls it: the application's registered failure services are
+  entered from the scheduler's thread, and `UnregisterModule` reports busy while such a step runs. The parser or
+  builder, the publication it left with and the application objects they share (accessibility labels, an adopted
+  syntax's owner, with any deleter the application gave them) are never released on the scheduler's thread while the
+  scheduler keeps the contract: the editor takes them back on the owner, and an item nobody holds any more releases them
+  in `Complete`, on the owner, also when it is let go and completed inside `Submit`. Only the temporaries an `Advance` step allocates and frees itself are freed there.
+- **Validation.** `DxUi.EmbeddedTests.exe --test-borrowed-scheduler [name]`: on `FX8` (rendered and Source variants) with
+  a test scheduler, in lockstep with cooperative preparation, every request settled: 0 pixel differences at every step,
+  at most one Markdown parse step and one semantic build step on the owner per request (`markdownAdvances`,
+  `semanticAdvances`), no more whole repaints, invalidations or undeclared UI Automation invalidations than cooperative
+  preparation, and no thread or thread-pool work started from the executable or the C++ runtime (their import tables
+  counted). The fixture's application decodes its images in its own work item, so 0 decodes on the owner is a property
+  of the fixture. Also: an item executing on a worker while the owner prepares, edits and cancels, held between steps by
+  a test seam; an edit while an item is held, executed or running and two edits in a row; teardown with items
+  outstanding (under ASan Debug); synchronous, refusing, dropping, never-running, editing, destroying and
+  scheduler-replacing schedulers; every completion order of the outstanding items; `PrepareInteraction` while waiting;
+  the Source view's resumption; a gesture over waiting content; a foreign-thread `SetWorkScheduler`, attached and not;
+  disclosure states across a parser replacement and across an adoption after a partial change; the round trips; an edit
+  while an item is held, executed or running (one owner step before anything is submitted) and a one-character edit
+  mid-request (nothing submitted); a completion during the view's walk while another editor waits; an abandoned item
+  releasing its work on the owner; a scheduler replaced by another while items are away; an editor moved to another
+  host; a scheduler destructor that completes its items; heading demotion with a deferred scheduler, also after a
+  replacement; an item let go and completed inside `Submit` (editor cleared or destroyed there) releasing its work on the
+  owner; an edit inside `Submit` after the item ran to its end; and a refused adoption while an item runs.
+  `DxUi.ControlTests.exe` (`EditorControls`) covers a window host: frames while an item is away submit and
+  invalidate nothing, and the settled pixels equal cooperative preparation's (WARP).
 ## Independent measurement ownership
 
 DxUi owns its samples, synthetic data, benchmark workloads and baseline receipts. They MUST build and run using

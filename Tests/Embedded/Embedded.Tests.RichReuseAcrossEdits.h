@@ -1,5 +1,5 @@
 #pragma once
-// W2.3 Reuse across edits (plan Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md) on the embedded host: the FX8 gate (a
+// W2.3 Reuse across edits (plan Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md) on the embedded host: the FX8 gate (a
 // one-character prose insert prepares no formula, SVG raster or diagram and uploads no image byte), the other FX8 phases,
 // and a device replacement between two edits, which carries no GPU-bound object. Included by Embedded.Tests.Embedded.cpp
 // after Embedded.Tests.PerformanceFixtures.h; uses its Check, Hr and PrepareRichEmbeddedContent.

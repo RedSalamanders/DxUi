@@ -1,7 +1,7 @@
 # W1.5 gallery tiles at 100, 125 and 150%
 
 The harness gallery captures that the `W1.5` gate of the
-[performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md) names and that could not be
+[performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md) names and that could not be
 produced when `W1.5` landed: the `StatusStrip / Sections` and `TextField / Multiline` tiles at 100, 125 and 150% in the
 five gallery themes (30 tiles), after `W1.5`'s cluster-safe status elision and multiline selection width.
 

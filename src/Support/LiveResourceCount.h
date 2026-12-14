@@ -15,6 +15,7 @@ enum class LiveResource : uint8_t
     MenuPopup,               // A context-menu popup: the root of a menu or one of its submenus.
     MenuRowLayout,           // A text layout held by a row of a described menu.
     MenuAccessibilityRecord, // A control record of a UI Automation snapshot published for a menu popup.
+    CompositionLayer,        // A compositor layer of a native host in composition presentation mode (W5.9).
     Count,
 };
 #if DXUI_ENABLE_DIAGNOSTICS

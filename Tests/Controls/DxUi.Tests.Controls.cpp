@@ -9,12 +9,14 @@
 #include "Controls.Tests.LayoutScopes.h"
 #include "Controls.Tests.LocalizedLayoutFixture.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls.Tests.MenuPopupRows.h"
 #include "Controls.Tests.PreparationPassInvalidations.h"
 #include "Support.Tests.CountingDirect2D.h"
 #include "Support.Tests.FatalChildren.h"
 
 #include <atomic>
 #include <cctype>
+#include <crtdbg.h>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -1389,6 +1391,325 @@ void TestTabControlReorderingReportsStableMove()
     Require(tabs->GetTabTitle(2u) == L"Bravo" && move == std::pair<size_t, size_t>{0u, 2u}, "a drag past every tab reaches the last slot");
 }
 
+// W5.9 tab drag, slice 1: a tab control of four tabs on a detached host, driven through its handlers as the reorder tests
+// above are. The rectangles of the tabs at rest are kept, so that a test can aim at a tab's place before the drag.
+struct TabDragFixture final
+{
+    DxUi::WindowHost host;
+    DxUi::TabControl* tabs = nullptr;
+    std::vector<std::pair<size_t, size_t>> moves;
+    std::vector<D2D1_RECT_F> rest;
+    float y = 0.0f;
+    // The tab control, once a test takes it out of its host.
+    std::unique_ptr<DxUi::Control> taken;
+
+    explicit TabDragFixture(DxUi::FlowDirection flow = DxUi::FlowDirection::LeftToRight, float width = 640.0f, size_t hidden = SIZE_MAX)
+    {
+        using namespace DxUi;
+        auto root = std::make_unique<Panel>();
+        tabs      = root->AddChild<TabControl>();
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, width, 180.0f));
+        for (const wchar_t* title : {L"Alpha", L"Bravo", L"Charlie", L"Delta"})
+            tabs->AddTab<Panel>(title);
+        if (hidden != SIZE_MAX)
+            tabs->SetTabVisible(hidden, false);
+        tabs->SetFlowDirection(flow);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, width, 180.0f));
+        host.SetRoot(std::move(root));
+        tabs->SetOnTabReordered([this](size_t from, size_t to) { moves.emplace_back(from, to); });
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            rest.push_back(tabs->DebugGetTabRect(index));
+        y = (rest[0].top + rest[0].bottom) * 0.5f;
+    }
+    TabDragFixture(const TabDragFixture&)            = delete;
+    TabDragFixture& operator=(const TabDragFixture&) = delete;
+
+    // The midpoint of a tab at rest.
+    [[nodiscard]] float Mid(size_t index) const noexcept
+    {
+        return (rest[index].left + rest[index].right) * 0.5f;
+    }
+    [[nodiscard]] D2D1_POINT_2F At(float x) const noexcept
+    {
+        return D2D1::Point2F(x, y);
+    }
+    // The titles in the model's order, hidden tabs included.
+    [[nodiscard]] std::wstring Model() const
+    {
+        std::wstring order;
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            order.append(index == 0u ? L"" : L",").append(tabs->GetTabTitle(index));
+        return order;
+    }
+    // The visible titles in the model's order: what the strip shows at rest.
+    [[nodiscard]] std::wstring ShownModel() const
+    {
+        std::wstring order;
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            if (tabs->IsTabVisible(index))
+                order.append(order.empty() ? L"" : L",").append(tabs->GetTabTitle(index));
+        return order;
+    }
+    // The visible titles in the order the strip draws them, from its start edge (the right edge in right-to-left).
+    [[nodiscard]] std::wstring Shown() const
+    {
+        std::vector<size_t> visible;
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            if (tabs->IsTabVisible(index))
+                visible.push_back(index);
+        const bool rtl = tabs->GetFlowDirection() == DxUi::FlowDirection::RightToLeft;
+        std::sort(visible.begin(), visible.end(), [&](size_t a, size_t b) {
+            return rtl ? tabs->DebugGetTabRect(a).left > tabs->DebugGetTabRect(b).left : tabs->DebugGetTabRect(a).left < tabs->DebugGetTabRect(b).left;
+        });
+        std::wstring order;
+        for (const size_t index : visible)
+            order.append(order.empty() ? L"" : L",").append(tabs->GetTabTitle(index));
+        return order;
+    }
+    // Presses tab `index` at its middle and moves 8 DIP toward the strip's end, which starts the drag (6 DIP).
+    void Start(size_t index)
+    {
+        const bool rtl = tabs->GetFlowDirection() == DxUi::FlowDirection::RightToLeft;
+        Require(tabs->OnMouseDown(host, At(Mid(index)), false, 0u), "W5.9: a press on a tab body arms the reorder drag");
+        Require(tabs->OnMouseMove(host, At(Mid(index) + (rtl ? -8.0f : 8.0f)), 0u), "W5.9: a move of 8 DIP starts the reorder drag");
+    }
+};
+
+// W5.9: during a drag the strip shows the tabs as they will be after the drop, and the model (the tabs, the pages, the
+// selection) does not change; the preview comes from the cached widths, without rebuilding the header layout. The slot
+// follows the midpoint rule against the slots as they will be, so a pointer resting near a midpoint never flips it.
+void TestTabControlDragPreviewsTheOrderWithoutChangingIt()
+{
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    fixture.Start(0u);
+    const uint64_t builds = tabs->DebugGetHeaderLayoutBuildCount();
+    // One fast move past Bravo's and Charlie's midpoints passes both.
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), 0u), "W5.9: the drag move is handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta" && tabs->GetSelectedIndex() == 0u,
+            "W5.9: a drag changes neither the tabs' order, nor the selection, nor calls the reorder callback before the drop");
+    Require(fixture.Shown() == L"Bravo,Charlie,Alpha,Delta", "W5.9: the strip shows the dragged tab in its target slot, past both neighbours");
+    // Moves of 0 to 1 DIP around the midpoint it just crossed never flip it back.
+    for (const float delta : {1.0f, 0.0f, -1.0f, 0.5f, -0.5f, 1.0f, -1.0f})
+    {
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + delta), 0u), "W5.9: a resting move is handled");
+        Require(fixture.Shown() == L"Bravo,Charlie,Alpha,Delta", "W5.9: a pointer resting near a midpoint never flips the slot");
+    }
+    // Back to its own place (past Bravo's shown midpoint, which is where Alpha's is when the two are as wide): the strip shows
+    // the original order again.
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.rest[0].left + 2.0f), 0u), "W5.9: the move back is handled");
+    Require(fixture.Shown() == L"Alpha,Bravo,Charlie,Delta", "W5.9: a fast move back passes both neighbours again");
+    Require(tabs->DebugGetHeaderLayoutBuildCount() == builds, "W5.9: the drag preview never rebuilds the header layout");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: the model is still untouched");
+}
+
+// W5.9: the order changes once, at the drop: one reorder, one callback with the starting and the final index, wherever the
+// pointer is let go (here far below the strip); a tab dropped where it started changes nothing and calls nothing. During the
+// drag nothing is published to UI Automation; the drop publishes the new order.
+void TestTabControlDropCommitsTheReorderOnce()
+{
+    using DxUi::Detail::WorkCounterScope;
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    fixture.Start(0u);
+    const WorkCounterScope dragScope;
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(1u) + 2.0f), 0u) && tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), 0u),
+            "W5.9: the drag moves are handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: a drag past two neighbours makes no callback before the drop");
+    Require(dragScope.Delta().accessibility.mutations == 0u, "W5.9: a drag publishes nothing to UI Automation before the drop");
+    const WorkCounterScope dropScope;
+    static_cast<void>(tabs->OnMouseUp(fixture.host, D2D1::Point2F(fixture.Mid(2u) + 2.0f, 1000.0f), false, 0u));
+    Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 2u}}, "W5.9: the drop makes exactly one callback, with the starting and final index");
+    Require(fixture.Model() == L"Bravo,Charlie,Alpha,Delta" && tabs->GetSelectedIndex() == 2u, "W5.9: the drop moves the tab, its page and the selection");
+    Require(fixture.Shown() == L"Bravo,Charlie,Alpha,Delta", "W5.9: after the drop the strip shows the model's order");
+    Require(dropScope.Delta().accessibility.mutations >= 1u, "W5.9: the drop publishes the new order to UI Automation");
+
+    // A drag that ends where it started: no reorder, no callback.
+    const D2D1_RECT_F bravo   = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F charlie = tabs->DebugGetTabRect(1u);
+    const float bravoMid      = (bravo.left + bravo.right) * 0.5f;
+    Require(tabs->OnMouseDown(fixture.host, fixture.At(bravoMid), false, 0u), "W5.9: a second drag starts on Bravo");
+    Require(tabs->OnMouseMove(fixture.host, fixture.At((charlie.left + charlie.right) * 0.5f + 2.0f), 0u) && fixture.Shown() == L"Charlie,Bravo,Alpha,Delta",
+            "W5.9: the second drag passes a neighbour");
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(bravo.left + 2.0f), 0u) && fixture.Shown() == L"Bravo,Charlie,Alpha,Delta",
+            "W5.9: the second drag comes back to its own slot");
+    static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(bravo.left + 2.0f), false, 0u));
+    Require(fixture.moves.size() == 1u && fixture.Model() == L"Bravo,Charlie,Alpha,Delta",
+            "W5.9: a tab dropped where it started makes no callback and no reorder");
+}
+
+// W5.9: each of these ends a drag with the order unchanged and no callback, and the strip shows the original order again:
+// Escape while the control has the focus, the capture lost, reordering turned off, a structural change of the tabs (a tab
+// added, removed, hidden, shown, retitled, made closable), the control disabled, hidden, resized or leaving its host. The
+// release that follows drops nothing. (A DPI change is proved on the embedded host, which changes it without a window.)
+void TestTabControlDragCancelsKeepTheOrder()
+{
+    using namespace DxUi;
+    // Every cause is tried; those that fail are named before the one requirement that fails.
+    std::string failed;
+    const auto cancels = [&failed](const char* what, auto&& cancel, size_t hidden = SIZE_MAX)
+    {
+        TabDragFixture fixture(FlowDirection::LeftToRight, 640.0f, hidden);
+        auto* const tabs = fixture.tabs;
+        fixture.Start(0u);
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), 0u), "W5.9: the drag move is handled");
+        const bool previewed = fixture.Shown() != fixture.ShownModel();
+        const bool handled   = cancel(fixture);
+        const bool kept =
+            fixture.moves.empty() && tabs->GetTabTitle(0u) == L"Alpha" && tabs->GetTabTitle(1u) == L"Bravo" && tabs->GetTabTitle(2u) == L"Charlie";
+        const bool shown = fixture.Shown() == fixture.ShownModel();
+        static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), false, 0u));
+        const bool dropless = fixture.moves.empty() && tabs->GetTabTitle(0u) == L"Alpha";
+        if (! previewed || ! handled || ! kept || ! shown || ! dropless)
+            failed.append(failed.empty() ? "" : "; ")
+                .append(what)
+                .append(previewed ? "" : " (no preview before)")
+                .append(handled ? "" : " (not handled)")
+                .append(kept ? "" : " (order changed or callback)")
+                .append(shown ? "" : " (strip not in the original order)")
+                .append(dropless ? "" : " (the release dropped)");
+    };
+    cancels("Escape", [](TabDragFixture& f) { return f.tabs->OnKeyDown(f.host, VK_ESCAPE, 0u); });
+    cancels("capture lost", [](TabDragFixture& f) { return f.tabs->OnCaptureLost(f.host), true; });
+    cancels("reordering turned off", [](TabDragFixture& f) { return f.tabs->SetTabReorderingEnabled(false), true; });
+    cancels("a tab added", [](TabDragFixture& f) { return f.tabs->AddTab<Panel>(L"Echo") != nullptr; });
+    cancels("a tab removed", [](TabDragFixture& f) { return f.tabs->RemoveTab(3u), f.tabs->GetTabCount() == 3u; });
+    cancels("a tab hidden", [](TabDragFixture& f) { return f.tabs->SetTabVisible(3u, false), true; });
+    cancels("a tab shown", [](TabDragFixture& f) { return f.tabs->SetTabVisible(3u, true), true; }, 3u);
+    cancels("a tab retitled", [](TabDragFixture& f) { return f.tabs->SetTabTitle(3u, L"Delta, renamed"), true; });
+    cancels("a tab made closable", [](TabDragFixture& f) { return f.tabs->SetTabClosable(3u, true), true; });
+    cancels("the control disabled", [](TabDragFixture& f) { return f.tabs->SetEnabled(false), true; });
+    cancels("the control hidden", [](TabDragFixture& f) { return f.tabs->SetVisible(false), true; });
+    cancels("the control resized", [](TabDragFixture& f) { return f.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 600.0f, 180.0f)), true; });
+    cancels("the control leaving its host",
+            [](TabDragFixture& f)
+    {
+        f.taken = static_cast<Panel*>(f.host.GetRoot())->TakeChild(0u);
+        return f.taken.get() == f.tabs;
+    });
+    if (! failed.empty())
+        std::cout << "  W5.9 cancels that failed: " << failed << '\n';
+    Require(failed.empty(), "W5.9: every cancel cause ends the drag with the order unchanged, no callback and the original order shown");
+}
+
+#if defined(_DEBUG)
+// C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
+thread_local uint64_t tabDragAllocations  = 0u;
+thread_local bool tabDragCountAllocations = false;
+int CountTabDragAllocation(int type, void*, size_t, int, long, const unsigned char*, int) noexcept
+{
+    if (tabDragCountAllocations && (type == _HOOK_ALLOC || type == _HOOK_REALLOC))
+        ++tabDragAllocations;
+    return TRUE;
+}
+#pragma warning(push)
+#pragma warning(disable : 5039) // the hook never throws; the CRT's typedef cannot say so
+_CRT_ALLOC_HOOK InstallTabDragAllocationHook(_CRT_ALLOC_HOOK hook) noexcept
+{
+    return _CrtSetAllocHook(hook);
+}
+#pragma warning(pop)
+#endif
+
+// W5.9: during an active drag no hover highlight follows the pointer, no tooltip is scheduled, and a pointer move allocates
+// nothing.
+void TestTabControlDragFramesAreQuiet()
+{
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+    {
+        tabs->SetTabClosable(index, true); // an unselected tab shows its close button only while hovered
+        tabs->SetTabTooltip(index, L"A tab's help");
+    }
+    for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+        fixture.rest[index] = tabs->DebugGetTabRect(index);
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(3u)), 0u) && tabs->DebugIsCloseButtonVisible(3u) &&
+                ! fixture.host.DebugGetPendingTooltipText().empty(),
+            "W5.9: without a drag the hovered tab shows its close button and schedules its tooltip");
+    fixture.Start(0u);
+    static_cast<void>(fixture.host.ClearTooltip());
+#if defined(_DEBUG)
+    const _CRT_ALLOC_HOOK previous = InstallTabDragAllocationHook(&CountTabDragAllocation);
+    tabDragAllocations             = 0u;
+    tabDragCountAllocations        = true;
+#endif
+    for (const float x : {fixture.Mid(0u) + 12.0f, fixture.Mid(2u) - 10.0f, fixture.Mid(3u) - 10.0f, fixture.Mid(3u) - 9.0f})
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(x), 0u), "W5.9: the drag move is handled");
+#if defined(_DEBUG)
+    tabDragCountAllocations = false;
+    static_cast<void>(InstallTabDragAllocationHook(previous));
+    Require(tabDragAllocations == 0u, "W5.9: a pointer move of an active drag allocates nothing");
+#endif
+    Require(fixture.host.DebugGetPendingTooltipText().empty(), "W5.9: an active drag schedules no tooltip");
+    for (size_t index = 1u; index < tabs->GetTabCount(); ++index)
+        Require(! tabs->DebugIsCloseButtonVisible(index), "W5.9: during an active drag no hover highlight follows the pointer");
+    static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(0u)), false, 0u));
+}
+
+// W5.9: while the pointer rests within 24 DIP of the strip viewport's edge (or over an overflow button), the control's Tick
+// scrolls an overflowing strip toward that edge, at most 600 DIP per second, until its end; the slot follows the tabs moving
+// under the pointer, nothing jumps before the drop, and right-to-left is mirrored.
+void TestTabControlDragAutoScrollsAnOverflowingStrip()
+{
+    for (const bool rtl : {false, true})
+    {
+        TabDragFixture fixture(rtl ? DxUi::FlowDirection::RightToLeft : DxUi::FlowDirection::LeftToRight, 220.0f);
+        auto* const tabs = fixture.tabs;
+        Require(tabs->DebugHasOverflowButtons() && tabs->DebugGetHeaderScrollOffsetDip() == 0.0f, "W5.9: the narrow strip overflows, scrolled to its start");
+        fixture.Start(0u);
+        const D2D1_RECT_F forward = tabs->DebugGetForwardButtonRect();
+        // 6 DIP inside the viewport from its end edge (the viewport ends 4 DIP before the forward button).
+        const float x = rtl ? forward.right + 6.0f : forward.left - 6.0f;
+        Require(tabs->OnMouseMove(fixture.host, fixture.At(x), 0u), "W5.9: the move into the edge zone is handled");
+        Require(tabs->DebugGetHeaderScrollOffsetDip() == 0.0f, "W5.9: the strip does not jump before the drop");
+        uint64_t now  = 10'000u;
+        float offset  = 0.0f;
+        bool advanced = false;
+        size_t frames = 0u;
+        for (; frames < 400u; ++frames)
+        {
+            now += 16u;
+            const bool more   = tabs->Tick(fixture.host, now);
+            const float shown = tabs->DebugGetHeaderScrollOffsetDip();
+            Require(shown >= offset && shown - offset <= 600.0f * 0.016f + 1e-3f,
+                    "W5.9: the strip scrolls toward the edge, never faster than 600 DIP per second");
+            advanced = advanced || shown > offset;
+            offset   = shown;
+            if (! more)
+                break;
+        }
+        Require(advanced && frames < 400u, "W5.9: the strip scrolls over ticks, then stops at its end");
+        Require(offset > 1.0f && ! tabs->Tick(fixture.host, now + 16u) && tabs->DebugGetHeaderScrollOffsetDip() == offset, "W5.9: at its end the strip stays");
+        Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: the auto-scroll changes no order before the drop");
+        Require(fixture.Shown() == L"Bravo,Charlie,Delta,Alpha", "W5.9: the slot follows the tabs moving under the pointer");
+        static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(x), false, 0u));
+        Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 3u}}, "W5.9: the drop lands the tab in the slot the auto-scroll reached");
+    }
+}
+
+// W5.9: the slot skips hidden tabs, and in right-to-left the midpoint comparison is mirrored.
+void TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft()
+{
+    {
+        TabDragFixture fixture(DxUi::FlowDirection::LeftToRight, 640.0f, 1u);
+        fixture.Start(0u);
+        Require(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) + 2.0f), 0u), "W5.9: the drag move is handled");
+        Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: with a hidden tab the model does not change before the drop");
+        Require(fixture.Shown() == L"Charlie,Alpha,Delta", "W5.9: the slot passes Charlie and skips the hidden Bravo");
+    }
+    {
+        TabDragFixture fixture(DxUi::FlowDirection::RightToLeft);
+        Require(fixture.rest[1].right <= fixture.rest[0].left, "W5.9: in right-to-left the second tab lies left of the first");
+        fixture.Start(0u);
+        Require(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) - 2.0f), 0u), "W5.9: the leftward drag move is handled");
+        Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta", "W5.9: right-to-left: the model does not change before the drop");
+        Require(fixture.Shown() == L"Bravo,Charlie,Alpha,Delta", "W5.9: right-to-left: a leftward move passes the later tabs");
+        Require(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(2u) - 1.0f), 0u) && fixture.Shown() == L"Bravo,Charlie,Alpha,Delta",
+                "W5.9: right-to-left: a pointer resting near the midpoint never flips the slot");
+    }
+}
+
 void TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState()
 {
     using namespace DxUi;
@@ -2116,6 +2437,9 @@ void TestThroughputGraphHonorsMotionRainbowAndHighContrastContracts()
     graph->SetRainbowMode(true);
     graph->SetPerStreamBands(true);
     host.SetRoot(std::move(root));
+    // W5.4 (review L3): a sample set before the graph's first paint lands at once; a windowless host paints nothing, so the
+    // graph is marked painted and its changes move.
+    MarkPaintedForTest(*graph);
     // A transition starts on the host's clock (W3.4), here pinned to the first tick below.
     host.DebugSetAnimationClockForTest(100u);
     const auto releaseClock = wil::scope_exit([&host]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
@@ -2149,7 +2473,8 @@ void TestThroughputGraphHonorsMotionRainbowAndHighContrastContracts()
             "throughput graph exposes an intermediate eased latest value");
     Require(state.displayedCurrentValue > 0.0 && state.displayedCurrentValue < state.targetCurrentValue,
             "throughput graph exposes an intermediate eased current-bandwidth marker");
-    static_cast<void>(graph->Tick(host, 300u));
+    // W5.4: the values move under spring.control, which settles later than the 160 ms curve it replaced.
+    static_cast<void>(graph->Tick(host, 2'100u));
     state = graph->GetDebugState();
     Require(! state.transitionActive && state.displayedLatestValue == state.targetLatestValue,
             "throughput graph completes its bounded latest-value transition");
@@ -3974,10 +4299,13 @@ void TestTabControlDragReorderClearsPreDragPressState()
     const D2D1_POINT_2F over = D2D1::Point2F(second.right - 2.0f, y);
 
     Require(tabs->OnMouseDown(host, from, false, 0u) && selectionChanges == 1u && tabs->GetSelectedIndex() == 0u, "pressing tab 0 selects Alpha once");
-    Require(tabs->OnMouseMove(host, over, 0u), "dragging across tab 1 midpoint reorders Alpha past Bravo");
-    Require(tabs->GetTabTitle(1u) == L"Alpha" && tabs->GetSelectedIndex() == 1u, "Alpha moved to slot 1 and remains selected");
+    Require(tabs->OnMouseMove(host, over, 0u), "dragging across tab 1 midpoint moves Alpha's slot past Bravo");
+    // W5.9: the order changes at the drop; during the drag Alpha keeps its index and the selection.
+    Require(tabs->GetTabTitle(0u) == L"Alpha" && tabs->GetSelectedIndex() == 0u && tabs->DebugGetTabRect(0u).left > tabs->DebugGetTabRect(1u).left,
+            "Alpha is shown in slot 1, keeps its index and remains selected until the drop");
 
-    // Releasing inside slot 0 (which now holds Bravo) must NOT re-select the pre-drag pressed slot 0.
+    // Releasing inside slot 0's place (which now shows Bravo) drops Alpha in slot 1 and must NOT re-select the pre-drag pressed
+    // slot 0.
     static_cast<void>(tabs->OnMouseUp(host, from, false, 0u));
     Require(tabs->GetSelectedIndex() == 1u && tabs->GetTabTitle(1u) == L"Alpha" && selectionChanges == 1u,
             "DXUI-SM-07 drag reorder clears pre-drag press state before release");
@@ -3992,6 +4320,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestPhysicalCursorReadbackWaitIsBoundedAndExact);
     DXUI_RUN_TEST(TestExtractedRadioDoesNotUseItsFormerGroup);
     DXUI_RUN_TEST(TestCardPanelCornerRadiusChangeRepaintsTheCorner);
+    RunMenuPopupRowsTests();
     RunIntrinsicLayoutTests();
     RunLayoutScopeTests();
     RunLayoutScopeFailureTests();
@@ -4058,6 +4387,12 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlContainsThrowingCallbacks);
     DXUI_RUN_TEST(TestTabControlReorderingPolicyPreservesStableHostIndices);
     DXUI_RUN_TEST(TestTabControlReorderingReportsStableMove);
+    DXUI_RUN_TEST(TestTabControlDragPreviewsTheOrderWithoutChangingIt);
+    DXUI_RUN_TEST(TestTabControlDragSlotSkipsHiddenTabsAndMirrorsRightToLeft);
+    DXUI_RUN_TEST(TestTabControlDropCommitsTheReorderOnce);
+    DXUI_RUN_TEST(TestTabControlDragCancelsKeepTheOrder);
+    DXUI_RUN_TEST(TestTabControlDragFramesAreQuiet);
+    DXUI_RUN_TEST(TestTabControlDragAutoScrollsAnOverflowingStrip);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);

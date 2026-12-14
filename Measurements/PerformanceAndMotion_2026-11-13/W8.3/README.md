@@ -1,6 +1,6 @@
 # W8.3 Build cost — before and after
 
-Plan item W8.3 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior in
+Plan item W8.3 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior in
 [input and accessibility](../../../Specs/UI/UI_InputAndAccessibility.md#record-build-cost).
 
 - **Source**: "before" is the integration base `db139338d` (after W8.2, W8.5 and W9.1); "after" is this item's commit, rebased

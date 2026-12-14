@@ -9,11 +9,13 @@
 #include "DxUi.RichFileReferenceContext.h"
 #include "DxUi.RichImagePaths.h"
 #include "DxUi.RichImageResources.h"
+#include "DxUi.RichPreparationJobs.h"
 #include "DxUi.RichSemanticGeometry.h"
 #include "DxUi.RichSemanticValues.h"
 #include "DxUi.RichSourceGuides.h"
 #include "DxUi.RichSourceInk.h"
 #include "DxUi.RichSourceWindow.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.SemanticExtensions.h"
 #include "DxUi.TextElements.h"
 #include "Support/Diagnostics.h"
@@ -33,6 +35,10 @@ namespace DxUi
 {
 namespace
 {
+// A wheel line in a rich text view (W5.7): a notch scrolls the user's wheel lines of it, 48 DIP at the default three lines,
+// as the fixed notch scrolled before.
+constexpr float kRichTextWheelLineDip = 16.0f;
+
 #if DXUI_ENABLE_DIAGNOSTICS
 // Distinct observable literals preserve the selected staging origin under
 // Release ICF/LTCG. This test marker does not synchronize application state.
@@ -552,8 +558,27 @@ struct RichTextEditor::State
     std::optional<RichText::SourceSnapshot> imageSource;
     RichText::Detail::RichImageResources images;
     RichText::Detail::RichEditorLayout layout;
-    RichText::MarkdownParser markdown;
-    RichText::SemanticBuilder semantic;
+    // W10.2: the parse and the semantic build, either here or away in a work item of the host's borrowed scheduler.
+    RichText::Detail::ScheduledMarkdownParser markdown;
+    RichText::Detail::ScheduledSemanticBuilder semantic;
+    // Where their items report; created for the first item. Items hold it weakly: one completed after the editor is gone
+    // reports nowhere.
+    std::shared_ptr<RichText::Detail::PreparationSink> preparationSink;
+    // The request an away item prepares: the revision it parses, the syntax it builds.
+    uint64_t markdownItemRevision = 0u;
+    std::shared_ptr<const RichText::MarkdownSyntax> semanticItemSyntax;
+    // Where the current request's parse and build run while the host lends a scheduler (decision of 6 December 2026: the first
+    // slice stays on the owner). Without a scheduler it is not read. The slice belongs to the request: every request starts at
+    // Owner, whether the one before it finished (its parse and build done), was abandoned (RetireLayout, an invisible editor)
+    // or was cut short: an edit, a new read-only snapshot or adopted syntax, a parse begun afresh (a new revision or region,
+    // or after its parser was replaced), a build begun again on a replaced builder, or a Submit that changed the editor.
+    enum class PreparationSlice : uint8_t
+    {
+        Owner,       // the request's first slice (one cooperative turn's budget) runs on the owner, as without a scheduler
+        Scheduler,   // the first slice is spent: whatever is left of the parse and the build is handed to the scheduler
+        Cooperative, // the scheduler refused or dropped this request's item: the owner finishes the request in turns
+    };
+    PreparationSlice preparationSlice = PreparationSlice::Owner;
     std::vector<RichText::Detail::DisclosureOverride> disclosureStates{0u};
     wil::com_ptr<ID2D1SolidColorBrush> calloutAccent, propertiesInk;
     wil::com_ptr<ID2D1SolidColorBrush> diagramLabelFill;
@@ -772,6 +797,9 @@ struct RichTextEditor::State
     size_t lastAdvanceImageWork{};
     float layoutWidth = 0;
     float scrollDip   = 0;
+    // The wheel's spring along the vertical offset (W5.7, "Scrolling feel"); verticalDrawn is the offset it last wrote.
+    // Allocated on the first wheel notch, as in every scroller: an editor never scrolled by the wheel holds none.
+    Detail::ScrollFeelPtr scrollFeel;
     // The ink the last Paint drew for the caret, or would draw while it is hidden (control coordinates); unknown until a Paint
     // computes it and after one that does not (W4.7).
     D2D1_RECT_F caretInkDip{};
@@ -1041,6 +1069,7 @@ bool RichTextEditor::SynchronizeReadOnlySourceSnapshot(const RichText::SourceSna
         _state->semantic.Cancel();
         _state->markdownRequestActive = false;
         _state->requestActive         = false;
+        _state->preparationSlice      = State::PreparationSlice::Owner; // W10.2: the new snapshot begins a new request
         RequestContentPreparation(false);
     }
     _state->sourceCaretSite = RichText::MarkdownNoNode;
@@ -1058,8 +1087,23 @@ HRESULT RichTextEditor::TryAdoptReadOnlyMarkdownSyntax(const RichText::SourceSna
     const auto previous = _state->markdown.Published();
     try
     {
-        if (! _state->markdown.TryAdoptParsedSnapshot(source, Revision(), syntax, *_state->markdownProfile, _state->markdownExtensions))
+        bool replaced = false;
+        if (! _state->markdown.TryAdoptParsedSnapshot(source, Revision(), syntax, *_state->markdownProfile, _state->markdownExtensions, replaced))
+        {
+            if (! replaced)
+                return S_FALSE;
+            // W10.2: the adoption replaced a parser whose item runs now (it finishes alone) and was refused. The fresh parser
+            // numbers its nodes afresh, so the disclosure states kept for the old numbering are dropped, as at a preparation
+            // start that replaces the parser, and the request begins again here: the left item's completion wakes nothing.
+            _state->disclosureStates.clear();
+            _state->markdownRequestActive = false;
+            _state->preparationSlice      = State::PreparationSlice::Owner;
+            if (_state->mode == RichText::ViewMode::Source)
+                RequestVisualContentPreparation(false);
+            // Scheduling may re-enter or retire the owner. No member access follows.
+            RequestContentPreparation();
             return S_FALSE;
+        }
     }
     catch (const std::bad_alloc&)
     {
@@ -1073,6 +1117,7 @@ HRESULT RichTextEditor::TryAdoptReadOnlyMarkdownSyntax(const RichText::SourceSna
     _state->sourceInk.Clear();
     _state->markdownRequestActive = false;
     _state->semantic.Clear();
+    _state->preparationSlice = State::PreparationSlice::Owner; // W10.2: the adopted syntax's build is a new request
     _state->rejections.ResetForDocumentChange();
     // Scheduling may re-enter or retire the owner. No member access follows.
     RequestContentPreparation();
@@ -2823,9 +2868,9 @@ void RichTextEditor::SourcePresentationChanged(ControlHost& host, bool revealCar
     const auto binding = _state->bindingRevision, revision = Revision();
     const auto region = GetSemanticSourceRegion();
     // A presentation transition cancels its old gesture. Native ReleaseCapture
-    // can re-enter the owner, so finish mutation before crossing that boundary.
-    if (host.GetCapturedControl() == this)
-        host.ReleaseMouseCapture();
+    // can re-enter the owner, so finish mutation before crossing that boundary. A key or UI Automation reaches here outside a
+    // pointer event: whichever capture holds the gesture, a touch or pen contact's slot or the host's (W5.8).
+    ControlCaptureAccess::ReleaseCaptureOf(host, *this);
     if (lifetime.expired() || GetHost() != &host || _state->bindingRevision != binding || Revision() != revision || GetSemanticSourceRegion() != region)
         return;
     SelectionChanged(true, false, revealCaret, revealCaret);
@@ -3955,6 +4000,7 @@ void RichTextEditor::Changed(bool sourceChanged, bool synchronizeTextInput)
         _state->rejections.markdownCapacity.reset();
         _state->markdownRequestActive = false;
         _state->requestActive         = false;
+        _state->preparationSlice      = State::PreparationSlice::Owner; // W10.2: the edit begins a new request
         RequestContentPreparation(false);
         _state->revealCaret = true;
     }
@@ -4131,6 +4177,7 @@ void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
     _state->semantic.Cancel();
     _state->markdownRequestActive = false;
     _state->requestActive         = false;
+    _state->preparationSlice      = State::PreparationSlice::Owner; // W10.2: the next request's first slice runs on the owner
     RequestContentPreparation(false);
     RequestVisualContentPreparation(false);
 }
@@ -4325,8 +4372,26 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
 {
     const Failure::Scope failureScope;
     auto& state = *_state;
-    if (! state.markdownProfile || GetMarkdownSyntax() || state.HasCurrentMarkdownCapacityRejection())
-        return S_OK;
+    // W10.2: with a borrowed scheduler the owner begins the parse and runs its first slice exactly as without one; only what
+    // that slice leaves goes to a work item (State::PreparationSlice). A returned item is reclaimed at this preparation start:
+    // its result is published only when it parsed the current request.
+    const std::shared_ptr<IWorkScheduler> scheduler = GetHost() ? GetHost()->GetWorkScheduler() : nullptr;
+    if (scheduler && ! state.preparationSink)
+    {
+        state.preparationSink          = std::make_shared<RichText::Detail::PreparationSink>();
+        state.preparationSink->context = this;
+        state.preparationSink->wake    = [](void* context, const WorkItem& item) noexcept
+        {
+            auto& editor = *static_cast<RichTextEditor*>(context);
+            if (! editor._state->markdown.Holds(item) && ! editor._state->semantic.Holds(item))
+                return;
+            // The Source view analyses in its visual preparation, the Rich view in its content preparation. The turn is asked
+            // for as a cooperative continuation asks for it, not as an invalidation.
+            LayoutScopeAccess::ResumeAfterWorkItem(editor, editor._state->mode == RichText::ViewMode::Source);
+        };
+    }
+    const bool needed         = state.markdownProfile && ! GetMarkdownSyntax() && ! state.HasCurrentMarkdownCapacityRejection();
+    const bool currentRequest = state.markdownRequestActive && state.markdownRequestRevision == Revision();
     const auto rejectCapacity = [&]()
     {
         state.markdown.Cancel();
@@ -4336,30 +4401,139 @@ HRESULT RichTextEditor::PrepareMarkdownSyntax()
         state.rejections.ResetForLayoutChange();
         state.rejections.markdownCapacity.emplace(Snapshot(), Revision(), state.markdownProfile.value());
     };
-    if (! state.markdownRequestActive || state.markdownRequestRevision != Revision() || ! state.markdown.HasPendingPreparation())
+    // A Begin's admission: nothing when admitted, else what this preparation returns.
+    const auto admit = [&](RichText::MarkdownResult admission) -> std::optional<HRESULT>
     {
-        // Source mode has usable geometry while this bounded analysis continues.
-        const auto admission = state.sourceEditing
-                                   ? state.markdown.TryBeginSourceRegion(
-                                         Snapshot(), Revision(), state.sourceEditing->region, state.markdownProfile.value(), state.markdownExtensions)
-                                   : state.markdown.TryBegin(Snapshot(), Revision(), state.markdownProfile.value(), state.markdownExtensions);
-        if (admission != RichText::MarkdownResult::Success)
+        if (admission == RichText::MarkdownResult::Success)
         {
-            state.markdown.Cancel();
-            state.markdownRequestActive = false;
-            if (admission == RichText::MarkdownResult::CapacityExceeded)
-            {
-                rejectCapacity();
-                return S_OK;
-            }
-            return E_INVALIDARG;
+            state.markdownRequestRevision = Revision();
+            state.markdownRequestActive   = true;
+            return std::nullopt;
         }
-        state.markdownRequestRevision = Revision();
-        state.markdownRequestActive   = true;
+        state.markdown.Cancel();
+        state.markdownRequestActive = false;
+        if (admission != RichText::MarkdownResult::CapacityExceeded)
+            return E_INVALIDARG;
+        rejectCapacity();
+        return S_OK;
+    };
+    std::optional<RichText::MarkdownAdvance> returned;
+    if (state.markdown.Away())
+    {
+        const bool current  = needed && currentRequest && state.markdownItemRevision == Revision();
+        const bool replaced = ! state.markdown.BelongsTo(scheduler);
+        if (! replaced && ! state.markdown.Returned())
+        {
+            // Still out. A stale item is stopped: taken back at once unless it runs now. Waiting is reported only while an
+            // item is really away, so a completion always follows.
+            if (! current)
+                state.markdown.Cancel();
+            if (state.markdown.Away())
+                return needed ? Detail::kContentPreparationWaiting : S_OK;
+        }
+        else if (const auto outcome = state.markdown.TryReclaim())
+        {
+            // Completed, or its scheduler was replaced or removed and it does not run now: the parser is home, with the work
+            // an unstarted or dropped item took (it continues here or in a new item), or with the executed item's result.
+            if (outcome->kind == RichText::Detail::PreparationReturn::Dropped)
+                state.preparationSlice = State::PreparationSlice::Cooperative;
+            if (outcome->kind == RichText::Detail::PreparationReturn::Executed && current &&
+                outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
+                returned = outcome->advance;
+        }
+        else
+        {
+            // Its scheduler was replaced or removed while it runs: it finishes alone, and the request begins again here on a
+            // fresh parser, which numbers its nodes afresh under a new document identity. A kept disclosure state names a node
+            // of the old numbering and could attach to another block of the new one: they are dropped (here, and in a refused
+            // adoption that replaced the parser). A successful adoption keeps them: the adopted syntax carries the node identities
+            // of the application's parser, which stay stable only while every adoption comes from that same parser. Clear starts
+            // over as without a scheduler.
+            if (state.markdown.ReclaimOrReplace())
+                state.disclosureStates.clear();
+            state.markdownRequestActive = false;
+        }
     }
-    ++state.markdownAdvances;
-    const auto advance            = state.markdown.Advance();
-    state.lastAdvanceMarkdownWork = advance.workUnits;
+    if (! needed)
+        return S_OK;
+    RichText::MarkdownAdvance advance{};
+    state.lastAdvanceMarkdownWork = 0u;
+    if (returned)
+        advance = *returned; // the owner parsed nothing this turn
+    else
+    {
+        const bool fresh = ! state.markdownRequestActive || state.markdownRequestRevision != Revision() || ! state.markdown.HasPendingPreparation();
+        if (fresh)
+        {
+            // W10.2: a new request (a new revision or region, or one begun again after its parse was cancelled or its parser
+            // replaced) runs its first slice on the owner, whatever the request before it spent (decision A of 6 December 2026).
+            state.preparationSlice = State::PreparationSlice::Owner;
+            // Source mode has usable geometry while this bounded analysis continues.
+            const auto admission = state.sourceEditing
+                                       ? state.markdown.TryBeginSourceRegion(
+                                             Snapshot(), Revision(), state.sourceEditing->region, state.markdownProfile.value(), state.markdownExtensions)
+                                       : state.markdown.TryBegin(Snapshot(), Revision(), state.markdownProfile.value(), state.markdownExtensions);
+            if (const auto refused = admit(admission))
+                return *refused;
+        }
+        ++state.markdownAdvances;
+        const bool lent       = scheduler && state.preparationSink;
+        bool submit           = lent && state.preparationSlice == State::PreparationSlice::Scheduler;
+        bool ownerSliced      = false;
+        const auto ownerSlice = [&]()
+        {
+            advance                       = state.markdown.Advance();
+            state.lastAdvanceMarkdownWork = advance.workUnits;
+            ownerSliced                   = true;
+        };
+        if (! submit)
+        {
+            ownerSlice();
+            // Decision A: the request's first slice ran here; what it left goes to the scheduler at once.
+            if (lent && advance.status == RichText::MarkdownPreparationStatus::Pending && state.preparationSlice == State::PreparationSlice::Owner)
+            {
+                state.preparationSlice = State::PreparationSlice::Scheduler;
+                submit                 = true;
+            }
+        }
+        if (submit)
+        {
+            state.markdownItemRevision = Revision();
+            switch (state.markdown.Submit(scheduler, state.preparationSink, GetLifetimeToken()))
+            {
+                case RichText::Detail::PreparationSubmission::Gone: return S_FALSE;
+                case RichText::Detail::PreparationSubmission::Superseded:
+                    // Submit changed the editor and took the work back: whatever runs next is a new request.
+                    state.preparationSlice = State::PreparationSlice::Owner;
+                    return S_FALSE;
+                case RichText::Detail::PreparationSubmission::Waiting:
+                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                    // Submit is application code: when it replaced or removed the scheduler, the host's walk found this
+                    // editor not yet waiting, so nothing would wake it. The next turn takes the work back instead.
+                    return GetHost() && GetHost()->GetWorkScheduler() == scheduler ? Detail::kContentPreparationWaiting : S_FALSE;
+                case RichText::Detail::PreparationSubmission::Completed:
+                {
+                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                    // Completed inside Submit: Execute has returned or never runs, so the parser is home now.
+                    const auto outcome = state.markdown.TryReclaim();
+                    if (outcome && outcome->kind == RichText::Detail::PreparationReturn::Executed)
+                        advance = outcome->advance;
+                    else
+                    {
+                        state.preparationSlice = State::PreparationSlice::Cooperative;
+                        if (! ownerSliced)
+                            ownerSlice();
+                    }
+                    break;
+                }
+                case RichText::Detail::PreparationSubmission::Refused:
+                    state.preparationSlice = State::PreparationSlice::Cooperative;
+                    if (! ownerSliced)
+                        ownerSlice();
+                    break;
+            }
+        }
+    }
     if (advance.status == RichText::MarkdownPreparationStatus::Pending)
         return S_FALSE;
     state.markdownRequestActive = false;
@@ -4390,6 +4564,11 @@ void RichTextEditor::PrepareVisualContent(ControlHost& host) noexcept
     try
     {
         const auto syntax = _state->mode == RichText::ViewMode::Source ? PrepareMarkdownSyntax() : S_OK;
+        // W10.2: a work item's Submit is application code, which may retire this editor or rebind it.
+        if (lifetime.expired() || GetHost() != &host)
+            return;
+        if (syntax == S_OK)
+            _state->preparationSlice = State::PreparationSlice::Owner; // the Source view's request is done: the next starts here
         if (FAILED(syntax))
         {
             report(syntax, L"Optional editor source analysis could not be prepared.");
@@ -4404,7 +4583,9 @@ void RichTextEditor::PrepareVisualContent(ControlHost& host) noexcept
             report(code, L"Optional editor code ink could not be prepared.");
             return;
         }
-        const auto source = syntax == S_FALSE ? S_FALSE : PrepareSourceInk();
+        // W10.2: while a work item parses, the source has no ink to prepare, and its completion asks for this preparation again.
+        const bool parsing = syntax == S_FALSE || syntax == Detail::kContentPreparationWaiting;
+        const auto source  = parsing ? syntax : PrepareSourceInk();
         if (FAILED(source))
         {
             report(source, L"Optional editor source ink could not be prepared.");
@@ -4637,6 +4818,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             state.rejections.ResetForLayoutChange();
             state.markdownRequestActive = false;
             state.requestActive         = false;
+            state.preparationSlice      = State::PreparationSlice::Owner; // W10.2: the request is abandoned
             return S_OK;
         }
         if (state.mode == RichText::ViewMode::Rich && state.appearance.markdownPresentation == RichText::MarkdownPresentationStyle::Subtle)
@@ -4818,13 +5000,54 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 try
                 {
                     constexpr std::size_t sharedWorkBudget = 4096u;
-                    if (state.lastAdvanceMarkdownWork >= sharedWorkBudget)
+                    // W10.2: with a borrowed scheduler the build is begun here and its first slice runs here when it is the
+                    // request's first, exactly as without one; what is left goes to a work item, as the parse does. A returned
+                    // item is reclaimed here; its document is published only when it was built from the current syntax.
+                    const std::shared_ptr<IWorkScheduler> scheduler = host.GetWorkScheduler();
+                    std::optional<RichText::MarkdownAdvance> returned;
+                    if (state.semantic.Away())
+                    {
+                        const bool replaced = ! state.semantic.BelongsTo(scheduler);
+                        if (! replaced && ! state.semantic.Returned())
+                        {
+                            // Still out. A stale item is stopped, taken back at once unless it runs now; waiting is reported only
+                            // while an item is really away.
+                            if (state.semanticItemSyntax != syntax)
+                                state.semantic.Cancel();
+                            if (state.semantic.Away())
+                                return Detail::kContentPreparationWaiting;
+                        }
+                        else if (const auto outcome = state.semantic.TryReclaim())
+                        {
+                            if (outcome->kind == RichText::Detail::PreparationReturn::Dropped)
+                                state.preparationSlice = State::PreparationSlice::Cooperative;
+                            // Built, or begun, for an older parse, whatever way it came back: cancelled, as an edit cancels a
+                            // cooperative build, and the build begins again below for the current syntax.
+                            if (state.semanticItemSyntax != syntax)
+                                state.semantic.Cancel();
+                            else if (outcome->kind == RichText::Detail::PreparationReturn::Executed &&
+                                     outcome->advance.status != RichText::MarkdownPreparationStatus::Pending)
+                                returned = outcome->advance;
+                        }
+                        else
+                        {
+                            // Replaced or removed while it runs: it finishes alone, and the build begins again as a new request.
+                            state.semantic.Replace();
+                            state.preparationSlice = State::PreparationSlice::Owner;
+                        }
+                    }
+                    if (! returned && state.lastAdvanceMarkdownWork >= sharedWorkBudget)
+                    {
+                        // The parse spent this turn's budget: with a scheduler, that was the request's first slice.
+                        if (scheduler && state.preparationSlice == State::PreparationSlice::Owner)
+                            state.preparationSlice = State::PreparationSlice::Scheduler;
                         return S_FALSE;
-                    if (! state.semantic.HasPendingPreparation())
+                    }
+                    if (! returned && ! state.semantic.HasPendingPreparation())
                     {
                         const auto admission = state.rejections.nativeObjects || ! state.disclosureStates.empty()
                                                    ? RichText::Detail::SemanticExtensionAccess::TryBeginWithTypedPresentation(
-                                                         state.semantic,
+                                                         state.semantic.Home(),
                                                          syntax,
                                                          state.rejections.nativeObjects
                                                              ? std::span<const RichText::Detail::NativeSourceFallback>(state.rejections.nativeObjects->objects)
@@ -4840,17 +5063,76 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                             return S_FALSE;
                         }
                     }
-                    ++state.semanticAdvances;
-#if DXUI_ENABLE_DIAGNOSTICS
-                    if (RichText::Detail::testRichPreparationFailure == 1u)
+                    RichText::MarkdownAdvance advance{};
+                    if (returned)
+                        advance = *returned; // the owner built nothing this turn
+                    else
                     {
-                        ++RichText::Detail::testRichPreparationFailureAttempts;
-                        const std::logic_error failure("injected deterministic semantic staging failure");
-                        SemanticStagingDiagnosticThrowOrigin(failure);
-                    }
+                        ++state.semanticAdvances;
+#if DXUI_ENABLE_DIAGNOSTICS
+                        if (RichText::Detail::testRichPreparationFailure == 1u)
+                        {
+                            ++RichText::Detail::testRichPreparationFailureAttempts;
+                            const std::logic_error failure("injected deterministic semantic staging failure");
+                            SemanticStagingDiagnosticThrowOrigin(failure);
+                        }
 #endif
-                    const auto advance            = state.semantic.Advance(sharedWorkBudget - state.lastAdvanceMarkdownWork);
-                    state.lastAdvanceSemanticWork = advance.workUnits;
+                        const bool lent       = scheduler && state.preparationSink;
+                        bool submit           = lent && state.preparationSlice == State::PreparationSlice::Scheduler;
+                        bool ownerSliced      = false;
+                        const auto ownerSlice = [&]()
+                        {
+                            advance                       = state.semantic.Advance(sharedWorkBudget - state.lastAdvanceMarkdownWork);
+                            state.lastAdvanceSemanticWork = advance.workUnits;
+                            ownerSliced                   = true;
+                        };
+                        if (! submit)
+                        {
+                            ownerSlice();
+                            // Decision A: the request's first slice ran here; what it left goes to the scheduler at once.
+                            if (lent && advance.status == RichText::MarkdownPreparationStatus::Pending &&
+                                state.preparationSlice == State::PreparationSlice::Owner)
+                            {
+                                state.preparationSlice = State::PreparationSlice::Scheduler;
+                                submit                 = true;
+                            }
+                        }
+                        if (submit)
+                        {
+                            state.semanticItemSyntax = syntax;
+                            switch (state.semantic.Submit(scheduler, state.preparationSink, GetLifetimeToken()))
+                            {
+                                case RichText::Detail::PreparationSubmission::Gone: return S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Superseded:
+                                    state.preparationSlice = State::PreparationSlice::Owner; // as the parse's
+                                    return S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Waiting:
+                                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                                    // As the parse: a Submit that replaced or removed the scheduler leaves this editor pending.
+                                    return GetHost() == &host && host.GetWorkScheduler() == scheduler ? Detail::kContentPreparationWaiting : S_FALSE;
+                                case RichText::Detail::PreparationSubmission::Completed:
+                                {
+                                    ++DxUi::Detail::Work().rich.scheduledWorkItems;
+                                    // Completed inside Submit: Execute has returned or never runs, so the builder is home now.
+                                    const auto outcome = state.semantic.TryReclaim();
+                                    if (outcome && outcome->kind == RichText::Detail::PreparationReturn::Executed)
+                                        advance = outcome->advance;
+                                    else
+                                    {
+                                        state.preparationSlice = State::PreparationSlice::Cooperative;
+                                        if (! ownerSliced)
+                                            ownerSlice();
+                                    }
+                                    break;
+                                }
+                                case RichText::Detail::PreparationSubmission::Refused:
+                                    state.preparationSlice = State::PreparationSlice::Cooperative;
+                                    if (! ownerSliced)
+                                        ownerSlice();
+                                    break;
+                            }
+                        }
+                    }
                     if (advance.status == RichText::MarkdownPreparationStatus::Pending)
                         return S_FALSE;
                     if (advance.status == RichText::MarkdownPreparationStatus::Failed)
@@ -4869,6 +5151,10 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 }
             }
         }
+        // W10.2: the Rich view's parse and build are done (or not needed): the next request's first slice runs on the owner. The
+        // Source view parses in its visual preparation, which ends its own request.
+        if (state.mode == RichText::ViewMode::Rich)
+            state.preparationSlice = State::PreparationSlice::Owner;
         prepareSemanticBrushes();
         auto* factory = host.GetWriteFactory();
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -6029,18 +6315,17 @@ void RichTextEditor::Paint(ControlHost& host) const
                                                            1.0f,
                                                            nullptr,
                                                            D2D1_LAYER_OPTIONS1_INITIALIZE_FROM_BACKGROUND);
-            context->PushLayer(parameters, state.selectionLayer.get());
-            const auto restoreSelectionLayer = wil::scope_exit([context]() noexcept { context->PopLayer(); });
-            const HRESULT status             = state.layout.TryDraw(context,
-                                                                    selectedTextBrush,
-                                                                    selectedTextBrush,
-                                                                    origin,
-                                                                    state.scrollDip,
-                                                                    state.scrollDip + viewport.bottom - viewport.top,
-                                                                    selectedDiagramFill,
-                                                                    0.65f,
-                                                                    decorated ? &selectedLinks : nullptr,
-                                                                    subtleMarkdown ? selectedDiagramFill : nullptr);
+            const CountedPaintLayer selectionLayer(host, *context, parameters, state.selectionLayer.get());
+            const HRESULT status = state.layout.TryDraw(context,
+                                                        selectedTextBrush,
+                                                        selectedTextBrush,
+                                                        origin,
+                                                        state.scrollDip,
+                                                        state.scrollDip + viewport.bottom - viewport.top,
+                                                        selectedDiagramFill,
+                                                        0.65f,
+                                                        decorated ? &selectedLinks : nullptr,
+                                                        subtleMarkdown ? selectedDiagramFill : nullptr);
             if (! reportLayoutDrawStatus(status))
                 return;
         }
@@ -6126,7 +6411,30 @@ void RichTextEditor::Paint(ControlHost& host) const
 }
 bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    auto& state = *_state;
+    auto& state    = *_state;
+    bool scrolling = false;
+    if (state.scrollFeel && state.scrollFeel->vertical.IsMoving())
+    {
+        // W5.7: the wheel's spring. An offset something else set (a key, the scroll bar, the application) stops it there.
+        const auto info = GetScrollInfo();
+        if (! info)
+            state.scrollFeel->vertical.Snap(state.scrollFeel->verticalDrawn);
+        else
+        {
+            Detail::SyncScrollAxis(state.scrollFeel->vertical,
+                                   state.scrollFeel->verticalDrawn,
+                                   static_cast<double>(info->offsetDip),
+                                   static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
+                                   static_cast<double>(info->viewportHeightDip));
+            const uint64_t nowUs = nowTickMs * 1'000u;
+            state.scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+            const auto lifetime = GetLifetimeToken();
+            ApplyWheelScrollMotion(host, nowUs);
+            if (lifetime.expired() || GetHost() != &host)
+                return false; // the scroll callback retired this control
+            scrolling = _state->scrollFeel && _state->scrollFeel->vertical.IsMoving();
+        }
+    }
     if (auto* autoScroll = std::get_if<State::MiddleAutoScrollGesture>(&state.pointerGesture); autoScroll && IsEnabled() && IsVisible())
     {
         const auto info      = GetScrollInfo();
@@ -6166,8 +6474,53 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
         RequestInvalidate();
     else if (caretChanged)
         InvalidateCaretFlip(host, *this, state.caretInkKnown ? &state.caretInkDip : nullptr);
-    return copyAnimating;
+    return scrolling || copyAnimating;
 }
+
+void RichTextEditor::ApplyWheelScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
+{
+    // The offset stays a float (UI_ControlsAndLayout.md, "RichTextEditor"); SetScrollOffsetDip notifies the application, which
+    // may retire this editor: nothing of it is read after.
+    if (! _state->scrollFeel)
+        return;
+    auto& feel          = *_state->scrollFeel;
+    const double value  = feel.vertical.Value(nowUs);
+    const bool moving   = feel.vertical.IsMoving();
+    const auto lifetime = GetLifetimeToken();
+    if (moving && GetHost() == &host)
+        host.RequestAnimation(*this);
+    try
+    {
+        static_cast<void>(SetScrollOffsetDip(static_cast<float>(value)));
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+    if (! lifetime.expired() && _state->scrollFeel)
+        _state->scrollFeel->verticalDrawn = static_cast<double>(_state->scrollDip);
+}
+void RichTextEditor::StopWheelScrollMotion(ControlHost& host) noexcept
+{
+    // W5.7 re-review (question 6): a press of any button stops the spring where the text is drawn (the last frame shown),
+    // so the press hits the text the user saw, and that text stays there.
+    if (! _state->scrollFeel || ! _state->scrollFeel->vertical.IsMoving())
+        return;
+    auto& feel = *_state->scrollFeel;
+    if (const auto info = GetScrollInfo())
+        Detail::SyncScrollAxis(feel.vertical,
+                               feel.verticalDrawn,
+                               static_cast<double>(info->offsetDip),
+                               static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
+                               static_cast<double>(info->viewportHeightDip));
+    feel.vertical.Snap(feel.verticalDrawn);
+    ApplyWheelScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
+}
+
 size_t RichTextEditor::HitSource(ControlHost& host, D2D1_POINT_2F point) const
 {
     RequireCurrentLayout(host);
@@ -7917,7 +8270,9 @@ bool RichTextEditor::OnKeyDown(ControlHost& host, UINT key, UINT modifiers) noex
                     return false;
                 _state->CancelPointerGesture();
                 const auto lifetime = GetLifetimeToken();
-                host.ReleaseMouseCapture();
+                // A drag a touch or pen contact's capture slot carries ends there (W5.8); the host's capture is the mouse's.
+                if (! ControlCaptureAccess::ReleaseContactGestureOf(host, *this))
+                    host.ReleaseMouseCapture();
                 if (! lifetime.expired() && GetHost() == &host)
                     PublishSelectionChanged();
                 return true;
@@ -8048,11 +8403,23 @@ bool RichTextEditor::OnSelectAll(ControlHost&) noexcept
         Failure::FailUnexpected();
     }
 }
+bool HeldPressAccess::RichTextEditorPressIsHeldGesture(const RichTextEditor& editor) noexcept
+{
+    // The scrollbar thumb drag; a press on the text keeps the long press (its context menu).
+    return editor._state && editor._state->IsScrollbarDragging();
+}
+
 bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
 {
     const Failure::Scope entryFailureScope;
     try
     {
+        {
+            const auto lifetime = GetLifetimeToken();
+            StopWheelScrollMotion(host);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
+        }
         if (_state->IsMiddleAutoScrolling())
         {
             const auto lifetime = GetLifetimeToken();
@@ -8215,6 +8582,12 @@ WindowHostCursorKind RichTextEditor::ResolveCursorKind(ControlHost&, D2D1_POINT_
 bool RichTextEditor::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT) noexcept
 {
     const Failure::Scope entryFailureScope;
+    {
+        const auto lifetime = GetLifetimeToken();
+        StopWheelScrollMotion(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
     if (_state->IsMiddleAutoScrolling())
     {
         _state->CancelPointerGesture();
@@ -8248,6 +8621,12 @@ bool RichTextEditor::OnMouseTripleClick(ControlHost& host, D2D1_POINT_2F point, 
     const Failure::Scope entryFailureScope;
     try
     {
+        {
+            const auto lifetime = GetLifetimeToken();
+            StopWheelScrollMotion(host);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
+        }
         if (! IsEnabled() || rightButton || ! LayoutIsCurrent(host))
             return false;
         const auto& projection = _state->layout;
@@ -8294,6 +8673,12 @@ bool RichTextEditor::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, 
     const Failure::Scope entryFailureScope;
     try
     {
+        {
+            const auto lifetime = GetLifetimeToken();
+            StopWheelScrollMotion(host);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
+        }
         if (! IsEnabled() || rightButton || ! LayoutIsCurrent(host))
             return false;
         const auto source      = HitSource(host, point);
@@ -8861,9 +9246,26 @@ bool RichTextEditor::OnMouseWheel(ControlHost& host, D2D1_POINT_2F, float delta,
         const auto info = GetScrollInfo();
         if (! info)
             return false;
-        const float next = std::clamp(info->offsetDip - delta / WHEEL_DELTA * 48.0f, 0.0f, std::max(0.0f, info->contentHeightDip - info->viewportHeightDip));
-        // Let a containing scroll panel handle wheel input at this view's edge.
-        return next != info->offsetDip && SetScrollOffsetDip(next);
+        // W5.7: a notch scrolls the user's wheel lines of kRichTextWheelLineDip and animates with the scrolling feel's spring;
+        // a fraction of a notch moves at once, pixel-exact. At this view's edge a containing scroll panel takes the wheel.
+        const size_t pageLines = (std::max<size_t>)(1u, static_cast<size_t>(std::floor((std::max)(0.0f, info->viewportHeightDip) / kRichTextWheelLineDip)));
+        const size_t lines     = ResolveWheelScrollLineCount(pageLines);
+        if (lines == 0u)
+            return false;
+        auto& feel = Detail::EnsureScrollFeel(_state->scrollFeel);
+        Detail::SyncScrollAxis(feel.vertical,
+                               feel.verticalDrawn,
+                               static_cast<double>(info->offsetDip),
+                               static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
+                               static_cast<double>(info->viewportHeightDip));
+        const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+        if (! feel.vertical.Wheel(Detail::WheelScrollDip(delta, lines, static_cast<double>(kRichTextWheelLineDip)),
+                                  Detail::IsFractionalWheelDelta(delta),
+                                  nowUs,
+                                  MotionPolicy{host.GetTheme().reducedMotion}))
+            return false;
+        ApplyWheelScrollMotion(host, nowUs);
+        return true;
     }
     catch (const std::exception&)
     {

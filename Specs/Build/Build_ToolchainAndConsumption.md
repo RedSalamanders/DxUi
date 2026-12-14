@@ -547,6 +547,12 @@ checks the public declarations. Each consumer qualifies its own adoption of revi
    `SemanticDisplayMap` (SourceDisplayMap's coordinate queries, `SourceLength`, `DisplayLength`, `Display()` as a
    `TextSequence`, `DisplayUnitAt`, `DisplayText(range, buffer)`, `Spans()` as a sequence, and no `Source()`). The
    standalone `SourceDisplayMap` is unchanged.
+5. Pointer identity in embedded dispatch (`W5.8`): `PointerEvent::device` is replaced by `PointerEvent::pointer`, a
+   `PointerDetails` (device, contact pointer id, pen pressure and tilt, confidence, barrel and inverted end) that
+   controls read from `ControlHost::GetPointerDetails` in both hosts (`DXUI_HAS_POINTER_DETAILS`). A braced
+   `PointerEvent` that passed the device positionally still compiles. A native host handles `WM_POINTER*` for touch and
+   pen ([touch and pen contacts](../UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)), so Windows no longer
+   promotes them to mouse messages for its window, and `ControlHost` gains data members.
 
 Native frame pacing (`W3.6`) breaks no source but changes `ControlHost`'s object layout (new data members) and what
 `UpdateWindow` guarantees on a native host's window; the [upgrade guide](../../docs/upgrade.md#api-6) says what a consumer

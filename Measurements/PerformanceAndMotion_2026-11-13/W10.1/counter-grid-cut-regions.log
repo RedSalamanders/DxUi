@@ -1,0 +1,31 @@
+PASS W10.1 a Grid cut by a ScrollPanel viewport or the view's edge sweeps and ends its motion loop (verifier off and on)
+  scroll to row 12 and a hover: verifier off: 0 layouts in 32 entries, 0 omitted tails in 0, 28 glyph-run cells, 0 refused, 0 spares, 0 text units, generation 4
+  scroll to row 24 and a hover: verifier off: 0 layouts in 64 entries, 0 omitted tails in 0, 30 glyph-run cells, 0 refused, 9 spares, 0 text units, generation 5
+  scroll to row 36 and a hover: verifier off: 0 layouts in 64 entries, 0 omitted tails in 0, 30 glyph-run cells, 0 refused, 12 spares, 0 text units, generation 6
+  scroll to row 48 and a hover: verifier off: 0 layouts in 64 entries, 0 omitted tails in 0, 30 glyph-run cells, 0 refused, 12 spares, 0 text units, generation 7
+  scroll to row 59 and a hover: verifier off: 0 layouts in 64 entries, 0 omitted tails in 0, 29 glyph-run cells, 0 refused, 13 spares, 0 text units, generation 8
+  scroll to row 30 and a hover: verifier off: 0 layouts in 64 entries, 0 omitted tails in 0, 30 glyph-run cells, 0 refused, 14 spares, 0 text units, generation 10
+  scroll to row 0 and a hover: verifier off: 0 layouts in 64 entries, 0 omitted tails in 0, 29 glyph-run cells, 0 refused, 16 spares, 0 text units, generation 11
+  scroll to row 8 and a hover: verifier off: 2 layouts in 32 entries, 0 omitted tails in 32, 15 glyph-run cells, 0 refused, 0 spares, 398 text units, generation 13
+  scroll to row 15 and a hover: verifier off: 2 layouts in 32 entries, 0 omitted tails in 32, 15 glyph-run cells, 0 refused, 0 spares, 398 text units, generation 13
+  scroll to row 4 and a hover: verifier off: 2 layouts in 32 entries, 0 omitted tails in 32, 15 glyph-run cells, 0 refused, 0 spares, 398 text units, generation 14
+  scroll to row 0 and a hover: verifier off: 2 layouts in 32 entries, 0 omitted tails in 32, 16 glyph-run cells, 0 refused, 0 spares, 398 text units, generation 15
+PASS W10.1 the frame verifier's reference paints change nothing of the Grid's bookkeeping (11 scroll steps: retained layouts, glyph runs and the sweep's result the same)
+  Grid hover at 120 DPI, row 7 to 8: 1 region rectangles, 41535 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 120 DPI, row 8 to 9: 1 region rectangles, 41535 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 120 DPI, row 9 to 10: 1 region rectangles, 41535 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 120 DPI, row 10 to 11: 1 region rectangles, 41535 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 120 DPI, row 11 to 12: 1 region rectangles, 41535 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 120 DPI between pixel rows: at most 18 cells asked (bound at most 18)
+  Grid hover at 144 DPI, row 7 to 8: 1 region rectangles, 59670 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 144 DPI, row 8 to 9: 1 region rectangles, 59670 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 144 DPI, row 9 to 10: 1 region rectangles, 59670 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 144 DPI, row 10 to 11: 1 region rectangles, 59670 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 144 DPI, row 11 to 12: 1 region rectangles, 59670 pixels, 18 cells asked (bound 18, 4 rows meet the region)
+  Grid hover at 144 DPI between pixel rows: at most 18 cells asked (bound at most 18)
+PASS W10.1 a Grid hover change between pixel rows asks only for the rows its snapped region meets (120 and 144 DPI)
+  hover onto row 9: animated cells answer true, the next tick and frame asked 56 cells (56 with no hover before it, 4 columns)
+  hover onto row 10: animated cells answer true, the next tick and frame asked 56 cells (56 with no hover before it, 4 columns)
+  hover onto row 11: animated cells answer true, the next tick and frame asked 56 cells (56 with no hover before it, 4 columns)
+  hover onto row 12: animated cells answer true, the next tick and frame asked 56 cells (56 with no hover before it, 4 columns)
+PASS W10.1 a hover's partial paint keeps a Grid's known animated-cells answer (the next tick asks at most 56 cells)

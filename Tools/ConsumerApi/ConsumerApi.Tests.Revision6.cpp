@@ -211,6 +211,33 @@ inline std::vector<std::pair<std::wstring, std::wstring>> Links(const SemanticDo
     return links;
 }
 } // namespace Revision6SemanticRecords
+// 5. Pointer identity in embedded dispatch (W5.8): PointerEvent::pointer is a PointerDetails (device, contact id, pen
+// pressure and tilt, confidence, barrel, inverted), the shape controls read from ControlHost::GetPointerDetails in both
+// hosts; PointerEvent::device is gone.
+namespace Revision6PointerDetails
+{
+static_assert(DXUI_HAS_POINTER_DETAILS == 1);
+static_assert(std::is_same_v<decltype(DxUi::PointerEvent{}.pointer), DxUi::PointerDetails>);
+static_assert(std::is_same_v<decltype(DxUi::PointerDetails{}.device), DxUi::PointerDevice> && std::is_same_v<decltype(DxUi::PointerDetails{}.id), uint32_t> &&
+              std::is_same_v<decltype(DxUi::PointerDetails{}.pressure), float> && std::is_same_v<decltype(DxUi::PointerDetails{}.tiltXDegrees), float> &&
+              std::is_same_v<decltype(DxUi::PointerDetails{}.tiltYDegrees), float> && std::is_same_v<decltype(DxUi::PointerDetails{}.confident), bool> &&
+              std::is_same_v<decltype(DxUi::PointerDetails{}.barrel), bool> && std::is_same_v<decltype(DxUi::PointerDetails{}.inverted), bool>);
+static_assert(DxUi::PointerDetails{}.device == DxUi::PointerDevice::Mouse && DxUi::PointerDetails{}.id == 0u && DxUi::PointerDetails{}.confident);
+static_assert(std::is_same_v<decltype(&DxUi::ControlHost::GetPointerDetails), const DxUi::PointerDetails& (DxUi::ControlHost::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::ControlHost::GetPointerDevice), DxUi::PointerDevice (DxUi::ControlHost::*)() const noexcept>);
+// The revision-5 form no longer compiles.
+template <class Event>
+concept HasDeviceMember = requires(Event& event) { event.device; };
+static_assert(! HasDeviceMember<DxUi::PointerEvent>);
+
+// The smallest revision-6 dispatch of one pen contact: its id, pressure and tilt reach the control that handles it.
+inline bool DispatchPen(DxUi::EmbeddedHost& view, float x, float y, uint32_t pointerId, uint32_t pressure1024)
+{
+    DxUi::PointerEvent event{DxUi::PointerAction::Down, x, y};
+    event.pointer = DxUi::PointerDetails{.device = DxUi::PointerDevice::Pen, .id = pointerId, .pressure = static_cast<float>(pressure1024) / 1024.0f};
+    return view.DispatchPointer(event);
+}
+} // namespace Revision6PointerDetails
 // Additive in revision 6, no source break (and so no number in the list above): the painted extent (W4.10). A control
 // outside the library declares how far its Paint draws outside its bounds, so a host repaints only its region and may skip
 // it when it lies outside the area being painted. Revision-5 controls compile unchanged and stay undeclared.
@@ -248,3 +275,101 @@ public:
 };
 static_assert(std::is_base_of_v<DxUi::Control, Revision5Control>);
 } // namespace Revision6PaintedExtent
+// Additive in revision 6, no source break: the borrowed scheduler (W10.2). An application that owns a thread pool lends it to
+// a host exactly as it lends the device; without one, preparation stays on the owner thread as before.
+namespace Revision6BorrowedScheduler
+{
+static_assert(DXUI_HAS_WORK_SCHEDULER == 1);
+
+class InlineScheduler final : public DxUi::IWorkScheduler
+{
+public:
+    [[nodiscard]] HRESULT Submit(std::shared_ptr<DxUi::WorkItem> item) noexcept override
+    {
+        item->Execute();  // any thread
+        item->Complete(); // the host's owner thread, exactly once
+        return S_OK;
+    }
+};
+inline void Lend(DxUi::ControlHost& host)
+{
+    host.SetWorkScheduler(std::make_shared<InlineScheduler>());
+    static_cast<void>(host.GetWorkScheduler());
+    host.SetWorkScheduler(nullptr);
+}
+static_assert(std::is_abstract_v<DxUi::WorkItem> && std::is_abstract_v<DxUi::IWorkScheduler>);
+} // namespace Revision6BorrowedScheduler
+// Additive in revision 6, no source break: motion, scrolling and asynchronous rows (W5.3, W5.5, W5.6, W5.7, W5.13, W10.3).
+// Render effects on every control, the paint scale, the StackPanel glide, the pointer sample time, the page snapshot
+// statistic, the edge fade and the Grid's asynchronous rows. Revision-5 code compiles unchanged and never meets them.
+namespace Revision6MotionAndAsyncRows
+{
+static_assert(DXUI_HAS_RENDER_EFFECTS == 1);
+static_assert(std::is_same_v<std::underlying_type_t<DxUi::PropertyMotion>, uint8_t>);
+static_assert(DxUi::PropertyMotion{} == DxUi::PropertyMotion::Immediate);
+static_assert(DxUi::PropertyMotion::SpringMicro != DxUi::PropertyMotion::Immediate && DxUi::PropertyMotion::SpringControl != DxUi::PropertyMotion::Immediate &&
+              DxUi::PropertyMotion::SpringSpatial != DxUi::PropertyMotion::Immediate && DxUi::PropertyMotion::CurveFade != DxUi::PropertyMotion::Immediate &&
+              DxUi::PropertyMotion::CurvePage != DxUi::PropertyMotion::Immediate);
+static_assert(std::is_same_v<decltype(&DxUi::Control::SetRenderTransform), void (DxUi::Control::*)(const D2D1_MATRIX_3X2_F&, DxUi::PropertyMotion) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Control::GetRenderTransform), D2D1_MATRIX_3X2_F (DxUi::Control::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Control::SetOpacity), void (DxUi::Control::*)(float, DxUi::PropertyMotion) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Control::GetOpacity), float (DxUi::Control::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Control::ClearClip), void (DxUi::Control::*)() noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Control::GetClip), std::optional<D2D1_ROUNDED_RECT> (DxUi::Control::*)() const noexcept>);
+// A braced SetClip is the rectangle; a D2D1_ROUNDED_RECT takes the rounded overload.
+inline void ClipCard(DxUi::Control& card)
+{
+    card.SetClip({0.0f, 0.0f, 240.0f, 160.0f});
+    card.SetClip(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 240.0f, 160.0f), 12.0f, 12.0f), DxUi::PropertyMotion::SpringControl);
+    card.SetOpacity(0.5f, DxUi::PropertyMotion::CurveFade);
+    card.ClearClip();
+}
+
+static_assert(std::is_same_v<decltype(&DxUi::ControlHost::GetPaintScale), float (DxUi::ControlHost::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::StackPanel::SetLayoutTransitionEnabled), void (DxUi::StackPanel::*)(bool) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::StackPanel::IsLayoutTransitionEnabled), bool (DxUi::StackPanel::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FlexPanel::SetLayoutTransitionEnabled), void (DxUi::FlexPanel::*)(bool) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FlexPanel::IsLayoutTransitionEnabled), bool (DxUi::FlexPanel::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FormPanel::SetLayoutTransitionEnabled), void (DxUi::FormPanel::*)(bool) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::FormPanel::IsLayoutTransitionEnabled), bool (DxUi::FormPanel::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(DxUi::PointerDetails{}.timeUs), uint64_t> && DxUi::PointerDetails{}.timeUs == 0u);
+static_assert(DXUI_HAS_PAGE_SNAPSHOT_STATISTICS == 1);
+static_assert(std::is_same_v<decltype(DxUi::EmbeddedStatistics{}.pageSnapshotBytes), uint64_t>);
+static_assert(std::is_same_v<decltype(DxUi::ThemePalette{}.scrollEdgeFadeDip), float>);
+static_assert(std::is_same_v<decltype(DxUi::GridVisibleWorkMetrics{}.verticalScrollOffsetDip), double> &&
+              std::is_same_v<decltype(DxUi::GridVisibleWorkMetrics{}.visiblePendingCellCount), uint64_t>);
+
+static_assert(DXUI_HAS_ASYNC_MODELS == 1);
+static_assert(std::is_same_v<std::underlying_type_t<DxUi::ModelRowState>, uint8_t> && DxUi::ModelRowState{} == DxUi::ModelRowState::Ready);
+static_assert(DxUi::ModelRowRun{}.state == DxUi::ModelRowState::Ready && DxUi::ModelRowRun{}.count == 0u);
+static_assert(std::is_abstract_v<DxUi::IGridRowAvailability>);
+static_assert(
+    std::is_same_v<decltype(&DxUi::IGridRowAvailability::GetRowRun), DxUi::ModelRowRun (DxUi::IGridRowAvailability::*)(size_t, size_t) const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::IGridRowAvailability::RequestRows), void (DxUi::IGridRowAvailability::*)(size_t, size_t, uint64_t) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Grid::NotifyRowStatesChanged), bool (DxUi::Grid::*)(size_t, size_t, uint64_t) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Grid::GetRowRequestGeneration), uint64_t (DxUi::Grid::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Grid::SetPendingStateText), void (DxUi::Grid::*)(std::wstring)>);
+static_assert(std::is_same_v<decltype(&DxUi::Grid::SetFailedStateText), void (DxUi::Grid::*)(std::wstring)>);
+
+// The smallest availability: every row pending until the application's loader answers through NotifyRowStatesChanged.
+class PendingRows final : public DxUi::IGridRowAvailability
+{
+public:
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t, size_t maxCount) const noexcept override
+    {
+        return {DxUi::ModelRowState::Pending, maxCount};
+    }
+    void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept override
+    {
+        _first      = firstRow;
+        _count      = count;
+        _generation = generation;
+    }
+
+private:
+    size_t _first        = 0u;
+    size_t _count        = 0u;
+    uint64_t _generation = 0u;
+};
+static_assert(! std::is_abstract_v<PendingRows>);
+} // namespace Revision6MotionAndAsyncRows

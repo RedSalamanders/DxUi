@@ -1,6 +1,6 @@
 # W9.2 video memory: receipt
 
-Plan item `W9.2` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W9.2` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contracts: [Win32 host, "Video memory"](../../../Specs/Rendering/Rendering_Win32Host.md#video-memory),
 [embedded D3D11, "Video memory"](../../../Specs/Rendering/Rendering_EmbeddedD3D11.md#video-memory),
 [performance, "Video memory"](../../../Specs/Core/Core_PerformanceAndResources.md#video-memory).

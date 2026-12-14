@@ -30,6 +30,7 @@ $script:AllowList = [ordered]@{
     'Control::SetFlowDirection'                = 'inherited property: re-announced to descendants under the geometry guard; equality-guarded'
     'Control::SetDensity'                      = 'inherited property: re-announced to descendants under the geometry guard; equality-guarded'
     'Control::SetAccessibleFormProperties'     = 'three values in a record allocated on demand, with a weakly held label; equality-guarded, returns S_FALSE'
+    'Control::SetClip'                         = 'both overloads forward to Control::ApplyClip (the rounded one, a template, inline in the header); the first clip is taken at once (nothing to move from), later ones assign through RenderEffectsAccess::Assign'
     'PageHost::SetPage'                        = 'transfers ownership of a page (no equality) and starts the page transition'
     'Tree::SetRowHeightDip'                    = 'row geometry under the geometry guard (interaction revision) and density re-derivation; equality-guarded'
     'Tree::SetIndentDip'                       = 'row geometry under the geometry guard (interaction revision); equality-guarded'
@@ -95,6 +96,10 @@ $script:AllowList = [ordered]@{
     'RichTextEditor::SetHorizontalScrollOffsetDip' = 'clamps against prepared layout, ends caret reveal on every call and returns whether it scrolled'
     'RichTextEditor::SetSemanticDisclosure'    = 'keyed by a semantic element of an expected document; returns whether it applied'
     'RichTextEditor::SetReadOnly'              = 'ends the typing run and republishes the selection on every call'
+    # Stored apart from a member, or not stored at all.
+    'ThroughputGraph::SetTransitionDuration'   = 'a no-op kept for source compatibility: the values move under the spring.control token (W5.4) and no member holds a duration, so there is nothing to assign'
+    'Grid::SetPendingStateText'                = 'stored in the separately allocated asynchronous-row block (_rowState), created on demand and freed when empty: no member to assign'
+    'Grid::SetFailedStateText'                 = 'stored in the separately allocated asynchronous-row block (_rowState), created on demand and freed when empty: no member to assign'
 }
 
 function Get-AssignSetterAllowList { $script:AllowList }

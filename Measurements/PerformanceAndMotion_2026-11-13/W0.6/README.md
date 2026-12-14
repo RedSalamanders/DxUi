@@ -1,6 +1,6 @@
 # W0.6 presented-frame truth
 
-Plan item `W0.6` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W0.6` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 the observation is recorded in [the Win32 host contract](../../../Specs/Rendering/Rendering_Win32Host.md).
 
 ## Scenario

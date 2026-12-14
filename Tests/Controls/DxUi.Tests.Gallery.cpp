@@ -1,5 +1,6 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PreparedFlowchart.h"
 
 #include <DxUi/RichImage.h>
@@ -426,14 +427,24 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
     };
 }
 
-[[nodiscard]] WindowHostBitmapCapture CaptureComboBoxOpenBitmapForGallery(const ThemePalette& theme, ComboBoxVariant variant, bool editable, UINT dpi)
+[[nodiscard]] WindowHostBitmapCapture CaptureComboBoxOpenBitmapForGallery(
+    const ThemePalette& theme, ComboBoxVariant variant, bool editable, UINT dpi, bool contentBehind = false)
 {
     AttachedHostWindow window;
     ApplyGalleryDpi(window, dpi);
     ResizeClientArea(window, DipsToPixelsCeil(window.Host(), 190.0f), DipsToPixelsCeil(window.Host(), 174.0f));
     window.Host().SetTheme(theme);
 
-    auto root   = std::make_unique<Panel>();
+    auto root = std::make_unique<Panel>();
+    if (contentBehind)
+    {
+        // W5.12: text under the list, which a blurred material shows through it.
+        for (int line = 0; line < 6; ++line)
+        {
+            auto* behind = root->AddChild<Label>(line % 2 == 0 ? L"Text behind the open list" : L"shows through its material");
+            behind->SetBounds(D2D1::RectF(4.0f, 40.0f + 21.0f * static_cast<float>(line), 186.0f, 60.0f + 21.0f * static_cast<float>(line)));
+        }
+    }
     auto* combo = root->AddChild<ComboBox>();
     combo->SetItems({
         ComboBox::Item{L"system", L"System"},
@@ -515,6 +526,7 @@ struct GalleryMenuCaptures
     WindowHostBitmapCapture comboWindowOpen;
     WindowHostBitmapCapture comboModernOpen;
     WindowHostBitmapCapture comboEditOpen;
+    WindowHostBitmapCapture comboAcrylicOpen; // W5.12: the list's material over text (Solid under High Contrast)
     WindowHostBitmapCapture textFieldFocused;
     WindowHostBitmapCapture textFieldFocusedReadOnly;
 };
@@ -540,6 +552,9 @@ struct GalleryMenuCaptures
     captures.comboWindowOpen          = CaptureComboBoxOpenBitmapForGallery(theme, ComboBoxVariant::Window, false, dpi);
     captures.comboModernOpen          = CaptureComboBoxOpenBitmapForGallery(theme, ComboBoxVariant::Modern, false, dpi);
     captures.comboEditOpen            = CaptureComboBoxOpenBitmapForGallery(theme, ComboBoxVariant::Window, true, dpi);
+    ThemePalette acrylic              = theme;
+    acrylic.overlayMaterial           = OverlayMaterial::Acrylic;
+    captures.comboAcrylicOpen         = CaptureComboBoxOpenBitmapForGallery(acrylic, ComboBoxVariant::Window, false, dpi, true);
     captures.textFieldFocused         = CaptureFocusedTextFieldBitmapForGallery(theme, false, dpi);
     captures.textFieldFocusedReadOnly = CaptureFocusedTextFieldBitmapForGallery(theme, true, dpi);
     return captures;
@@ -852,12 +867,29 @@ struct GalleryScene
     Grid* grid                         = nullptr;
     RichTextEditor* presentationEditor = nullptr;
     RichTextEditor* svgEditor          = nullptr; // its picture is completed by the harness after the first preparation (W7.7)
-    size_t presentationLinkOffset      = 0u;
-    size_t presentationMatchOffset     = 0u;
+    PageHost* pageHost                 = nullptr; // W5.6: captured in a transition frozen at progress 0.5
+    D2D1_RECT_F pageHostContent{};
+    size_t presentationLinkOffset  = 0u;
+    size_t presentationMatchOffset = 0u;
     std::optional<D2D1_POINT_2F> tooltipOrigin;
     std::vector<GalleryTileRecord> tiles;
     float heightDip = 1.0f;
 };
+
+// A page of the PageHost tile: a caption and a button that is the connected element of the W5.6 transition, at the leading
+// side of the first page and the trailing side of the second.
+[[nodiscard]] std::unique_ptr<Panel> BuildGalleryTransitionPage(const D2D1_RECT_F& content, bool second)
+{
+    auto page   = std::make_unique<Panel>();
+    auto* label = page->AddChild<Label>(second ? L"Second page" : L"Page content");
+    label->SetBounds(D2D1::RectF(content.left + 8.0f, content.top + 4.0f, content.right - 8.0f, content.top + 28.0f));
+    auto* hero = page->AddChild<Button>(L"Open");
+    hero->SetPrimary(true);
+    hero->SetConnectedAnimationKey(L"hero");
+    hero->SetBounds(second ? D2D1::RectF(content.right - 96.0f, content.bottom - 36.0f, content.right - 8.0f, content.bottom - 6.0f)
+                           : D2D1::RectF(content.left + 8.0f, content.top + 34.0f, content.left + 84.0f, content.top + 62.0f));
+    return page;
+}
 
 void AddSectionHeader(GalleryScene& scene, const GalleryTheme& theme)
 {
@@ -1398,6 +1430,7 @@ void AddComboItems(ComboBox& combo)
     AddComboOpenTile(scene, flow, L"ComboBox / Window open", std::move(menuCaptures.comboWindowOpen));
     AddComboOpenTile(scene, flow, L"ComboBox / Modern open, 48-DIP rows", std::move(menuCaptures.comboModernOpen));
     AddComboOpenTile(scene, flow, L"ComboBox / Edit open", std::move(menuCaptures.comboEditOpen));
+    AddComboOpenTile(scene, flow, L"ComboBox / Acrylic open over text", std::move(menuCaptures.comboAcrylicOpen));
     {
         const Tile tile = flow.Next(*scene.root, L"StatusStrip / Sections", 2u);
         auto* status    = scene.root->AddChild<StatusStrip>();
@@ -1526,11 +1559,10 @@ void AddComboItems(ComboBox& combo)
         const Tile tile = flow.Next(*scene.root, L"PageHost / Transition");
         auto* pageHost  = scene.root->AddChild<PageHost>();
         pageHost->SetBounds(tile.content);
-        auto page   = std::make_unique<Panel>();
-        auto* label = page->AddChild<Label>(L"Page content");
-        label->SetAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        label->SetBounds(tile.content);
-        pageHost->SetPage(std::move(page));
+        pageHost->SetPage(BuildGalleryTransitionPage(tile.content, false));
+        // W5.6: the capture replaces this page with a second one and freezes the transition half way (CaptureThemeSection).
+        scene.pageHost        = pageHost;
+        scene.pageHostContent = tile.content;
     }
     {
         const Tile tile = flow.Next(*scene.root, L"PopupLayer / Overlay");
@@ -1596,6 +1628,21 @@ void AddComboItems(ComboBox& combo)
         const Tile tile = flow.Next(*scene.root, L"TextField / Focused read-only");
         auto* preview   = scene.root->AddChild<GalleryBitmapPreview>(std::move(menuCaptures.textFieldFocusedReadOnly));
         preview->SetBounds(CenterIn(tile.content, kGalleryFieldWidthDip, 34.0f));
+    }
+    {
+        // Render effects (W5.3): a card with a label and a button, turned about its centre, faded to 0.6 as one group and
+        // clipped to a rounded rectangle. Last on the sheet, so no earlier tile moves.
+        const Tile tile = flow.Next(*scene.root, L"Panel / Transformed and faded", 1u, 128.0f);
+        auto* card      = scene.root->AddChild<CardPanel>();
+        card->SetBounds(CenterIn(tile.content, 200.0f, 64.0f));
+        const D2D1_RECT_F bounds = card->GetBounds();
+        auto* label              = card->AddChild<Label>(L"Turned card");
+        label->SetBounds(D2D1::RectF(bounds.left + 10.0f, bounds.top + 6.0f, bounds.right - 10.0f, bounds.top + 28.0f));
+        auto* button = card->AddChild<Button>(L"Faded");
+        button->SetBounds(D2D1::RectF(bounds.left + 10.0f, bounds.top + 32.0f, bounds.left + 110.0f, bounds.bottom - 6.0f));
+        card->SetClip(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 200.0f, 64.0f), 10.0f, 10.0f));
+        card->SetRenderTransform(D2D1::Matrix3x2F::Rotation(-6.0f));
+        card->SetOpacity(0.6f);
     }
     if (flow.rowHeight > 0.0f)
     {
@@ -1700,6 +1747,18 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         Require(PostMessageW(window.Hwnd(), WM_MOUSELEAVE, 0, 0) != FALSE, "gallery posts a native leave to its owned window");
         window.PumpMessages(100u);
         Require(! window.Host().HasTooltip(), "owned-window mouse leave clears the interleaved tooltip before gallery preparation");
+    }
+
+    // W5.6: the PageHost tile shows its transition at frozen progress 0.5 (the outgoing page fading out to the leading side,
+    // the incoming page fading in, the connected button half way). The gallery's themes reduce motion, which removes page
+    // transitions: the diagnostics seam selects the full transition for this capture only.
+    Detail::SetPageTransitionModeForTest(Detail::PageTransitionMode::Full);
+    const auto restoreTransitionMode = wil::scope_exit([]() noexcept { Detail::SetPageTransitionModeForTest(std::nullopt); });
+    if (scene.pageHost)
+    {
+        scene.pageHost->SetPage(BuildGalleryTransitionPage(scene.pageHostContent, true), L"hero");
+        Require(scene.pageHost->HasActiveTransition(), "gallery PageHost tile starts its transition");
+        scene.pageHost->DebugFreezeTransitionProgress(0.5f);
     }
 
     RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);

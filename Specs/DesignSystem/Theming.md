@@ -37,6 +37,8 @@ When overriding, write every role in the same family (all grounds, all borders, 
 
 ## Rules for either path
 
+- **`focusStroke` in high contrast.** `MakeThemePalette` derives `focusStroke` from the selection pair, and `hoverFill`, `pressedFill`, the input and button borders and the button hot and pressed fills from that derived colour. In a high-contrast theme it then replaces `focusStroke` itself, when it does not reach 4.5 to 1 against `windowBackground`, by the accent when that does and by `text` otherwise; the colours already derived do not change. `MakeDefaultThemePalette` and a palette an application fills by hand keep the stroke they were given.
+
 - **Set `dark` and `darkBase` from the resolved colors, not from the theme's name or base.** A custom theme with dark grounds built on a light base otherwise gets light-theme knobs, tooltips, borders and blend weights. Decide by the luminance of the resolved `windowBackground`.
 - **Accent**: applications normally pass the Windows accent (`DwmGetColorizationColor`). `#0078d6` is only the library default.
 - **Windows high contrast**: take grounds, text and selection from `GetSysColor` (`COLOR_WINDOW`, `COLOR_WINDOWTEXT`, `COLOR_HIGHLIGHT`, `COLOR_HIGHLIGHTTEXT`, `COLOR_GRAYTEXT`) and set `highContrast`. System palettes have no alert colors, so applications commonly map all three severities to the highlight pair — which makes them identical — or supply none and get `text` on `windowBackground`. Status in DxUi therefore MUST always carry a word or glyph. Outside high contrast, supplying none keeps the default tones.

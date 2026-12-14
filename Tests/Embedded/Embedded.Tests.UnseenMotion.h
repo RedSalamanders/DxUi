@@ -10,6 +10,8 @@
 //   lands; nothing before. Prints what the landing costs (invalidations, preparations, pixels).
 // - TestTransitionUnseenHalfway: a transition scrolled out half way and back is where the clock puts it, equal to a twin that
 //   stayed seen: never back at its start.
+// - TestSelectionMotionHeldWhileUnseen: a moving PageIndicator or TabControl selection scrolled out is held (0 ticks) and the
+//   frame that shows it again catches it up once, where the clock puts it (W5.4).
 // - TestSchedulingIgnoresThePaintRegionSwitch: the same steps with paint regions off and on tick, hold and catch up alike.
 // - TestDisclosureLongDeltaLandsWhereTheClockSays: the application's clock is the motion clock, hitches included.
 // - TestTreeRowsOutOfViewNeedNoTicks: a Tree chevron whose row is collapsed away or scrolled out of the Tree's viewport keeps no
@@ -261,7 +263,7 @@ inline void TestDisclosureLongDeltaLandsWhereTheClockSays()
                 static_cast<void>(view.Advance(at));
         (longDelta ? jumped : stepped) = button->DebugGetDisclosureAnimationProgress();
     }
-    std::cout << "  disclosure at 136 ms of 240: stepped " << stepped << ", one 120 ms delta " << jumped << '\n';
+    std::cout << "  disclosure at 136 ms (spring.control, W5.4): stepped " << stepped << ", one 120 ms delta " << jumped << '\n';
     Check(jumped == stepped && jumped > 0.0f && jumped < 1.0f,
           "W3.4 (answer 3): a 120 ms delta while seen lands the chevron where the application's clock says, as 8 ms steps do");
     std::cout << "PASS the disclosure chevron follows the application's clock\n";
@@ -332,7 +334,9 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
     static_cast<void>(view.Advance(6'000u));
     static_cast<void>(view.Advance(6'016u));
     view.Frame();
-    Wheel(view, -360.0f);
+    // Not a whole number of notches, so the Tree scrolls at once (W5.7) and its scroll asks for no frames of its own: the frames
+    // counted below are the chevron's alone.
+    Wheel(view, -359.0f);
     view.Frame();
     Check(tree->GetFirstVisibleItemIndex() > 0u, "the rows scrolled");
     {
@@ -347,7 +351,7 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
         Check(out.Delta().frame.tickCalls <= 1u, "at most the tick that finds it gone");
     }
     // Scrolled back while it still turns: the paint that shows it asks for its ticks again.
-    Wheel(view, 1'200.0f);
+    Wheel(view, 1'199.0f); // at once, as above
     view.Frame();
     Check(tree->GetFirstVisibleItemIndex() == 0u, "the rows scrolled back");
     Check(view.View().GetAnimationRequest().kind != Kind::None, "W3.4: the paint that shows the turning chevron asks for frames again");
@@ -372,6 +376,58 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
     Check(view.View().GetAnimationRequest().kind == Kind::None && collapsed.Delta().frame.tickCalls <= 1u,
           "W3.4 (answer 6): a chevron whose row was collapsed away keeps no frames");
     std::cout << "PASS Tree chevrons out of view need no ticks\n";
+}
+
+// W5.7 review (b): the same W3.4 property with a real whole notch, whose spring asks for frames of its own: a turning chevron
+// that the spring scrolls away adds no frames to the spring's.
+inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
+{
+    ScrolledView view;
+    ChevronModel model;
+    view.scroll->SetVisible(false); // the Tree takes its place
+    auto* tree = view.scene.root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+    tree->SetModel(&model);
+    tree->SetDelegate(&model);
+    model.tree = tree;
+    view.Frame();
+    uint64_t at = 9'000u;
+    static_cast<void>(view.Advance(at));
+    const auto settle = [&]
+    {
+        int frames = 0;
+        for (; frames < 200 && view.View().GetAnimationRequest().kind != Kind::None; ++frames)
+        {
+            static_cast<void>(view.Advance(at += 16u));
+            view.Frame();
+        }
+        return frames;
+    };
+
+    // The spring alone: three whole notches down and back, nothing else moving.
+    Wheel(view, -360.0f);
+    view.Frame();
+    const int springFrames = settle();
+    Check(springFrames > 1 && tree->GetFirstVisibleItemIndex() > 0u, "W5.7: the whole notches scroll the rows over several frames");
+    Wheel(view, 1'200.0f);
+    view.Frame();
+    const int backFrames = settle();
+    Check(backFrames > 1 && tree->GetFirstVisibleItemIndex() == 0u, "and whole notches back scroll the rows back over several frames");
+
+    // Row 0's chevron turns (240 ms) while it shows; the same notches then scroll it away. Once the spring lands, the frames
+    // stop: the chevron, still turning when the spring is shorter than it, keeps none of its own.
+    Check(tree->RequestExpandedState(0u, true), "row 0's chevron turns");
+    static_cast<void>(view.Advance(at += 16u));
+    view.Frame();
+    Wheel(view, -360.0f);
+    view.Frame();
+    const int withChevron = settle();
+    const bool meaningful = springFrames * 16 < 240;
+    std::cout << "  whole notch: spring alone " << springFrames << " frames (back " << backFrames << "), with the turning chevron scrolled away " << withChevron
+              << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "\n";
+    Check(view.View().GetAnimationRequest().kind == Kind::None && withChevron <= springFrames + 1,
+          "W3.4 with a whole notch: a chevron the spring scrolled away keeps no frames beyond the spring's");
+    std::cout << "PASS Tree chevrons out of view need no ticks with a whole notch\n";
 }
 
 inline void TestCatchUpCostWithAThousandHeldRequests()
@@ -440,8 +496,8 @@ inline void TestUnseenCaretCost()
 }
 
 // FX11's W3.4 gate: on the page slid out, 0 ticks after the slide settles (the page is destroyed with it); in the
-// scrolled-out phase, the indeterminate ProgressBar ticks 0 times while out, the Slider lands with one Tick, and the frame that
-// scrolls them back catches the bar up once.
+// scrolled-out phase, the indeterminate ProgressBar ticks 0 times while out, the Slider lands with one Tick that asks for no
+// further frame, and the frame that scrolls them back catches the bar up once.
 inline void TestFx11UnseenMotionGate()
 {
     using namespace PerformanceFixtures;
@@ -460,25 +516,53 @@ inline void TestFx11UnseenMotionGate()
     catchUps = scrolled.steps[Fx11::kUnseenBackStep].work.frame.tickCatchUps;
     std::cout << "FX11 unseen-60hz: " << whileOut << " tick(s) while scrolled out (the Slider's landing), " << catchUps << " catch-up(s) on return\n";
     Check(whileOut == 1u, "W3.4: FX11 scrolled out: 0 ticks from the loop and one Tick for the transition, at its settle time");
-    // The loop, and the Slider: its landing Tick asked for one more frame (its final repaint), which is held like a loop and
-    // ticked once with the rest when seen.
-    Check(catchUps == 2u, "W3.4: FX11 the frame that scrolls them back catches the loop up once, and the landed Slider's final frame");
+    // The loop alone. Before W5.4 two requests were held and caught up here: the loop's, and the one the Slider's landing Tick
+    // made (its value animation returned "changed" at the landing tick, so it asked for one more frame that then did nothing:
+    // a tick after landing). On the motion core the landing Tick invalidates the landed value and returns what AdvanceAnimated
+    // returns, false (the catalog's "0 ticks after landing"); the frame that scrolls the Slider back paints that landed value.
+    Check(catchUps == 1u, "W3.4: FX11 the frame that scrolls them back catches the loop up once, and the landed Slider asks for nothing");
 }
 
 inline void TestUnseenMotionParity(GraphicsFixture& gpu)
 {
-    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    // The negative control's subject is the script's test-only TickStampControl, held through the diagnostics seam: since W5.4
+    // no library control paints state only its own Tick advances, so none of them can show a skipped catch-up (checked below).
+    using UnseenParityScene = EmbeddedParity::EmbeddedParityScene;
+    const UnseenMotionScript::TickStampMotionRegistration registration;
+    const auto make = [&] { return std::make_unique<UnseenParityScene>(gpu.device.get()); };
     const WorkCounterScope scope;
-    RunParityScript(UnseenMotionScript::UnseenMotionScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
+    RunParityScript(UnseenMotionScript::UnseenMotionScript<UnseenParityScene>(), make, "embedded", EmbeddedParity::kReplay);
     const WorkCounters work = scope.Delta();
     std::cout << "  embedded unseen-motion oracle: " << work.frame.tickHeldUnseen << " held, " << work.frame.tickCatchUps << " caught up\n";
     Check(work.frame.tickHeldUnseen > 0u && work.frame.tickCatchUps > 0u, "W3.4: the embedded oracle compares frames that held and caught up motion");
+    // The test-only subject is held and caught up like a library class: one seed with it against one without.
+    const auto counted = [&](auto script)
+    {
+        const WorkCounterScope once;
+        const std::string found = RunParityScriptOnce(script, UnseenMotionScript::kUnseenMotionSeeds[0], make);
+        if (! found.empty())
+            std::cout << "  " << script.name << ": " << found << '\n';
+        Check(found.empty(), "W3.4: the seed renders identically");
+        return once.Delta().frame;
+    };
+    const auto withStamp    = counted(UnseenMotionScript::UnseenMotionScript<UnseenParityScene, true>());
+    const auto withoutStamp = counted(UnseenMotionScript::UnseenMotionScript<UnseenParityScene, false>());
+    std::cout << "  embedded unseen-motion test subject: held " << withStamp.tickHeldUnseen << " vs " << withoutStamp.tickHeldUnseen << ", caught up "
+              << withStamp.tickCatchUps << " vs " << withoutStamp.tickCatchUps << " without it\n";
+    Check(withStamp.tickHeldUnseen > withoutStamp.tickHeldUnseen && withStamp.tickCatchUps > withoutStamp.tickCatchUps,
+          "W5.4: the test-only subject is held while unseen and caught up when shown again");
     DxUi::Detail::SetMotionCatchUpDisabledForTest(true);
     const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetMotionCatchUpDisabledForTest(false); });
     const std::string difference =
-        RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<EmbeddedParity::EmbeddedParityScene>(), UnseenMotionScript::kUnseenMotionSeeds[0], make);
+        RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<UnseenParityScene>(), UnseenMotionScript::kUnseenMotionSeeds[0], make);
     std::cout << "  embedded unseen-motion negative control: " << difference << '\n';
-    Check(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
+    Check(difference.find("pixels differ") != std::string::npos && difference.find("TickStampControl") != std::string::npos,
+          "W3.4: motion shown one frame late differs from a scene that ticked it all along, at the test-only subject");
+    // W5.4: the library controls alone draw held motion from the host clock, so without the catch-up they still agree.
+    const std::string library =
+        RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<UnseenParityScene, false>(), UnseenMotionScript::kUnseenMotionSeeds[0], make);
+    std::cout << "  embedded unseen-motion library controls without catch-up: " << (library.empty() ? "0 differences" : library) << '\n';
+    Check(library.empty(), "W5.4: held library motion is drawn from the clock: no difference without the catch-up");
     // The first hold (scrolled out at step 3, held through step 4) is shown again at step 5: there the late frame must differ
     // (W3.4: before the discovery walk kept motion tagged, nothing was held at steps 3-4 and the first difference was
     // step 25).
@@ -918,14 +1002,100 @@ inline int MeasureUnseenMotionCost()
     return 0;
 }
 
+// W5.4: PageIndicator and TabControl state their motion (MotionScheduleAccess::State), so a selection that moves while its
+// control is scrolled out is held (0 ticks) and the frame that shows it again catches it up, at the position the clock gives it
+// (equal to a twin that stayed seen), still in flight. Each control is run alone, so the counts are its own.
+template <typename Control, typename Add, typename Shown> inline void RunSelectionHeldWhileUnseen(const char* name, Add&& add, Shown&& shown, uint32_t target)
+{
+    ScrolledView view;
+    ScrolledView twin;
+    Control* const held = add(*view.scroll);
+    Control* const seen = add(*twin.scroll);
+    view.Frame();
+    twin.Frame();
+    static_cast<void>(view.Advance(3'000u));
+    static_cast<void>(twin.Advance(3'000u));
+    held->SetSelectedIndex(target);
+    seen->SetSelectedIndex(target);
+    for (const uint64_t at : {3'000u, 3'016u}) // the baseline after the pause, then one frame
+    {
+        static_cast<void>(view.Advance(at));
+        static_cast<void>(twin.Advance(at));
+    }
+    view.Frame();
+    twin.Frame();
+    const float start = shown(*held);
+    Check(start == shown(*seen) && start > 0.0f && start < static_cast<float>(target), "the selection moves on both");
+
+    view.scroll->SetScrollOffset(600.0f);
+    view.Frame();
+    WorkCounters unseen{};
+    bool deadlinesOnly = true; // a held transition asks for one deadline (its settle time), never every frame
+    for (const uint64_t at : {3'048u, 3'080u, 3'112u})
+    {
+        const WorkCounterScope scope;
+        deadlinesOnly = view.Advance(at).kind == Kind::Deadline && deadlinesOnly;
+        view.Frame();
+        unseen.frame.tickCalls += scope.Delta().frame.tickCalls;
+        static_cast<void>(twin.Advance(at));
+        twin.Frame();
+    }
+    view.scroll->SetScrollOffset(0.0f);
+    const WorkCounterScope back;
+    view.Frame();
+    const WorkCounters shownAgain = back.Delta();
+    twin.Frame();
+    const float caught = shown(*held);
+    std::cout << "  " << name << " scrolled out: " << unseen.frame.tickCalls << " ticks, " << (deadlinesOnly ? "a deadline" : "frames")
+              << " requested; shown again: " << shownAgain.frame.tickCatchUps << " caught up, position " << caught << " (seen twin " << shown(*seen) << ")\n";
+    Check(unseen.frame.tickCalls == 0u && deadlinesOnly, "W5.4: a moving selection scrolled out is held: 0 ticks, only its settle deadline asked for");
+    Check(shownAgain.frame.tickCatchUps == 1u, "W5.4: the frame that shows it again catches it up once, before it paints");
+    Check(caught == shown(*seen) && caught > start && caught < static_cast<float>(target),
+          "W5.4: shown again, it is where the clock puts it, equal to its seen twin, still in flight");
+}
+
+inline void TestSelectionMotionHeldWhileUnseen()
+{
+    RunSelectionHeldWhileUnseen<DxUi::PageIndicator>("PageIndicator",
+                                                     [](DxUi::Panel& parent)
+    {
+        auto* const indicator = parent.AddChild<DxUi::PageIndicator>();
+        indicator->SetBounds(D2D1::RectF(8.0f, 8.0f, 280.0f, 28.0f));
+        indicator->SetPageCount(5u);
+        return indicator;
+    },
+                                                     [](const DxUi::PageIndicator& indicator) { return indicator.DebugGetShownSelectionPosition(); },
+                                                     4u);
+    RunSelectionHeldWhileUnseen<DxUi::TabControl>("TabControl",
+                                                  [](DxUi::Panel& parent)
+    {
+        auto* const tabs = parent.AddChild<DxUi::TabControl>();
+        tabs->SetBounds(D2D1::RectF(8.0f, 8.0f, 280.0f, 100.0f));
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+        return tabs;
+    },
+                                                  // The chrome's left edge in tab units: 0 on the first tab, 1 on the second.
+                                                  [](const DxUi::TabControl& tabs)
+    {
+        const float first  = tabs.DebugGetTabRect(0u).left;
+        const float second = tabs.DebugGetTabRect(1u).left;
+        return (tabs.DebugGetSelectionIndicatorRect().left - first) / (second - first);
+    },
+                                                  1u);
+    std::cout << "PASS a moving PageIndicator and TabControl selection is held while unseen and caught up when shown\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestLoneUnseenLoop();
     TestSchedulingIgnoresThePaintRegionSwitch();
     TestUnseenTransitionLandsOnce();
     TestTransitionUnseenHalfway();
+    TestSelectionMotionHeldWhileUnseen();
     TestDisclosureLongDeltaLandsWhereTheClockSays();
     TestTreeRowsOutOfViewNeedNoTicks();
+    TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch();
     TestCatchUpCostWithAThousandHeldRequests();
     TestUnseenCaretCost();
     TestStoppedWhileUnseenFreezesAtTheClockPhase();

@@ -1,6 +1,6 @@
 # W4.10 paint regions and culling
 
-Plan item `W4.10` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md), the
+Plan item `W4.10` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md), the
 mechanism of wave W4 after the [W4.0](../W4.0/README.md) no-go. The contract is
 [performance and resources, "Paint region"](../../../Specs/Core/Core_PerformanceAndResources.md#paint-region) and
 [controls and layout, "Painted extent"](../../../Specs/UI/UI_ControlsAndLayout.md#painted-extent).

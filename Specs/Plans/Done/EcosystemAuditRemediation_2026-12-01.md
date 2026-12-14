@@ -8,7 +8,7 @@ Review the exact performance branch before implementation. The audit used `d7c18
 
 Use this plan for the open audit fixes and characterization. Update the linked Remaining Work, Performance and Motion,
 and explicit-state-machine items when a shared slice advances. [Remaining work](../WIP/RemainingWork_2026-11-04.md) ·
-[Performance and Motion](../WIP/PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md).
+[Performance and Motion](PerformanceAndMotion_2026-11-13.md) · [Explicit state machines](ExplicitStateMachines_2026-11-10.md).
 
 The [PR #374 review and closeout](PR374Closeout_2026-12-03.md) records the 22 delivered items, the review
 dispositions and the native Release qualification on the merged tree.
@@ -32,7 +32,7 @@ dispositions and the native Release qualification on the merged tree.
 ### DX-09 Stop dispatch when a painting tree detaches
 
 - [x] Compare the attachment or current-tree identity at callback boundaries in panel traversal, overlays, initial batch flush, and embedded traversal where shared. Keep the old tree and needed resources alive through the draw unwind. Retire pacer, formats, and shared attachment state at the owner-defined safe point. A weak token remaining alive does not imply the attachment remains current. (`ActivePaintTreeFrame` / `PaintTreeAccess::IsCurrent` checked across `ForEachPanelChildCallback`, `ScrollPanel`, `PageHost`, and `FlushInitialRootChildBatch` in native and embedded hosts; verified by `TestNativePanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint`, `TestEmbeddedPanelStopsTraversalWhenChildDetachesOrReplacesRootDuringPaint`, and retained nested-capture tests.)
-- Use a deterministic first child that detaches or replaces the root during paint. Assert no later child or overlay call on the retired attachment, safe clip/draw unwinding, and a clean next frame when reattached. Retain the distinct nested-capture test. Treat an actual UAF as unproven until an ownership trace or run witnesses it. [Panel traversal](../../../src/Controls/DxUi.Controls.cpp#L1656) · [Existing branch plan and tests](../WIP/PerformanceAndMotion_2026-11-13.md)
+- Use a deterministic first child that detaches or replaces the root during paint. Assert no later child or overlay call on the retired attachment, safe clip/draw unwinding, and a clean next frame when reattached. Retain the distinct nested-capture test. Treat an actual UAF as unproven until an ownership trace or run witnesses it. [Panel traversal](../../../src/Controls/DxUi.Controls.cpp#L1656) · [Existing branch plan and tests](PerformanceAndMotion_2026-11-13.md)
 
 - PR #374 verifies that native paint-time root replacement discards the old capture and that the replacement
   paints a complete frame. The final matrix also exercised embedded page replacement and early exit in Grid and Tree

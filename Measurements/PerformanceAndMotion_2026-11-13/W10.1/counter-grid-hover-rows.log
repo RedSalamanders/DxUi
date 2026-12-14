@@ -1,0 +1,20 @@
+  FX9 hover step 1: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 2: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 3: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 4: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 5: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 6: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 7: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 8: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 9: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 10: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 11: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 12: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 13: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 14: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 15: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 16: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 17: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 18: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+  FX9 hover step 19: regionFull 0, pixels 45920, paints 2, Grid cells asked 12, Tree rows asked 0, cell glyph-run draws 10
+PASS W10.1 FX9 Grid hover repaints only its rows

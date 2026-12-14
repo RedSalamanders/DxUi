@@ -1,0 +1,16 @@
+  FX2 warm: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 0 (max 0 per step)
+  FX2 open: single-line measuring layouts 500 (max 500 per step), item widths measured 500, popup placements 2 (max 2 per step)
+  FX2 hover: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 0 (max 0 per step)
+  FX2 close: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 0 (max 0 per step)
+  FX2 type: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 4 (max 1 per step)
+  FX2 fit-open: single-line measuring layouts 100 (max 100 per step), item widths measured 100, popup placements 2 (max 2 per step)
+  FX2 fit-hover: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 0 (max 0 per step)
+  FX2 fit-close: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 0 (max 0 per step)
+  FX2 history: single-line measuring layouts 0 (max 0 per step), item widths measured 0, popup placements 0 (max 0 per step)
+PASS FX2 popup layout gate: first opens measure 500 and 100 items once; hover, typing and repaints measure 0
+PASS ComboBox popup: retained widths equal the per-layout measurement in 240 comparisons over 8 item sets
+PASS ComboBox popup widths follow the host typography revision
+  parity embedded combo-popup seed 0x000000005EED0211: 40 steps, 0 differences
+  parity embedded combo-popup seed 0x000000005EED0212: 40 steps, 0 differences
+  parity embedded combo-popup seed 0x000000005EED0213: 40 steps, 0 differences
+FAILED: incremental-versus-fresh oracle, embedded host, script combo-popup-acrylic, seed 0x000000005EED0251, step 14 (wheel over the popup): 14776 BGRA pixels differ inside (149,102)-(406,207); first at (150,102): incremental 6E665B8C fresh 6E665B8D; control root/0 (class DxUi::Label). Replay alone: set DXUI_PARITY_SEED=0x000000005EED0251 and run DxUi.EmbeddedTests.exe --test-incremental-parity

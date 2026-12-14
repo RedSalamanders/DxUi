@@ -1,6 +1,6 @@
 # W0.3 memory metrics: first receipts
 
-Plan item: `W0.3` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item: `W0.3` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [memory metrics](../../../Specs/Core/Core_PerformanceAndResources.md#memory-metrics).
 
 ## Scenario and provenance

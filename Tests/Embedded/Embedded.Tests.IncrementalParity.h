@@ -54,12 +54,25 @@ struct EmbeddedParityScene final
     bool dragging  = false;
     uint64_t clock = kClockStartMs;
     UINT dpi       = 96u;
+    float paintDpi = 96.0f; // the DPI Prepare paints at: `dpi`, or a float one (SetPaintDpi)
+    // The application's clock between advances: 0, a stopped clock (the timeline moves only with an advance), until a script
+    // moves it without a tick (MoveClockWithoutTick, W5.3); from then on it reads the scene's clock.
+    uint64_t applicationClockMs = 0u;
+    [[nodiscard]] static uint64_t ApplicationClock(void* context) noexcept
+    {
+        return static_cast<const EmbeddedParityScene*>(context)->applicationClockMs;
+    }
 
     explicit EmbeddedParityScene(ID3D11Device* device)
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(device, graphics), "parity graphics pool");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "parity view attachment");
+        Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{.context = this, .requestPreparation = nullptr, .nowTickMs = &ApplicationClock}),
+           "parity view attachment");
+        // An attachment continues the host's timeline from the clock it read before: for a new host, the process's clock.
+        // Both scenes of a script start at the frozen clock's start instead, so that a spinner or a caret drawn at the first
+        // frame is at the same phase in both, however far apart in wall time they were made (W10.1 round G2).
+        view.Controls().DebugSetAnimationClockForTest(clock);
     }
     ~EmbeddedParityScene()
     {
@@ -80,15 +93,15 @@ struct EmbeddedParityScene final
     }
     [[nodiscard]] UINT WidthPx() const noexcept
     {
-        return static_cast<UINT>(std::lround(kSceneDip.width * static_cast<float>(dpi) / 96.0f));
+        return static_cast<UINT>(std::lround(kSceneDip.width * paintDpi / 96.0f));
     }
     [[nodiscard]] UINT HeightPx() const noexcept
     {
-        return static_cast<UINT>(std::lround(kSceneDip.height * static_cast<float>(dpi) / 96.0f));
+        return static_cast<UINT>(std::lround(kSceneDip.height * paintDpi / 96.0f));
     }
     void Pointer(ParityPointer kind, D2D1_POINT_2F dip, float wheelDelta = 0.0f)
     {
-        const float scale = static_cast<float>(dpi) / 96.0f;
+        const float scale = paintDpi / 96.0f;
         DxUi::PointerEvent event{};
         event.xPixels    = std::round(dip.x * scale);
         event.yPixels    = std::round(dip.y * scale);
@@ -114,13 +127,29 @@ struct EmbeddedParityScene final
     }
     void SetDpi(UINT value)
     {
-        dpi = value;
+        dpi      = value;
+        paintDpi = static_cast<float>(value);
+    }
+    // An application's float DPI (a composition scale such as 1.328): the view paints its surface at it (W5.13 review M2).
+    void SetPaintDpi(float value)
+    {
+        dpi      = static_cast<UINT>(value);
+        paintDpi = value;
     }
     void Advance(uint64_t milliseconds)
     {
         clock += milliseconds;
+        if (applicationClockMs != 0u)
+            applicationClockMs = clock;
         if (AnimationRequested(view.GetAnimationRequest()))
             static_cast<void>(view.AdvanceAnimation(clock));
+    }
+    // W5.3: the application's clock moves on and the next preparation paints with no advance before it (an application that
+    // prepares a frame for another reason: input, a resize, its own schedule).
+    void MoveClockWithoutTick(uint64_t milliseconds) noexcept
+    {
+        clock += milliseconds;
+        applicationClockMs = clock;
     }
     [[nodiscard]] ParityFrame Capture(bool fresh)
     {
@@ -134,7 +163,7 @@ struct EmbeddedParityScene final
         HRESULT prepared = S_FALSE;
         for (int turn = 0; turn < 512; ++turn)
         {
-            prepared = view.Prepare(WidthPx(), HeightPx(), static_cast<float>(dpi));
+            prepared = view.Prepare(WidthPx(), HeightPx(), paintDpi);
             if (FAILED(prepared) && prepared != E_ABORT)
                 Fail(std::format("embedded parity preparation failed: 0x{:08X}", static_cast<uint32_t>(prepared)));
             if (prepared == S_FALSE && ! view.NeedsPreparation())
@@ -162,7 +191,7 @@ struct EmbeddedParityScene final
         ParityFrame frame;
         frame.widthPx  = surface.widthPx;
         frame.heightPx = surface.heightPx;
-        frame.dpi      = static_cast<float>(dpi);
+        frame.dpi      = paintDpi;
         frame.bgra     = std::move(surface.bgraPixels);
         frame.controls = CollectControls(Host());
         frame.uia      = DescribeUia(provider.get());

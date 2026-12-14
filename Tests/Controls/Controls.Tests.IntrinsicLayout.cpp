@@ -714,6 +714,11 @@ void TestButtonPreparedIconTextLayoutMatchesDrawTextW()
         radio->SetVariant(ButtonVariant::IconOnly);
         radio->SetBounds(D2D1::RectF(272.25f, 28.5f, 372.25f, 128.5f));
         host.SetRoot(std::move(root));
+        // The state changes below (hover, enabled, pressed, contrast) move the Button family's motion fields (W5.4), so each
+        // capture of one parity check samples them at one instant: the host's animation clock holds still.
+        const uint64_t testClockMs = GetTickCount64();
+        host.DebugSetAnimationClockForTest(testClockMs);
+        host.DebugSetAnimationClockOwnsWakesForTest(true);
         ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
         std::cout << "prepared icon layout host font role=" << (host.HasFluentIconFont() ? "Icon" : "Body")
                   << "; glyph fallback is resolved by DirectWrite and has no per-glyph face query in this SDK\n";
@@ -951,6 +956,8 @@ void TestButtonPreparedIconTextLayoutMatchesDrawTextW()
         static_cast<void>(host.HandleMessage(window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(0, 0), handled));
         const auto idleHyperlink = capture();
         static_cast<void>(host.HandleMessage(window.Hwnd(), WM_MOUSEMOVE, 0u, MAKELPARAM(x, y), handled));
+        // The underline fades in with the hover (W5.4): the clock moves past the fade, so the capture shows it landed.
+        host.DebugSetAnimationClockForTest(testClockMs + 2'000u);
         const auto hoveredHyperlink = capture();
         Require(handled && button->IsHovered() && button->DebugGetPreparedHyperlinkWidthDip() > 0.f && button->DebugGetHyperlinkMeasureCount() > 0u,
                 "first hovered hyperlink frame uses a prepared nonempty underline");
@@ -964,7 +971,7 @@ void TestButtonPreparedIconTextLayoutMatchesDrawTextW()
                                                                               hoveredHyperlink.bgraPixels.data() + offset + 4u,
                                                                               idleHyperlink.bgraPixels.data() + offset);
             }
-        Require(underlinePixelChanged, "the first hovered capture contains the underline pixels");
+        Require(underlinePixelChanged, "the hovered capture, its fade landed, contains the underline pixels");
         const auto layouts  = testSingleLineMeasureLayoutCreations;
         const auto measures = button->DebugGetHyperlinkMeasureCount();
         for (unsigned repeat = 0u; repeat < 8u; ++repeat)
@@ -1029,6 +1036,263 @@ void TestButtonPreparedIconTextLayoutHidePreservesWarmSibling()
     Require(WaitForDxUiEventWithSentMessagesUntil(fixture.native_handle(), GetTickCount64() + 30000u) == WAIT_OBJECT_0,
             "the isolated sibling fixture finishes including owner-thread cleanup");
     fixture.join();
+}
+
+// The gallery's high-contrast colours with a chosen accent; returns the largest contrast ratio, read from the captured pixels,
+// between the background and any pixel of an enabled, resting Hyperlink button.
+[[nodiscard]] double HyperlinkInkContrastInHighContrast(uint32_t accentArgb)
+{
+    double best = 0.0;
+    std::jthread fixture([&]
+    {
+        const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+        DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+        Require(blocker.Start(), "the high-contrast hyperlink fixture cannot activate or focus desktop windows");
+        AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+        auto& host = window.Host();
+        ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+        colors.backgroundArgb          = 0xFF000000u;
+        colors.textArgb                = 0xFFFFFFFFu;
+        colors.selectionBackgroundArgb = 0xFF003B80u;
+        colors.selectionTextArgb       = 0xFFFFFFFFu;
+        colors.accentArgb              = accentArgb;
+        colors.darkMode                = TRUE;
+        colors.darkBase                = TRUE;
+        colors.highContrast            = TRUE;
+        ThemePalette theme             = MakeThemePalette(colors);
+        theme.reducedMotion            = true;
+        host.SetTheme(theme);
+        auto root  = std::make_unique<Panel>();
+        auto* link = root->AddChild<Button>(L"Learn more");
+        link->SetVariant(ButtonVariant::Hyperlink);
+        link->SetBounds(D2D1::RectF(12.f, 12.f, 172.f, 40.f));
+        host.SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        host.Invalidate();
+        WindowHostBitmapCapture pixels;
+        Require(host.DebugCaptureBitmap(pixels) && pixels.widthPx > 0u && pixels.heightPx > 0u, "capture the resting hyperlink");
+        const auto luminanceAt = [&](UINT column, UINT row)
+        {
+            const size_t offset = (static_cast<size_t>(row) * pixels.widthPx + column) * 4u;
+            return Detail::RelativeLuminanceFromSrgb(
+                pixels.bgraPixels[offset + 2u] / 255.0, pixels.bgraPixels[offset + 1u] / 255.0, pixels.bgraPixels[offset] / 255.0);
+        };
+        const double background = luminanceAt(pixels.widthPx - 4u, pixels.heightPx - 4u);
+        const UINT left         = static_cast<UINT>(host.DipsToPixels(12.f));
+        const UINT top          = static_cast<UINT>(host.DipsToPixels(12.f));
+        const UINT right        = (std::min)(pixels.widthPx, static_cast<UINT>(host.DipsToPixels(172.f)));
+        const UINT bottom       = (std::min)(pixels.heightPx, static_cast<UINT>(host.DipsToPixels(40.f)));
+        for (UINT row = top; row < bottom; ++row)
+            for (UINT column = left; column < right; ++column)
+                best = (std::max)(best, Detail::ContrastRatioFromRelativeLuminance(luminanceAt(column, row), background));
+    });
+    Require(WaitForDxUiEventWithSentMessagesUntil(fixture.native_handle(), GetTickCount64() + 30000u) == WAIT_OBJECT_0,
+            "the high-contrast hyperlink fixture finishes including owner-thread cleanup");
+    fixture.join();
+    return best;
+}
+
+void TestHyperlinkInkReadsInHighContrast()
+{
+    const double contrast = HyperlinkInkContrastInHighContrast(0xFFFFFF00u);
+    Require(contrast >= 4.5, std::format("the Hyperlink ink reads on the window in high contrast (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestHyperlinkInkFallsBackToTextWhenTheAccentDoesNotRead()
+{
+    const double contrast = HyperlinkInkContrastInHighContrast(0xFF003B80u);
+    Require(contrast >= 4.5, std::format("the Hyperlink ink falls back to the text colour (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestHyperlinkInkOutsideHighContrastIsTheSelectionFill()
+{
+    for (const bool dark : {false, true})
+    {
+        const ThemePalette theme = MakeDefaultThemePalette(dark);
+        const auto same          = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+        Require(same(ResolveHyperlinkInk(theme, true), theme.selectionFill), "an enabled Hyperlink outside high contrast keeps the selection fill");
+        Require(same(ResolveHyperlinkInk(theme, false), theme.disabledText), "a disabled Hyperlink keeps the disabled text colour");
+    }
+}
+
+// The gallery's high-contrast colours with a chosen accent; returns the largest contrast ratio, read from the captured pixels,
+// between the background and any pixel of the filled half of a determinate ProgressBar at rest.
+[[nodiscard]] double ProgressBarFillContrastInHighContrast(uint32_t accentArgb)
+{
+    double best = 0.0;
+    std::jthread fixture([&]
+    {
+        const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+        DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+        Require(blocker.Start(), "the high-contrast progress fixture cannot activate or focus desktop windows");
+        AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+        auto& host = window.Host();
+        ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+        colors.backgroundArgb          = 0xFF000000u;
+        colors.textArgb                = 0xFFFFFFFFu;
+        colors.selectionBackgroundArgb = 0xFF003B80u;
+        colors.selectionTextArgb       = 0xFFFFFFFFu;
+        colors.accentArgb              = accentArgb;
+        colors.darkMode                = TRUE;
+        colors.darkBase                = TRUE;
+        colors.highContrast            = TRUE;
+        ThemePalette theme             = MakeThemePalette(colors);
+        theme.reducedMotion            = true;
+        host.SetTheme(theme);
+        auto root = std::make_unique<Panel>();
+        auto* bar = root->AddChild<ProgressBar>();
+        bar->SetMinimum(0.0);
+        bar->SetMaximum(100.0);
+        bar->SetValue(50.0);
+        bar->SetBounds(D2D1::RectF(12.f, 12.f, 212.f, 36.f));
+        host.SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        host.Invalidate();
+        WindowHostBitmapCapture pixels;
+        Require(host.DebugCaptureBitmap(pixels) && pixels.widthPx > 0u && pixels.heightPx > 0u, "capture the resting progress bar");
+        const auto luminanceAt = [&](UINT column, UINT row)
+        {
+            const size_t offset = (static_cast<size_t>(row) * pixels.widthPx + column) * 4u;
+            return Detail::RelativeLuminanceFromSrgb(
+                pixels.bgraPixels[offset + 2u] / 255.0, pixels.bgraPixels[offset + 1u] / 255.0, pixels.bgraPixels[offset] / 255.0);
+        };
+        const double background = luminanceAt(pixels.widthPx - 4u, pixels.heightPx - 4u);
+        // The filled part: the left half of the bar, inset from the rounded end and from the midpoint.
+        const UINT left   = static_cast<UINT>(host.DipsToPixels(20.f));
+        const UINT top    = static_cast<UINT>(host.DipsToPixels(12.f));
+        const UINT right  = (std::min)(pixels.widthPx, static_cast<UINT>(host.DipsToPixels(104.f)));
+        const UINT bottom = (std::min)(pixels.heightPx, static_cast<UINT>(host.DipsToPixels(36.f)));
+        for (UINT row = top; row < bottom; ++row)
+            for (UINT column = left; column < right; ++column)
+                best = (std::max)(best, Detail::ContrastRatioFromRelativeLuminance(luminanceAt(column, row), background));
+    });
+    Require(WaitForDxUiEventWithSentMessagesUntil(fixture.native_handle(), GetTickCount64() + 30000u) == WAIT_OBJECT_0,
+            "the high-contrast progress fixture finishes including owner-thread cleanup");
+    fixture.join();
+    return best;
+}
+
+void TestProgressBarFillShowsInHighContrast()
+{
+    const double contrast = ProgressBarFillContrastInHighContrast(0xFFFFFF00u);
+    Require(contrast >= 4.5, std::format("the ProgressBar fill shows on the window in high contrast (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestProgressBarFillFallsBackToTextWhenTheAccentDoesNotRead()
+{
+    const double contrast = ProgressBarFillContrastInHighContrast(0xFF003B80u);
+    Require(contrast >= 4.5, std::format("the ProgressBar fill falls back to the text colour (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestProgressBarFillOutsideHighContrastIsTheSelectionFill()
+{
+    for (const bool dark : {false, true})
+    {
+        const ThemePalette theme = MakeDefaultThemePalette(dark);
+        const auto same          = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+        Require(same(ResolveProgressBarVisualStyle(theme).progressFill, theme.selectionFill), "outside high contrast the ProgressBar keeps the selection fill");
+    }
+}
+
+// The gallery's high-contrast colours; the selection fill is dark on the dark window (about 1.94 to 1) unless `brightSelection`.
+[[nodiscard]] ThemePalette MakeHighContrastMarkPalette(bool brightSelection, bool highContrast = true)
+{
+    ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+    colors.backgroundArgb          = 0xFF000000u;
+    colors.textArgb                = 0xFFFFFFFFu;
+    colors.selectionBackgroundArgb = brightSelection ? 0xFF1AEBFFu : 0xFF003B80u;
+    colors.selectionTextArgb       = brightSelection ? 0xFF000000u : 0xFFFFFFFFu;
+    colors.accentArgb              = 0xFFFFFF00u;
+    colors.darkMode                = TRUE;
+    colors.darkBase                = TRUE;
+    colors.highContrast            = highContrast ? TRUE : FALSE;
+    return MakeThemePalette(colors);
+}
+
+[[nodiscard]] double ContrastOnTheWindow(const ThemePalette& theme, const D2D1_COLOR_F& color)
+{
+    return Detail::ContrastRatioFromRelativeLuminance(
+        Detail::RelativeLuminanceFromSrgb(color.r, color.g, color.b),
+        Detail::RelativeLuminanceFromSrgb(theme.windowBackground.r, theme.windowBackground.g, theme.windowBackground.b));
+}
+
+[[nodiscard]] bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+void TestHighContrastFocusStrokeReadsOnTheWindow()
+{
+    const ThemePalette theme = MakeHighContrastMarkPalette(false);
+    const double stroke      = ContrastOnTheWindow(theme, theme.focusStroke);
+    Require(stroke >= 4.5, std::format("the focus stroke reads on the window in high contrast ({:.2f} to 1)", stroke).c_str());
+    const TextFieldVisualStyle field = ResolveTextFieldVisualStyle(theme, true, false, true, true, std::nullopt);
+    const double caret               = ContrastOnTheWindow(theme, field.caret);
+    const double border              = ContrastOnTheWindow(theme, field.border);
+    Require(caret >= 4.5, std::format("the caret reads on the window in high contrast ({:.2f} to 1)", caret).c_str());
+    Require(border >= 4.5, std::format("the focused field border reads on the window in high contrast ({:.2f} to 1)", border).c_str());
+}
+
+void TestHighContrastMarksKeepASelectionColourThatReads()
+{
+    const ThemePalette theme = MakeHighContrastMarkPalette(true);
+    Require(SameColor(theme.focusStroke, BlendColor(theme.selectionFill, theme.selectionText, 0.10f)), "a selection colour that reads keeps the focus stroke");
+    Require(SameColor(ResolveHyperlinkInk(theme, true), theme.selectionFill), "a selection colour that reads is kept for the Hyperlink");
+    Require(SameColor(ResolveProgressBarVisualStyle(theme).progressFill, theme.selectionFill),
+            "a selection colour that reads is kept for the ProgressBar fill");
+}
+
+void TestHighContrastFocusStrokeLeavesDerivedColoursAlone()
+{
+    const ThemePalette theme   = MakeHighContrastMarkPalette(false);
+    const D2D1_COLOR_F derived = BlendColor(theme.selectionFill, theme.selectionText, 0.10f);
+    const auto rgb             = [&](const D2D1_COLOR_F& c) { return c.r == derived.r && c.g == derived.g && c.b == derived.b; };
+    Require(rgb(theme.hoverFill) && rgb(theme.pressedFill), "hover and pressed fills keep the colour derived from the unadjusted stroke");
+    Require(SameColor(theme.inputBorder, BlendColor(theme.border, derived, 0.18f)), "the input border keeps its derivation");
+    Require(SameColor(theme.buttonBorder, BlendColor(theme.border, derived, 0.12f)), "the button border keeps its derivation");
+    Require(SameColor(theme.buttonHotFill, BlendColor(theme.buttonFill, derived, 0.10f)), "the hot button fill keeps its derivation");
+    Require(SameColor(theme.buttonPressedFill, BlendColor(theme.buttonFill, derived, 0.18f)), "the pressed button fill keeps its derivation");
+    const ThemePalette plain = MakeHighContrastMarkPalette(false, false);
+    Require(SameColor(plain.focusStroke, BlendColor(plain.selectionFill, plain.selectionText, 0.10f)), "outside high contrast the focus stroke is unchanged");
+}
+
+void TestHighContrastRowMarksReadOnTheWindow()
+{
+    const ThemePalette theme = MakeHighContrastMarkPalette(false);
+    const auto require       = [&](const D2D1_COLOR_F& color, const char* what)
+    {
+        const double contrast = ContrastOnTheWindow(theme, color);
+        Require(contrast >= 4.5, std::format("{} reads on the window in high contrast ({:.2f} to 1)", what, contrast).c_str());
+    };
+    require(ResolveGridBusyColor(theme, theme.text, false), "the Grid busy colour");
+    require(ResolveGridHeaderVisualStyle(theme).busyGlyph, "the Grid header busy glyph");
+    require(ResolveGridProgressVisualStyle(theme, theme.windowBackground, theme.text, false).fill, "the Grid progress fill");
+    require(ResolveListIconColor(theme, theme.text, false), "the unselected row icon");
+}
+
+void TestHighContrastRowMarksKeepWhatReadsAndWhatIsOutsideHighContrast()
+{
+    for (const bool highContrast : {true, false})
+    {
+        for (const bool bright : {true, false})
+        {
+            if (highContrast && ! bright)
+                continue; // the dark selection palette is the corrected case
+            const ThemePalette theme = MakeHighContrastMarkPalette(bright, highContrast);
+            Require(SameColor(ResolveGridBusyColor(theme, theme.text, false), theme.selectionFill), "the Grid busy colour keeps the selection fill");
+            Require(SameColor(ResolveGridHeaderVisualStyle(theme).busyGlyph, theme.selectionFill), "the Grid header busy glyph keeps the selection fill");
+            Require(SameColor(ResolveGridProgressVisualStyle(theme, theme.windowBackground, theme.text, false).fill, theme.selectionFill),
+                    "the Grid progress fill keeps the selection fill");
+            Require(SameColor(ResolveListIconColor(theme, theme.text, false), BlendColor(theme.selectionFill, theme.text, 0.25f)),
+                    "the unselected row icon keeps its blend");
+        }
+    }
+    for (const auto& theme : {MakeHighContrastMarkPalette(false), MakeHighContrastMarkPalette(true), MakeHighContrastMarkPalette(false, false)})
+    {
+        Require(SameColor(ResolveGridBusyColor(theme, theme.selectionText, true), theme.selectionText),
+                "a selected row's busy colour is the text colour passed");
+        Require(SameColor(ResolveListIconColor(theme, theme.selectionText, true), theme.selectionText), "a selected row's icon is the text colour passed");
+    }
 }
 
 void TestEmbeddedVisualSurfaceReleaseCanDetachHost()
@@ -3137,6 +3401,17 @@ void RunIntrinsicLayoutTests()
     DXUI_RUN_TEST(TestButtonContentFontSizeNativeGlyphPaintCacheAndGeneration);
     DXUI_RUN_TEST(TestButtonPreparedIconTextLayoutMatchesDrawTextW);
     DXUI_RUN_TEST(TestButtonPreparedIconTextLayoutHidePreservesWarmSibling);
+    DXUI_RUN_TEST(TestHyperlinkInkReadsInHighContrast);
+    DXUI_RUN_TEST(TestProgressBarFillShowsInHighContrast);
+    DXUI_RUN_TEST(TestProgressBarFillFallsBackToTextWhenTheAccentDoesNotRead);
+    DXUI_RUN_TEST(TestProgressBarFillOutsideHighContrastIsTheSelectionFill);
+    DXUI_RUN_TEST(TestHyperlinkInkFallsBackToTextWhenTheAccentDoesNotRead);
+    DXUI_RUN_TEST(TestHyperlinkInkOutsideHighContrastIsTheSelectionFill);
+    DXUI_RUN_TEST(TestHighContrastFocusStrokeReadsOnTheWindow);
+    DXUI_RUN_TEST(TestHighContrastMarksKeepASelectionColourThatReads);
+    DXUI_RUN_TEST(TestHighContrastFocusStrokeLeavesDerivedColoursAlone);
+    DXUI_RUN_TEST(TestHighContrastRowMarksReadOnTheWindow);
+    DXUI_RUN_TEST(TestHighContrastRowMarksKeepWhatReadsAndWhatIsOutsideHighContrast);
     DXUI_RUN_TEST(TestEmbeddedVisualSurfaceReleaseCanDetachHost);
     DXUI_RUN_TEST(TestEmbeddedVisualCancellationCanReenterDetach);
     DXUI_RUN_TEST(TestEmbeddedVisualPreparationCanDetachHost);

@@ -1,6 +1,6 @@
 # W2.5 Grid data paths: before and after on FX3
 
-Plan item `W2.5` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); contract
+Plan item `W2.5` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); contract
 "Grid data caches" in [controls and layout](../../../Specs/UI/UI_ControlsAndLayout.md#grid-data-caches).
 
 - **Scenario**: fixture `FX3` ([definition](../../../Tests/Embedded/Embedded.Tests.PerformanceFixtureFx3.h)): a 2,048-row Grid

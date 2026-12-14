@@ -576,7 +576,15 @@ public:
         }
 
         // The nearest caret position for any point; the store applies the GetACPFromPoint flags and character boxes.
-        const D2D1_POINT_2F queryPoint = D2D1::Point2F(pointDip->x, pointDip->y);
+        // W5.3: the point is as shown; the control hit tests in its laid out space. The exact inverse of the mapping of
+        // GetRangeScreenRect (render transforms and the scrolls around the control). A mapping that cannot be inverted shows
+        // nothing of the control, so the point is not one it can use (as for a screen point outside the window).
+        const std::optional<D2D1_POINT_2F> mappedPoint = RenderEffectsAccess::TryMapPointIn(*control, D2D1::Point2F(pointDip->x, pointDip->y));
+        if (! mappedPoint)
+        {
+            return TS_E_INVALIDPOS;
+        }
+        const D2D1_POINT_2F queryPoint = *mappedPoint;
         if (const std::optional<size_t> hitIndex = control->TryHitTestTextInputPoint(*_host, queryPoint); hitIndex.has_value())
         {
             *pacp = ToAcp((std::min)(hitIndex.value(), state.View().size()));
@@ -614,7 +622,7 @@ public:
             return TS_E_NOLAYOUT;
         }
 
-        *prc       = DipRectToScreenRect(*_host, rectDip.value());
+        *prc       = DipRectToScreenRect(*_host, RenderEffectsAccess::MapRectOut(*control, rectDip.value())); // W5.3: as shown
         *pfClipped = clipped ? TRUE : FALSE;
         return S_OK;
     }
@@ -624,17 +632,19 @@ public:
     }
     HRESULT GetScreenRect(RECT* prc) const noexcept override
     {
-        if (! GetLiveControl())
+        const Control* const control = GetLiveControl();
+        if (! control)
         {
             return TS_E_INVALIDPOS;
         }
 
-        const D2D1_RECT_F bounds = ResolveTextViewportBounds();
-        if (! IsTextStoreLayoutAvailable(bounds))
+        const D2D1_RECT_F viewport = ResolveTextViewportBounds();
+        if (! IsTextStoreLayoutAvailable(viewport))
         {
             *prc = RECT{};
             return TS_E_NOLAYOUT;
         }
+        const D2D1_RECT_F bounds = RenderEffectsAccess::MapRectOut(*control, viewport); // W5.3: as shown
         POINT topLeft{static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.left))), static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.top)))};
         POINT bottomRight{static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.right))),
                           static_cast<LONG>(std::lround(_host->DipsToPixels(bounds.bottom)))};

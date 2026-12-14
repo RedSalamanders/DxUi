@@ -1,6 +1,6 @@
 # W9.7 Accessibility snapshot residency
 
-Plan item W9.7 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior in
+Plan item W9.7 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior in
 [input and accessibility](../../../Specs/UI/UI_InputAndAccessibility.md#incremental-publication) ("what the library holds, and
 until when") and [record build cost](../../../Specs/UI/UI_InputAndAccessibility.md#record-build-cost) (memory).
 

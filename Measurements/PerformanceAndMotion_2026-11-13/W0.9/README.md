@@ -1,6 +1,6 @@
 # W0.9 presentation-mode comparison
 
-Plan item `W0.9` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); assumption `A5`
+Plan item `W0.9` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); assumption `A5`
 (the default native mode stays `HwndSwapChain` until this receipt has been reviewed). The receipt is
 [presentation-mode.json](presentation-mode.json). This page reports differences. It recommends no default: that is the developer's decision.
 

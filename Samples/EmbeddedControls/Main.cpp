@@ -278,7 +278,7 @@ struct App
                                                      float(GET_Y_LPARAM(lp)),
                                                      UINT(wp),
                                                      0.0f,
-                                                     DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())}))
+                                                     {DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())}}))
                         app->RefreshText();
                     if (app->View().Controls().GetCapturedControl())
                         SetCapture(hwnd);
@@ -313,7 +313,7 @@ struct App
                                                  float(GET_Y_LPARAM(lp)),
                                                  UINT(wp),
                                                  0.0f,
-                                                 DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())});
+                                                 {DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())}});
                     if (app->View().Controls().GetCapturedControl())
                         app->RefreshText();
                     app->ScheduleAnimation();
@@ -345,7 +345,7 @@ struct App
                                                      float(point.y),
                                                      GET_KEYSTATE_WPARAM(wp),
                                                      float(GET_WHEEL_DELTA_WPARAM(wp)),
-                                                     DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())});
+                                                     {DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())}});
                     return 0;
                 }
                 case WM_LBUTTONUP:
@@ -354,7 +354,7 @@ struct App
                                                      float(GET_Y_LPARAM(lp)),
                                                      UINT(wp),
                                                      0.0f,
-                                                     DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())}))
+                                                     {DxUi::PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())}}))
                         app->RefreshText();
                     if (! app->View().Controls().GetCapturedControl() && GetCapture() == hwnd)
                         ReleaseCapture();

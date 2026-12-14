@@ -1,6 +1,6 @@
 # W3.1 One frame scheduler per host
 
-Plan item `W3.1` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W3.1` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contract: [window hosting, "Frame schedule"](../../../Specs/Rendering/Rendering_Win32Host.md#frame-schedule).
 
 ## G1 on the native host in real time

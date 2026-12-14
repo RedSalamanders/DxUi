@@ -6,7 +6,9 @@
 
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
+#include "DxUi.ScrollMotion.h"
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +18,7 @@
 #include <exception>
 #include <format>
 #include <new>
+#include <numbers>
 #include <ranges>
 #include <stdexcept>
 #include <unordered_map>
@@ -41,7 +44,7 @@ constexpr size_t kCellGlyphRunSpareLimit = 64u;
 
 constexpr float kHeaderResizeHitDip          = 4.0f;
 constexpr float kHeaderReorderStartDip       = 6.0f;
-constexpr float kVisibleBoundaryEpsilonDip   = 0.001f;
+constexpr double kVisibleBoundaryEpsilonDip  = 0.001;
 constexpr uint64_t kSpinnerFrameDurationMs   = 120u;
 constexpr uint64_t kMarqueeCycleDurationMs   = 1400u;
 constexpr float kMarqueeBandFraction         = 0.32f;
@@ -51,7 +54,26 @@ constexpr float kCellTextLineFitToleranceDip = 0.01f;
 
 void ResetGridCellData(GridCellData& cellData) noexcept
 {
-    cellData.text.clear();
+    // W10.1 review L4, re-review finding 4: the binding only counts the fields of GridCellData (it names each one, so a field
+    // added to the type does not compile here until the list is brought up to date and the reset below is looked at). It is
+    // positional, so it checks the number of fields, never their order or names: the reset goes through each field by name.
+    [[maybe_unused]] auto& [textField,
+                            iconTextField,
+                            iconBitmapField,
+                            badgeTextField,
+                            tooltipTextField,
+                            iconIndexField,
+                            kindField,
+                            iconFontRoleField,
+                            textAlignmentField,
+                            multilineField,
+                            checkedField,
+                            enabledField,
+                            hasSwatchValueField,
+                            swatchArgbField,
+                            progressField,
+                            badgeToneField] = cellData;
+    cellData.text.clear(); // the strings keep their capacity
     cellData.iconText.clear();
     cellData.iconBitmap.reset();
     cellData.badgeText.clear();
@@ -68,6 +90,89 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     cellData.progress       = 0.0f;
     cellData.badgeTone      = AdornmentTone::Accent;
 }
+
+// W10.1: lends a Grid's scratch storage (Grid::_paintBodyItems) to one paint, so that a frame does not allocate it afresh. A
+// use nested in another (a model callback that re-enters the Grid) finds it lent and takes storage of the loan's own. The
+// storage is returned emptied, and only while the Grid lives: a callback may have destroyed it.
+template <typename Storage> class GridScratchLoan final
+{
+public:
+    GridScratchLoan(Storage& member, bool& lent, const std::weak_ptr<int>& lifetime) noexcept : _lifetime(lifetime)
+    {
+        if (lent)
+        {
+            _storage = &_own.emplace();
+            return;
+        }
+        lent     = true;
+        _lent    = &lent;
+        _storage = &member;
+    }
+    ~GridScratchLoan()
+    {
+        if (! _lent || _lifetime.expired())
+            return;
+        _storage->clear();
+        *_lent = false;
+    }
+    GridScratchLoan(const GridScratchLoan&)            = delete;
+    GridScratchLoan& operator=(const GridScratchLoan&) = delete;
+    GridScratchLoan(GridScratchLoan&&)                 = delete;
+    GridScratchLoan& operator=(GridScratchLoan&&)      = delete;
+    [[nodiscard]] Storage& operator*() const noexcept
+    {
+        return *_storage;
+    }
+
+private:
+    const std::weak_ptr<int>& _lifetime;
+    std::optional<Storage> _own;
+    Storage* _storage = nullptr;
+    bool* _lent       = nullptr;
+};
+
+// W10.1 (review H1): the cell a paint or a pointer move hands the model's GetCellData lives on the caller's stack, never in
+// the Grid: a model callback may destroy the Grid and still write the cell it was handed. Only the buffers of the Grid's
+// scratch cell (Grid::_scratchCellData) are reused: swapped into the local cell at the start and, while the Grid lives,
+// emptied and swapped back at the end (a swap of strings and a COM pointer allocates nothing). A use nested in another (a
+// model callback that re-enters the Grid) finds the scratch cell empty and grows buffers of its own.
+static_assert(std::is_nothrow_swappable_v<GridCellData>);
+class GridCellDataLoan final
+{
+public:
+    GridCellDataLoan(GridCellData& member, const uint32_t& releases, const std::weak_ptr<int>& lifetime) noexcept
+        : _member(member),
+          _releases(releases),
+          _releasesAtStart(releases),
+          _lifetime(lifetime)
+    {
+        std::swap(_cell, member);
+    }
+    ~GridCellDataLoan()
+    {
+        // A release during the use (the model's callback hid the Grid, removed it from its host or set another model) found the
+        // scratch cell empty: the buffers the use grew are not given back to a Grid that has just let its buffers go.
+        if (_lifetime.expired() || _releases != _releasesAtStart)
+            return;
+        ResetGridCellData(_cell); // keeps no model data: the text is cleared and the icon bitmap released
+        std::swap(_cell, _member);
+    }
+    GridCellDataLoan(const GridCellDataLoan&)            = delete;
+    GridCellDataLoan& operator=(const GridCellDataLoan&) = delete;
+    GridCellDataLoan(GridCellDataLoan&&)                 = delete;
+    GridCellDataLoan& operator=(GridCellDataLoan&&)      = delete;
+    [[nodiscard]] GridCellData& operator*() noexcept
+    {
+        return _cell;
+    }
+
+private:
+    GridCellData& _member;
+    const uint32_t& _releases;
+    const uint32_t _releasesAtStart;
+    const std::weak_ptr<int>& _lifetime;
+    GridCellData _cell;
+};
 
 [[nodiscard]] bool IsAnimatedCell(const GridCellData& cellData) noexcept
 {
@@ -118,6 +223,11 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     return text;
 }
 
+[[nodiscard]] double SanitizeNonNegative(double value) noexcept
+{
+    return (std::isfinite(value) && value > 0.0) ? value : 0.0;
+}
+
 [[nodiscard]] float ClampScroll(float value, float extent) noexcept
 {
     if (! std::isfinite(value) || ! std::isfinite(extent) || extent <= 0.0f)
@@ -163,18 +273,67 @@ void ResetGridCellData(GridCellData& cellData) noexcept
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-[[nodiscard]] size_t ResolveVisibleRowStartOffset(float offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
+// W10.3: pending cells draw nothing until the pending episode is this old, then their placeholders; a want held while the
+// list moves fast is sent once it has rested this long.
+constexpr uint64_t kPlaceholderGraceMs = 150u;
+constexpr uint64_t kRowWantRestMs      = 50u;
+// W10.3 slice 1b: a pending row's bars pulse over the curve.loop period: their opacity dips by this much at mid-period (full,
+// half, full: 1 - depth * (1 - cos(2 pi phase)) / 2), in steps this long from the instant the episode was shown. A step changes
+// a bar by about a dozen 8-bit levels a second, so one repaint of the bars' rows per step, not per frame.
+constexpr float kPlaceholderPulseDepth     = 0.5f;
+constexpr uint64_t kPlaceholderPulseStepMs = 50u;
+
+// The pulse step `nowMs` falls in, counted from the origin (0 at or before it).
+[[nodiscard]] uint64_t PlaceholderPulseStep(uint64_t originMs, uint64_t nowMs) noexcept
 {
-    const float safeRowHeightDip = std::max(1.0f, rowHeightDip);
-    const float normalizedOffset = std::max(0.0f, offsetDip) + kVisibleBoundaryEpsilonDip;
-    return std::min(maxRowCount, static_cast<size_t>(std::floor(normalizedOffset / safeRowHeightDip)));
+    return nowMs > originMs ? (nowMs - originMs) / kPlaceholderPulseStepMs : 0u;
 }
 
-[[nodiscard]] size_t ResolveVisibleRowEndOffset(float offsetDip, float rowHeightDip, size_t maxRowCount) noexcept
+// What one paint learns of an availability model's rows: the run it was last told, the view, and the pending rows painted.
+struct RowAvailabilityPaint final
 {
-    const float safeRowHeightDip = std::max(1.0f, rowHeightDip);
-    const float normalizedOffset = std::max(0.0f, offsetDip - kVisibleBoundaryEpsilonDip);
-    return std::min(maxRowCount, static_cast<size_t>(std::ceil(normalizedOffset / safeRowHeightDip)));
+    uint64_t nowMs      = 0u;
+    bool showBars       = false;
+    bool paintedPending = false;
+    size_t firstViewRow = SIZE_MAX;
+    size_t lastViewRow  = 0u;
+    size_t runFirst     = 0u;
+    ModelRowRun run{};
+    size_t pendingLow  = SIZE_MAX;
+    size_t pendingHigh = 0u;
+};
+
+// The state of rows asked in ascending order by one GetRowRun per run of rows sharing a state (never one per row).
+struct RowRunCursor final
+{
+    IGridRowAvailability* availability = nullptr;
+    size_t lastRow                     = 0u; // the run is asked no further than this row
+    size_t runFirst                    = 0u;
+    ModelRowRun run{};
+
+    [[nodiscard]] bool IsPending(size_t row)
+    {
+        if (row < runFirst || row - runFirst >= run.count)
+        {
+            const size_t maxCount = lastRow >= row ? lastRow - row + 1u : 1u;
+            ++Detail::Work().lists.gridRowRuns;
+            run       = availability->GetRowRun(row, maxCount);
+            run.count = std::clamp(run.count, size_t{1u}, maxCount);
+            runFirst  = row;
+        }
+        return run.state != ModelRowState::Ready;
+    }
+};
+
+// The width of a cell's placeholder bar, 40 to 85 % of its content in eight steps, by a hash of the row id and the column:
+// the same row always draws the same bars, and a column of them reads as ragged text rather than a striped fill.
+[[nodiscard]] float PlaceholderWidthFraction(uint64_t rowId, size_t columnIndex) noexcept
+{
+    uint64_t hash = (rowId * 0x9E37'79B9'7F4A'7C15ull) ^ ((static_cast<uint64_t>(columnIndex) + 1u) * 0xC2B2'AE3D'27D4'EB4Full);
+    hash ^= hash >> 31u;
+    hash *= 0xBF58'476D'1CE4'E5B9ull;
+    hash ^= hash >> 29u;
+    return 0.40f + 0.45f * static_cast<float>(hash & 7u) / 7.0f;
 }
 
 struct GridResolvedRowVisuals final
@@ -843,48 +1002,6 @@ struct GroupLayoutView
     }
 };
 
-// std::lower_bound and std::upper_bound as the standard library performs them, over the visible ordinals [0, count) by each
-// one's top: the probes and the answer are those of the same search over the listed visible rows, whatever the floats do.
-template <typename TopOf> [[nodiscard]] size_t LowerBoundOrdinal(size_t count, float value, const TopOf& topOf) noexcept
-{
-    size_t first = 0u;
-    while (count > 0u)
-    {
-        const size_t half   = count / 2u;
-        const size_t middle = first + half;
-        if (topOf(middle) < value)
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-        else
-        {
-            count = half;
-        }
-    }
-    return first;
-}
-
-template <typename TopOf> [[nodiscard]] size_t UpperBoundOrdinal(size_t count, float value, const TopOf& topOf) noexcept
-{
-    size_t first = 0u;
-    while (count > 0u)
-    {
-        const size_t half   = count / 2u;
-        const size_t middle = first + half;
-        if (value < topOf(middle))
-        {
-            count = half;
-        }
-        else
-        {
-            first = middle + 1u;
-            count -= half + 1u;
-        }
-    }
-    return first;
-}
-
 [[nodiscard]] bool EqualRowSelection(std::span<const uint64_t> lhs, std::span<const uint64_t> rhs) noexcept
 {
     return lhs.size() == rhs.size() && std::equal(lhs.begin(), lhs.end(), rhs.begin());
@@ -916,6 +1033,100 @@ void DrawGroupDisclosureGlyph(ControlHost& host, const D2D1_RECT_F& rect, bool c
     DrawDisclosureChevron(host, glyphRect, collapsed ? 0.0f : 1.0f, color, rightToLeft ? ChevronDirection::Left : ChevronDirection::Right);
 }
 } // namespace
+
+// W10.1: a Grid's visible items on the list extents (src/Support/ListExtents.h). In item order: for each group the rows before
+// it that no group holds, its header, then its rows unless it is collapsed; then the rows after the last group. The rows of a
+// collapsed group are not in the list (no item, no memory). Every row has the row height and every header the group-header
+// height, an exception of the list only when the two differ, so the list holds O(groups) bytes at most and none in the default
+// look. The mapping between rows and items stays the Grid's: the collapsed-row prefix of its group layout.
+struct Detail::GridRowExtents
+{
+    ListExtents list;
+    std::span<const GridGroupDesc> groups;
+    std::span<const size_t> collapsedBefore; // groups.size() + 1 entries; empty without groups
+    std::unique_ptr<size_t[]> ownPrefix;     // the prefix of a list of groups that is not the cached layout
+    size_t rowCount       = 0u;
+    float rowHeightDip    = 0.0f;
+    float headerHeightDip = 0.0f;
+    bool valid            = false;
+
+    GridRowExtents() noexcept                        = default;
+    GridRowExtents(const GridRowExtents&)            = delete;
+    GridRowExtents& operator=(const GridRowExtents&) = delete;
+    GridRowExtents(GridRowExtents&&)                 = delete;
+    GridRowExtents& operator=(GridRowExtents&&)      = delete;
+    ~GridRowExtents()                                = default;
+
+    [[nodiscard]] GroupLayoutView View() const noexcept
+    {
+        return GroupLayoutView{groups, collapsedBefore, rowCount};
+    }
+    // The item of a row: the visible rows and the group headers before it. A row of a collapsed group answers the item after
+    // its group's header (the top its rows would start at), as the row offsets always did.
+    [[nodiscard]] uint64_t ItemOfRow(size_t row) const noexcept
+    {
+        const GroupLayoutView view = View();
+        return static_cast<uint64_t>(view.VisibleBefore(row)) + view.GroupsAtOrBefore(row);
+    }
+    [[nodiscard]] uint64_t HeaderItem(size_t group) const noexcept
+    {
+        return static_cast<uint64_t>(groups[group].startRowIndex - collapsedBefore[group]) + group;
+    }
+    // The group headers among the items before `item`.
+    [[nodiscard]] size_t HeadersBefore(uint64_t item) const noexcept
+    {
+        size_t low  = 0u;
+        size_t high = groups.size();
+        while (low < high)
+        {
+            const size_t middle = low + ((high - low) / 2u);
+            if (HeaderItem(middle) < item)
+                low = middle + 1u;
+            else
+                high = middle;
+        }
+        return low;
+    }
+    // The rows among the items before `item`.
+    [[nodiscard]] size_t RowsBefore(uint64_t item) const noexcept
+    {
+        return static_cast<size_t>(item - HeadersBefore(item));
+    }
+
+    void Build(std::span<const GridGroupDesc> layoutGroups, std::span<const size_t> prefix, size_t rows, float rowHeight, float headerHeight)
+    {
+        if (prefix.empty() && ! layoutGroups.empty())
+        {
+            ownPrefix        = std::make_unique<size_t[]>(layoutGroups.size() + 1u);
+            size_t collapsed = 0u;
+            for (size_t index = 0u; index < layoutGroups.size(); ++index)
+            {
+                ownPrefix[index] = collapsed;
+                collapsed += layoutGroups[index].collapsed ? layoutGroups[index].rowCount : 0u;
+            }
+            ownPrefix[layoutGroups.size()] = collapsed;
+            prefix                         = std::span<const size_t>(ownPrefix.get(), layoutGroups.size() + 1u);
+        }
+        groups                 = layoutGroups;
+        collapsedBefore        = prefix;
+        rowCount               = rows;
+        rowHeightDip           = rowHeight;
+        headerHeightDip        = headerHeight;
+        const size_t collapsed = groups.empty() ? 0u : collapsedBefore.back();
+        list                   = ListExtents(static_cast<uint64_t>(rowCount - (std::min)(rowCount, collapsed)) + groups.size(), static_cast<double>(rowHeight));
+        if (headerHeight != rowHeight)
+        {
+            for (size_t group = 0u; group < groups.size(); ++group)
+                list.SetExtent(HeaderItem(group), static_cast<double>(headerHeight)); // in item order: O(1) each
+        }
+        valid = true;
+    }
+};
+
+void Detail::GridRowExtentsDeleter::operator()(GridRowExtents* extents) const noexcept
+{
+    delete extents;
+}
 
 bool IconTextUsesIconFont(std::wstring_view iconText) noexcept
 {
@@ -1490,7 +1701,36 @@ void Grid::SetModel(IGridModel* model) noexcept
     // Non-owning pointer assignment. Caller responsible for model lifetime.
     ++_modelRevision;
     // The assignment is unconditional: the caller may retire the previous borrowed model as soon as this returns.
-    _model                            = model;
+    _model = model;
+    // W10.3: the model's row availability, found once here; nothing asks for it per paint. The old model's want is dropped
+    // unsent: the caller may retire that model as soon as this returns.
+    // The block of asynchronous-row state exists for a model that is an availability, kept on every assignment of one; a
+    // pending-state or failed-state text keeps it for a model that is not.
+    IGridRowAvailability* const availability = dynamic_cast<IGridRowAvailability*>(model);
+    if (availability && ! _rowState)
+    {
+        try
+        {
+            Failure::Scope failureScope;
+            _rowState = std::make_unique<RowAvailabilityState>();
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
+    else if (! availability && _rowState && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
+    if (_rowState)
+    {
+        _rowState->availability  = availability;
+        _rowState->ownerThreadId = availability ? GetCurrentThreadId() : 0u;
+        _rowState->want          = {};
+        _rowState->deferredWant  = {};
+        _rowState->episode       = PendingEpisode::None;
+        _rowState->pulseDueMs    = 0u;
+        _rowState->placeholderRowRects.clear();
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ReleaseDataCaches(); // The old model's groups and columns.
     std::optional<SelectionSnapshot> previousSelection;
@@ -1521,6 +1761,9 @@ void Grid::SetModel(IGridModel* model) noexcept
     _activeColumn.reset();
     _showCurrentCell = false;
     CancelPointerGesture();
+    // W5.7 re-review L-g: a touch press made on the old model replays no tap on this one at its release; it may still pan.
+    if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+        _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
     _verticalScrollbarHotPart   = ScrollbarHotPart::None;
     _horizontalScrollbarHotPart = ScrollbarHotPart::None;
     try
@@ -1611,11 +1854,19 @@ std::span<const GridGroupDesc> Grid::ResolveOrderedGroups() const
                 ReportDataPathMismatch(L"the model's groups changed without NotifyDataChanged");
             }
         }
+        if (! cache.groups.empty())
+        {
+            // A row or header height changed since (density): the row extents follow here, where an allocation may throw.
+            Detail::GridRowExtents unused;
+            static_cast<void>(ResolveRowExtents(cache.groups, rowCount, unused));
+        }
         return cache.groups;
     }
 
     ++Detail::Work().lists.gridGroupLayoutRebuilds;
-    cache.valid                       = false;
+    cache.valid = false;
+    if (cache.rows)
+        cache.rows->valid = false;
     std::vector<GridGroupDesc> groups = CollectOrderedGroups(model, &guard);
     if (! guard.IsCurrent())
     {
@@ -1636,7 +1887,36 @@ std::span<const GridGroupDesc> Grid::ResolveOrderedGroups() const
     cache.modelGroupCount = groupCount;
     cache.revision        = _modelRevision;
     cache.valid           = true;
+    if (! cache.groups.empty())
+    {
+        Detail::GridRowExtents unused;
+        static_cast<void>(ResolveRowExtents(cache.groups, rowCount, unused));
+    }
     return cache.groups;
+}
+
+const Detail::GridRowExtents& Grid::ResolveRowExtents(std::span<const GridGroupDesc> groups, size_t rowCount, Detail::GridRowExtents& scratch) const
+{
+    if (IsCachedGroupLayout(groups))
+    {
+        GroupLayoutCache& cache = _groupLayoutCache;
+        if (! cache.rows)
+            cache.rows = std::unique_ptr<Detail::GridRowExtents, Detail::GridRowExtentsDeleter>(new Detail::GridRowExtents{});
+        Detail::GridRowExtents& rows = *cache.rows;
+        if (! rows.valid || rows.groups.data() != groups.data() || rows.groups.size() != groups.size() || rows.rowCount != cache.rowCount ||
+            rows.rowHeightDip != _rowHeightDip || rows.headerHeightDip != _groupHeaderHeightDip)
+        {
+            ++Detail::Work().lists.gridRowExtentsBuilds;
+            rows.Build(groups, cache.collapsedRowsBefore, cache.rowCount, _rowHeightDip, _groupHeaderHeightDip);
+        }
+        return rows;
+    }
+    // No groups: a uniform list, built in O(1) without allocating. Any other list of groups (a fresh copy under data-path
+    // verification) walks them once.
+    if (! groups.empty())
+        ++Detail::Work().lists.gridGroupWalks;
+    scratch.Build(groups, {}, rowCount, _rowHeightDip, _groupHeaderHeightDip);
+    return scratch;
 }
 
 const GridColumnDesc* Grid::ResolveColumnDesc(size_t columnIndex) const
@@ -1712,6 +1992,13 @@ void Grid::ReleaseCellTextResources() noexcept
     std::wstring().swap(_cellVisibleText);
     _cellEllipsis.reset();
     _cellEllipsisFormat.reset();
+    // W10.1: the paint's and the pointer's scratch storage too, unless a paint is using the visible items. A cell in use
+    // holds its buffers on its caller's stack (GridCellDataLoan): the empty scratch cell is released here, and the cell's
+    // buffers are freed when that use ends (the count below tells it), not given back.
+    if (! _paintBodyItemsLent)
+        std::vector<VisibleBodyItem>().swap(_paintBodyItems);
+    _scratchCellData = GridCellData{};
+    ++_cellDataReleases; // a use in progress (GridCellDataLoan) then ends without giving its buffers back
 }
 
 void Grid::PropagateHost(ControlHost* host) noexcept
@@ -1719,7 +2006,10 @@ void Grid::PropagateHost(ControlHost* host) noexcept
     // The layouts and the ellipsis belong to the host whose text formats built them: a grid removed from it, or moved to
     // another host, keeps none, and a next paint (if there is one) rebuilds what it shows.
     if (GetHost() != host)
+    {
         ReleaseCellTextResources();
+        CancelRowWant(); // W10.3: removed from its host (or moved), the Grid wants no rows until it paints again
+    }
     Control::PropagateHost(host);
 }
 
@@ -1728,7 +2018,42 @@ void Grid::OnHidden() noexcept
     // A painting grid keeps the layouts of its visible cells so that repaints and scrolling shape nothing. A grid that is
     // not painted has no next paint to release the ones it used last, so it returns them all until it is shown again.
     ReleaseCellTextResources();
+    CancelRowWant(); // W10.3: a hidden Grid wants no rows; shown again, its next paint asks for them
     Control::OnHidden();
+}
+
+void Grid::CancelRowWant() const noexcept
+{
+    if (! _rowState)
+        return;
+    _rowState->deferredWant = {};
+    _rowState->episode      = PendingEpisode::None;
+    _rowState->pulseDueMs   = 0u;
+    _rowState->placeholderRowRects.clear();
+    if (_rowState->availability && _rowState->want.count != 0u)
+        SendRowWant(RowWant{0u, 0u, _modelRevision}); // once: the empty want leaves none to cancel
+}
+
+bool Grid::IsRowContentPending(size_t rowIndex) const
+{
+    return GetRowContentState(rowIndex) != ModelRowState::Ready;
+}
+
+ModelRowState Grid::GetRowContentState(size_t rowIndex) const
+{
+    IGridRowAvailability* const availability = RowAvailability();
+    if (! availability)
+        return ModelRowState::Ready;
+    ++Detail::Work().lists.gridRowRuns;
+    return availability->GetRowRun(rowIndex, 1u).state;
+}
+
+void Grid::SendRowWant(const RowWant& want) const noexcept
+{
+    // The want replaces every earlier one (count 0: none). The model answers later, never from inside the call.
+    _rowState->want = want;
+    ++Detail::Work().lists.gridRowRequests;
+    _rowState->availability->RequestRows(want.first, want.count, want.generation);
 }
 
 void Grid::SetDelegate(IGridDelegate* delegate) noexcept
@@ -1738,6 +2063,74 @@ void Grid::SetDelegate(IGridDelegate* delegate) noexcept
     ++_modelBindingRevision;
     ++_modelRevision;
     _delegate = delegate;
+}
+
+bool Grid::NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t generation) noexcept
+{
+    const Failure::Scope outerFailureScope;
+    // Owner thread only: the thread that assigned the model. Another thread changes nothing.
+    if (! RowAvailability())
+        return false;
+    if (_rowState->ownerThreadId != 0u && _rowState->ownerThreadId != GetCurrentThreadId())
+    {
+        SetLastError(ERROR_INVALID_THREAD_ID);
+        Debug::Warning(
+            L"DxUi::Grid: refusing NotifyRowStatesChanged from thread {} (the model's thread is {}).", GetCurrentThreadId(), _rowState->ownerThreadId);
+        return false;
+    }
+    if (generation != _modelRevision)
+    {
+        ++Detail::Work().lists.gridStaleArrivals;
+        return false;
+    }
+    ++Detail::Work().lists.gridRowArrivals;
+    ControlHost* const host = GetHost();
+    if (count == 0u || ! host)
+        return true;
+    try
+    {
+        Failure::Scope failureScope;
+        InvalidateArrivedRows(*host, firstRow, count);
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+    return true;
+}
+
+void Grid::SetPendingStateText(std::wstring text)
+{
+    // Read by the accessibility of pending rows (W10.3); empty means the English default "Loading".
+    // Kept in the asynchronous-row block; an empty text on a Grid without the block allocates nothing.
+    if (! _rowState)
+    {
+        if (text.empty())
+            return;
+        _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    _rowState->pendingStateText = std::move(text);
+    if (! _rowState->availability && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
+}
+
+void Grid::SetFailedStateText(std::wstring text)
+{
+    // Read by the accessibility of failed rows (W10.3); empty means the English default "Unavailable".
+    // Kept in the asynchronous-row block beside the pending-state text, with the same rules.
+    if (! _rowState)
+    {
+        if (text.empty())
+            return;
+        _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    _rowState->failedStateText = std::move(text);
+    if (! _rowState->availability && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
 }
 
 void Grid::SetSelectionMode(GridSelectionMode mode) noexcept
@@ -2387,11 +2780,34 @@ GridVisibleWorkMetrics Grid::GetVisibleWorkMetrics() const
     metrics.visibleColumnCount = visibleColumns.endIndex - visibleColumns.beginIndex;
     metrics.visibleCellCount   = metrics.visibleRowCount * static_cast<uint64_t>(metrics.visibleColumnCount);
     GridCellData cellData;
+    // W10.3: the cells of pending rows are counted apart and not read (one GetRowRun per run; none without an availability).
+    RowRunCursor rowCursor{.availability = RowAvailability()};
+    if (rowCursor.availability)
+    {
+        for (const VisibleBodyItem& item : visibleBodyItems)
+        {
+            if (item.kind == VisibleBodyItem::Kind::Row)
+                rowCursor.lastRow = (std::max)(rowCursor.lastRow, item.rowIndex);
+        }
+    }
     for (const VisibleBodyItem& item : visibleBodyItems)
     {
         if (item.kind != VisibleBodyItem::Kind::Row)
         {
             continue;
+        }
+        if (rowCursor.availability)
+        {
+            const bool pendingRow = rowCursor.IsPending(item.rowIndex);
+            if (! guard.IsCurrent())
+            {
+                return {};
+            }
+            if (pendingRow)
+            {
+                metrics.visiblePendingCellCount += static_cast<uint64_t>(visibleColumns.endIndex - visibleColumns.beginIndex);
+                continue;
+            }
         }
 
         for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
@@ -2417,9 +2833,13 @@ GridVisibleWorkMetrics Grid::GetVisibleWorkMetrics() const
             }
         }
     }
-    metrics.verticalScrollDip    = _verticalScrollDip;
-    metrics.horizontalScrollDip  = _horizontalScrollDip;
-    metrics.hasVerticalScrollbar = GetVerticalScrollableExtent() > 0.0f;
+    // The application reads the offset inside the range: the rubber band past an edge is a picture displacement (W5.7 review M7).
+    const double verticalExtent     = GetVerticalScrollableExtent();
+    const double reportedOffset     = verticalExtent > 0.0 ? std::clamp(_verticalScrollDip, 0.0, verticalExtent) : 0.0;
+    metrics.verticalScrollDip       = static_cast<float>(reportedOffset);
+    metrics.verticalScrollOffsetDip = reportedOffset;
+    metrics.horizontalScrollDip     = _horizontalScrollDip;
+    metrics.hasVerticalScrollbar    = verticalExtent > 0.0;
     if (! guard.IsCurrent())
     {
         return {};
@@ -2478,7 +2898,7 @@ GridCellLayoutMetrics Grid::GetCellLayoutMetrics(const ControlHost& host, size_t
     {
         return metrics;
     }
-    const float rowTopDip                    = bodyRect.top + GetRowTopDip(groups, rowIndex) - _verticalScrollDip;
+    const float rowTopDip                    = bodyRect.top + static_cast<float>(GetRowTopDip(groups, rowIndex) - _verticalScrollDip);
     const D2D1_RECT_F cellRect               = D2D1::RectF(cellLeft, rowTopDip, cellLeft + _columnWidths[columnIndex], rowTopDip + _rowHeightDip);
     const GridColumnDesc* const cachedColumn = ResolveColumnDesc(columnIndex);
     if (! guard.IsCurrent() || ! cachedColumn)
@@ -2489,10 +2909,19 @@ GridCellLayoutMetrics Grid::GetCellLayoutMetrics(const ControlHost& host, size_t
     const GridColumnDesc& columnDesc = *cachedColumn;
     GridCellData cellData;
     ResetGridCellData(cellData);
-    model->GetCellData(rowIndex, columnIndex, cellData);
+    // W10.3: a pending cell is the place of an empty text cell; its content is not read.
+    const bool pendingRow = IsRowContentPending(rowIndex);
     if (! guard.IsCurrent())
     {
         return metrics;
+    }
+    if (! pendingRow)
+    {
+        model->GetCellData(rowIndex, columnIndex, cellData);
+        if (! guard.IsCurrent())
+        {
+            return metrics;
+        }
     }
     return ComputeCellLayoutMetrics(host, cellRect, columnDesc, cellData);
 }
@@ -2665,17 +3094,26 @@ void Grid::EnsureRowVisible(size_t rowIndex) noexcept
         {
             return;
         }
-        const float viewportHeight = std::max(0.0f, contentRect.bottom - contentRect.top);
-        const float rowTop         = GetRowTopDip(groups, rowIndex);
-        const float rowBottom      = rowTop + _rowHeightDip;
-        const float scrollBefore   = _verticalScrollDip;
-        if (rowTop < _verticalScrollDip)
+        const double viewportHeight = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+        const double scrollBefore   = _verticalScrollDip;
+        // W10.1: the smallest movement on the list extents. A row taller than the viewport keeps the Grid's rule (its bottom is
+        // aligned, and a viewport of 0 moves only to a row above it), where ListOffsetToReveal would align its top.
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        const uint64_t item                = rows.ItemOfRow(rowIndex);
+        const double rowTop                = rows.list.TopOf(item);
+        const double rowExtent             = rows.list.ExtentOf(item);
+        if (viewportHeight >= rowExtent)
+        {
+            _verticalScrollDip = Detail::ListOffsetToReveal(rows.list, item, _verticalScrollDip, viewportHeight);
+        }
+        else if (rowTop < _verticalScrollDip)
         {
             _verticalScrollDip = rowTop;
         }
-        else if (viewportHeight > 0.0f && rowBottom > (_verticalScrollDip + viewportHeight))
+        else if (viewportHeight > 0.0 && rowTop + rowExtent > (_verticalScrollDip + viewportHeight))
         {
-            _verticalScrollDip = rowBottom - viewportHeight;
+            _verticalScrollDip = rowTop + rowExtent - viewportHeight;
         }
 
         ClampScrollOffsets();
@@ -3090,7 +3528,7 @@ std::optional<D2D1_RECT_F> Grid::GetVisibleCellRect(size_t rowIndex, size_t colu
     {
         return std::nullopt;
     }
-    const float rowTopDip = bodyRect.top + GetRowTopDip(groups, rowIndex) - _verticalScrollDip;
+    const float rowTopDip = bodyRect.top + static_cast<float>(GetRowTopDip(groups, rowIndex) - _verticalScrollDip);
     const D2D1_RECT_F clippedRect =
         ClipRectToRect(D2D1::RectF(cellLeft, rowTopDip, cellLeft + _columnWidths[columnIndex], rowTopDip + _rowHeightDip), bodyRect);
     if (! IsNonEmptyRect(clippedRect))
@@ -3249,8 +3687,14 @@ bool Grid::DebugGetRowVisualState(const ThemePalette& theme, size_t rowIndex, bo
         return false;
     }
     const bool rowSelected = _selectionModel.IsSelected(rowId);
+    // W10.3: a pending row's style is not read; the placeholder's colours are reported with the row's own.
+    const ModelRowState rowState = GetRowContentState(rowIndex);
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
     GridRowStyle style{};
-    if (! TryControlCallback([&] { style = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent())
+    if (rowState == ModelRowState::Ready && (! TryControlCallback([&] { style = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent()))
     {
         return false;
     }
@@ -3270,6 +3714,19 @@ bool Grid::DebugGetRowVisualState(const ThemePalette& theme, size_t rowIndex, bo
     out.selected                                = rowSelected;
     out.current                                 = current;
     out.showFocus                               = visuals.showFocus;
+    if (rowState != ModelRowState::Ready)
+    {
+        const GridPlaceholderVisualStyle placeholder =
+            ResolveGridPlaceholderVisualStyle(theme,
+                                              CompositeOverBackground(visuals.fill, ResolveGridSurfaceVisualStyle(theme).fill),
+                                              visuals.text,
+                                              rowSelected,
+                                              rowState == ModelRowState::Failed);
+        out.pending                = true;
+        out.failed                 = rowState == ModelRowState::Failed;
+        out.placeholderFillArgb    = placeholder.fill.a > 0.0f ? PackColor(placeholder.fill) : 0u;
+        out.placeholderOutlineArgb = placeholder.outline.a > 0.0f ? PackColor(placeholder.outline) : 0u;
+    }
     if (! TryControlCallback([&] { EnsureColumnWidths(); }) || ! guard.IsCurrent())
     {
         return false;
@@ -3293,8 +3750,15 @@ bool Grid::DebugGetCellVisualState(const ThemePalette& theme, size_t rowIndex, s
         return false;
     }
 
+    // W10.3: a pending cell is read as nothing: no cell data, no row style; the placeholder's colours stand in.
+    const ModelRowState rowState = GetRowContentState(rowIndex);
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
+    const bool rowReady = rowState == ModelRowState::Ready;
     GridCellData cellData{};
-    if (! TryControlCallback([&] { model->GetCellData(rowIndex, columnIndex, cellData); }) || ! guard.IsCurrent())
+    if (rowReady && (! TryControlCallback([&] { model->GetCellData(rowIndex, columnIndex, cellData); }) || ! guard.IsCurrent()))
     {
         return false;
     }
@@ -3307,9 +3771,25 @@ bool Grid::DebugGetCellVisualState(const ThemePalette& theme, size_t rowIndex, s
     const bool selected = _selectionModel.IsSelected(rowId);
     const bool hovered  = _hoveredRow && _hoveredRow.value() == rowIndex;
     GridRowStyle rowStyle{};
-    if (! TryControlCallback([&] { rowStyle = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent())
+    if (rowReady && (! TryControlCallback([&] { rowStyle = model->GetRowStyle(rowIndex); }) || ! guard.IsCurrent()))
     {
         return false;
+    }
+    if (! rowReady)
+    {
+        const GridResolvedRowVisuals pendingVisuals = ResolveGridRowVisuals(theme, rowStyle, rowIndex, selected, HasFocus(), hovered, _visualMode);
+        const GridPlaceholderVisualStyle placeholder =
+            ResolveGridPlaceholderVisualStyle(theme,
+                                              CompositeOverBackground(pendingVisuals.fill, ResolveGridSurfaceVisualStyle(theme).fill),
+                                              pendingVisuals.text,
+                                              selected,
+                                              rowState == ModelRowState::Failed);
+        out.pending                = true;
+        out.failed                 = rowState == ModelRowState::Failed;
+        out.placeholderFillArgb    = placeholder.fill.a > 0.0f ? PackColor(placeholder.fill) : 0u;
+        out.placeholderOutlineArgb = placeholder.outline.a > 0.0f ? PackColor(placeholder.outline) : 0u;
+        out.selected               = selected;
+        return true;
     }
     const GridResolvedRowVisuals rowVisuals = ResolveGridRowVisuals(theme, rowStyle, rowIndex, selected, HasFocus(), hovered, _visualMode);
     const GridResolvedCellVisuals visuals   = ResolveGridCellVisuals(theme, rowVisuals, selected, hovered, cellData);
@@ -3682,6 +4162,33 @@ void ControlModelQueryAccess::RevealGridItem(Grid& grid, size_t rowIndex, std::o
         static_cast<void>(grid.RevealColumn(*columnIndex));
 }
 
+ControlModelQueryAccess::GridVerticalProbe ControlModelQueryAccess::ProbeGridVertical(const Grid& grid, size_t rowIndex, double offsetDip)
+{
+    GridVerticalProbe probe;
+    const std::span<const GridGroupDesc> groups = grid.ResolveOrderedGroups();
+    const D2D1_RECT_F bodyRect                  = grid.GetContentRect(groups);
+    probe.rowTopDip                             = grid.GetRowTopDip(groups, rowIndex);
+    probe.bodyHeightDip                         = grid.GetBodyContentHeight(groups);
+    probe.viewportTopDip                        = bodyRect.top;
+    probe.viewportDip                           = static_cast<double>(std::max(0.0f, bodyRect.bottom - bodyRect.top));
+    probe.rawExtentDip                          = grid.GetRawVerticalScrollableExtent(groups);
+    probe.alignedExtentDip                      = grid.GetVerticalScrollableExtent(groups);
+    probe.restingOffsetDip                      = grid.NormalizeVerticalScrollOffset(offsetDip, groups);
+    for (const Grid::VisibleBodyItem& item : grid.BuildVisibleBodyItems(groups, bodyRect))
+    {
+        probe.items.push_back(GridVerticalProbe::Item{.header     = item.kind == Grid::VisibleBodyItem::Kind::GroupHeader,
+                                                      .rowIndex   = item.rowIndex,
+                                                      .groupIndex = item.groupIndex,
+                                                      .topDip     = item.rectDip.top,
+                                                      .bottomDip  = item.rectDip.bottom});
+    }
+    if (const Detail::GridRowExtents* rows = grid._groupLayoutCache.rows.get())
+        probe.rowExtentsBytes = sizeof(Detail::GridRowExtents) + rows->list.HeapBytes() + (rows->ownPrefix ? (rows->groups.size() + 1u) * sizeof(size_t) : 0u);
+    probe.groupLayoutBytes =
+        (grid._groupLayoutCache.groups.capacity() * sizeof(GridGroupDesc)) + (grid._groupLayoutCache.collapsedRowsBefore.capacity() * sizeof(size_t));
+    return probe;
+}
+
 bool Grid::RevealColumn(size_t columnIndex)
 {
     const Failure::Scope outerFailureScope;
@@ -3820,6 +4327,11 @@ try
         return false;
     }
     const auto [row, column] = *cell;
+    // W10.3: a pending row has nothing to inspect.
+    if (IsRowContentPending(row) || ! guard.IsCurrent())
+    {
+        return false;
+    }
     GridCellData cellData{};
     model->GetCellData(row, column, cellData);
     if (! guard.IsCurrent())
@@ -3868,7 +4380,12 @@ try
     {
         return false;
     }
-    const auto [row, column]                  = *cell;
+    const auto [row, column] = *cell;
+    // W10.3: nothing of a pending row is drawn as content, so nothing of it is clipped.
+    if (IsRowContentPending(row) || ! guard.IsCurrent())
+    {
+        return false;
+    }
     const GridCellLayoutMetrics layoutMetrics = GetCellLayoutMetrics(*host, row, column);
     GridCellData cellData{};
     model->GetCellData(row, column, cellData);
@@ -4502,6 +5019,103 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
         dc->PopAxisAlignedClip();
 }
 
+float Grid::PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept
+{
+    // A failed row's bars wait for nothing, and a bar shown before its episode is (a region paint past the grace) is at the origin.
+    if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || host.GetTheme().reducedMotion)
+        return 1.0f;
+    const uint64_t periodMs = (std::max)(uint64_t{1u}, uint64_t{Detail::GetMotionSpec(Detail::MotionToken::CurveLoop).durationUs} / 1'000u);
+    const uint64_t stepMs   = PlaceholderPulseStep(_rowState->episodeStartMs, host.GetAnimationTickMs()) * kPlaceholderPulseStepMs;
+    const double phase      = static_cast<double>(stepMs % periodMs) / static_cast<double>(periodMs);
+    return 1.0f - kPlaceholderPulseDepth * static_cast<float>((1.0 - std::cos(2.0 * std::numbers::pi * phase)) * 0.5);
+}
+
+void Grid::PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) const
+{
+    // W10.3: in each cell's content rectangle (the cell less 8 DIP sides and 3 DIP top and bottom), vertically centred, one
+    // pill 8 DIP high and 40 to 85 % of the content wide, from the leading edge of the column's alignment (mirrored right to
+    // left); a 12 DIP rounded square in a checkbox column. A tint of the row's fill, or an outline in High Contrast. No text,
+    // no string, no model call but the cached column description.
+    auto* const dc = host.GetDeviceContext();
+    if (! dc)
+    {
+        return;
+    }
+    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const GridPlaceholderVisualStyle style = ResolveGridPlaceholderVisualStyle(host.GetTheme(), row.opaqueFill, row.text, row.selected, row.failed);
+    const float opacity                    = PlaceholderOpacity(host, row.failed);
+    auto* const fillBrush                  = row.showBars && style.fill.a > 0.0f ? host.GetSolidBrush(WithOpacity(style.fill, opacity)) : nullptr;
+    auto* const outlineBrush               = row.showBars && style.outline.a > 0.0f ? host.GetSolidBrush(WithOpacity(style.outline, opacity)) : nullptr;
+    const bool rightToLeft                 = IsRightToLeft();
+    bool drew                              = false;
+    for (size_t displayIndex = row.beginDisplay; displayIndex < row.endDisplay; ++displayIndex)
+    {
+        const size_t columnIndex          = GetModelColumnIndexForDisplayIndex(displayIndex);
+        const float width                 = _columnWidths[columnIndex];
+        const float cellLeft              = GetColumnLeftDip(columnIndex);
+        const D2D1_RECT_F cellRect        = D2D1::RectF(cellLeft, row.rowRect.top, cellLeft + width, row.rowRect.bottom);
+        const D2D1_RECT_F visibleCellRect = ClipRectToRect(cellRect, row.bodyRect);
+        if (! IsNonEmptyRect(visibleCellRect))
+        {
+            continue;
+        }
+        if (displayIndex + 1 < _columnDisplayOrder.size())
+        {
+            if (auto* brush = host.GetSolidBrush(row.separator))
+            {
+                const float separatorX =
+                    rightToLeft ? HairlineEdgeCenterDip(host, visibleCellRect.left, 1.0f) : HairlineEdgeCenterDip(host, visibleCellRect.right, -1.0f);
+                dc->DrawLine(D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, HairlineWidthDip(host));
+            }
+        }
+        if (! fillBrush && ! outlineBrush)
+        {
+            continue; // the grace: the cell stays empty
+        }
+        const GridColumnDesc* const column = ResolveColumnDesc(columnIndex);
+        if (! guard.IsCurrent())
+        {
+            return;
+        }
+        const D2D1_RECT_F contentRect =
+            D2D1::RectF(std::max(cellRect.left + 8.0f, row.bodyRect.left + 8.0f),
+                        cellRect.top + 3.0f,
+                        std::max(std::max(cellRect.left + 8.0f, row.bodyRect.left + 8.0f), std::min(cellRect.right - 8.0f, row.bodyRect.right - 8.0f)),
+                        cellRect.bottom - 3.0f);
+        const float contentWidth = contentRect.right - contentRect.left;
+        if (contentWidth <= 0.0f)
+        {
+            continue;
+        }
+        const bool checkbox                   = column && column->kind == GridColumnKind::Checkbox;
+        const float barHeight                 = checkbox ? 12.0f : 8.0f;
+        const float barWidth                  = (std::min)(contentWidth, checkbox ? 12.0f : contentWidth * PlaceholderWidthFraction(row.rowId, columnIndex));
+        const DWRITE_TEXT_ALIGNMENT alignment = column ? column->textAlignment : DWRITE_TEXT_ALIGNMENT_LEADING;
+        float left                            = contentRect.left;
+        if (alignment == DWRITE_TEXT_ALIGNMENT_CENTER)
+            left += (contentWidth - barWidth) * 0.5f;
+        else if ((alignment == DWRITE_TEXT_ALIGNMENT_TRAILING) != rightToLeft)
+            left = contentRect.right - barWidth;
+        const float top       = (contentRect.top + contentRect.bottom - barHeight) * 0.5f;
+        const float radius    = checkbox ? 3.0f : 4.0f;
+        const D2D1_RECT_F bar = D2D1::RectF(left, top, left + barWidth, top + barHeight);
+        if (fillBrush)
+        {
+            const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(bar, radius, radius);
+            dc->FillRoundedRectangle(&rounded, fillBrush);
+        }
+        else
+        {
+            const D2D1_ROUNDED_RECT outlined = D2D1::RoundedRect(InflateRect(bar, -0.5f, -0.5f), radius - 0.5f, radius - 0.5f);
+            dc->DrawRoundedRectangle(&outlined, outlineBrush, 1.0f);
+        }
+        ++Detail::Work().lists.gridPlaceholderCells;
+        drew = true;
+    }
+    if (drew && row.record && _rowState)
+        _rowState->placeholderRowRects.push_back(row.visibleItemRect);
+}
+
 void Grid::Paint(ControlHost& host) const
 {
     const Failure::Scope outerFailureScope;
@@ -4511,10 +5125,30 @@ void Grid::Paint(ControlHost& host) const
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         IGridModel* const paintModel      = _model;
         const GridModelQueryGuard guard(*this, lifetime, paintModel);
-        ++_cellTextPaintGeneration;
+        // W10.1 slice E: a paint of a region rectangle that leaves out part of what can be seen of the Grid (a hover change
+        // repaints the two rows concerned) draws only the header and the body items its clip meets, and asks the model for those
+        // rows alone. A paint that covers all of the Grid that its ancestors' clips and the view leave visible (its own
+        // invalidation under a ScrollPanel's viewport, review H2) is a whole paint. The bookkeeping of the last whole paint stands
+        // until the next one: a region paint starts no text generation and sweeps no retained cell layout or glyph run (the rows
+        // it skipped still show them) and publishes no paint statistics of its own; one that skipped a body item and drew no
+        // animated cell leaves the animated cells unknown, for the next tick to ask the model.
+        D2D1_MATRIX_3X2_F paintTransform = D2D1::Matrix3x2F::Identity();
+        if (auto* const transformDc = host.GetDeviceContext())
+        {
+            transformDc->GetTransform(&paintTransform);
+        }
+        const bool regionPaint = PaintExtentAccess::PaintsPartOf(host, *this, paintTransform, GetBounds());
+        // W10.1 review M1: the frame verifier's reference paint and its repaint of a differing frame change nothing of the Grid:
+        // no text generation, no sweep, no animated-cells flag and no paint statistics, whatever they cover.
+        const bool verifierPaint = Detail::VerifierPaintDropsRequests();
+        const bool wholePaint    = ! regionPaint && ! verifierPaint;
+        if (wholePaint)
+        {
+            ++_cellTextPaintGeneration;
+        }
         const auto releaseOffscreenLayouts = wil::scope_exit([&, lifetime]() noexcept
         {
-            if (! guard.IsCurrent())
+            if (! wholePaint || ! guard.IsCurrent())
             {
                 return;
             }
@@ -4536,8 +5170,11 @@ void Grid::Paint(ControlHost& host) const
                 entry.format.reset();
             });
         });
-        _animatedVisibleCells              = false;
-        auto* dc                           = host.GetDeviceContext();
+        if (wholePaint)
+        {
+            _animatedVisibleCells = false;
+        }
+        auto* dc = host.GetDeviceContext();
         if (! dc)
         {
             return;
@@ -4555,7 +5192,7 @@ void Grid::Paint(ControlHost& host) const
             return;
         const auto emitPaintPerf = wil::scope_exit([&]() noexcept
         {
-            if (! guard.IsCurrent())
+            if (! wholePaint || ! guard.IsCurrent())
             {
                 return;
             }
@@ -4575,12 +5212,47 @@ void Grid::Paint(ControlHost& host) const
         const D2D1_RECT_F bounds                  = GetBounds();
         if (auto* brush = host.GetSolidBrush(surfaceStyle.fill))
         {
-            dc->FillRectangle(bounds, brush);
+            dc->FillRectangle(SnapRectToPixel(host, bounds), brush); // W5.13: inside the border's outer edge
         }
-        if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
+        // W5.13: the header and the rows fill from the bounds, which may lie between device pixels; nothing of them reaches past
+        // the border's outer edge (the snapped bounds), so the border has no partial pixel outside it.
+        dc->PushAxisAlignedClip(SnapRectToPixel(host, bounds), D2D1_ANTIALIAS_MODE_ALIASED);
+        auto popBoundsClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+        // W5.13: the border is a hairline inside the snapped edges, drawn last, over the header, the cells and the scrollbars that
+        // reach the bounds. It is drawn once on every way out of the paint from here on, the returns of a paint whose model or
+        // geometry changed under it included, inside the bounds clip (popped after it) and after the header and body clips
+        // (declared later, so popped before it). It reads only this paint's locals and the host, never the Grid, which a model
+        // callback may have destroyed.
+        // W5.13: not while an exception unwinds the paint (a model getter that threw, on its way to the failure policy below):
+        // GetSolidBrush may throw, and a throw out of this noexcept scope during unwinding would end the process before the
+        // failure is reported. That paint is abandoned anyway, so it needs no border.
+        // On a normal exit the same call may throw (std::bad_alloc), and nothing above this scope would catch it: it is caught
+        // here and goes to the failure policy as the paint's own catch below does. The brush is fetched here and not before the
+        // scope: the host's brush cache hands out its brushes for the frame that asks, and a brush kept across the whole paint
+        // (which draws with many colors, and where a transition may bring brushes of its own) is not promised to stay the
+        // cache's to give.
+        const int exceptionsAtBorderScope = std::uncaught_exceptions();
+        const auto drawBorderLast         = wil::scope_exit([&]() noexcept
         {
-            dc->DrawRectangle(bounds, brush, 1.0f);
-        }
+            if (std::uncaught_exceptions() > exceptionsAtBorderScope)
+                return;
+            try
+            {
+                if (auto* brush = host.GetSolidBrush(surfaceStyle.border))
+                {
+                    const HairlineBorder border = ResolveHairlineBorder(host, bounds, 0.0f);
+                    dc->DrawRectangle(border.stroke.rect, brush, border.widthDip);
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                Failure::FailAllocation();
+            }
+            catch (const std::exception&)
+            {
+                Failure::FailUnexpected();
+            }
+        });
 
         if (! paintModel)
         {
@@ -4604,29 +5276,36 @@ void Grid::Paint(ControlHost& host) const
         }
         const D2D1_RECT_F bodyRect   = GetContentRect(paintGroups);
         const D2D1_RECT_F headerRect = D2D1::RectF(bodyRect.left, bounds.top, bodyRect.right, bounds.top + _headerHeightDip);
-        if (auto* brush = host.GetSolidBrush(surfaceStyle.headerFill))
+        // W10.1 slice E: a region paint whose clip misses the header draws none of it (its fill, rule and cells all lie inside
+        // headerRect); its busy and sort glyphs' frame requests are kept below.
+        const bool headerMissed = regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, headerRect);
+        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerFill))
         {
             dc->FillRectangle(headerRect, brush);
         }
-        if (auto* brush = host.GetSolidBrush(surfaceStyle.headerBorder))
+        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerBorder))
         {
-            dc->DrawLine(D2D1::Point2F(headerRect.left, headerRect.bottom - 0.5f), D2D1::Point2F(headerRect.right, headerRect.bottom - 0.5f), brush, 1.0f);
+            const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
+            dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
         }
-        const bool reducedMotion                            = theme.reducedMotion;
-        const uint64_t animationTickMs                      = reducedMotion ? 0u : host.GetAnimationTickMs();
-        bool needsAnimation                                 = false;
-        const std::optional<size_t> busyHeaderColumn        = ResolveHeaderBusyColumn();
-        const VisibleColumnSpan visibleColumns              = ComputeVisibleColumnSpan(bodyRect.right);
-        const std::vector<VisibleBodyItem> visibleBodyItems = BuildVisibleBodyItems(paintGroups, bodyRect);
+        const bool reducedMotion                     = theme.reducedMotion;
+        const uint64_t animationTickMs               = reducedMotion ? 0u : host.GetAnimationTickMs();
+        bool needsAnimation                          = false;
+        const std::optional<size_t> busyHeaderColumn = ResolveHeaderBusyColumn();
+        const VisibleColumnSpan visibleColumns       = ComputeVisibleColumnSpan(bodyRect.right);
+        const GridScratchLoan<std::vector<VisibleBodyItem>> bodyItemsLoan(_paintBodyItems, _paintBodyItemsLent, lifetime); // W10.1
+        CollectVisibleBodyItems(paintGroups, bodyRect, *bodyItemsLoan);
         if (! guard.IsCurrent())
         {
             return;
         }
-        visibleItemCount = static_cast<uint64_t>(visibleBodyItems.size());
+        const std::vector<VisibleBodyItem>& visibleBodyItems = *bodyItemsLoan;
+        visibleItemCount                                     = static_cast<uint64_t>(visibleBodyItems.size());
 
         dc->PushAxisAlignedClip(headerRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        auto popHeaderClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
-        for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
+        auto popHeaderClip     = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+        const size_t headerEnd = headerMissed ? visibleColumns.beginIndex : visibleColumns.endIndex;
+        for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < headerEnd; ++displayIndex)
         {
             const size_t columnIndex   = GetModelColumnIndexForDisplayIndex(displayIndex);
             const float width          = _columnWidths[columnIndex];
@@ -4650,14 +5329,17 @@ void Grid::Paint(ControlHost& host) const
             }
             if (auto* brush = host.GetSolidBrush(fill))
             {
-                dc->FillRectangle(visibleCellRect, brush);
+                // W5.13: on whole device pixels, so that the next column's fill does not cover part of this column's separator.
+                dc->FillRectangle(SnapRectToPixel(host, visibleCellRect), brush);
             }
             if (displayIndex + 1 < _columnDisplayOrder.size())
             {
                 if (auto* brush = host.GetSolidBrush(headerStyle.separator))
                 {
-                    const float separatorX = IsRightToLeft() ? visibleCellRect.left + 0.5f : visibleCellRect.right - 0.5f;
-                    dc->DrawLine(D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, 1.0f);
+                    const float separatorX =
+                        IsRightToLeft() ? HairlineEdgeCenterDip(host, visibleCellRect.left, 1.0f) : HairlineEdgeCenterDip(host, visibleCellRect.right, -1.0f);
+                    dc->DrawLine(
+                        D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, HairlineWidthDip(host));
                 }
             }
 
@@ -4738,13 +5420,40 @@ void Grid::Paint(ControlHost& host) const
         dc->PopAxisAlignedClip();
         popHeaderClip.release();
 
-        GridCellData cellData;
+        GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
+        GridCellData& cellData = *cellDataLoan;
+        // W10.3: a model that reports rows as pending is asked one GetRowRun per run of rows sharing a state; without one, the
+        // one test here, every row is Ready and nothing below asks. A pending or failed row draws its fill, separators,
+        // selection, hover and focus as any row, and in place of its cells a placeholder each once the grace has passed.
+        IGridRowAvailability* const availability = RowAvailability();
+        RowAvailabilityPaint rows;
+        if (availability)
+        {
+            rows.nowMs    = host.GetAnimationTickMs();
+            rows.showBars = _rowState->episode == PendingEpisode::Shown ||
+                            (_rowState->episode == PendingEpisode::Grace && rows.nowMs - _rowState->episodeStartMs >= kPlaceholderGraceMs);
+            for (const VisibleBodyItem& item : visibleBodyItems)
+            {
+                if (item.kind != VisibleBodyItem::Kind::Row)
+                    continue;
+                rows.firstViewRow = (std::min)(rows.firstViewRow, item.rowIndex);
+                rows.lastViewRow  = (std::max)(rows.lastViewRow, item.rowIndex);
+            }
+            if (wholePaint)
+                _rowState->placeholderRowRects.clear();
+        }
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
         for (const VisibleBodyItem& item : visibleBodyItems)
         {
             const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
             if (! IsNonEmptyRect(visibleItemRect))
+            {
+                continue;
+            }
+            // W10.1 slice E: everything an item draws lies inside visibleItemRect (InvalidateHoverRows), so an item the region
+            // paint's clip misses is skipped before any model call for it.
+            if (regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
                 continue;
             }
@@ -4758,10 +5467,10 @@ void Grid::Paint(ControlHost& host) const
                 }
                 if (auto* brush = host.GetSolidBrush(headerStyle.groupSeparator))
                 {
-                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, visibleItemRect.bottom - 0.5f),
-                                 D2D1::Point2F(visibleItemRect.right, visibleItemRect.bottom - 0.5f),
+                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
+                                 D2D1::Point2F(visibleItemRect.right, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
                                  brush,
-                                 1.0f);
+                                 HairlineWidthDip(host));
                 }
                 DrawGroupDisclosureGlyph(host, item.rectDip, group.collapsed, headerStyle.groupGlyph, IsRightToLeft());
                 DrawCenteredText(host,
@@ -4789,9 +5498,35 @@ void Grid::Paint(ControlHost& host) const
             {
                 return;
             }
+            ModelRowState rowState = ModelRowState::Ready;
+            if (availability)
+            {
+                if (rowIndex < rows.runFirst || rowIndex - rows.runFirst >= rows.run.count)
+                {
+                    // The run starting here, over the rows up to the last one in view (a collapsed group's rows between
+                    // are only state).
+                    const size_t maxCount = rows.lastViewRow >= rowIndex ? rows.lastViewRow - rowIndex + 1u : 1u;
+                    ++Detail::Work().lists.gridRowRuns;
+                    rows.run = availability->GetRowRun(rowIndex, maxCount);
+                    if (! guard.IsCurrent())
+                    {
+                        return;
+                    }
+                    rows.run.count = std::clamp(rows.run.count, size_t{1u}, maxCount);
+                    rows.runFirst  = rowIndex;
+                }
+                rowState = rows.run.state;
+                if (rowState != ModelRowState::Ready)
+                {
+                    rows.paintedPending = true;
+                    rows.pendingLow     = (std::min)(rows.pendingLow, rowIndex);
+                    rows.pendingHigh    = (std::max)(rows.pendingHigh, rowIndex);
+                }
+            }
+            const bool rowReady         = rowState == ModelRowState::Ready;
             const bool rowSelected      = _selectionModel.IsSelected(rowId);
             const bool rowHovered       = _hoveredRow && _hoveredRow.value() == rowIndex;
-            const GridRowStyle rowStyle = paintModel->GetRowStyle(rowIndex);
+            const GridRowStyle rowStyle = rowReady ? paintModel->GetRowStyle(rowIndex) : GridRowStyle{};
             if (! guard.IsCurrent())
             {
                 return;
@@ -4822,7 +5557,9 @@ void Grid::Paint(ControlHost& host) const
                 {
                     if (auto* brush = host.GetSolidBrush(rowFill))
                     {
-                        dc->FillRectangle(visibleItemRect, brush);
+                        // W5.13: on whole device pixels, as the header cells, so that the fill stops at the pixel edge the
+                        // separator above it ends at instead of covering part of it.
+                        dc->FillRectangle(SnapRectToPixel(host, visibleItemRect), brush);
                     }
                 }
             }
@@ -4830,14 +5567,46 @@ void Grid::Paint(ControlHost& host) const
             {
                 if (auto* brush = host.GetSolidBrush(surfaceStyle.rowSeparator))
                 {
-                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, visibleItemRect.bottom - 0.5f),
-                                 D2D1::Point2F(visibleItemRect.right, visibleItemRect.bottom - 0.5f),
+                    dc->DrawLine(D2D1::Point2F(visibleItemRect.left, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
+                                 D2D1::Point2F(visibleItemRect.right, HairlineEdgeCenterDip(host, visibleItemRect.bottom, -1.0f)),
                                  brush,
-                                 1.0f);
+                                 HairlineWidthDip(host));
                 }
             }
 
-            for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
+            if (availability && ! verifierPaint)
+            {
+                // This row's placeholders, if it had any, are drawn again below or gone.
+                std::erase_if(_rowState->placeholderRowRects,
+                              [&](const D2D1_RECT_F& rect) noexcept
+                {
+                    return rect.left == visibleItemRect.left && rect.top == visibleItemRect.top && rect.right == visibleItemRect.right &&
+                           rect.bottom == visibleItemRect.bottom;
+                });
+            }
+            if (! rowReady)
+            {
+                PaintPlaceholderCells(host,
+                                      PlaceholderRow{.rowRect         = rowRect,
+                                                     .visibleItemRect = visibleItemRect,
+                                                     .bodyRect        = bodyRect,
+                                                     .rowId           = rowId,
+                                                     .opaqueFill      = CompositeOverBackground(rowFill, surfaceStyle.fill),
+                                                     .text            = rowText,
+                                                     .separator       = surfaceStyle.columnSeparator,
+                                                     .beginDisplay    = visibleColumns.beginIndex,
+                                                     .endDisplay      = visibleColumns.endIndex,
+                                                     .selected        = rowSelected,
+                                                     .failed          = rowState == ModelRowState::Failed,
+                                                     .showBars        = rows.showBars,
+                                                     .record          = ! verifierPaint && rowState == ModelRowState::Pending});
+                if (! guard.IsCurrent())
+                {
+                    return;
+                }
+            }
+            const size_t cellEnd = rowReady ? visibleColumns.endIndex : visibleColumns.beginIndex; // a pending row reads no cell
+            for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < cellEnd; ++displayIndex)
             {
                 const size_t columnIndex   = GetModelColumnIndexForDisplayIndex(displayIndex);
                 const float width          = _columnWidths[columnIndex];
@@ -4854,8 +5623,10 @@ void Grid::Paint(ControlHost& host) const
                 {
                     if (auto* brush = host.GetSolidBrush(surfaceStyle.columnSeparator))
                     {
-                        const float separatorX = IsRightToLeft() ? visibleCellRect.left + 0.5f : visibleCellRect.right - 0.5f;
-                        dc->DrawLine(D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, 1.0f);
+                        const float separatorX = IsRightToLeft() ? HairlineEdgeCenterDip(host, visibleCellRect.left, 1.0f)
+                                                                 : HairlineEdgeCenterDip(host, visibleCellRect.right, -1.0f);
+                        dc->DrawLine(
+                            D2D1::Point2F(separatorX, visibleCellRect.top), D2D1::Point2F(separatorX, visibleCellRect.bottom), brush, HairlineWidthDip(host));
                     }
                 }
                 ResetGridCellData(cellData);
@@ -4873,8 +5644,9 @@ void Grid::Paint(ControlHost& host) const
                 if (cellData.kind == GridCellKind::Spinner)
                 {
                     const bool cellAnimates = ! reducedMotion;
-                    _animatedVisibleCells   = _animatedVisibleCells.value_or(false) || cellAnimates;
-                    needsAnimation          = needsAnimation || cellAnimates;
+                    if (! verifierPaint)
+                        _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    needsAnimation = needsAnimation || cellAnimates;
                     std::wstring displayText;
                     const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
                     if (cellData.text.empty())
@@ -4900,8 +5672,9 @@ void Grid::Paint(ControlHost& host) const
                 }
                 else if (cellData.kind == GridCellKind::Marquee)
                 {
-                    const bool cellAnimates     = ! reducedMotion && cellData.progress <= 0.0f;
-                    _animatedVisibleCells       = _animatedVisibleCells.value_or(false) || cellAnimates;
+                    const bool cellAnimates = ! reducedMotion && cellData.progress <= 0.0f;
+                    if (! verifierPaint)
+                        _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
                     needsAnimation              = needsAnimation || cellAnimates;
                     const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
                     if (trackRect.right > trackRect.left && trackRect.bottom > trackRect.top)
@@ -4995,7 +5768,12 @@ void Grid::Paint(ControlHost& host) const
                         {
                             const float targetDipSize =
                                 std::max(1.0f, std::min(layout.iconRect.right - layout.iconRect.left, layout.iconRect.bottom - layout.iconRect.top));
-                            auto bitmap = _delegate->GetGridIconBitmap(*this, cellData.iconIndex, targetDipSize, dc);
+                            wil::com_ptr<ID2D1Bitmap1> bitmap;
+                            {
+                                // W5.13: the delegate makes device-size bitmaps from the context: at the surface's DPI, its world in DIPs.
+                                const PaintExtentAccess::HostScaleScope hostScale(host);
+                                bitmap = _delegate->GetGridIconBitmap(*this, cellData.iconIndex, targetDipSize, dc);
+                            }
                             if (! guard.IsCurrent())
                             {
                                 return;
@@ -5047,7 +5825,19 @@ void Grid::Paint(ControlHost& host) const
                         }
                     }
 
-                    DrawCellText(host, cellData, layout.textRect, rowText);
+                    // W10.1 review L7: multiline ink (stacked marks over the first line or under the last) may reach past the
+                    // cell's insets; it is clipped to its own row in every paint, so a region paint of a neighbouring row, which
+                    // does not draw this row, neither cuts nor loses it.
+                    if (UsesMultilineCellText(cellData))
+                    {
+                        dc->PushAxisAlignedClip(visibleItemRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        const auto popInkClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+                        DrawCellText(host, cellData, layout.textRect, rowText);
+                    }
+                    else
+                    {
+                        DrawCellText(host, cellData, layout.textRect, rowText);
+                    }
                 }
             }
 
@@ -5055,7 +5845,10 @@ void Grid::Paint(ControlHost& host) const
             auto* const focusBrush = rowVisuals.showFocus ? host.GetSolidBrush(rowVisuals.focus) : nullptr;
             if (focusBrush)
             {
-                const D2D1_RECT_F focusRect = InflateRect(visibleItemRect, -1.5f, -1.5f);
+                // W5.13: the ring's outer edge is the border's inner edge (the hairline, two pixels at 150 and 175%, drawn last),
+                // never less than the 1 DIP it always kept, so it lies where it did at 100 and 125% and the border covers none of it.
+                const float ringInset       = (std::max)(1.0f, HairlineWidthDip(host)) + 0.5f;
+                const D2D1_RECT_F focusRect = InflateRect(visibleItemRect, -ringInset, -ringInset);
                 if (IsNonEmptyRect(focusRect))
                 {
                     const float radius               = rowVisuals.roundedFill ? 2.0f : 0.0f;
@@ -5075,15 +5868,115 @@ void Grid::Paint(ControlHost& host) const
                 }
             }
         }
+        if (theme.scrollEdgeFadeDip > 0.0f && ! theme.highContrast)
+        {
+            // W5.7: the edges fade over rows scrolled past them (the theme's depth; none in High Contrast, whatever the
+            // palette's depth).
+            const double fadeExtent = GetVerticalScrollableExtent();
+            if (! guard.IsCurrent())
+            {
+                return;
+            }
+            Detail::PaintScrollEdgeFades(host, bodyRect, theme.surfaceBackground, theme.scrollEdgeFadeDip, _verticalScrollDip, fadeExtent);
+        }
         dc->PopAxisAlignedClip();
         popBodyClip.release();
 
-        if (needsAnimation)
+        if (availability && ! verifierPaint)
+        {
+            // W10.3: the pending episode starts at the first paint that meets a pending row and ends at the first whole paint
+            // that meets none; the placeholders wait for its grace (one tick asked at its end), and show from the whole paint
+            // after it. A region paint draws them once the grace is over, and leaves the episode to the whole paints.
+            if (rows.paintedPending && _rowState->episode == PendingEpisode::None)
+            {
+                _rowState->episode        = PendingEpisode::Grace;
+                _rowState->episodeStartMs = rows.nowMs;
+            }
+            else if (rows.paintedPending && wholePaint && rows.showBars && _rowState->episode != PendingEpisode::Shown)
+            {
+                // Slice 1b: the instant the bars show is the pulse's origin, so they appear at full opacity; every bar of the
+                // Grid shares its phase, and a bar that shows later in the episode joins in phase.
+                _rowState->episode        = PendingEpisode::Shown;
+                _rowState->episodeStartMs = rows.nowMs;
+                _rowState->pulseDueMs     = 0u;
+            }
+            else if (! rows.paintedPending && wholePaint)
+                _rowState->episode = PendingEpisode::None;
+            if (_rowState->episode == PendingEpisode::Grace)
+            {
+                const uint64_t graceEndMs = _rowState->episodeStartMs + kPlaceholderGraceMs;
+                MotionScheduleAccess::RequestAt(host, *this, graceEndMs, false, graceEndMs);
+            }
+            // Slice 1b: a shown episode with pulsing bars drawn asks its next pulse step, one tick at the next 50 ms boundary from
+            // the origin (never every frame); a step already asked is kept, so a paint between steps moves nothing. None under
+            // reduced motion. Unseen, the request is held and wakes nothing (settle 0): the next paint asks again.
+            if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && ! host.GetTheme().reducedMotion)
+            {
+                if (_rowState->pulseDueMs == 0u)
+                    _rowState->pulseDueMs =
+                        _rowState->episodeStartMs + (PlaceholderPulseStep(_rowState->episodeStartMs, rows.nowMs) + 1u) * kPlaceholderPulseStepMs;
+                MotionScheduleAccess::RequestAt(host, *this, _rowState->pulseDueMs, false, 0u);
+            }
+            // The want: the rows in view with one viewport of rows before and after, asked when a pending row painted lies
+            // outside the last want (or that want's generation is gone). While the list moves fast (a fling, a thumb drag, or a
+            // view outside the last want), it is held and sent once the list has rested 50 ms.
+            const bool wantCurrent = _rowState->want.count != 0u && _rowState->want.generation == _modelRevision;
+            const size_t wantEnd   = _rowState->want.first + _rowState->want.count;
+            if (rows.paintedPending && ! (wantCurrent && rows.pendingLow >= _rowState->want.first && rows.pendingHigh < wantEnd))
+            {
+                const size_t overscan = visibleBodyItems.size();
+                RowWant want;
+                want.first      = rows.firstViewRow > overscan ? rows.firstViewRow - overscan : 0u;
+                want.count      = (std::min)(paintRowCount, rows.lastViewRow + 1u + overscan) - want.first;
+                want.generation = _modelRevision;
+                const bool fast = (_scrollFeel && _scrollFeel->vertical.IsMoving()) || _pointerGesture.IsVerticalThumbDrag() ||
+                                  (wantCurrent && (rows.lastViewRow < _rowState->want.first || rows.firstViewRow >= wantEnd));
+                if (fast)
+                {
+                    _rowState->deferredWant          = want;
+                    _rowState->deferredWantAtMs      = rows.nowMs;
+                    _rowState->deferredWantOffsetDip = _verticalScrollDip;
+                    MotionScheduleAccess::RequestAt(host, *this, rows.nowMs + kRowWantRestMs, false, rows.nowMs + kRowWantRestMs);
+                }
+                else
+                {
+                    _rowState->deferredWant = {};
+                    SendRowWant(want);
+                    if (! guard.IsCurrent())
+                    {
+                        return;
+                    }
+                }
+            }
+            else if (wholePaint)
+                _rowState->deferredWant = {}; // the view needs nothing a held want would bring
+        }
+
+        // W10.1 review H2, re-review finding 2: a region paint that skipped a body item only adds to the flag (a drawn animated
+        // cell sets it): it keeps a known answer and leaves an unknown one unknown, so the next tick asks the model
+        // (HasAnimatedVisibleCells) only when no paint or tick has found the answer. A scroll of the Grid or of its viewport is a
+        // whole paint, which sets the flag afresh, so a region paint can never take an animated cell out of view.
+        // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
+        // found (spinners, busy header, sort glyph) goes on.
+        if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))
         {
             // Spinners and busy headers loop (W3.4): an unseen Grid asks for no frames; the frame that shows it catches up.
             MotionScheduleAccess::Request(host, *this, kMotionLoop);
         }
 
+        // W5.13: the tracks run under the border, which is drawn over them; a thumb keeps its inset from the border's inner
+        // edge rather than from the bounds, so the border is followed by track on whole pixels, never by the thumb's
+        // anti-aliased edge one pixel inside it. Only the drawing moves: the thumbs' hit rectangles are unchanged.
+        const HairlineBorder outline = ResolveHairlineBorder(host, bounds, 0.0f);
+        const float thumbEdge        = (outline.solid ? 0.0f : outline.widthDip) + kScrollbarThumbInsetDip;
+        const auto insideBorder      = [&](D2D1_RECT_F thumb) noexcept
+        {
+            thumb.left   = std::max(thumb.left, outline.outer.left + thumbEdge);
+            thumb.top    = std::max(thumb.top, outline.outer.top + thumbEdge);
+            thumb.right  = std::min(thumb.right, outline.outer.right - thumbEdge);
+            thumb.bottom = std::min(thumb.bottom, outline.outer.bottom - thumbEdge);
+            return thumb.right > thumb.left && thumb.bottom > thumb.top ? thumb : D2D1_RECT_F{};
+        };
         const D2D1_RECT_F verticalScrollbar = GetVerticalScrollbarRect();
         if (! guard.IsCurrent())
         {
@@ -5100,7 +5993,7 @@ void Grid::Paint(ControlHost& host) const
                                         verticalTargets,
                                         theme.reducedMotion ? verticalTargets.track : _verticalScrollbarAnimation.trackProgress,
                                         theme.reducedMotion ? verticalTargets.thumb : _verticalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, verticalScrollbar, GetVerticalThumbRect(), visuals);
+            PaintScrollbar(host, verticalScrollbar, insideBorder(GetVerticalThumbRect()), visuals);
         }
         const D2D1_RECT_F horizontalScrollbar = GetHorizontalScrollbarRect();
         if (! guard.IsCurrent())
@@ -5118,7 +6011,7 @@ void Grid::Paint(ControlHost& host) const
                                         horizontalTargets,
                                         theme.reducedMotion ? horizontalTargets.track : _horizontalScrollbarAnimation.trackProgress,
                                         theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, horizontalScrollbar, GetHorizontalThumbRect(), visuals);
+            PaintScrollbar(host, horizontalScrollbar, insideBorder(GetHorizontalThumbRect()), visuals);
         }
     }
     catch (const std::bad_alloc&)
@@ -5174,6 +6067,23 @@ Grid::GridDebugTextLayoutStatistics Grid::DebugGetTextLayoutStatistics() const n
     return statistics;
 }
 
+Grid::GridDebugPaintBookkeeping Grid::DebugGetPaintBookkeeping() const noexcept
+{
+    return GridDebugPaintBookkeeping{.textGeneration = _cellTextPaintGeneration, .animatedVisibleCells = _animatedVisibleCells};
+}
+
+bool Grid::DebugHoldsCellData() const noexcept
+{
+    const GridCellData& cell = _scratchCellData;
+    return ! cell.text.empty() || ! cell.iconText.empty() || cell.iconBitmap || ! cell.badgeText.empty() || ! cell.tooltipText.empty();
+}
+
+size_t Grid::DebugCellDataCapacity() const noexcept
+{
+    const GridCellData& cell = _scratchCellData;
+    return cell.text.capacity() + cell.iconText.capacity() + cell.badgeText.capacity() + cell.tooltipText.capacity();
+}
+
 void Grid::DebugSetTextLayoutEntryLimit(size_t maxEntries) noexcept
 {
     // The tables take power-of-two sizes from kCellTextLayoutInitialEntries up, and a table at or above its ceiling stops
@@ -5207,7 +6117,74 @@ void Grid::DebugSetScrollOffsets(float verticalScrollDip, float horizontalScroll
     _horizontalScrollDip = horizontalScrollDip;
     ClampScrollOffsets();
 }
+
+double Grid::DebugGetVerticalScrollOffsetDip() const noexcept
+{
+    return _verticalScrollDip; // the drawn offset, past the range while the rubber band shows it
+}
+
+std::optional<size_t> Grid::DebugGetHoveredRow() const noexcept
+{
+    return _hoveredRow;
+}
+
+void Grid::DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept
+{
+    // A pixel offset, kept as given (no row normalization), so tests can place a far row exactly.
+    _verticalScrollDip = verticalScrollDip;
+    ClampScrollOffsets(false);
+}
 #endif
+
+void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
+{
+    // A want held while the list moved fast is sent once it has rested 50 ms at the offset it was made for; a paint at
+    // another offset holds a new one. A stale generation's want is dropped: the next paint asks afresh.
+    if (_rowState->deferredWant.count != 0u)
+    {
+        const bool moving  = (_scrollFeel && _scrollFeel->vertical.IsMoving()) || _pointerGesture.IsVerticalThumbDrag();
+        const uint64_t due = _rowState->deferredWantAtMs + kRowWantRestMs;
+        if (_rowState->deferredWant.generation != _modelRevision)
+            _rowState->deferredWant = {};
+        else if (! moving && _verticalScrollDip == _rowState->deferredWantOffsetDip && nowTickMs >= due)
+        {
+            const RowWant want = std::exchange(_rowState->deferredWant, RowWant{});
+            SendRowWant(want);
+        }
+        else
+        {
+            const uint64_t wake = moving ? nowTickMs + kRowWantRestMs : due;
+            MotionScheduleAccess::RequestAt(host, *this, wake, false, wake);
+        }
+    }
+    // The grace ends: the next paint, a whole one, draws every pending cell's placeholder and shows the episode.
+    if (_rowState->episode == PendingEpisode::Grace)
+    {
+        const uint64_t due = _rowState->episodeStartMs + kPlaceholderGraceMs;
+        if (nowTickMs >= due)
+            Invalidate(host);
+        else
+            MotionScheduleAccess::RequestAt(host, *this, due, false, due);
+    }
+    // Slice 1b: the pulse step comes due: the rows whose bars pulse are repainted alone, and their paint asks the next step. No
+    // model call, no row request, the episode and the want untouched; each invalidation is a declared one (nothing changed for a
+    // screen reader). An early wake asks the same step again.
+    if (_rowState->pulseDueMs != 0u)
+    {
+        if (nowTickMs < _rowState->pulseDueMs)
+            MotionScheduleAccess::RequestAt(host, *this, _rowState->pulseDueMs, false, 0u);
+        else
+        {
+            _rowState->pulseDueMs = 0u;
+            if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
+                for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
+                {
+                    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+                    PaintExtentAccess::InvalidateInk(host, *this, rect);
+                }
+        }
+    }
+}
 
 void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
@@ -5216,6 +6193,8 @@ void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     settleTickMs = 0u;
     if (host.GetTheme().reducedMotion)
         return;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+        settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
     if (_verticalScrollbarAnimation.active)
         settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
     if (_horizontalScrollbarAnimation.active)
@@ -5227,6 +6206,28 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     const Failure::Scope outerFailureScope;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const GridModelQueryGuard guard(*this, lifetime, _model);
+    bool scrollMoving = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // W5.7: the wheel spring, the fling and the bounce. An offset something else set lands the motion first.
+        SyncScrollMotion();
+        if (! guard.IsCurrent() || ! _scrollFeel)
+            return false;
+        const uint64_t nowUs = nowTickMs * 1'000u;
+        _scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+        ApplyScrollMotion(host, nowUs);
+        if (! guard.IsCurrent())
+            return false;
+        scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
+    }
+    // W10.3: the end of the placeholders' grace, a want held while the list moved, and the placeholders' pulse steps (deadlines
+    // 50 ms apart, never frames); none is looping motion.
+    if (RowAvailability())
+    {
+        AdvanceRowAvailability(host, nowTickMs);
+        if (! guard.IsCurrent())
+            return false;
+    }
     if (host.GetTheme().reducedMotion)
     {
         return false;
@@ -5246,7 +6247,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    const bool ticking = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    const bool ticking   = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    const bool needsTick = ticking || scrollMoving;
     // Spinners, busy headers and the sort glyph loop; the scrollbars are transitions (StateMotion, W3.4).
     _motionLooping = headerBusy || animatedVisibleCells || sortGlyphAnimating;
     // Spinners, busy headers, the sort glyph and scrollbar transitions paint from the tick time. A sort glyph that
@@ -5260,7 +6262,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         // A settled glyph paints like the resting sort column, so ticks other animations drive stop repainting it.
         _sortGlyphTransition.active = false;
     }
-    return ticking;
+    return needsTick;
 }
 
 bool Grid::HasAnimatedVisibleCells() const
@@ -5307,6 +6309,27 @@ bool Grid::HasAnimatedVisibleCells() const
             return false;
         }
         const VisibleColumnSpan visibleColumns = ComputeVisibleColumnSpan(bodyRect.right);
+        // W10.3: a pending row is no spinner and its content is not read. Without an availability this is the one test.
+        std::vector<bool> pendingItems;
+        if (IGridRowAvailability* const availability = RowAvailability())
+        {
+            RowRunCursor cursor{.availability = availability};
+            for (const VisibleBodyItem& item : visibleBodyItems)
+            {
+                if (item.kind == VisibleBodyItem::Kind::Row)
+                    cursor.lastRow = (std::max)(cursor.lastRow, item.rowIndex);
+            }
+            pendingItems.assign(visibleBodyItems.size(), false);
+            for (size_t itemIndex = 0u; itemIndex < visibleBodyItems.size(); ++itemIndex)
+            {
+                if (visibleBodyItems[itemIndex].kind == VisibleBodyItem::Kind::Row)
+                    pendingItems[itemIndex] = cursor.IsPending(visibleBodyItems[itemIndex].rowIndex);
+            }
+            if (! guard.IsCurrent())
+            {
+                return false;
+            }
+        }
         GridCellData cellData;
         for (size_t displayIndex = visibleColumns.beginIndex; displayIndex < visibleColumns.endIndex; ++displayIndex)
         {
@@ -5315,9 +6338,10 @@ bool Grid::HasAnimatedVisibleCells() const
             {
                 return false;
             }
-            for (const VisibleBodyItem& item : visibleBodyItems)
+            for (size_t itemIndex = 0u; itemIndex < visibleBodyItems.size(); ++itemIndex)
             {
-                if (item.kind != VisibleBodyItem::Kind::Row)
+                const VisibleBodyItem& item = visibleBodyItems[itemIndex];
+                if (item.kind != VisibleBodyItem::Kind::Row || (! pendingItems.empty() && pendingItems[itemIndex]))
                 {
                     continue;
                 }
@@ -5571,6 +6595,10 @@ GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,
 bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
+    if (ContinueScrollPan(host, point))
+    {
+        return true;
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
@@ -5624,17 +6652,17 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         {
             return true;
         }
-        const float available   = std::max(0.0f, (track.bottom - track.top) - (thumb.bottom - thumb.top));
-        const float scrollStart = _verticalScrollDip;
+        const float available    = std::max(0.0f, (track.bottom - track.top) - (thumb.bottom - thumb.top));
+        const double scrollStart = _verticalScrollDip;
         if (available > 0.0f)
         {
             const float thumbTop = std::clamp(point.y - _dragThumbOffsetDip, track.top, track.bottom - (thumb.bottom - thumb.top));
-            const float extent   = GetVerticalScrollableExtent();
+            const double extent  = GetVerticalScrollableExtent();
             if (! guard.IsCurrent())
             {
                 return true;
             }
-            _verticalScrollDip = ((thumbTop - track.top) / available) * extent;
+            _verticalScrollDip = (static_cast<double>(thumbTop - track.top) / static_cast<double>(available)) * extent;
             ClampScrollOffsets(false);
         }
         UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = true});
@@ -5719,95 +6747,202 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     _hoveredRow.reset();
     _hoveredColumn.reset();
     std::wstring tooltipText;
+    bool columnUnresolved = false; // W10.1 review L8
+    // W10.3: a pending row is hovered like any row, but no cell of it is read and no tooltip is scheduled.
+    bool pendingHit = false;
     if (hit.zone == HitZone::Cell)
     {
         _hoveredRow    = hit.rowIndex;
         _hoveredColumn = hit.columnIndex;
-        GridCellData cellData{};
-        const GridColumnDesc* cachedColumn = nullptr;
-        if (! model || ! TryControlCallback([&] { model->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent() ||
-            ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent() || ! cachedColumn)
-        {
-            return false;
-        }
-        const GridColumnDesc& columnDesc = *cachedColumn;
-        const D2D1_RECT_F contentRect    = GetContentRect();
+        pendingHit     = IsRowContentPending(hit.rowIndex);
         if (! guard.IsCurrent())
         {
             return false;
         }
-        bool visibleTextClipped = false;
-        if (UsesMultilineCellText(cellData))
+    }
+    if (hit.zone == HitZone::Cell && ! pendingHit)
+    {
+        GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
+        GridCellData& cellData             = *cellDataLoan;
+        const GridColumnDesc* cachedColumn = nullptr;
+        if (! model || ! TryControlCallback([&] { model->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent() ||
+            ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent())
         {
-            // Paint lays multiline text out against the full cell rectangle, so
-            // the tooltip consults that same prepared layout and its omissions.
-            const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
-            visibleTextClipped                      = IsMultilineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
+            return false;
         }
-        else
+        // W10.1 review L8: a cell whose column no longer resolves (the model dropped it without NotifyDataChanged) shows no
+        // tooltip, but the row stays hovered: the pointer is over it, and Paint draws a row's hover without that cell. The
+        // move goes on to repaint the whole Grid below (its columns changed under it), so the picture follows the hover state.
+        columnUnresolved = cachedColumn == nullptr;
+        if (cachedColumn)
         {
-            // Paint lays single-line captions out against the full cell too (since the multiline clamp), so the
-            // tooltip reads that same layout and treats a caption the viewport cuts as clipped.
-            const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
-            visibleTextClipped                      = IsSingleLineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
-        }
-        const bool repeatedExplicitTooltip =
-            ! cellData.tooltipText.empty() && (cellData.tooltipText == cellData.text || cellData.tooltipText == BuildGridCellCopyText(cellData));
-        if (! cellData.tooltipText.empty())
-        {
-            if (! repeatedExplicitTooltip || visibleTextClipped)
+            const GridColumnDesc& columnDesc = *cachedColumn;
+            const D2D1_RECT_F contentRect    = GetContentRect();
+            if (! guard.IsCurrent())
             {
-                tooltipText = std::move(cellData.tooltipText);
+                return false;
             }
-        }
-        else if (visibleTextClipped)
-        {
-            tooltipText = std::move(cellData.text);
+            bool visibleTextClipped = false;
+            if (UsesMultilineCellText(cellData))
+            {
+                // Paint lays multiline text out against the full cell rectangle, so
+                // the tooltip consults that same prepared layout and its omissions.
+                const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
+                visibleTextClipped                      = IsMultilineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
+            }
+            else
+            {
+                // Paint lays single-line captions out against the full cell too (since the multiline clamp), so the
+                // tooltip reads that same layout and treats a caption the viewport cuts as clipped.
+                const GridCellLayoutMetrics cellMetrics = ComputeCellLayoutMetrics(host, hit.rectDip, columnDesc, cellData);
+                visibleTextClipped                      = IsSingleLineCellTextClipped(host, cellData, cellMetrics.textRect, contentRect);
+            }
+            const bool repeatedExplicitTooltip =
+                ! cellData.tooltipText.empty() && (cellData.tooltipText == cellData.text || cellData.tooltipText == BuildGridCellCopyText(cellData));
+            if (! cellData.tooltipText.empty())
+            {
+                if (! repeatedExplicitTooltip || visibleTextClipped)
+                {
+                    tooltipText = std::move(cellData.tooltipText);
+                }
+            }
+            else if (visibleTextClipped)
+            {
+                tooltipText = std::move(cellData.text);
+            }
         }
     }
     else if (hit.zone == HitZone::Header)
     {
         _hoveredColumn                     = hit.columnIndex;
         const GridColumnDesc* cachedColumn = nullptr;
-        if (! model || ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent() || ! cachedColumn)
+        if (! model || ! TryControlCallback([&] { cachedColumn = ResolveColumnDesc(hit.columnIndex); }) || ! guard.IsCurrent())
         {
             return false;
         }
-        const GridColumnDesc& column  = *cachedColumn;
         const D2D1_RECT_F contentRect = GetContentRect();
         if (! guard.IsCurrent())
         {
             return false;
         }
-        const D2D1_RECT_F headerBounds                = D2D1::RectF(GetBounds().left, GetBounds().top, contentRect.right, GetBounds().top + _headerHeightDip);
-        const D2D1_RECT_F headerClipRect              = ClipRectToRect(hit.rectDip, headerBounds);
-        const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, host.GetAnimationTickMs());
-        float titleRight                              = headerClipRect.right - 8.0f;
-        if (sortGlyphState.reservesSpace)
+        // W10.1 review L8: a column that no longer resolves shows no tooltip; its hover still repaints below.
+        columnUnresolved = cachedColumn == nullptr;
+        if (cachedColumn)
         {
-            titleRight -= 18.0f;
-        }
-        const D2D1_RECT_F titleRect =
-            D2D1::RectF(headerClipRect.left + 8.0f, headerClipRect.top + 2.0f, std::max(headerClipRect.left + 24.0f, titleRight), headerClipRect.bottom - 2.0f);
-        const float titleWidthDip  = std::max(0.0f, titleRect.right - titleRect.left);
-        const float titleHeightDip = std::max(1.0f, titleRect.bottom - titleRect.top);
-        if (titleWidthDip <= 0.5f || MeasureSingleLineTextWidthDip(&host, column.title, FontRole::Header, titleHeightDip) > (titleWidthDip + 0.5f))
-        {
-            tooltipText = column.title;
+            const GridColumnDesc& column     = *cachedColumn;
+            const D2D1_RECT_F headerBounds   = D2D1::RectF(GetBounds().left, GetBounds().top, contentRect.right, GetBounds().top + _headerHeightDip);
+            const D2D1_RECT_F headerClipRect = ClipRectToRect(hit.rectDip, headerBounds);
+            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, host.GetAnimationTickMs());
+            float titleRight                              = headerClipRect.right - 8.0f;
+            if (sortGlyphState.reservesSpace)
+            {
+                titleRight -= 18.0f;
+            }
+            const D2D1_RECT_F titleRect = D2D1::RectF(
+                headerClipRect.left + 8.0f, headerClipRect.top + 2.0f, std::max(headerClipRect.left + 24.0f, titleRight), headerClipRect.bottom - 2.0f);
+            const float titleWidthDip  = std::max(0.0f, titleRect.right - titleRect.left);
+            const float titleHeightDip = std::max(1.0f, titleRect.bottom - titleRect.top);
+            if (titleWidthDip <= 0.5f || MeasureSingleLineTextWidthDip(&host, column.title, FontRole::Header, titleHeightDip) > (titleWidthDip + 0.5f))
+            {
+                tooltipText = column.title;
+            }
         }
     }
 
-    const bool hoverChanged   = _hoveredRow != previousHoveredRow || _hoveredColumn != previousHoveredColumn;
-    const bool tooltipChanged = tooltipText.empty() ? host.BeginTooltipHideDelay() : host.SetTooltip(std::move(tooltipText), point);
+    const bool hoverChanged = _hoveredRow != previousHoveredRow || _hoveredColumn != previousHoveredColumn;
+    const bool tooltipChanged =
+        tooltipText.empty() ? host.BeginTooltipHideDelay() : host.SetTooltip(std::move(tooltipText), RenderEffectsAccess::MapPointOut(*this, point));
     if (! guard.IsCurrent())
     {
         return hit.zone != HitZone::None;
     }
-    if (scrollbarHotChanged || hoverChanged || tooltipChanged)
+    // W10.1 slice E: the body draws the hovered row (its fill, its checkbox cells) and nothing of the hovered column; the header
+    // draws a hovered column only while no row is hovered. A change of the hovered row or cell alone repaints the row left and
+    // the row entered; the header's hover, a scrollbar's hot state and a tooltip repaint the whole Grid.
+    const bool headerHoverInvolved = (previousHoveredColumn && ! previousHoveredRow) || (_hoveredColumn && ! _hoveredRow);
+    if (scrollbarHotChanged || tooltipChanged || (hoverChanged && (headerHoverInvolved || columnUnresolved)))
     {
         Invalidate(host);
     }
+    else if (hoverChanged)
+    {
+        InvalidateHoverRows(host, previousHoveredRow, _hoveredRow);
+    }
     return hit.zone != HitZone::None;
+}
+
+void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previousRow, std::optional<uint64_t> row) const
+{
+    const Failure::Scope outerFailureScope;
+    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const IGridModel* const model = _model;
+    const size_t rowCount         = model ? model->GetRowCount() : 0u;
+    if (! guard.IsCurrent())
+        return;
+    // W10.1 review L6: resolving the groups may ask the model (a cache miss): a model call of a pointer event, made as the others
+    // are (TryControlCallback). A getter that throws is fatal at the getter (the failure policy ends the process there), and
+    // TryControlCallback reports completion only, so nothing follows a call that did not complete.
+    std::span<const GridGroupDesc> groups;
+    static_cast<void>(TryControlCallback([&] { groups = ResolveOrderedGroups(); }));
+    if (! guard.IsCurrent())
+        return;
+    const D2D1_RECT_F bodyRect = GetContentRect(groups);
+    if (! guard.IsCurrent())
+        return;
+    // Each row as Paint clips it to the body: its fill, separator, checkbox cells and focus ring all lie inside that rectangle
+    // (the fill snapped to device pixels, which the region snaps outward to). A row out of view repaints nothing.
+    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+    VisitVisibleBodyItems(groups,
+                          bodyRect,
+                          rowCount,
+                          [&](const VisibleBodyItem& item) noexcept
+    {
+        if (item.kind != VisibleBodyItem::Kind::Row || (previousRow != item.rowIndex && row != item.rowIndex))
+            return true;
+        const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
+        if (IsNonEmptyRect(visibleItemRect))
+            PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
+        return true;
+    });
+}
+
+void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t count) const
+{
+    // W10.3: the visible rows in [firstRow, firstRow + count), visited as InvalidateHoverRows visits the hover rows: the row
+    // count and the cached groups, no content. Their content changed: a row in view marks the Grid's name for UI Automation, so
+    // the next publication reads the arrived rows (its comparison raises the focused row's Name change alone).
+    const Failure::Scope outerFailureScope;
+    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const IGridModel* const model = _model;
+    const size_t rowCount         = model ? model->GetRowCount() : 0u;
+    if (! guard.IsCurrent())
+        return;
+    std::span<const GridGroupDesc> groups;
+    static_cast<void>(TryControlCallback([&] { groups = ResolveOrderedGroups(); }));
+    if (! guard.IsCurrent())
+        return;
+    const D2D1_RECT_F bodyRect = GetContentRect(groups);
+    if (! guard.IsCurrent())
+        return;
+    const size_t endRow = count > SIZE_MAX - firstRow ? SIZE_MAX : firstRow + count;
+    bool rowInView      = false;
+    VisitVisibleBodyItems(groups,
+                          bodyRect,
+                          rowCount,
+                          [&](const VisibleBodyItem& item) noexcept
+    {
+        if (item.kind != VisibleBodyItem::Kind::Row || item.rowIndex < firstRow || item.rowIndex >= endRow)
+            return true;
+        const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
+        if (IsNonEmptyRect(visibleItemRect))
+        {
+            PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
+            rowInView = true;
+        }
+        return true;
+    });
+    if (rowInView)
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
 }
 
 bool Grid::OnMouseLeave(ControlHost& host)
@@ -5817,6 +6952,11 @@ bool Grid::OnMouseLeave(ControlHost& host)
     const GridModelQueryGuard guard(*this, lifetime, _model);
     const bool hadHoverOrHotState = _hoveredRow.has_value() || _hoveredColumn.has_value() || _verticalScrollbarHotPart != ScrollbarHotPart::None ||
                                     _horizontalScrollbarHotPart != ScrollbarHotPart::None;
+    // W10.1 slice E: a hovered row alone (no header hover, no hot scrollbar part) repaints only that row when the pointer leaves.
+    // Not while the host resets its interaction state: the whole Grid is invalidated then, which asks the model nothing.
+    const std::optional<uint64_t> previousHoveredRow = _hoveredRow;
+    const bool rowHoverOnly = previousHoveredRow.has_value() && _verticalScrollbarHotPart == ScrollbarHotPart::None &&
+                              _horizontalScrollbarHotPart == ScrollbarHotPart::None && ! ControlModelQueryAccess::IsResettingInteractionState(host);
     _hoveredRow.reset();
     _hoveredColumn.reset();
     UpdateScrollbarHotState(HitInfo{});
@@ -5826,7 +6966,11 @@ bool Grid::OnMouseLeave(ControlHost& host)
     {
         return true;
     }
-    if (hadHoverOrHotState || tooltipChanged)
+    if (rowHoverOnly && ! tooltipChanged)
+    {
+        InvalidateHoverRows(host, previousHoveredRow, std::nullopt);
+    }
+    else if (hadHoverOrHotState || tooltipChanged)
     {
         Invalidate(host);
     }
@@ -5836,6 +6980,10 @@ bool Grid::OnMouseLeave(ControlHost& host)
 bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    if (ArmScrollPan(host, point, rightButton, modifiers))
+    {
+        return true; // a touch or pen press on the body: a tap at its release, or a pan
+    }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
@@ -5966,7 +7114,13 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
             {
                 return true;
             }
-            if (! rightButton && hit.columnIndex < columnCount)
+            // W10.3: a pending cell is not a checkbox; the press selects and focuses the row without reading it.
+            const bool pendingPress = ! rightButton && hit.columnIndex < columnCount && IsRowContentPending(hit.rowIndex);
+            if (! guard.IsCurrent())
+            {
+                return true;
+            }
+            if (! rightButton && hit.columnIndex < columnCount && ! pendingPress)
             {
                 GridCellData cellData{};
                 if (! TryControlCallback([&] { modelBeforeSelect->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent())
@@ -6060,13 +7214,13 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                 {
                     const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
                     const float viewportDip       = std::max(1.0f, contentRect.bottom - contentRect.top);
-                    const float extent            = SanitizeNonNegative(GetVerticalScrollableExtent());
+                    const float extent            = static_cast<float>(SanitizeNonNegative(GetVerticalScrollableExtent()));
                     if (! guard.IsCurrent())
                     {
                         return true;
                     }
-                    const float pageStep    = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
-                    const float scrollStart = _verticalScrollDip;
+                    const float pageStep     = ComputeScrollbarPageStepDip(hit.rectDip, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
+                    const double scrollStart = _verticalScrollDip;
                     _verticalScrollDip += (point.y < thumb.top) ? -pageStep : pageStep;
                     ClampScrollOffsets();
                     UpdateScrollbarHotState(HitInfo{.zone = HitZone::VerticalScrollbar, .onScrollbarThumb = false});
@@ -6120,6 +7274,8 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
 void Grid::OnCaptureLost(ControlHost& host)
 {
+    // A cancelled contact: no tap, and a pan springs back from any overscroll without a fling.
+    static_cast<void>(FinishScrollPan(host, false));
     const bool hadDrag = _pointerGesture.IsActive();
     CancelPointerGesture();
     UpdateScrollbarHotState(HitInfo{});
@@ -6130,6 +7286,17 @@ void Grid::OnCaptureLost(ControlHost& host)
     }
 }
 
+bool Grid::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
+{
+    const Failure::Scope outerFailureScope;
+    // W5.7 re-review L-b: a middle press stops a moving list where it is drawn (armed as a press that never pans).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(ArmScrollPan(host, point, true, modifiers));
+    if (lifetime.expired())
+        return true;
+    return Control::OnMouseMiddleDown(host, point, modifiers);
+}
+
 bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
@@ -6137,6 +7304,12 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     if (rightButton)
     {
         return OnMouseDown(host, point, rightButton, modifiers);
+    }
+    if (ArmScrollPan(host, point, rightButton, modifiers))
+    {
+        if (_scrollFeel)
+            _scrollFeel->pan.doubleClick = true; // a double tap replays as one
+        return true;
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
@@ -6250,7 +7423,12 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     bool clickedCheckbox = false;
     std::optional<uint64_t> clickedCheckboxRowId;
     GridCellData cellData{};
-    if (! TryControlCallback([&] { modelBeforeSelect->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent())
+    // W10.3: a pending row's cell is not read (not a checkbox); the double-click activates the row.
+    if (const bool pendingRow = IsRowContentPending(hit.rowIndex); ! guard.IsCurrent())
+    {
+        return true;
+    }
+    else if (! pendingRow && (! TryControlCallback([&] { modelBeforeSelect->GetCellData(hit.rowIndex, hit.columnIndex, cellData); }) || ! guard.IsCurrent()))
     {
         return true;
     }
@@ -6336,9 +7514,35 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     return true;
 }
 
-bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
+bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    if (! rightButton && _scrollFeel && _scrollFeel->pan.IsActive())
+    {
+        const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
+        const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
+        const bool pressWasDoubleClick       = _scrollFeel->pan.doubleClick;
+        const std::weak_ptr<int> tapLifetime = GetLifetimeToken();
+        const int finished                   = FinishScrollPan(host, true);
+        if (finished == 1)
+        {
+            return true; // the pan ended: a fling, a bounce or rest; nothing was pressed
+        }
+        if (finished == 2)
+        {
+            // A tap: its press, deferred until now, is replayed at its own point and keys, then released as any press.
+            Detail::EnsureScrollFeel(_scrollFeel).pan.state = Detail::ScrollPan::State::ReplayingTap;
+            static_cast<void>(pressWasDoubleClick ? OnMouseDoubleClick(host, pressPoint, false, pressModifiers)
+                                                  : OnMouseDown(host, pressPoint, false, pressModifiers));
+            if (tapLifetime.expired())
+            {
+                return true;
+            }
+            if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
+                _scrollFeel->pan.Reset();
+        }
+    }
+    static_cast<void>(modifiers);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const IGridModel* const model     = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
@@ -6368,7 +7572,8 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     SyncScrollbarAnimation(host);
     if (hadThumbDrag)
     {
-        const float verticalStart = _verticalScrollDip, horizontalStart = _horizontalScrollDip;
+        const double verticalStart  = _verticalScrollDip;
+        const float horizontalStart = _horizontalScrollDip;
         ClampScrollOffsets();
         if (! guard.IsCurrent())
         {
@@ -6464,8 +7669,8 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
     const Failure::Scope outerFailureScope;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const GridModelQueryGuard guard(*this, lifetime, _model);
-    const float extent = GetVerticalScrollableExtent();
-    if (! guard.IsCurrent() || extent <= 0.0f)
+    const double extent = GetVerticalScrollableExtent();
+    if (! guard.IsCurrent() || extent <= 0.0)
     {
         return false;
     }
@@ -6476,29 +7681,40 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
         return false;
     }
     const float rowHeightDip = std::max(1.0f, _rowHeightDip);
-    const size_t pageRows    = std::max<size_t>(1u, static_cast<size_t>(std::floor(std::max(0.0f, viewport.bottom - viewport.top) / rowHeightDip)));
-    const float lines        = static_cast<float>(ResolveWheelScrollLineCount(pageRows));
-
-    // An offset the wheel did not draw (keys, the scrollbar, a reveal, a model or size change) restarts the wheel from it.
-    if (! _wheelTargetScrollDip || _verticalScrollDip != _wheelDrawnScrollDip)
+    const float viewportDip  = std::max(0.0f, viewport.bottom - viewport.top);
+    const size_t pageRows    = std::max<size_t>(1u, static_cast<size_t>(std::floor(viewportDip / rowHeightDip)));
+    const size_t lines       = ResolveWheelScrollLineCount(pageRows);
+    if (lines == 0u)
     {
-        _wheelTargetScrollDip = _verticalScrollDip;
-    }
-    const float target = std::clamp(*_wheelTargetScrollDip - (wheelDelta / WHEEL_DELTA) * (rowHeightDip * lines), 0.0f, extent);
-    if (std::fabs(target - *_wheelTargetScrollDip) <= kVisibleBoundaryEpsilonDip)
-    {
-        // At either end, or a setting of no lines: an enclosing scroller may take the wheel.
         return false;
     }
-    _wheelTargetScrollDip = target;
 
-    // The row boundary nearest to the target is drawn: the normalization floors, so start half a row further.
-    // W5.7 replaces this row snapping with pixel scrolling.
-    const float beforeScrollDip = _verticalScrollDip;
-    _verticalScrollDip          = target + (rowHeightDip * 0.5f);
-    ClampScrollOffsets();
-    _wheelDrawnScrollDip = _verticalScrollDip;
-    if (std::fabs(_verticalScrollDip - beforeScrollDip) > kVisibleBoundaryEpsilonDip)
+    // W5.7: the grid scrolls by pixel. A notch retargets the spring toward the accumulated target (the system's lines of rows);
+    // a fraction of a notch (a precision touchpad) moves at once by exactly its distance. At either end nothing moves, and an
+    // enclosing scroller may take the wheel.
+    Detail::ScrollFeel& feel = Detail::EnsureScrollFeel(_scrollFeel);
+    Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, _verticalScrollDip, extent, static_cast<double>(viewportDip));
+    const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+    if (! feel.vertical.Wheel(Detail::WheelScrollDip(wheelDelta, lines, static_cast<double>(rowHeightDip)),
+                              Detail::IsFractionalWheelDelta(wheelDelta),
+                              nowUs,
+                              MotionPolicy{host.GetTheme().reducedMotion}))
+    {
+        return false;
+    }
+    ApplyScrollMotion(host, nowUs);
+    return true;
+}
+
+void Grid::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
+{
+    if (! _scrollFeel)
+        return;
+    Detail::ScrollFeel& feel = *_scrollFeel;
+    const double before      = _verticalScrollDip;
+    _verticalScrollDip       = feel.vertical.Value(nowUs);
+    feel.verticalDrawn       = _verticalScrollDip;
+    if (_verticalScrollDip != before)
     {
         // The rows on screen are the Grid's UI Automation rows and cells: its own record and rectangles follow the scroll, marked
         // as this Grid's scroll (W8.3), so the repaint is a declared one and the next publication, at once, re-reads this one
@@ -6507,30 +7723,229 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
         const AttestedInvalidation declared(&host);
         Invalidate(host);
     }
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
+    {
+        // Pixels only, no application code: tagged motion, held while the grid cannot be seen (W3.4).
+        const uint64_t settleTickMs = (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u;
+        MotionScheduleAccess::Request(host, *this, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    }
+}
+
+void Grid::SyncScrollMotion() noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (! _scrollFeel)
+        return;
+    try
+    {
+        const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+        const double extent = GetVerticalScrollableExtent();
+        if (! guard.IsCurrent())
+            return;
+        const D2D1_RECT_F viewport = GetContentRect();
+        if (! guard.IsCurrent() || ! _scrollFeel)
+            return;
+        Detail::SyncScrollAxis(
+            _scrollFeel->vertical, _scrollFeel->verticalDrawn, _verticalScrollDip, extent, static_cast<double>(std::max(0.0f, viewport.bottom - viewport.top)));
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+}
+
+bool Grid::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
+        return false;
+    const PointerDetails& details     = host.GetPointerDetails();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const uint64_t nowUs              = host.GetAnimationTickMs() * 1'000u;
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
+    {
+        if (ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+            return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
+        // The capture that carried the pan ended without telling the grid: that pan is over, and the list rests in its range.
+        _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        _scrollFeel->vertical.Stop(nowUs);
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
+    }
+    bool mayPan = Detail::PressMayPan(details, rightButton, true);
+    try
+    {
+        const GridModelQueryGuard guard(*this, lifetime, _model);
+        const double extent = mayPan ? GetVerticalScrollableExtent() : 0.0;
+        if (! guard.IsCurrent())
+            return false;
+        if (extent <= 0.0)
+            mayPan = false;
+        if (mayPan)
+        {
+            const HitInfo hit = HitTestPoint(MakePointDip(point));
+            if (! guard.IsCurrent())
+                return false;
+            mayPan = hit.zone == HitZone::Cell || hit.zone == HitZone::GroupHeader;
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
+    bool caught = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A press stops a moving list where it is drawn. A contact that may pan catches it: the content holds, overscroll
+        // included, a pan from there continues through the rubber band, and the press activates nothing. Any other press
+        // (the mouse, a scroll bar thumb) stops it in range and goes on as usual.
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        if (mayPan)
+            _scrollFeel->vertical.BeginPan(nowUs);
+        else
+            _scrollFeel->vertical.Stop(nowUs);
+        caught = mayPan;
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
+    }
+    if (! mayPan)
+        return false;
+    // The press waits for its release (a tap replays it) or becomes a pan past the slop, so a pan selects nothing.
+    Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
+    pan.Reset();
+    pan.state          = caught ? Detail::ScrollPan::State::PendingWithoutTap : Detail::ScrollPan::State::Pending;
+    pan.pointerId      = details.id;
+    pan.originX        = point.x;
+    pan.originY        = point.y;
+    pan.lastX          = point.x;
+    pan.lastY          = point.y;
+    pan.pressModifiers = modifiers;
     return true;
 }
 
+bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
+        return false;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_scrollFeel->pan.IsPending())
+    {
+        // The deferred press has no move. Past the slop sideways (the grid pans only vertically) it is no tap any more.
+        const Detail::ScrollPanAxis crossed = Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, true, true);
+        if (crossed == Detail::ScrollPanAxis::Horizontal)
+            _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
+        if (crossed != Detail::ScrollPanAxis::Vertical)
+            return true;
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        Detail::ScrollPan& pan = _scrollFeel->pan;
+        pan.state              = Detail::ScrollPan::State::Panning;
+        pan.lastX              = point.x;
+        pan.lastY              = point.y;
+        _scrollFeel->vertical.BeginPan(host.GetAnimationTickMs() * 1'000u);
+        // The pan takes the gesture: the rows move under the contact, so no row stays hovered and no tooltip stays shown
+        // (W5.7 review L2).
+        const bool hadHover = _hoveredRow.has_value() || _hoveredColumn.has_value();
+        _hoveredRow.reset();
+        _hoveredColumn.reset();
+        const bool tooltipChanged = host.ClearTooltip();
+        if (lifetime.expired())
+            return true;
+        if (hadHover || tooltipChanged)
+            Invalidate(host);
+        return true;
+    }
+    const double delta     = static_cast<double>(point.y) - static_cast<double>(_scrollFeel->pan.lastY);
+    _scrollFeel->pan.lastX = point.x;
+    _scrollFeel->pan.lastY = point.y;
+    SyncScrollMotion();
+    if (lifetime.expired() || ! _scrollFeel)
+        return true;
+    _scrollFeel->vertical.PanBy(-delta, details.timeUs, ! host.GetTheme().reducedMotion);
+    ApplyScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
+    return true;
+}
+
+int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
+        return 0;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (lifted && (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId))
+        return 0;
+    const Detail::ScrollPan::State state = _scrollFeel->pan.state;
+    _scrollFeel->pan.Reset();
+    // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
+    const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
+    const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
+    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
+                                 nowUs,
+                                 policy,
+                                 lifted && state == Detail::ScrollPan::State::Panning,
+                                 policy.ShouldAnimate());
+    ApplyScrollMotion(host, nowUs);
+    return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
+}
 bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    const bool command = ModifiersContainCtrl(modifiers) && ! ModifiersContainAlt(modifiers) && (virtualKey == 'A' || virtualKey == 'C');
-    if (! command)
-        switch (virtualKey)
-        {
-            case VK_UP:
-            case VK_DOWN:
-            case VK_LEFT:
-            case VK_RIGHT:
-            case VK_HOME:
-            case VK_END:
-            case VK_PRIOR:
-            case VK_NEXT:
-            case VK_RETURN:
-            case VK_SPACE: break;
-            default: return false;
-        }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const IGridModel* const model     = _model;
+    const bool command                = ModifiersContainCtrl(modifiers) && ! ModifiersContainAlt(modifiers) && (virtualKey == 'A' || virtualKey == 'C');
+    bool handledKey                   = command;
+    switch (virtualKey)
+    {
+        case VK_UP:
+        case VK_DOWN:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_RETURN:
+        case VK_SPACE: handledKey = true; break;
+        default: break;
+    }
+    if (_scrollFeel && (_scrollFeel->pan.IsActive() || (handledKey && _scrollFeel->vertical.IsMoving())))
+    {
+        // W5.7: every key ends a pan (its contact moves nothing after it); a key the grid handles also stops a wheel spring or
+        // a fling, so it moves at once from where the content is drawn, inside the range. A modifier alone or any other key
+        // the grid does not handle leaves a spring or a fling alone.
+        _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired())
+            return true;
+        if (_scrollFeel)
+        {
+            const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+            _scrollFeel->vertical.Stop(nowUs);
+            ApplyScrollMotion(host, nowUs);
+            if (lifetime.expired())
+                return true;
+        }
+    }
+    if (! handledKey)
+        return false;
+    const IGridModel* const model = _model;
     GridModelQueryGuard guard(*this, lifetime, model);
     size_t rowCount = 0u;
     if (! model || ! TryControlCallback([&] { rowCount = model->GetRowCount(); }) || ! guard.IsCurrent() || rowCount == 0u)
@@ -6602,9 +8017,9 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             {
                 return true;
             }
-            const float viewportHeight = contentRect.bottom - contentRect.top;
-            const float rowTop         = GetRowTopDip(updatedGroups, selectedRow.value());
-            const float rowBottom      = rowTop + _rowHeightDip;
+            const double viewportHeight = static_cast<double>(contentRect.bottom - contentRect.top);
+            const double rowTop         = GetRowTopDip(updatedGroups, selectedRow.value());
+            const double rowBottom      = rowTop + static_cast<double>(_rowHeightDip);
             if (rowTop < _verticalScrollDip)
             {
                 _verticalScrollDip = rowTop;
@@ -6766,30 +8181,37 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         }
     }
 
-    // Ordinals among the visible rows, which the offsets answer in O(log groups); Page Up and Page Down search them by top as the
-    // standard library searched the listed rows.
+    // Ordinals among the visible rows, which the offsets answer in O(log groups). Page Up and Page Down search the rows by top
+    // (W10.1: the item at the target on the list extents, less the group headers before it): Page Up reaches the first row
+    // whose top is within one page above, Page Down the last row whose top is within one page below, as the standard library
+    // searched the listed rows. (ListPageTarget counts group headers as items, so the Grid keeps this rule.)
     const size_t currentVisibleIndex = layout.IsVisibleRow(currentRow) ? layout.VisibleBefore(currentRow) : 0u;
     size_t nextVisibleIndex          = currentVisibleIndex;
-    const auto topOfOrdinal          = [&](size_t ordinal) noexcept { return GetRowTopDip(groups, layout.RowAtOrdinal(ordinal)); };
     if (virtualKey == VK_PRIOR || virtualKey == VK_NEXT)
     {
         const auto viewport = GetContentRect(groups);
         if (! guard.IsCurrent())
             return true;
-        const float page       = std::max(_rowHeightDip, viewport.bottom - viewport.top);
-        const float currentTop = GetRowTopDip(groups, currentRow);
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        const double page                  = static_cast<double>(std::max(_rowHeightDip, viewport.bottom - viewport.top));
+        const double currentTop            = rows.list.TopOf(rows.ItemOfRow(currentRow));
         if (virtualKey == VK_PRIOR)
         {
-            const float target = currentTop - page;
-            nextVisibleIndex   = LowerBoundOrdinal(visibleCount, target, topOfOrdinal);
+            // The rows whose top is above the target: the items before it, or up to the one it falls inside.
+            const double target                = currentTop - page;
+            const Detail::ListExtents::Hit hit = rows.list.ItemAt(target);
+            const uint64_t itemsAbove          = ! (target > 0.0) ? 0u : (hit.offsetInItem > 0.0 ? hit.index + 1u : hit.index);
+            nextVisibleIndex                   = (std::min)(visibleCount, rows.RowsBefore(itemsAbove));
             if (nextVisibleIndex >= currentVisibleIndex && currentVisibleIndex)
                 nextVisibleIndex = currentVisibleIndex - 1u;
         }
         else
         {
-            const float target = currentTop + page;
-            const size_t found = UpperBoundOrdinal(visibleCount, target, topOfOrdinal);
-            nextVisibleIndex   = found == 0u ? 0u : found - 1u;
+            // The rows whose top is at or above the target: the items up to the one at it.
+            const double target = currentTop + page;
+            const size_t found  = (std::min)(visibleCount, rows.RowsBefore(rows.list.ItemAt(target).index + 1u));
+            nextVisibleIndex    = found == 0u ? 0u : found - 1u;
             if (nextVisibleIndex <= currentVisibleIndex && currentVisibleIndex + 1u < visibleCount)
                 nextVisibleIndex = currentVisibleIndex + 1u;
         }
@@ -6821,7 +8243,7 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         const auto legacyCurrent              = std::ranges::find(visibleRows, currentRow);
         size_t legacyIndex                    = legacyCurrent == visibleRows.end() ? 0u : static_cast<size_t>(legacyCurrent - visibleRows.begin());
         const size_t legacyStart              = legacyIndex;
-        const float page                      = std::max(_rowHeightDip, GetContentRect(groups).bottom - GetContentRect(groups).top);
+        const double page                     = static_cast<double>(std::max(_rowHeightDip, GetContentRect(groups).bottom - GetContentRect(groups).top));
         switch (virtualKey)
         {
             case VK_UP: legacyIndex = legacyStart == 0u ? 0u : legacyStart - 1u; break;
@@ -6830,8 +8252,8 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             case VK_END: legacyIndex = visibleRows.size() - 1u; break;
             case VK_PRIOR:
             {
-                const float target = GetRowTopDip(groups, currentRow) - page;
-                legacyIndex        = static_cast<size_t>(std::lower_bound(visibleRows.begin(), visibleRows.end(), target, [&](size_t row, float y) {
+                const double target = GetRowTopDip(groups, currentRow) - page;
+                legacyIndex         = static_cast<size_t>(std::lower_bound(visibleRows.begin(), visibleRows.end(), target, [&](size_t row, double y) {
                     return GetRowTopDip(groups, row) < y;
                 }) - visibleRows.begin());
                 if (legacyIndex >= legacyStart && legacyStart)
@@ -6840,9 +8262,9 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             }
             default:
             {
-                const float target = GetRowTopDip(groups, currentRow) + page;
+                const double target = GetRowTopDip(groups, currentRow) + page;
                 const auto found =
-                    std::upper_bound(visibleRows.begin(), visibleRows.end(), target, [&](float y, size_t row) { return y < GetRowTopDip(groups, row); });
+                    std::upper_bound(visibleRows.begin(), visibleRows.end(), target, [&](double y, size_t row) { return y < GetRowTopDip(groups, row); });
                 legacyIndex = found == visibleRows.begin() ? 0u : static_cast<size_t>(found - visibleRows.begin() - 1);
                 if (legacyIndex <= legacyStart && legacyStart + 1u < visibleRows.size())
                     legacyIndex = legacyStart + 1u;
@@ -6926,7 +8348,7 @@ bool Grid::OnContextMenu(ControlHost& host, bool keyboardInvocation, D2D1_POINT_
         {
             return false;
         }
-        const float rowTop    = contentRect.top + GetRowTopDip(groups, rowIndex) - _verticalScrollDip;
+        const float rowTop    = contentRect.top + static_cast<float>(GetRowTopDip(groups, rowIndex) - _verticalScrollDip);
         const float rowBottom = rowTop + _rowHeightDip;
         const float minX      = contentRect.left + 4.0f;
         const float maxX      = std::max(minX, contentRect.right - 4.0f);
@@ -7228,9 +8650,13 @@ void Grid::OnBoundsChanged() noexcept
     ClampScrollOffsets();
 }
 
-void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
+void Grid::ClampScrollOffsets(bool normalizeVertical) noexcept
 {
     const Failure::Scope outerFailureScope;
+    // W5.7: an offset the wheel or a contact placed is a pixel offset and stays one (a resize, a refresh or a fling in flight
+    // does not snap it to a row); keys, the track and the application still land on a row boundary.
+    if (_scrollFeel && _scrollFeel->verticalDrawn == _verticalScrollDip)
+        normalizeVertical = false;
     try
     {
         Failure::Scope failureScope;
@@ -7245,12 +8671,12 @@ void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
         if (! model || groupCount == 0u)
         {
             constexpr std::span<const GridGroupDesc> noGroups;
-            const float verticalExtent = GetVerticalScrollableExtent(noGroups);
+            const double verticalExtent = GetVerticalScrollableExtent(noGroups);
             if (! guard.IsCurrent())
             {
                 return;
             }
-            _verticalScrollDip = ClampScroll(_verticalScrollDip, verticalExtent);
+            _verticalScrollDip = Detail::ClampListOffset(std::isfinite(_verticalScrollDip) ? _verticalScrollDip : 0.0, verticalExtent);
             if (normalizeVertical)
             {
                 _verticalScrollDip = NormalizeVerticalScrollOffset(_verticalScrollDip, noGroups);
@@ -7269,12 +8695,12 @@ void Grid::ClampScrollOffsets(const bool normalizeVertical) noexcept
         {
             return;
         }
-        const float verticalExtent = GetVerticalScrollableExtent(groups);
+        const double verticalExtent = GetVerticalScrollableExtent(groups);
         if (! guard.IsCurrent())
         {
             return;
         }
-        _verticalScrollDip = ClampScroll(_verticalScrollDip, verticalExtent);
+        _verticalScrollDip = Detail::ClampListOffset(std::isfinite(_verticalScrollDip) ? _verticalScrollDip : 0.0, verticalExtent);
         if (normalizeVertical)
         {
             _verticalScrollDip = NormalizeVerticalScrollOffset(_verticalScrollDip, groups);
@@ -7662,6 +9088,18 @@ std::wstring Grid::BuildSelectionTsv() const
     }
     // Group layout preserves model order. Gesture/UIA insertion order must not change clipboard row order.
     std::ranges::sort(selectedRows);
+    // W10.3: a selection with any pending or failed row is not copied (one GetRowRun per run); nothing is read or requested.
+    if (IGridRowAvailability* const availability = RowAvailability(); availability && ! selectedRows.empty())
+    {
+        RowRunCursor cursor{.availability = availability, .lastRow = selectedRows.back()};
+        for (const size_t rowIndex : selectedRows)
+        {
+            if (cursor.IsPending(rowIndex))
+                return {};
+        }
+        if (! guard.IsCurrent())
+            return {};
+    }
     EnsureColumnWidths();
     if (! guard.IsCurrent())
     {
@@ -8000,32 +9438,40 @@ size_t Grid::CountCollapsedRowsBeforeRow(std::span<const GridGroupDesc> groups, 
     return count;
 }
 
-float Grid::GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept
+double Grid::GetRowTopDip(std::span<const GridGroupDesc> groups, size_t rowIndex) const noexcept
 {
-    // Rows have one height, so a row's top is the rows and group headers above it: a binary search of the cached layout's
-    // offsets, or a walk over any other list of groups (the uncached computation, kept for that and for verification).
-    size_t collapsedRows = 0u;
-    size_t headers       = 0u;
-    if (IsCachedGroupLayout(groups))
+    // W10.1: a row's top is its item's top on the list extents (the visible rows and group headers above it). The item comes
+    // from the cached layout's collapsed-row prefix (binary searches), or from a list built for any other list of groups.
+    const Failure::Scope outerFailureScope;
+    try
     {
-        const GroupLayoutView layout{groups, _groupLayoutCache.collapsedRowsBefore, _groupLayoutCache.rowCount};
-        collapsedRows = layout.CollapsedBefore(rowIndex);
-        headers       = layout.GroupsAtOrBefore(rowIndex);
-        if (VerifyingDataPaths() && (collapsedRows != CountCollapsedRowsBeforeRow(groups, rowIndex) || headers != CountGroupHeadersBeforeRow(groups, rowIndex)))
+        Failure::Scope failureScope;
+        const bool cached     = IsCachedGroupLayout(groups);
+        const size_t rowCount = cached ? _groupLayoutCache.rowCount : (groups.empty() ? 0u : groups.back().startRowIndex + groups.back().rowCount);
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        if (cached && VerifyingDataPaths())
         {
-            ReportDataPathMismatch(L"a row's offsets differ from the walk over its groups");
+            const GroupLayoutView layout = rows.View();
+            if (layout.CollapsedBefore(rowIndex) != CountCollapsedRowsBeforeRow(groups, rowIndex) ||
+                layout.GroupsAtOrBefore(rowIndex) != CountGroupHeadersBeforeRow(groups, rowIndex))
+            {
+                ReportDataPathMismatch(L"a row's offsets differ from the walk over its groups");
+            }
         }
+        return rows.list.TopOf(rows.ItemOfRow(rowIndex));
     }
-    else
+    catch (const std::bad_alloc&)
     {
-        collapsedRows = CountCollapsedRowsBeforeRow(groups, rowIndex);
-        headers       = CountGroupHeadersBeforeRow(groups, rowIndex);
+        Failure::FailAllocation();
     }
-    const size_t visibleRowIndex = rowIndex - collapsedRows;
-    return (static_cast<float>(visibleRowIndex) * _rowHeightDip) + (static_cast<float>(headers) * _groupHeaderHeightDip);
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
 }
 
-float Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept
+double Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -8040,26 +9486,26 @@ float Grid::GetBodyContentHeight(std::span<const GridGroupDesc> groups) const no
         return 0.0f;
     }
 
-    size_t collapsedRowCount = 0u;
-    if (IsCachedGroupLayout(groups))
+    try
     {
-        collapsedRowCount = _groupLayoutCache.collapsedRowsBefore.back();
+        Failure::Scope failureScope;
+        // W10.1: the top of the item after the last row, Total() of the list when the model's count is the layout's.
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        const uint64_t end                 = rows.ItemOfRow(rowCount);
+        return end == rows.list.Count() ? rows.list.Total() : rows.list.TopOf(end);
     }
-    else
+    catch (const std::bad_alloc&)
     {
-        for (const GridGroupDesc& group : groups)
-        {
-            if (group.collapsed)
-            {
-                collapsedRowCount += group.rowCount;
-            }
-        }
+        Failure::FailAllocation();
     }
-
-    return (static_cast<float>(rowCount - collapsedRowCount) * _rowHeightDip) + (static_cast<float>(groups.size()) * _groupHeaderHeightDip);
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
 }
 
-float Grid::NormalizeVerticalScrollOffset(float offsetDip) const noexcept
+double Grid::NormalizeVerticalScrollOffset(double offsetDip) const noexcept
 {
     const Failure::Scope outerFailureScope;
     try
@@ -8070,12 +9516,12 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip) const noexcept
         const GridModelQueryGuard guard(*this, lifetime, model);
         if (! model)
         {
-            return 0.0f;
+            return 0.0;
         }
         const std::span<const GridGroupDesc> groups = ResolveOrderedGroups();
         if (! guard.IsCurrent())
         {
-            return 0.0f;
+            return 0.0;
         }
         return NormalizeVerticalScrollOffset(offsetDip, groups);
     }
@@ -8089,177 +9535,65 @@ float Grid::NormalizeVerticalScrollOffset(float offsetDip) const noexcept
     }
 }
 
-float Grid::GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept
+double Grid::GetRawVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     if (! _model)
     {
-        return 0.0f;
+        return 0.0;
     }
 
-    const float bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
+    const double bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
     const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
-    const float viewportHeightDip = std::max(0.0f, contentRect.bottom - contentRect.top);
-    return std::max(0.0f, bodyContentHeightDip - viewportHeightDip);
+    const double viewportHeightDip = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+    return std::max(0.0, bodyContentHeightDip - viewportHeightDip);
 }
 
-float Grid::AlignVerticalScrollExtentToVisibleItemBoundary(float rawExtentDip, std::span<const GridGroupDesc> groups) const noexcept
+double Grid::NormalizeVerticalScrollOffset(double offsetDip, std::span<const GridGroupDesc> groups) const noexcept
 {
     const Failure::Scope outerFailureScope;
-    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    if (! _model || rawExtentDip <= 0.0f)
+    try
     {
-        return 0.0f;
-    }
-
-    const size_t rowCount = _model->GetRowCount();
-    if (! guard.IsCurrent())
-    {
-        return 0.0f;
-    }
-    float sectionTopDip     = 0.0f;
-    size_t nextUngroupedRow = 0u;
-    std::optional<float> nextBoundaryDip;
-
-    const auto consumeRows = [&](const size_t rowCountInSection) noexcept
-    {
-        if (rowCountInSection == 0u)
+        Failure::Scope failureScope;
+        const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+        if (! _model)
         {
-            return;
+            return 0.0;
         }
-
-        const float safeRowHeightDip = std::max(1.0f, _rowHeightDip);
-        if (! nextBoundaryDip.has_value())
+        const size_t rowCount = _model->GetRowCount();
+        if (! guard.IsCurrent())
         {
-            const float sectionBottomDip = sectionTopDip + (static_cast<float>(rowCountInSection) * safeRowHeightDip);
-            if (rawExtentDip <= sectionTopDip)
-            {
-                nextBoundaryDip = sectionTopDip;
-            }
-            else if (rawExtentDip < sectionBottomDip)
-            {
-                const size_t nextRowOffset = static_cast<size_t>(std::ceil(std::max(0.0f, rawExtentDip - sectionTopDip) / safeRowHeightDip));
-                if (nextRowOffset < rowCountInSection)
-                {
-                    nextBoundaryDip = sectionTopDip + (static_cast<float>(nextRowOffset) * safeRowHeightDip);
-                }
-            }
+            return 0.0;
         }
-
-        sectionTopDip += static_cast<float>(rowCountInSection) * safeRowHeightDip;
-    };
-
-    for (const GridGroupDesc& group : groups)
-    {
-        if (group.startRowIndex > nextUngroupedRow)
+        const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
+        if (! guard.IsCurrent())
         {
-            consumeRows(group.startRowIndex - nextUngroupedRow);
+            return 0.0;
         }
-
-        if (! nextBoundaryDip.has_value() && rawExtentDip <= sectionTopDip)
-        {
-            nextBoundaryDip = sectionTopDip;
-        }
-        sectionTopDip += std::max(0.0f, _groupHeaderHeightDip);
-
-        if (! group.collapsed)
-        {
-            consumeRows(group.rowCount);
-        }
-
-        nextUngroupedRow = group.startRowIndex + group.rowCount;
+        const double viewportHeightDip = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+        Detail::GridRowExtents scratch;
+        const Detail::GridRowExtents& rows = ResolveRowExtents(groups, rowCount, scratch);
+        // Clamped to the aligned extent, at or past the raw extent it rests at the aligned one, otherwise at the item top at or
+        // before it. A non-finite offset rests at 0, as it always clamped to 0.
+        return Detail::ListRestingOffset(rows.list, std::isfinite(offsetDip) ? offsetDip : 0.0, viewportHeightDip);
     }
-
-    if (nextUngroupedRow < rowCount)
+    catch (const std::bad_alloc&)
     {
-        consumeRows(rowCount - nextUngroupedRow);
+        Failure::FailAllocation();
     }
-
-    return nextBoundaryDip.value_or(rawExtentDip);
-}
-
-float Grid::NormalizeVerticalScrollOffset(float offsetDip, std::span<const GridGroupDesc> groups) const noexcept
-{
-    const Failure::Scope outerFailureScope;
-    if (! _model)
+    catch (const std::exception&)
     {
-        return 0.0f;
+        Failure::FailUnexpected();
     }
-
-    const float rawVerticalExtentDip = GetRawVerticalScrollableExtent(groups);
-    const float verticalExtentDip    = AlignVerticalScrollExtentToVisibleItemBoundary(rawVerticalExtentDip, groups);
-    const float clampedOffsetDip     = ClampScroll(offsetDip, verticalExtentDip);
-    if (clampedOffsetDip <= 0.0f)
-    {
-        return 0.0f;
-    }
-    if (clampedOffsetDip >= verticalExtentDip)
-    {
-        return verticalExtentDip;
-    }
-    if (clampedOffsetDip >= rawVerticalExtentDip)
-    {
-        return verticalExtentDip;
-    }
-
-    const size_t rowCount   = _model->GetRowCount();
-    float bestBoundaryDip   = 0.0f;
-    float sectionTopDip     = 0.0f;
-    size_t nextUngroupedRow = 0u;
-
-    const auto consumeRows = [&](const size_t rowCountInSection) noexcept
-    {
-        if (rowCountInSection == 0u)
-        {
-            return;
-        }
-
-        const float safeRowHeightDip = std::max(1.0f, _rowHeightDip);
-        if (clampedOffsetDip >= sectionTopDip)
-        {
-            const float sectionOffsetDip  = clampedOffsetDip - sectionTopDip;
-            const size_t rowsBeforeOffset = std::min(rowCountInSection, static_cast<size_t>(std::floor(sectionOffsetDip / safeRowHeightDip)));
-            bestBoundaryDip               = std::max(bestBoundaryDip, sectionTopDip + (static_cast<float>(rowsBeforeOffset) * safeRowHeightDip));
-        }
-        sectionTopDip += static_cast<float>(rowCountInSection) * safeRowHeightDip;
-    };
-
-    for (const GridGroupDesc& group : groups)
-    {
-        if (group.startRowIndex > nextUngroupedRow)
-        {
-            consumeRows(group.startRowIndex - nextUngroupedRow);
-        }
-
-        if (sectionTopDip <= clampedOffsetDip)
-        {
-            bestBoundaryDip = std::max(bestBoundaryDip, sectionTopDip);
-        }
-        sectionTopDip += std::max(0.0f, _groupHeaderHeightDip);
-
-        if (! group.collapsed)
-        {
-            consumeRows(group.rowCount);
-        }
-
-        nextUngroupedRow = group.startRowIndex + group.rowCount;
-    }
-
-    if (nextUngroupedRow < rowCount)
-    {
-        consumeRows(rowCount - nextUngroupedRow);
-    }
-
-    return ClampScroll(bestBoundaryDip, verticalExtentDip);
 }
 
 std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const GridGroupDesc> groups) const
@@ -8276,24 +9610,31 @@ std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const G
 
 std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect) const
 {
+    std::vector<VisibleBodyItem> visibleItems;
+    CollectVisibleBodyItems(groups, bodyRect, visibleItems);
+    return visibleItems;
+}
+
+void Grid::CollectVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2D1_RECT_F& bodyRect, std::vector<VisibleBodyItem>& visibleItems) const
+{
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const IGridModel* const model = _model;
-    std::vector<VisibleBodyItem> visibleItems;
+    visibleItems.clear();
     if (! model)
     {
-        return visibleItems;
+        return;
     }
     const size_t rowCount = model->GetRowCount();
     if (! guard.IsCurrent() || rowCount == 0u)
     {
-        return visibleItems;
+        return;
     }
 
     const float viewportHeightDip = std::max(0.0f, bodyRect.bottom - bodyRect.top);
     if (viewportHeightDip <= 0.0f)
     {
-        return visibleItems;
+        return;
     }
 
     const float rowHeightDip    = std::max(_rowHeightDip, 1.0f);
@@ -8307,7 +9648,6 @@ std::vector<Grid::VisibleBodyItem> Grid::BuildVisibleBodyItems(std::span<const G
         visibleItems.push_back(item);
         return true;
     });
-    return visibleItems;
 }
 
 template <typename Visit>
@@ -8319,79 +9659,51 @@ void Grid::VisitVisibleBodyItems(std::span<const GridGroupDesc> groups, const D2
         return;
     }
 
-    const float viewportTopDip    = _verticalScrollDip;
-    const float viewportBottomDip = viewportTopDip + viewportHeightDip;
-    // Returns false once the visitor stops.
-    const auto visitRows = [this, &bodyRect, viewportTopDip, viewportBottomDip, groups, &visit](size_t startRowIndex, size_t sectionRowCount)
+    // W10.1: the items that intersect the viewport, from the list extents (two searches; the walk visits the items in view and
+    // nothing above them, W5.7 re-review L-h). A row that reaches into the viewport by no more than kVisibleBoundaryEpsilonDip
+    // at its top or bottom edge is not shown, a group header that reaches into it at all is, as before. W5.7: content positions
+    // in double; only an item's on-screen top (a small number) is narrowed to a float, once.
+    Detail::GridRowExtents scratch;
+    const Detail::GridRowExtents& rows    = ResolveRowExtents(groups, rowCount, scratch);
+    const double viewportTopDip           = _verticalScrollDip;
+    const double viewportBottomDip        = viewportTopDip + static_cast<double>(viewportHeightDip);
+    const double rowHeightDip             = rows.list.DefaultExtent(); // every row's extent
+    const Detail::ListExtents::Range span = rows.list.ItemsIn(viewportTopDip, static_cast<double>(viewportHeightDip));
+    size_t headers                        = rows.HeadersBefore(span.first);
+    for (uint64_t item = span.first; item < span.end; ++item)
     {
-        if (sectionRowCount == 0u)
+        const double topDip = rows.list.TopOf(item);
+        if (headers < groups.size() && rows.HeaderItem(headers) == item)
         {
-            return true;
-        }
-
-        const float sectionTopDip    = GetRowTopDip(groups, startRowIndex);
-        const float sectionBottomDip = sectionTopDip + (static_cast<float>(sectionRowCount) * _rowHeightDip);
-        if (sectionBottomDip <= viewportTopDip || sectionTopDip >= viewportBottomDip)
-        {
-            return true;
-        }
-
-        const float visibleTopDip    = std::max(sectionTopDip, viewportTopDip);
-        const float visibleBottomDip = std::min(sectionBottomDip, viewportBottomDip);
-        const size_t beginRowOffset  = ResolveVisibleRowStartOffset(visibleTopDip - sectionTopDip, _rowHeightDip, sectionRowCount);
-        const size_t endRowOffset    = ResolveVisibleRowEndOffset(visibleBottomDip - sectionTopDip, _rowHeightDip, sectionRowCount);
-        for (size_t rowOffset = beginRowOffset; rowOffset < endRowOffset; ++rowOffset)
-        {
-            const size_t rowIndex = startRowIndex + rowOffset;
-            const float rowTopDip = bodyRect.top + sectionTopDip + (static_cast<float>(rowOffset) * _rowHeightDip) - _verticalScrollDip;
-            if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::Row,
-                                        .rowIndex   = rowIndex,
-                                        .groupIndex = 0u,
-                                        .rectDip    = D2D1::RectF(GetBounds().left, rowTopDip, bodyRect.right, rowTopDip + _rowHeightDip)}))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    size_t nextUngroupedRow = 0u;
-    for (size_t groupIndex = 0u; groupIndex < groups.size(); ++groupIndex)
-    {
-        const GridGroupDesc& group = groups[groupIndex];
-        if (group.startRowIndex >= nextUngroupedRow && ! visitRows(nextUngroupedRow, group.startRowIndex - nextUngroupedRow))
-        {
-            return;
-        }
-
-        const float headerTopDip    = GetRowTopDip(groups, group.startRowIndex) - _groupHeaderHeightDip;
-        const float headerBottomDip = headerTopDip + _groupHeaderHeightDip;
-        if (headerBottomDip > viewportTopDip && headerTopDip < viewportBottomDip)
-        {
-            const float top = bodyRect.top + headerTopDip - _verticalScrollDip;
+            const size_t groupIndex = headers++;
+            ++Detail::Work().lists.gridGroupsVisited;
+            const float top = bodyRect.top + static_cast<float>(topDip - _verticalScrollDip);
             if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::GroupHeader,
-                                        .rowIndex   = group.startRowIndex,
+                                        .rowIndex   = groups[groupIndex].startRowIndex,
                                         .groupIndex = groupIndex,
                                         .rectDip    = D2D1::RectF(GetBounds().left, top, bodyRect.right, top + _groupHeaderHeightDip)}))
             {
                 return;
             }
+            continue;
         }
-
-        if (! group.collapsed && ! visitRows(group.startRowIndex, group.rowCount))
+        if (! (topDip < viewportBottomDip - kVisibleBoundaryEpsilonDip) || ! (topDip + rowHeightDip > viewportTopDip + kVisibleBoundaryEpsilonDip))
+        {
+            continue;
+        }
+        const size_t rowIndex = rows.View().RowAtOrdinal(static_cast<size_t>(item - headers));
+        const float rowTopDip = bodyRect.top + static_cast<float>(topDip - _verticalScrollDip);
+        if (! visit(VisibleBodyItem{.kind       = VisibleBodyItem::Kind::Row,
+                                    .rowIndex   = rowIndex,
+                                    .groupIndex = 0u,
+                                    .rectDip    = D2D1::RectF(GetBounds().left, rowTopDip, bodyRect.right, rowTopDip + _rowHeightDip)}))
         {
             return;
         }
-        nextUngroupedRow = group.startRowIndex + group.rowCount;
-    }
-
-    if (rowCount >= nextUngroupedRow)
-    {
-        static_cast<void>(visitRows(nextUngroupedRow, rowCount - nextUngroupedRow));
     }
 }
 
-float Grid::GetVerticalScrollableExtent() const
+double Grid::GetVerticalScrollableExtent() const
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -8403,17 +9715,29 @@ float Grid::GetVerticalScrollableExtent() const
     return GetVerticalScrollableExtent(groups);
 }
 
-float Grid::GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const
+double Grid::GetVerticalScrollableExtent(std::span<const GridGroupDesc> groups) const
 {
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    const float rawExtent = GetRawVerticalScrollableExtent(groups);
+    if (! _model)
+    {
+        return 0.0;
+    }
+    const size_t rowCount = _model->GetRowCount();
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
-    const float alignedExtent = AlignVerticalScrollExtentToVisibleItemBoundary(rawExtent, groups);
-    return guard.IsCurrent() ? alignedExtent : 0.0f;
+    const D2D1_RECT_F contentRect = NormalizeFiniteRect(GetContentRect());
+    if (! guard.IsCurrent())
+    {
+        return 0.0;
+    }
+    // W10.1: the raw extent moved forward to the next item top, so the last offset starts at an item (W5.7 review L9: the
+    // list answers it in O(log groups); a fling frame walks no group).
+    const double viewportHeightDip = static_cast<double>(std::max(0.0f, contentRect.bottom - contentRect.top));
+    Detail::GridRowExtents scratch;
+    return Detail::ListAlignedScrollableExtent(ResolveRowExtents(groups, rowCount, scratch).list, viewportHeightDip);
 }
 
 float Grid::GetHorizontalScrollableExtent() const noexcept
@@ -8500,7 +9824,7 @@ D2D1_RECT_F Grid::GetContentRect(std::span<const GridGroupDesc> groups) const no
             totalWidth += SanitizeNonNegative(width);
         }
 
-        const float bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
+        const double bodyContentHeightDip = SanitizeNonNegative(GetBodyContentHeight(groups));
         if (! guard.IsCurrent())
         {
             return D2D1_RECT_F{};
@@ -8511,7 +9835,7 @@ D2D1_RECT_F Grid::GetContentRect(std::span<const GridGroupDesc> groups) const no
         {
             const float viewportWidthDip  = std::max(0.0f, (bounds.right - bounds.left) - (needVScroll ? kScrollbarThicknessDip : 0.0f));
             const float viewportHeightDip = std::max(0.0f, (bounds.bottom - bounds.top - headerHeightDip) - (needHScroll ? kScrollbarThicknessDip : 0.0f));
-            const bool nextNeedVScroll    = bodyContentHeightDip > viewportHeightDip;
+            const bool nextNeedVScroll    = bodyContentHeightDip > static_cast<double>(viewportHeightDip);
             const bool nextNeedHScroll    = totalWidth > viewportWidthDip;
             if (nextNeedVScroll == needVScroll && nextNeedHScroll == needHScroll)
             {
@@ -8664,7 +9988,7 @@ D2D1_RECT_F Grid::GetVerticalThumbRect() const noexcept
         {
             return D2D1_RECT_F{};
         }
-        const float extent = SanitizeNonNegative(GetVerticalScrollableExtent());
+        const float extent = static_cast<float>(SanitizeNonNegative(GetVerticalScrollableExtent()));
         if (! guard.IsCurrent() || extent <= 0.0f)
         {
             return D2D1::RectF();
@@ -8676,7 +10000,12 @@ D2D1_RECT_F Grid::GetVerticalThumbRect() const noexcept
             return D2D1_RECT_F{};
         }
         const float viewportDip = std::max(1.0f, contentRect.bottom - contentRect.top);
-        return ComputeScrollbarThumbRect(track, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent, _verticalScrollDip, extent);
+        return ComputeScrollbarThumbRect(track,
+                                         ScrollbarOrientation::Vertical,
+                                         viewportDip,
+                                         viewportDip + extent,
+                                         static_cast<float>(std::clamp(_verticalScrollDip, 0.0, static_cast<double>(extent))),
+                                         extent);
     }
     catch (const std::bad_alloc&)
     {
@@ -8737,7 +10066,7 @@ D2D1_RECT_F Grid::GetVerticalThumbHitRect() const noexcept
         {
             return D2D1_RECT_F{};
         }
-        const float extent = SanitizeNonNegative(GetVerticalScrollableExtent());
+        const float extent = static_cast<float>(SanitizeNonNegative(GetVerticalScrollableExtent()));
         if (! guard.IsCurrent() || extent <= 0.0f)
         {
             return D2D1::RectF();
@@ -8749,7 +10078,12 @@ D2D1_RECT_F Grid::GetVerticalThumbHitRect() const noexcept
             return D2D1_RECT_F{};
         }
         const float viewportDip = std::max(1.0f, contentRect.bottom - contentRect.top);
-        return ComputeScrollbarThumbHitRect(track, ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent, _verticalScrollDip, extent);
+        return ComputeScrollbarThumbHitRect(track,
+                                            ScrollbarOrientation::Vertical,
+                                            viewportDip,
+                                            viewportDip + extent,
+                                            static_cast<float>(std::clamp(_verticalScrollDip, 0.0, static_cast<double>(extent))),
+                                            extent);
     }
     catch (const std::bad_alloc&)
     {
@@ -8953,6 +10287,10 @@ std::optional<size_t> Grid::ResolveCheckboxToggleColumn(size_t rowIndex) const
         return std::nullopt;
     }
 
+    if (IsRowContentPending(rowIndex) || ! guard.IsCurrent())
+    {
+        return std::nullopt; // W10.3: a pending row has no checkbox to find
+    }
     auto tryColumn = [&](size_t columnIndex) -> bool
     {
         if (! guard.IsCurrent())
@@ -9015,6 +10353,11 @@ bool Grid::ToggleCheckboxCell(ControlHost& host, size_t rowIndex, size_t columnI
         return false;
     }
 
+    // W10.3: a pending row has no value to toggle.
+    if (IsRowContentPending(rowIndex) || ! guard.IsCurrent())
+    {
+        return false;
+    }
     GridCellData cellData{};
     if (! TryControlCallback([&] { model->GetCellData(rowIndex, columnIndex, cellData); }) || ! guard.IsCurrent())
     {

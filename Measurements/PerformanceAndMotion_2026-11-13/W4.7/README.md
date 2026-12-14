@@ -1,6 +1,6 @@
 # W4.7 embedded partial preparation
 
-Plan item `W4.7` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md). On the
+Plan item `W4.7` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md). On the
 embedded host `EmbeddedHost::Prepare` already repaints only the paint region (`W4.10`); this item makes a caret blink flip add
 only the caret's ink to it. The contract is [performance and resources, "Paint region"](../../../Specs/Core/Core_PerformanceAndResources.md#paint-region).
 

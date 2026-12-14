@@ -2,17 +2,27 @@
 
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.DxUiTestMovedControls.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.RetainedCaches.h"
 #include "Controls/DxUi.RichLayoutOptions.h"
 #include "Controls/DxUi.RichSemanticGeometry.h"
 #include "Support.Tests.ComboBoxPopupLayout.h"
+#include "Support.Tests.CrispGeometry.h"
 #include "Support.Tests.IncrementalParity.h"
+
+// After the two above (W5.13 M1, shared with the embedded suite).
+#include "Embedded.Tests.CrispMotion.h"
 #include "Support.Tests.LayoutScopes.h"
+#include "Support.Tests.PageTransitions.h"
 #include "Support.Tests.PaintRegions.h"
+#include "Support.Tests.PointerContacts.h"
+#include "Support.Tests.RenderEffects.h"
+#include "Support.Tests.RenderEffectsInput.h"
 #include "Support.Tests.TextFieldPaint.h"
 #include "Support.Tests.UnseenMotion.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/Trace.h"
 // Scenarios are never copied. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
@@ -137,6 +147,15 @@ struct NativeParityScene final
         Host().DebugSetAnimationClockForTest(clock);
         static_cast<void>(Host().DebugAnimationTickForTest(clock));
     }
+    // W5.3: the clock moves on and the next frame paints outside a wake (an exposure, input that repaints): the capture after
+    // this step does not pump, so no wake ticks at the new time before it paints.
+    bool paintOutsideWake = false;
+    void MoveClockWithoutTick(uint64_t milliseconds) noexcept
+    {
+        clock += milliseconds;
+        Host().DebugSetAnimationClockForTest(clock);
+        paintOutsideWake = true;
+    }
     [[nodiscard]] ParityFrame Capture(bool fresh)
     {
         if (fresh)
@@ -148,7 +167,7 @@ struct NativeParityScene final
         }
         // The pump delivers the host's own wake, which ticks motion that became seen: a negative control without the catch-up
         // before paint (W3.4) reads the frame without it, or the wake would stand in for the catch-up.
-        if (! Detail::IsMotionCatchUpDisabledForTest())
+        if (! Detail::IsMotionCatchUpDisabledForTest() && ! std::exchange(paintOutsideWake, false))
             window.PumpMessages(50u);
         WindowHostBitmapCapture capture;
         bool read = false;
@@ -261,6 +280,8 @@ void TestNativeIncrementalParityRichObjectsDetectsAWrongCarry()
 void TestNativeIncrementalParityComboPopup()
 {
     RunParityScript(ComboBoxPopupLayoutTests::ComboPopupScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    // W5.12: an Acrylic list blurs the view's own surface; content changes behind it.
+    RunParityScript(ComboBoxPopupLayoutTests::ComboBlurScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
 
 // W2.7: the TextField's retained multiline layout, line metrics and single-line layout against a fresh layout, on the window
@@ -282,6 +303,14 @@ void TestNativeIncrementalParityPaintRegions()
     const DxUi::Detail::WorkCounters work = scope.Delta();
     std::cout << "  native regions oracle: " << work.frame.paintCulled << " children culled, " << work.frame.inkEscapes << " ink escapes\n";
     Require(work.frame.paintCulled > 0u, "W4.10: the native regions oracle compares frames that culled children");
+}
+
+// W10.1 slice E: the grid-hover scripts on the window host (whole frames, culled children).
+void TestNativeIncrementalParityGridHover()
+{
+    RunParityScript(PaintRegionScript::GridHoverScript<96u, false, NativeParityScene>(), MakeNativeScene, "native 96 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, false, NativeParityScene>(), MakeNativeScene, "native 144 DPI", kReplay);
+    RunParityScript(PaintRegionScript::GridHoverScript<144u, true, NativeParityScene>(), MakeNativeScene, "native 144 DPI", kReplay);
 }
 
 // W6.3: layout invalidation scopes on the window host. The negative control stops every queued measure invalidation at its
@@ -342,8 +371,11 @@ void TestNativeIncrementalParityPageHostCulling()
 // W3.4: motion held while unseen (scrolled out, an unselected tab) against a fresh scene that ticked it every frame on the same
 // clock: the first frame that shows it again is at its clock-correct state. Negative control: without the catch-up before
 // paint, the incremental scene shows it one frame late and the oracle must see a difference.
+// The negative control's subject is the script's test-only TickStampControl, held through the diagnostics seam: since W5.4 no
+// library control paints state only its own Tick advances, so none of them can show a skipped catch-up (checked positively).
 void TestNativeIncrementalParityUnseenMotion()
 {
+    const UnseenMotionScript::TickStampMotionRegistration registration;
     const DxUi::Detail::WorkCounterScope scope;
     const uint64_t cutsBefore = AttachedHostWindow::PacedWaitsCutForTest();
     RunParityScript(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
@@ -353,12 +385,544 @@ void TestNativeIncrementalParityUnseenMotion()
     std::cout << "  native unseen-motion oracle: " << work.frame.tickHeldUnseen << " held, " << work.frame.tickCatchUps << " caught up, "
               << (AttachedHostWindow::PacedWaitsCutForTest() - cutsBefore) << " paced waits stopped on their bound\n";
     Require(work.frame.tickHeldUnseen > 0u && work.frame.tickCatchUps > 0u, "W3.4: the native oracle compares frames that held and caught up motion");
+    // The test-only subject is held and caught up like a library class: one seed with it against one without.
+    const auto counted = [](auto script)
+    {
+        const DxUi::Detail::WorkCounterScope once;
+        const std::string difference = RunParityScriptOnce(script, UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
+        if (! difference.empty())
+            std::cout << "  " << script.name << ": " << difference << '\n';
+        Require(difference.empty(), "W3.4: the seed renders identically");
+        return once.Delta().frame;
+    };
+    const auto withStamp    = counted(UnseenMotionScript::UnseenMotionScript<NativeParityScene, true>());
+    const auto withoutStamp = counted(UnseenMotionScript::UnseenMotionScript<NativeParityScene, false>());
+    std::cout << "  native unseen-motion test subject: held " << withStamp.tickHeldUnseen << " vs " << withoutStamp.tickHeldUnseen << ", caught up "
+              << withStamp.tickCatchUps << " vs " << withoutStamp.tickCatchUps << " without it\n";
+    Require(withStamp.tickHeldUnseen > withoutStamp.tickHeldUnseen && withStamp.tickCatchUps > withoutStamp.tickCatchUps,
+            "W5.4: the test-only subject is held while unseen and caught up when shown again");
     DxUi::Detail::SetMotionCatchUpDisabledForTest(true);
     const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetMotionCatchUpDisabledForTest(false); });
     const std::string difference =
         RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<NativeParityScene>(), UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
     std::cout << "  native unseen-motion negative control: " << difference << '\n';
-    Require(difference.find("pixels differ") != std::string::npos, "W3.4: motion shown one frame late differs from a scene that ticked it all along");
+    Require(difference.find("pixels differ") != std::string::npos && difference.find("TickStampControl") != std::string::npos,
+            "W3.4: motion shown one frame late differs from a scene that ticked it all along, at the test-only subject");
+    // W5.4: the library controls alone draw held motion from the host clock, so without the catch-up they still agree.
+    const std::string library =
+        RunParityScriptOnce(UnseenMotionScript::UnseenMotionScript<NativeParityScene, false>(), UnseenMotionScript::kUnseenMotionSeeds[0], MakeNativeScene);
+    std::cout << "  native unseen-motion library controls without catch-up: " << (library.empty() ? "0 differences" : library) << '\n';
+    Require(library.empty(), "W5.4: held library motion is drawn from the clock: no difference without the catch-up");
+}
+
+// W5.3: render effects (a transform, an opacity, a clip) changing between frames, at once and animated, on the window host,
+// whose frames cull against the window: the incremental scene against a fresh one painted whole with culling off.
+// The window verifier's reference paints read the clock under the effects (W4.9's time-dependent note samples them again).
+void TestNativeIncrementalParityRenderEffects()
+{
+    const DxUi::Detail::WorkCounterScope scope;
+    RunParityScript(RenderEffectsScript::Script<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+    const DxUi::Detail::WorkCounters work = scope.Delta();
+    std::cout << "  native render-effects oracle: " << work.frame.renderEffectLayers << " layers, " << work.frame.renderEffectSkips << " skipped subtrees\n";
+    Require(work.frame.renderEffectLayers > 0u && work.frame.renderEffectSkips > 0u,
+            "W5.3: the native oracle compares frames with layers and skipped subtrees");
+}
+// W5.6: page transitions with and without a connected element, retargeted twice, on the window host (Support.Tests.PageTransitions.h).
+void TestNativeIncrementalParityPageTransition()
+{
+    RunParityScript(PageTransitionScript::Script<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+// W5.6 rule 2 on the window host, whose text is ClearType by default (HwndSwapChain, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT on an
+// opaque target). Direct2D draws text inside a layer grayscale, so a transition frame never showed ClearType text, before W5.6
+// (a layer per page every frame) or after it (the fading page's layer). The reference for the snapshot is therefore the live
+// path of the transition at the same progress: the outgoing page painted live under its layer (the conductor's decision 2).
+void TestNativePageTransitionFirstFrameOnClearTypeHost()
+{
+    struct Shot
+    {
+        ParityFrame rest;
+        ParityFrame first;
+        bool fromSnapshot = false;
+    };
+    const auto shoot = [](bool liveReference)
+    {
+        if (liveReference)
+        {
+            Detail::SetPageSnapshotBudgetForTest(0u);
+            Detail::SetPageLiveLayerForTest(true);
+        }
+        const auto restore = wil::scope_exit([]() noexcept
+        {
+            Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+            Detail::SetPageLiveLayerForTest(false);
+        });
+        NativeParityScene scene;
+        PageTransitionScript::BuildPageTransitionScene(scene);
+        Shot shot;
+        shot.rest   = scene.Capture(false);
+        auto* pages = static_cast<PageHost*>(scene.slots[PageTransitionScript::kPages]);
+        pages->SetPage(PageTransitionScript::MakeParityPage(1u), L"");
+        Require(pages->HasActiveTransition(), "W5.6 native rule 2: the page change starts a transition");
+        pages->DebugFreezeTransitionProgress(0.0f);
+        shot.first        = scene.Capture(false);
+        shot.fromSnapshot = pages->DebugGetTransitionState(0u).outgoingFromSnapshot;
+        return shot;
+    };
+    const Shot snapshot  = shoot(false);
+    const Shot reference = shoot(true);
+    Require(snapshot.fromSnapshot && ! reference.fromSnapshot, "W5.6 native rule 2: one run draws the outgoing page from its snapshot, the other live");
+    const auto w                                               = snapshot.first.widthPx;
+    const auto h                                               = snapshot.first.heightPx;
+    const PageTransitionScript::CoverageDifference againstLive = PageTransitionScript::CompareCoverage(reference.first.bgra, snapshot.first.bgra, w, h, false);
+    const PageTransitionScript::CoverageDifference againstRest = PageTransitionScript::CompareCoverage(snapshot.rest.bgra, snapshot.first.bgra, w, h, false);
+    const PageTransitionScript::CoverageDifference liveAgainstRest =
+        PageTransitionScript::CompareCoverage(reference.rest.bgra, reference.first.bgra, w, h, false);
+    std::cout << "  W5.6 native rule 2: snapshot against the live layered paint: " << againstLive.pixels << " pixels differ, largest "
+              << againstLive.largestChannel << ", " << againstLive.fullyCovered
+              << " fully covered; against the frame before the transition (ClearType): " << againstRest.pixels << " pixels, largest "
+              << againstRest.largestChannel << "; the live layered paint against that frame: " << liveAgainstRest.pixels << " pixels, largest "
+              << liveAgainstRest.largestChannel << '\n';
+    Require(PageTransitionScript::WithinRule2(againstLive),
+            "W5.6 native rule 2: at progress 0 the snapshot equals the live path of the transition within 1 level, on partially covered pixels only");
+}
+// The W5.3 review's cases, each a focused script (Support.Tests.RenderEffects.h), on the window host.
+void TestNativeIncrementalParityRenderEffectsScaledScroll()
+{
+    RunParityScript(RenderEffectsScript::ScaledScrollScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsSlideIn()
+{
+    RunParityScript(RenderEffectsScript::SlideInScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsNestedChildFirst()
+{
+    RunParityScript(RenderEffectsScript::NestedChildFirstScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsNestedParentFirst()
+{
+    RunParityScript(RenderEffectsScript::NestedParentFirstScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsOverlayUnderClip()
+{
+    RunParityScript(RenderEffectsScript::OverlayUnderClipScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+void TestNativeIncrementalParityRenderEffectsClockMoves()
+{
+    RunParityScript(RenderEffectsScript::ClockMovesScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+// W5.12 round 2 (seeds 0x5EED1097 and 0x5EED10AC): a clipped Button whose edge lies on a scaled viewport's edge.
+void TestNativeIncrementalParityRenderEffectsEdgeOfViewport()
+{
+    RunParityScript(RenderEffectsScript::EdgeOfViewportScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+
+// W5.13: hairline borders and separators are whole device pixels on the window host (Support.Tests.CrispGeometry.h).
+void TestNativeHairlinesAreWholeDevicePixels()
+{
+    CrispGeometry::RunCrispHairlines<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13: an animated pure translation moves its subtree by whole device pixels vertically on the window host.
+void TestNativeTranslationSnapsY()
+{
+    CrispGeometry::RunSnappedTranslation<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13 (M1): a card sliding by fractional steps keeps a whole border row and its text's rows, in the window's pixels.
+void TestNativeSlidingCardKeepsTextOnItsBorder()
+{
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native");
+}
+
+// W5.13 round 3b-1, point 5 (review M3): the window-host twins of the nested and scrolled cases, and an open blurred list and a
+// PageHost transition inside a sliding subtree (Embedded.Tests.CrispMotion.h).
+void TestNativeNestedSlidingCardKeepsTextOnItsBorder()
+{
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native", CrispMotion::SlidingCardPlace::InSlidingPanel);
+    CrispMotion::RunSlidingCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native", CrispMotion::SlidingCardPlace::InScrolledPanel);
+}
+void TestNativeScrolledCardKeepsTextOnItsBorder()
+{
+    CrispMotion::RunScrolledCardKeepsTextOnItsBorder<NativeParityScene>(MakeNativeScene, "native");
+}
+void TestNativeOverlaySurfacesInSlidingSubtree()
+{
+    CrispMotion::RunOverlaySurfacesInSlidingSubtree<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13 round 3b-2, point 2: the plan's gate on the window host, the twin of the embedded TestFx11SlideKeepsTextRowsOnTheBorderRows:
+// a slow PageHost slide keeps its text's rows against its box in every frame at 100, 125, 150 and 175%.
+void TestNativePageSlideKeepsTextRows()
+{
+    CrispMotion::RunPageSlideKeepsTextRows<NativeParityScene>(MakeNativeScene, "native");
+}
+
+// W5.13 round 3b-1, point 1 (review M2): the wide scene's pixels on both paths on the window host, with ClearType. The test
+// replaces the font-smoothing setting the host reads with ClearType (DebugSetFontSmoothingForTest; the system setting is
+// not changed and is printed); the host binds its monitor's rendering parameters (ControlHost::ApplyTextRendering).
+void TestNativeTranslatedPixelIdentity()
+{
+    BOOL smoothing = FALSE;
+    UINT type      = 0u;
+    static_cast<void>(SystemParametersInfoW(SPI_GETFONTSMOOTHING, 0u, &smoothing, 0u));
+    static_cast<void>(SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0u, &type, 0u));
+    std::cout << "  native W5.13 pixel identity: the system's font smoothing is " << (smoothing ? "on" : "off") << ", type "
+              << (type == FE_FONTSMOOTHINGCLEARTYPE ? "ClearType" : "standard") << "; the test runs with ClearType\n";
+    DebugSetFontSmoothingForTest(FontSmoothingForTest::ClearType);
+    const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
+    CrispMotion::RunTranslatedPixelIdentity<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13 round 3b-2, point 3: the rigid move on the window host with ClearType (forced as above; the system setting is not
+// changed): a static translation of k device pixels draws the untransformed frame moved by k rows and columns.
+void TestNativeRigidMove()
+{
+    DebugSetFontSmoothingForTest(FontSmoothingForTest::ClearType);
+    const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
+    CrispMotion::RunRigidMove<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13 round 4b, point 1: the rigid-move scene under a parent sliding on spring.spatial, on the window host with ClearType
+// (forced as above).
+void TestNativeSlidingParentMovesRigidly()
+{
+    DebugSetFontSmoothingForTest(FontSmoothingForTest::ClearType);
+    const auto restore = wil::scope_exit([] { DebugSetFontSmoothingForTest(std::nullopt); });
+    CrispMotion::RunSlidingParentMovesRigidly<NativeParityScene>(MakeNativeScene, "native");
+}
+// W5.13 round 4b, point 2: the window-host twins of round 4a's transition tests and the page slide inside a translated Panel.
+void TestNativeTransitionStartedInTranslatedSubtree()
+{
+    CrispMotion::RunTransitionStartedInTranslatedSubtree<NativeParityScene>(MakeNativeScene, "native");
+}
+void TestNativeTransitionPageTakesTheKeptScale()
+{
+    CrispMotion::RunTransitionPageTakesTheKeptScale<NativeParityScene>(MakeNativeScene, "native");
+}
+void TestNativePageSlideInTranslatedPanelKeepsTextRows()
+{
+    CrispMotion::RunPageSlideKeepsTextRows<NativeParityScene>(MakeNativeScene, "native", 3.3f);
+}
+
+// W5.3: the root at opacity 0 paints nothing below it (its Paint is not called), as any control at opacity 0.
+void TestNativeRootAtOpacityZeroPaintsNothing()
+{
+    NativeParityScene scene;
+    auto root = std::make_unique<Panel>();
+    root->AddChild<Button>(L"Below a transparent root")->SetBounds(D2D1::RectF(40, 40, 240, 80));
+    root->AddChild<Label>(L"And a label")->SetBounds(D2D1::RectF(40, 100, 240, 124));
+    Panel* const rootPanel = root.get();
+    scene.SetRoot(std::move(root));
+    static_cast<void>(scene.Capture(false));
+    rootPanel->SetOpacity(0.0f);
+    const Detail::WorkCounterScope scope;
+    static_cast<void>(scene.Capture(true)); // a whole frame
+    const Detail::WorkCounters work = scope.Delta();
+    std::cout << "  native root at opacity 0: " << work.frame.paintExecutions << " paints below it, " << work.frame.renderEffectSkips << " skipped\n";
+    Require(work.frame.renderEffectSkips > 0u && work.frame.paintExecutions == 0u, "W5.3: the root at opacity 0 is not painted, nor anything below it");
+}
+
+// Review question (b): a control at opacity 0.5 (a pushed layer, and a rounded clip's geometry layer) whose Paint switches the
+// device context's target (PaintTransientSurface's retained blur, made with SetTarget inside the paint): the frame's EndDraw
+// succeeds and the pass ran.
+class TargetSwitchingProbe final : public Control
+{
+public:
+    TargetSwitchingProbe()                                       = default;
+    TargetSwitchingProbe(const TargetSwitchingProbe&)            = delete;
+    TargetSwitchingProbe& operator=(const TargetSwitchingProbe&) = delete;
+    TargetSwitchingProbe(TargetSwitchingProbe&&)                 = delete;
+    TargetSwitchingProbe& operator=(TargetSwitchingProbe&&)      = delete;
+    ~TargetSwitchingProbe() override                             = default;
+    mutable TransientSurfaceBackdrop backdrop;
+    void Paint(ControlHost& host) const override
+    {
+        TransientSurfaceOptions options;
+        options.backdrop = &backdrop;
+        PaintTransientSurface(host, GetBounds(), options);
+    }
+};
+[[nodiscard]] WindowHostBitmapCapture MakeBackdropCapture(UINT width, UINT height)
+{
+    WindowHostBitmapCapture capture;
+    capture.widthPx  = width;
+    capture.heightPx = height;
+    capture.bgraPixels.resize(static_cast<size_t>(width) * height * 4u);
+    for (size_t index = 0u; index < capture.bgraPixels.size(); ++index)
+        capture.bgraPixels[index] = static_cast<uint8_t>(index % 4u == 3u ? 255u : (index * 37u) % 251u);
+    return capture;
+}
+// W5.3 part B (H1): the shared pointer scenes through the native window procedure (HandleMessage of a host without a window,
+// whose client point is the message's point), and one touch contact through the pointer seam.
+namespace
+{
+class NativeInputPort final
+{
+public:
+    NativeInputPort()
+    {
+        ThemePalette theme  = host.GetTheme();
+        theme.reducedMotion = true;
+        host.SetTheme(theme);
+        auto panel = std::make_unique<Panel>();
+        root       = panel.get();
+        host.SetRoot(std::move(panel));
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+    }
+    NativeInputPort(const NativeInputPort&)            = delete;
+    NativeInputPort& operator=(const NativeInputPort&) = delete;
+    NativeInputPort(NativeInputPort&&)                 = delete;
+    NativeInputPort& operator=(NativeInputPort&&)      = delete;
+    ~NativeInputPort()                                 = default;
+    [[nodiscard]] Panel& Root() noexcept
+    {
+        return *root;
+    }
+    void Settle() noexcept
+    {
+    }
+    void Pointer(PointerAction action, float x, float y)
+    {
+        const LPARAM at = MAKELPARAM(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        bool handled    = false;
+        if (action == PointerAction::Down)
+        {
+            pressed = true;
+            static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, at, handled));
+        }
+        else if (action == PointerAction::Up)
+        {
+            pressed = false;
+            static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONUP, 0u, at, handled));
+        }
+        else if (action == PointerAction::Wheel)
+            static_cast<void>(host.HandleMessage(nullptr, WM_MOUSEWHEEL, MAKEWPARAM(0u, static_cast<WORD>(-120)), at, handled));
+        else
+            static_cast<void>(host.HandleMessage(nullptr, WM_MOUSEMOVE, pressed ? MK_LBUTTON : 0u, at, handled));
+    }
+    [[nodiscard]] ControlHost& Host() noexcept
+    {
+        return host;
+    }
+    void RightClick(float x, float y)
+    {
+        Pointer(PointerAction::Move, x, y);
+        const LPARAM at = MAKELPARAM(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        bool handled    = false;
+        static_cast<void>(host.HandleMessage(nullptr, WM_RBUTTONDOWN, MK_RBUTTON, at, handled));
+        static_cast<void>(host.HandleMessage(nullptr, WM_RBUTTONUP, 0u, at, handled));
+    }
+    // Part D: one touch contact down and up at the same point, through the pointer seam.
+    void Tap(float x, float y)
+    {
+        const POINT at{static_cast<LONG>(std::lround(x)), static_cast<LONG>(std::lround(y))};
+        PointerContactsTest::FakePointers fake;
+        bool handled = false;
+        fake.Touch(8u, at, PointerContactsTest::kTouchDown);
+        static_cast<void>(host.HandleMessage(nullptr, WM_POINTERDOWN, MAKEWPARAM(8u, 0u), 0, handled));
+        fake.Touch(8u, at, PointerContactsTest::kTouchUp);
+        static_cast<void>(host.HandleMessage(nullptr, WM_POINTERUP, MAKEWPARAM(8u, 0u), 0, handled));
+    }
+    // Part D: the second click of a double click, right after a click at the same point: the window's double-click message
+    // and its release.
+    void DoubleClick(float x, float y)
+    {
+        const LPARAM at = MAKELPARAM(static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        bool handled    = false;
+        static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONDBLCLK, MK_LBUTTON, at, handled));
+        static_cast<void>(host.HandleMessage(nullptr, WM_LBUTTONUP, 0u, at, handled));
+    }
+    // Part E: one animation tick 16 ms after the last, through the host's scheduled wake; the hover updates it ran for a moved
+    // effect.
+    [[nodiscard]] size_t Advance()
+    {
+        clockMs += 16u;
+        const Detail::WorkCounterScope scope;
+        static_cast<void>(host.DebugAnimationTickForTest(clockMs));
+        return static_cast<size_t>(scope.Delta().frame.effectHoverUpdates);
+    }
+    WindowHost host;
+
+private:
+    Panel* root      = nullptr;
+    bool pressed     = false;
+    uint64_t clockMs = 1'000'000u;
+};
+} // namespace
+
+void TestNativePointerPositionsUnderEffects()
+{
+    using namespace RenderEffectsInputTest;
+    NativeInputPort port;
+    bool all       = true;
+    const auto run = [&](const char* name, Outcome outcome)
+    {
+        std::cout << "  W5.3 H1 native " << (outcome.passed ? "ok   " : "FAIL ") << name << ": " << outcome.detail << "\n";
+        all = all && outcome.passed;
+    };
+    run("translated Button clicks", TranslatedButtonClicks(port));
+    run("scaled Button's outer ring clicks", ScaledButtonRingClicks(port));
+    run("Slider under a scaled parent follows the pointer", SliderUnderScaledParentFollows(port));
+    run("probe receives its own coordinates", ProbeReceivesItsOwnCoordinates(port));
+    run("M2 hit outside the parent", HitOutsideTheParent(port));
+    run("C1 context menu opens where clicked", ContextMenuOpensWhereClicked(port));
+    run("C2 keyboard menu opens at the shown rectangle", KeyboardMenuOpensAtTheShownRectangle(port));
+    run("D1 translated Button in a scrolled panel clicks where drawn", ScrolledTranslatedButtonClicks(port));
+    run("D2 scaled Slider in a scrolled panel follows the pointer", ScrolledScaledSliderFollows(port));
+    run("D3 translated TextField in a scrolled panel: caret and word", ScrolledTranslatedTextFieldEdits(port));
+    run("D4 rotated probe in a scrolled panel", ScrolledRotatedProbeGetsItsOwnPoint(port));
+    run("D5 transformed inner ScrollPanel takes the wheel", ScrolledInnerPanelTakesTheWheel(port));
+    run("D6 probe under a transformed panel in a scrolled panel", ScrolledProbeUnderATransformedPanel(port));
+    run("D7 touch tap on a translated Button in a scrolled panel", ScrolledTranslatedButtonTaps(port));
+    run("D8 hover in a scrolled panel", ScrolledProbeHovered(port));
+    run("D9 singular transform: the release is a capture loss", ScrolledSingularProbeLosesTheCapture(port));
+    run("D10 translated ComboBox popup clicks", TranslatedComboBoxPopupClicks(port));
+    run("E1 hover follows a moving effect", HoverFollowsAMovingEffect(port));
+    // One touch contact: a probe translated by (100, 0) pressed by contact 7 at (160, 40) and released outside it.
+    auto* probe = port.Root().AddChild<PositionProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 20.0f, 100.0f, 60.0f));
+    probe->SetRenderTransform(D2D1::Matrix3x2F::Translation(100.0f, 0.0f));
+    PointerContactsTest::FakePointers fake;
+    bool handled = false;
+    fake.Touch(7u, POINT{160, 40}, PointerContactsTest::kTouchDown);
+    static_cast<void>(port.host.HandleMessage(nullptr, WM_POINTERDOWN, MAKEWPARAM(7u, 0u), 0, handled));
+    const D2D1_POINT_2F pressed = probe->last;
+    fake.Touch(7u, POINT{230, 40}, PointerContactsTest::kTouchUp);
+    static_cast<void>(port.host.HandleMessage(nullptr, WM_POINTERUP, MAKEWPARAM(7u, 0u), 0, handled));
+    std::cout << "  W5.3 H1 native touch: press (" << pressed.x << ", " << pressed.y << "), release (" << probe->last.x << ", " << probe->last.y << ")\n";
+    const bool touched = probe->downs == 1u && Near(pressed.x, 60.0f) && Near(pressed.y, 40.0f) && probe->ups == 1u && Near(probe->last.x, 130.0f);
+    port.Root().ClearChildren();
+    Require(all, "W5.3 H1 native: every pointer scene delivers the control's own coordinates");
+    Require(touched, "W5.3 H1 native: a touch contact's press and captured release are in the probe's own coordinates");
+}
+
+// W5.3 part E (2): the cursor of a translated control is resolved where the control is drawn, in its own coordinates. A
+// TextField laid out 20 - 160 x 20 - 52 and translated by (140, 0) (drawn 160 - 300) and a Splitter laid out 0 - 300 x 100 - 200
+// whose divider is at own x 100 - 106, translated the same way (divider drawn at 240 - 246).
+void TestNativeCursorUnderEffects()
+{
+    WindowHost host;
+    auto root      = std::make_unique<Panel>();
+    auto* field    = root->AddChild<TextField>();
+    auto* splitter = root->AddChild<Splitter>();
+    field->SetBounds(D2D1::RectF(20.0f, 20.0f, 160.0f, 52.0f));
+    field->SetText(L"text");
+    splitter->SetBounds(D2D1::RectF(0.0f, 100.0f, 300.0f, 200.0f));
+    splitter->SetPosition(100.0f);
+    host.SetRoot(std::move(root));
+    static_cast<Panel*>(host.GetRoot())->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+    field->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    splitter->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    const WindowHostCursorKind drawnText  = host.DebugResolveCursorKindForPoint(D2D1::Point2F(180.0f, 36.0f));
+    const WindowHostCursorKind laidText   = host.DebugResolveCursorKindForPoint(D2D1::Point2F(40.0f, 36.0f));
+    const WindowHostCursorKind drawnSplit = host.DebugResolveCursorKindForPoint(D2D1::Point2F(243.0f, 150.0f));
+    std::cout << "  W5.3 E2 cursor: text drawn " << static_cast<int>(drawnText) << ", text laid out " << static_cast<int>(laidText) << ", divider drawn "
+              << static_cast<int>(drawnSplit) << "\n";
+    Require(drawnText == WindowHostCursorKind::IBeam, "W5.3 E2: a translated TextField gives the text cursor over its drawn box");
+    Require(laidText == WindowHostCursorKind::Default, "W5.3 E2: and the default cursor over its laid-out box");
+    Require(drawnSplit == WindowHostCursorKind::HorizontalResize, "W5.3 E2: a translated Splitter gives its resize cursor over its drawn divider");
+}
+
+// The cursor inside a ScrollPanel: the panel asks the child its pointer events would go to, at that child's own point. Each
+// scene is a ScrollPanel filling 320 x 200 DIP, its content 1000 DIP high and scrolled by 50 (content y is drawn 50 higher).
+void TestNativeCursorInsideScrollPanel()
+{
+    WindowHost host;
+    auto rootOwner = std::make_unique<Panel>();
+    Panel* root    = rootOwner.get();
+    host.SetRoot(std::move(rootOwner));
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 400.0f));
+    const auto scrolled = [](Panel& parent, const D2D1_RECT_F& bounds) -> ScrollPanel&
+    {
+        auto* scroll = parent.AddChild<ScrollPanel>();
+        scroll->SetBounds(bounds);
+        scroll->SetContentHeight(1000.0f);
+        scroll->SetScrollOffset(50.0f);
+        return *scroll;
+    };
+    const auto cursorAt = [&](float x, float y) { return host.DebugResolveCursorKindForPoint(D2D1::Point2F(x, y)); };
+    const auto field    = [](Panel& parent, const D2D1_RECT_F& bounds)
+    {
+        auto* text = parent.AddChild<TextField>();
+        text->SetBounds(bounds);
+        text->SetText(L"text");
+        return text;
+    };
+    // A TextField laid out 20 - 160 x 100 - 132: drawn 20 - 160 x 50 - 82.
+    ScrollPanel& plain = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    field(plain, D2D1::RectF(20.0f, 100.0f, 160.0f, 132.0f));
+    const WindowHostCursorKind overField   = cursorAt(60.0f, 66.0f);
+    const WindowHostCursorKind besideField = cursorAt(240.0f, 66.0f);
+    root->ClearChildren();
+    // The same in a ScrollPanel inside a ScrollPanel: the inner panel laid out 0 - 300 x 50 - 450 in the outer content, its own
+    // content scrolled by 50, the TextField at its content 20 - 160 x 150 - 182: drawn 20 - 160 x 50 - 82.
+    ScrollPanel& outer = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    ScrollPanel& inner = scrolled(outer, D2D1::RectF(0.0f, 50.0f, 300.0f, 450.0f));
+    field(inner, D2D1::RectF(20.0f, 150.0f, 160.0f, 182.0f));
+    const WindowHostCursorKind nestedField  = cursorAt(60.0f, 66.0f);
+    const WindowHostCursorKind nestedBeside = cursorAt(240.0f, 66.0f);
+    root->ClearChildren();
+    // A Splitter laid out 0 - 300 x 100 - 200, its divider at own x 100 - 106: drawn at 100 - 106 x 50 - 150.
+    ScrollPanel& split = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    auto* splitter     = split.AddChild<Splitter>();
+    splitter->SetBounds(D2D1::RectF(0.0f, 100.0f, 300.0f, 200.0f));
+    splitter->SetPosition(100.0f);
+    const WindowHostCursorKind overDivider = cursorAt(103.0f, 100.0f);
+    root->ClearChildren();
+    // The scrollbar thumb over a TextField as wide as the content: the panel's own scrollbar gives the default cursor.
+    ScrollPanel& bar = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    D2D1_RECT_F thumb{};
+    const bool hasThumb = bar.DebugGetScrollbarThumbHitRect(thumb);
+    field(bar, D2D1::RectF(0.0f, thumb.top + 50.0f - 10.0f, 320.0f, thumb.bottom + 50.0f + 10.0f));
+    const WindowHostCursorKind overThumb = cursorAt((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
+    root->ClearChildren();
+    // The TextField of the first scene translated by (140, 0): drawn 160 - 300 x 50 - 82.
+    ScrollPanel& moved    = scrolled(*root, D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    TextField* movedField = field(moved, D2D1::RectF(20.0f, 100.0f, 160.0f, 132.0f));
+    movedField->SetRenderTransform(D2D1::Matrix3x2F::Translation(140.0f, 0.0f));
+    const WindowHostCursorKind overMoved = cursorAt(200.0f, 66.0f);
+    const WindowHostCursorKind laidMoved = cursorAt(60.0f, 66.0f);
+    root->ClearChildren();
+    std::cout << "  ScrollPanel cursor: field " << static_cast<int>(overField) << ", beside " << static_cast<int>(besideField) << ", nested field "
+              << static_cast<int>(nestedField) << ", nested beside " << static_cast<int>(nestedBeside) << ", divider " << static_cast<int>(overDivider)
+              << ", thumb " << static_cast<int>(overThumb) << " (thumb " << (hasThumb ? "found" : "MISSING") << "), translated field drawn "
+              << static_cast<int>(overMoved) << ", laid out " << static_cast<int>(laidMoved) << "\n";
+    Require(overField == WindowHostCursorKind::IBeam, "a TextField inside a scrolled ScrollPanel gives the text cursor over its drawn box");
+    Require(besideField == WindowHostCursorKind::Default, "and the default cursor beside it");
+    Require(nestedField == WindowHostCursorKind::IBeam, "a TextField inside a ScrollPanel inside a ScrollPanel gives the text cursor");
+    Require(nestedBeside == WindowHostCursorKind::Default, "and the default cursor beside it");
+    Require(overDivider == WindowHostCursorKind::HorizontalResize, "a Splitter inside a ScrollPanel gives its resize cursor over its divider");
+    Require(hasThumb && overThumb == WindowHostCursorKind::Default, "the ScrollPanel's own scrollbar thumb gives the default cursor");
+    Require(overMoved == WindowHostCursorKind::IBeam && laidMoved == WindowHostCursorKind::Default,
+            "a translated TextField inside a ScrollPanel gives the text cursor where it is drawn, not where it is laid out");
+}
+
+void TestNativeTargetSwitchInsideAnEffectLayer()
+{
+    NativeParityScene scene;
+    ThemePalette theme    = ParityTheme(false);
+    theme.overlayMaterial = OverlayMaterial::Acrylic;
+    scene.Host().SetTheme(theme);
+    auto root   = std::make_unique<Panel>();
+    auto* probe = root->AddChild<TargetSwitchingProbe>();
+    probe->SetBounds(D2D1::RectF(60, 60, 300, 200));
+    probe->backdrop.SetCapture(MakeBackdropCapture(240u, 140u));
+    probe->SetOpacity(0.5f);
+    probe->SetClip(D2D1::RoundedRect(D2D1::RectF(0, 0, 240, 140), 12.0f, 12.0f));
+    scene.SetRoot(std::move(root));
+    std::vector<HRESULT> results;
+    Detail::Trace::InstallSinkForTest(
+        [](void* context, const Detail::Trace::Record& record) noexcept
+    {
+        if (record.event == Detail::Trace::Event::PrepareEnd)
+            static_cast<std::vector<HRESULT>*>(context)->push_back(record.result);
+    },
+        &results);
+    const auto removeSink = wil::scope_exit([]() noexcept { Detail::Trace::InstallSinkForTest(nullptr, nullptr); });
+    const Detail::WorkCounterScope scope;
+    static_cast<void>(scene.Capture(true));
+    const Detail::WorkCounters work = scope.Delta();
+    const bool allSucceeded         = ! results.empty() && std::ranges::all_of(results, [](HRESULT hr) { return SUCCEEDED(hr); });
+    std::cout << "  native target switch inside an effect layer: " << results.size() << " frame(s), first EndDraw 0x" << std::hex
+              << (results.empty() ? 0u : static_cast<uint32_t>(results.front())) << std::dec << ", " << work.popups.backdropBlurPasses << " blur pass(es), "
+              << work.frame.renderEffectLayers << " effect layer(s)\n";
+    Require(work.popups.backdropBlurPasses > 0u && work.frame.renderEffectLayers > 0u, "W5.3 (b): the blur pass ran inside the effect layer");
+    Require(allSucceeded, "W5.3 (b): SetTarget inside a pushed effect layer leaves EndDraw successful");
 }
 // The scene's pointer input is complete when Pointer returns. A synthesized WM_MOUSEMOVE makes the host call TrackMouseEvent
 // (TME_LEAVE); the real cursor is never over the off-screen parity window, so Windows posts WM_MOUSELEAVE to the thread's
@@ -637,9 +1201,38 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityFx12DenseScreen);
     DXUI_RUN_TEST(TestNativeIncrementalParityTextField);
     DXUI_RUN_TEST(TestNativeIncrementalParityPaintRegions);
+    DXUI_RUN_TEST(TestNativeIncrementalParityGridHover);
     DXUI_RUN_TEST(TestNativeIncrementalParityPageHostCulling);
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopes);
     DXUI_RUN_TEST(TestNativeIncrementalParityLayoutScopesDetectsAWrongCutoff);
     DXUI_RUN_TEST(TestNativeIncrementalParityUnseenMotion);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffects);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsScaledScroll);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsSlideIn);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedChildFirst);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedParentFirst);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsOverlayUnderClip);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsClockMoves);
+    DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsEdgeOfViewport);
+    DXUI_RUN_TEST(TestNativeIncrementalParityPageTransition);
+    DXUI_RUN_TEST(TestNativePageTransitionFirstFrameOnClearTypeHost);
+    DXUI_RUN_TEST(TestNativeRootAtOpacityZeroPaintsNothing);
+    DXUI_RUN_TEST(TestNativeHairlinesAreWholeDevicePixels);
+    DXUI_RUN_TEST(TestNativeTranslationSnapsY);
+    DXUI_RUN_TEST(TestNativeSlidingCardKeepsTextOnItsBorder);
+    DXUI_RUN_TEST(TestNativeTranslatedPixelIdentity);
+    DXUI_RUN_TEST(TestNativeRigidMove);
+    DXUI_RUN_TEST(TestNativeSlidingParentMovesRigidly);
+    DXUI_RUN_TEST(TestNativeTransitionStartedInTranslatedSubtree);
+    DXUI_RUN_TEST(TestNativeTransitionPageTakesTheKeptScale);
+    DXUI_RUN_TEST(TestNativePageSlideInTranslatedPanelKeepsTextRows);
+    DXUI_RUN_TEST(TestNativeNestedSlidingCardKeepsTextOnItsBorder);
+    DXUI_RUN_TEST(TestNativeScrolledCardKeepsTextOnItsBorder);
+    DXUI_RUN_TEST(TestNativeOverlaySurfacesInSlidingSubtree);
+    DXUI_RUN_TEST(TestNativePageSlideKeepsTextRows);
+    DXUI_RUN_TEST(TestNativeTargetSwitchInsideAnEffectLayer);
+    DXUI_RUN_TEST(TestNativePointerPositionsUnderEffects);
+    DXUI_RUN_TEST(TestNativeCursorUnderEffects);
+    DXUI_RUN_TEST(TestNativeCursorInsideScrollPanel);
     DXUI_RUN_TEST(TestNativeParityPointerInputCompletesInItsStep);
 }

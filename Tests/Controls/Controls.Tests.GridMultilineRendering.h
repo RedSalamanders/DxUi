@@ -417,6 +417,11 @@ void TestGridMultilineCellCutByTheViewportPaintsAShiftedCropOfItsWholeSelf()
     const D2D1_RECT_F cut   = D2D1::RectF(20.0f, 20.0f, 340.0f, 180.0f);
     const D2D1_RECT_F whole = D2D1::RectF(20.0f, 20.0f, 340.0f, 270.0f);
     MultilineBed bed(cells, {400.0f, 400.0f}, 64.0f, 2u, cut);
+    // The comparison reaches the body's edges, where a scrolled grid draws its W5.7 edge fades: this test compares the cells'
+    // own pixels, so it draws none.
+    auto noFades              = bed.window.Host().GetTheme();
+    noFades.scrollEdgeFadeDip = 0.0f;
+    bed.window.Host().SetTheme(noFades);
     const auto unscrolled = bed.Paint("unscrolled grid");
     Require(bed.grid->DebugGetTextLayoutStatistics().displayCapacity > 0u, "the cells are trimmed (their omitted tails were laid out)");
     // What the unscrolled viewport shows of the first column, from its first row to the cut second one: where a scrolled paint
@@ -439,12 +444,13 @@ void TestGridMultilineCellCutByTheViewportPaintsAShiftedCropOfItsWholeSelf()
             const auto visible = bed.grid->GetVisibleCellRect(row, 0u);
             if (! visible)
                 continue;
-            // The text of the cell, cut to what the scrolled viewport shows of it and to what the unscrolled one showed.
+            // The text of the cell, cut to what the scrolled viewport shows of it and to what the unscrolled one showed, both two DIPs
+            // in from the viewport's edges: the Grid's whole-pixel border (W5.13) is drawn last, over the cells' edge pixels, in both.
             const D2D1_RECT_F text = bed.grid->GetCellLayoutMetrics(bed.window.Host(), row, 0u).textRect;
-            const RECT region{static_cast<LONG>(std::ceil((std::max)({visible->left, text.left, viewport.left - horizontalDip}))),
-                              static_cast<LONG>(std::ceil((std::max)({visible->top, text.top, viewport.top - verticalDip}))),
-                              static_cast<LONG>(std::floor((std::min)({visible->right, text.right, viewport.right - horizontalDip}))),
-                              static_cast<LONG>(std::floor((std::min)({visible->bottom, text.bottom, viewport.bottom - verticalDip})))};
+            const RECT region{static_cast<LONG>(std::ceil((std::max)({visible->left, text.left, viewport.left, viewport.left - horizontalDip}))),
+                              static_cast<LONG>(std::ceil((std::max)({visible->top, text.top, viewport.top, viewport.top - verticalDip}))),
+                              static_cast<LONG>(std::floor((std::min)({visible->right, text.right, viewport.right, viewport.right - horizontalDip}))),
+                              static_cast<LONG>(std::floor((std::min)({visible->bottom, text.bottom, viewport.bottom, viewport.bottom - verticalDip})))};
             if (region.right <= region.left || region.bottom <= region.top)
                 continue;
             std::set<uint32_t> colors;

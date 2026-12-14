@@ -16,7 +16,7 @@ are `RedTilde/Specs/Plans/WIP/MermaidAndMathCoverage_2026-12-05.md` and
 `RedTilde/Specs/Plans/WIP/GraphicalComposeEditing_2026-12-05.md`.
 
 The [remaining work plan](RemainingWork_2026-11-04.md#d-m1) records the earlier spacing, class
-direction and fan-in fixes. Keep those guarantees and fixtures. Use [Performance and Motion](PerformanceAndMotion_2026-11-13.md)
+direction and fan-in fixes. Keep those guarantees and fixtures. Use [Performance and Motion](../Done/PerformanceAndMotion_2026-11-13.md)
 for the existing table-width caching, math reuse and render scheduling work. This plan owns new
 geometry acceptance, export seams and proven shared editing gaps.
 

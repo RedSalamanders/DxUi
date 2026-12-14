@@ -1,6 +1,6 @@
 # W0.8 trace provider receipt
 
-Item W0.8 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); contract in
+Item W0.8 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); contract in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md#trace-provider), schema in
 [performance](../../../docs/performance.md#trace-provider).
 

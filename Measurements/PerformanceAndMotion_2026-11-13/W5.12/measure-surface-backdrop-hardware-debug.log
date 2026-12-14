@@ -1,0 +1,15 @@
+adapter: NVIDIA GeForce RTX 5080
+96 DPI Solid: 200 frames, GPU median 20.8 us p90 21.5 us, CPU (Prepare) median 158.1 us; 0.00 pyramid builds and 0 copied pixels per frame
+96 DPI Acrylic: 200 frames, GPU median 31.2 us p90 36.6 us, CPU (Prepare) median 276.0 us; 1.00 pyramid builds and 144000 copied pixels per frame
+96 DPI: Acrylic minus Solid GPU median 10.4 us (pyramid, blur and draw of one list)
+144 DPI Solid: 200 frames, GPU median 35.6 us p90 39.6 us, CPU (Prepare) median 318.8 us; 0.00 pyramid builds and 0 copied pixels per frame
+144 DPI Acrylic: 200 frames, GPU median 43.8 us p90 50.1 us, CPU (Prepare) median 611.5 us; 1.00 pyramid builds and 324000 copied pixels per frame
+144 DPI: Acrylic minus Solid GPU median 8.3 us (pyramid, blur and draw of one list)
+192 DPI Solid: 200 frames, GPU median 35.4 us p90 37.0 us, CPU (Prepare) median 471.7 us; 0.00 pyramid builds and 0 copied pixels per frame
+[W4.9-VERIFY] Embedded: 0 region frames verified (0 on window hosts, the outside check active in 0, 0%), mismatches 0, differences gone after one repaint 0, skipped as time-dependent 0 frames and 0 pixels; reference paints dropped 0 schedule requests, 0 invalidations and 0 whole-frame requirements
+192 DPI Acrylic: 200 frames, GPU median 45.9 us p90 53.5 us, CPU (Prepare) median 594.0 us; 1.00 pyramid builds and 576000 copied pixels per frame
+192 DPI: Acrylic minus Solid GPU median 10.6 us (pyramid, blur and draw of one list)
+[W4.10-VERIFY] Embedded: verified 0, mismatches 0
+[W9.5-PLACE] Embedded: draws with no ink on screen: place kept 0, placed by its control 0, placed nowhere 0
+[W8.2-VERIFY] Embedded: verified 0, mismatches 0
+[W7.1-VERIFY] Embedded: shared-block pairings checked 0, failed 0

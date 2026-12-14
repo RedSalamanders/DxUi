@@ -1,6 +1,6 @@
 # W7.5 Tables: receipt
 
-Plan item `W7.5` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md),
+Plan item `W7.5` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md),
 budget `G12`, fixture `FX8`.
 
 - Scenario: `FX8` (`Tests/Embedded/Embedded.Tests.PerformanceFixtureFx8.h`) through `RichTextEditor` on the embedded host,

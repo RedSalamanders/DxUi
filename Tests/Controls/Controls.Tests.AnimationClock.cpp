@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -297,7 +298,10 @@ void TestEmbeddedButtonHoverTransitionAtAnyEpoch()
         Require(AnimationRequested(view.AdvanceAnimation(epoch + 1'000u)), "the first tick keeps the hover running");
         RequireFloatNear(button->DebugGetHoverAnimationProgress(), 0.0f, 0.0001f, "and shows where it starts, whatever the application's epoch");
         Require(AnimationRequested(view.AdvanceAnimation(epoch + 1'070u)), "the hover runs on application time");
-        RequireFloatNear(button->DebugGetHoverAnimationProgress(), 0.5f, 0.0001f, "half its duration later, it is half way");
+        RequireFloatNear(button->DebugGetHoverAnimationProgress(),
+                         ReferenceMotionProgress(DxUi::Detail::MotionToken::SpringMicro, 70u),
+                         0.0001f,
+                         "70 ms later, it is where spring.micro is (W5.4)");
         static_cast<void>(view.AdvanceAnimation(epoch + 1'300u));
         static_cast<void>(view.AdvanceAnimation(epoch + 1'301u));
         RequireFloatNear(button->DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "the hover settles");
@@ -326,19 +330,33 @@ void TestEmbeddedSliderVisualTransitionsAtAnyEpoch()
         RequireFloatNear(slider->DebugGetHoverAnimationProgress(), 0.0f, 0.0001f, "and shows where it starts, whatever the application's epoch");
         Require(AnimationRequested(view.AdvanceAnimation(epoch + 1'040u)), "the hover runs on application time");
         Require(slider->DebugGetHoverAnimationProgress() > 0.0f && slider->DebugGetHoverAnimationProgress() < 1.0f, "the hover is in flight");
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'200u));
+        RequireFloatNear(slider->DebugGetHoverAnimationProgress(),
+                         ReferenceMotionProgress(DxUi::Detail::MotionToken::SpringMicro, 40u),
+                         0.0001f,
+                         "40 ms later, it is where spring.micro is (W5.4)");
+        // W5.4: spring.micro lands later than the 100 ms curve it replaced.
+        static_cast<void>(view.AdvanceAnimation(epoch + 1'400u));
         RequireFloatNear(slider->DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "the hover settles");
 
         const D2D1_RECT_F thumb    = slider->DebugGetThumbRect();
         const D2D1_POINT_2F center = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
         Require(slider->OnMouseDown(host, center, false, 0), "a press on the thumb starts a drag");
-        Require(AnimationRequested(view.AdvanceAnimation(epoch + 1'216u)), "the press runs from the hover's last tick");
+        // W5.4: the settled hover left the view idle, and its clock skips the pause, so the press's first tick shows its start.
+        Require(AnimationRequested(view.AdvanceAnimation(epoch + 1'416u)), "the press runs from the hover's last tick");
+        RequireFloatNear(slider->DebugGetPressAnimationProgress(), 0.0f, 0.0001f, "and shows where it starts");
+        Require(AnimationRequested(view.AdvanceAnimation(epoch + 1'456u)), "the press runs on application time");
         Require(slider->DebugGetPressAnimationProgress() > 0.0f && slider->DebugGetPressAnimationProgress() < 1.0f, "the press is in flight");
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'400u));
+        RequireFloatNear(slider->DebugGetPressAnimationProgress(),
+                         ReferenceMotionProgress(DxUi::Detail::MotionToken::SpringMicro, 40u),
+                         0.0001f,
+                         "40 ms later, it is where spring.micro is (W5.4)");
+        static_cast<void>(view.AdvanceAnimation(epoch + 1'800u));
         RequireFloatNear(slider->DebugGetPressAnimationProgress(), 1.0f, 0.0001f, "the press settles");
         Require(slider->OnMouseUp(host, center, false, 0), "the drag ends");
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'600u));
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'601u));
+        // The release's first tick shows its start (the view was idle: its clock skips the pause), the later ones land it.
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'200u));
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'600u));
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'601u));
         RequireFloatNear(slider->DebugGetPressAnimationProgress(), 0.0f, 0.0001f, "the release settles");
         RequireIdleView(view, 220u, 48u, "settled slider transitions leave the view idle and clean");
     }
@@ -456,8 +474,9 @@ void TestEmbeddedTreeExpansionAnimatesAndCompletesAtAnyEpoch()
         const float rows    = tree->DebugGetExpansionProgress(host.GetAnimationTickMs());
         const float chevron = tree->DebugGetExpanderProgress(1u, true, host.GetAnimationTickMs());
         Require(rows > 0.0f && rows < 1.0f && chevron > 0.0f && chevron < 1.0f, "half way, the rows and the chevron are in flight");
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'400u));
-        static_cast<void>(view.AdvanceAnimation(epoch + 1'401u));
+        // W5.5: the rows glide on spring.spatial and land within half a device pixel, well inside a second for two rows.
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'000u));
+        static_cast<void>(view.AdvanceAnimation(epoch + 2'001u));
         Require(! tree->DebugGetExpansionAnimationItemId().has_value(), "the expansion completes");
         RequireIdleView(view, 240u, 180u, "a completed expansion leaves the view idle and clean");
     }
@@ -543,30 +562,32 @@ void TestEmbeddedAnimationClockSkipsPausesInTicking()
         auto* button = owned.get();
         StartClockView(view, pool, std::move(owned), epoch, clock.viewClockMs, 160u, 48u);
         const auto progress = [button] { return button->DebugGetHoverAnimationProgress(); };
+        // The hover runs spring.micro (W5.4): where it is after so many milliseconds of counted time.
+        const auto at = [](uint64_t elapsedMs) { return ReferenceMotionProgress(Detail::MotionToken::SpringMicro, elapsedMs); };
 
         button->OnHoverChanged(view.Controls(), true);
         Require(AnimationRequested(view.AdvanceAnimation(epoch + kMinuteMs)), "a hover after an idle minute ticks");
         RequireFloatNear(progress(), 0.0f, 0.0001f, "the idle minute does not count");
         static_cast<void>(view.AdvanceAnimation(epoch + kMinuteMs + 35u));
-        RequireFloatNear(progress(), 0.25f, 0.0001f, "a quarter of the hover's duration later, it is a quarter of the way");
+        RequireFloatNear(progress(), at(35u), 0.0001f, "35 ms later, it is where spring.micro puts it");
 
         view.SetVisible(false);
         view.SetVisible(true);
         RequireSucceeded(view.Prepare(160u, 48u), "prepare the shown view");
         Require(AnimationRequested(view.AdvanceAnimation(epoch + 2u * kMinuteMs + 35u)), "the shown view ticks");
-        RequireFloatNear(progress(), 0.25f, 0.0001f, "a hidden minute does not count");
+        RequireFloatNear(progress(), at(35u), 0.0001f, "a hidden minute does not count");
         static_cast<void>(view.AdvanceAnimation(epoch + 2u * kMinuteMs + 70u));
-        RequireFloatNear(progress(), 0.5f, 0.0001f, "the hover goes on from where it was");
+        RequireFloatNear(progress(), at(70u), 0.0001f, "the hover goes on from where it was");
 
         Require(view.Prepare(0u, 0u) == S_FALSE && ! AnimationRequested(view.GetAnimationRequest()), "a zero-sized view is not ticked");
         RequireSucceeded(view.Prepare(160u, 48u), "prepare the sized view");
         Require(AnimationRequested(view.AdvanceAnimation(epoch + 3u * kMinuteMs + 70u)), "the sized view ticks");
-        RequireFloatNear(progress(), 0.5f, 0.0001f, "a zero-sized minute does not count");
+        RequireFloatNear(progress(), at(70u), 0.0001f, "a zero-sized minute does not count");
 
         static_cast<void>(view.AdvanceAnimation(epoch + 100u));
-        RequireFloatNear(progress(), 0.5f, 0.0001f, "a tick that goes back adds nothing");
+        RequireFloatNear(progress(), at(70u), 0.0001f, "a tick that goes back adds nothing");
         static_cast<void>(view.AdvanceAnimation(epoch + 135u));
-        RequireFloatNear(progress(), 0.75f, 0.0001f, "and the next tick counts from it");
+        RequireFloatNear(progress(), at(105u), 0.0001f, "and the next tick counts from it");
     }
 }
 
@@ -599,7 +620,10 @@ void TestEmbeddedAnimationClockContinuesAcrossAttachments()
     Require(AnimationRequested(view.AdvanceAnimation(kSecondEpoch + 1'000u)), "the second attachment's hover ticks");
     RequireFloatNear(button->DebugGetHoverAnimationProgress(), 0.0f, 0.0001f, "and starts from rest rather than jumping by the clocks' difference");
     static_cast<void>(view.AdvanceAnimation(kSecondEpoch + 1'070u));
-    RequireFloatNear(button->DebugGetHoverAnimationProgress(), 0.5f, 0.0001f, "half its duration later, it is half way");
+    RequireFloatNear(button->DebugGetHoverAnimationProgress(),
+                     ReferenceMotionProgress(DxUi::Detail::MotionToken::SpringMicro, 70u),
+                     0.0001f,
+                     "70 ms later, it is where spring.micro is (W5.4)");
 }
 
 void TestTransferredTransitionsResumeOnALowerHostClock()
@@ -641,20 +665,18 @@ void TestTransferredTransitionsResumeOnALowerHostClock()
     Require(transferred.get() == branch, "extract the same animated controls from their first host");
     destination.Controls().SetRoot(std::move(transferred));
     RequireSucceeded(destination.Prepare(320u, 140u), "prepare the transferred controls on their next host");
-    Require(AnimationRequested(destination.AdvanceAnimation(1u)), "the first tick transfers the animation to the lower clock");
+    // The chevron and the graph's values run on the motion core (W5.4), which lands a motion that started on a clock ahead of
+    // its host's at the first tick (UI_ControlsAndLayout.md, "Animated fields"): all three land on the lower clock's first tick.
+    static_cast<void>(destination.AdvanceAnimation(1u));
     const auto firstTick = graph->GetDebugState();
-    Require(button->DebugGetDisclosureAnimationProgress() == chevron && firstTick.displayedLatestValue == values.displayedLatestValue &&
-                firstTick.displayedCurrentValue == values.displayedCurrentValue,
-            "the lower clock keeps all three displayed positions on its first tick");
+    Require(button->DebugGetDisclosureAnimationProgress() == 1.0f && ! button->DebugIsDisclosureAnimationActive(),
+            "the lower clock's first tick lands the chevron");
+    Require(! firstTick.transitionActive && firstTick.displayedLatestValue == 50.0 && firstTick.displayedCurrentValue == 50.0,
+            "and both of the graph's values, on their targets");
     static_cast<void>(destination.AdvanceAnimation(41u));
-    const auto secondTick = graph->GetDebugState();
-    Require(button->DebugGetDisclosureAnimationProgress() > chevron && secondTick.displayedLatestValue > firstTick.displayedLatestValue &&
-                secondTick.displayedCurrentValue > firstTick.displayedCurrentValue,
-            "all three transitions advance immediately on the new clock");
-    static_cast<void>(destination.AdvanceAnimation(500u));
     const auto settled = graph->GetDebugState();
     Require(button->DebugGetDisclosureAnimationProgress() == 1.0f && settled.displayedLatestValue == 50.0 && settled.displayedCurrentValue == 50.0,
-            "all three transitions land on the new clock");
+            "all three stay landed on the new clock");
     RequireIdleView(destination, 320u, 140u, "the transferred animations return to idle");
 }
 
@@ -708,7 +730,10 @@ void TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall()
     Require(uptimeAtStart > startTick + clampMs, "the stall left the dispatcher's clock behind uptime");
 
     const double beforeValue = slider->DebugGetDisplayedValue();
-    Require(slider->OnKeyDown(window.Host(), VK_RIGHT, 0) && slider->DebugGetDisplayedValue() == beforeValue, "a keyboard step starts a value animation");
+    // W5.4: the thumb's place moves as a float fraction of the range, so the start reads the value to float precision.
+    Require(slider->OnKeyDown(window.Host(), VK_RIGHT, 0) && std::fabs(slider->DebugGetDisplayedValue() - beforeValue) < 1.0e-4,
+            "a keyboard step starts a value animation");
+    const double startValue = slider->DebugGetDisplayedValue();
     // The time the step was stamped with, read after it (the clock never reads less than a value it gave out). The shown host
     // ticks its slider from paced frames (W3.6), not from the dispatcher's periodic timer, and a periodic tick that falls before
     // the present time a paced frame already advanced the timeline to adds no time: waiting for one dispatcher tick observes
@@ -730,7 +755,7 @@ void TestNativeTransitionStartsOnTheDispatcherTimelineAfterAStall()
         return tickedLater;
     }),
             "the slider ticks at a time after the step started");
-    Require(slider->DebugGetDisplayedValue() > beforeValue, "the next tick moves the thumb: the start and the ticks share one clock");
+    Require(slider->DebugGetDisplayedValue() > startValue, "the next tick moves the thumb: the start and the ticks share one clock");
     // That tick falls on the dispatcher's logical timeline, before the uptime recorded at the key press.
     Require(tickedAtMs < uptimeAtStart, "the thumb moves before the dispatcher reaches uptime at the key press");
 }
@@ -753,6 +778,8 @@ void TestNativeTestTickSettlesWithoutLeavingADispatcherEntry()
         slider->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 48.0f));
         slider->SetValue(20.0);
         window.Host().SetRoot(std::move(root));
+        // W5.4 (review L3): a value set before the slider's first paint lands at once; this one has painted, so it moves.
+        MarkPaintedForTest(*slider);
         Require(slider->RequestValue(window.Host(), 80.0) && window.Host().DebugHasActiveAnimationSubscription() &&
                     dispatcher.DebugGetActiveSubscriptionCountForTest() == before + 1u,
                 "a value animation subscribes the host to the dispatcher once");

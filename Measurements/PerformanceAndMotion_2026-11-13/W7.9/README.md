@@ -1,6 +1,6 @@
 # W7.9 Hover and hit index: element scans and title resolutions per pointer move and tick
 
-Item: `W7.9` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Item: `W7.9` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [UI_ControlsAndLayout.md](../../../Specs/UI/UI_ControlsAndLayout.md), rich title tooltips and hover lookup cost.
 
 ## Scenario

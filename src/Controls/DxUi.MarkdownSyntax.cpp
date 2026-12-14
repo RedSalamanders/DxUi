@@ -2676,6 +2676,7 @@ MarkdownAdvance MarkdownParser::Advance(std::size_t maximumWorkUnits)
     Failure::Scope failureScope;
     if (! _preparation)
         return {_published ? MarkdownPreparationStatus::Complete : MarkdownPreparationStatus::Idle};
+    ++::DxUi::Detail::Work().rich.markdownAdvances;
     MarkdownAdvance result{MarkdownPreparationStatus::Pending};
     auto& pending = *_preparation;
     while (result.workUnits < maximumWorkUnits)

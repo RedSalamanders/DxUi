@@ -1,6 +1,6 @@
 # W4.9 native partial present
 
-Plan item `W4.9` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md). A window
+Plan item `W4.9` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md). A window
 host paints and presents the paint region of `W4.10` and passes its rectangles to `Present1`; the contract is
 [the Win32 host, "Partial present"](../../../Specs/Rendering/Rendering_Win32Host.md#partial-present).
 

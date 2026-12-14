@@ -1,6 +1,6 @@
 # W3.5 embedded animation request (API revision 6)
 
-Plan item `W3.5` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W3.5` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contract: [embedded D3D11 hosting](../../../Specs/Rendering/Rendering_EmbeddedD3D11.md) ("Animation request"). Gate: a
 scheduler simulation on embedded `FX1` with at most 2 application wakes per blink period, 0 when idle, 0 while hidden;
 `FX14` at most 2 application wakes per tooltip show; `FX13` idle and hidden 0 application wakes.

@@ -1,0 +1,225 @@
+<# .SYNOPSIS Proves the motion-core scan (Tools/MotionCore.psm1; performance and motion plan W5.4, gate "0 transition fields or EvaluateEasing
+calls outside the motion core"): outside the core files, src and include hold no call of EvaluateEasing and no transition field
+(a duration constant, a transition member, a duration setter or an animation-progress getter) except what Tools/MotionCoreAllowList.json
+names with a reason; an allow-list entry that matches nothing is stale, so the list can only shrink. #>
+[CmdletBinding()] param()
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+Import-Module (Join-Path $root 'Tools/MotionCore.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'TestSupport.psm1') -Force
+
+function Hits([string] $Text, [string] $Path = 'src/Controls/Probe.cpp') { , @(Find-MotionCoreHitsInText $Path $Text) }
+function Entry([string] $File, [string] $Symbol, [string] $Identifier, [string] $Kind, [string] $Reason = 'later slice: Probe state change') {
+    [pscustomobject]@{ file = $File; symbol = $Symbol; identifier = $Identifier; kind = $Kind; reason = $Reason }
+}
+function Findings([object[]] $Hits, [object[]] $AllowList) { , @(Get-MotionCoreFindings -Hits $Hits -AllowList $AllowList) }
+
+$easingCall = @'
+void Widget::Tick(uint64_t nowMs)
+{
+    const float eased = EvaluateEasing(EasingCurve::PointToPoint, t);
+}
+'@
+
+Invoke-TestCase 'a call of EvaluateEasing is found with its file, class and identifier' {
+    $hits = Hits $easingCall
+    Assert-Equal 1 $hits.Count 'one hit'
+    Assert-Equal 'src/Controls/Probe.cpp|Widget|EvaluateEasing|E' ('{0}|{1}|{2}|{3}' -f $hits[0].Path, $hits[0].Symbol, $hits[0].Identifier, $hits[0].Kind) 'file, symbol, identifier and kind'
+    Assert-Equal 1 (Hits "float v = DxUi::EvaluateEasing (curve, t);").Count 'a qualified call with a space'
+    Assert-Equal 1 (Hits "float v = EvaluateEasing`r`n    (curve, t);").Count 'a call split across lines'
+    $free = Hits "[[nodiscard]] float EvaluateEasing(EasingCurve curve, float t) noexcept;`n"
+    Assert-Equal 'EvaluateEasing' $free[0].Symbol 'a declaration at file scope is its own symbol'
+}
+
+Invoke-TestCase 'a call in a comment, a string or a longer identifier is not found' {
+    foreach ($clean in @(
+            '// const float eased = EvaluateEasing(curve, t);',
+            "/* EvaluateEasing(curve, t) */",
+            "/* a`n   EvaluateEasing(curve, t) b */",
+            'Debug::Log(L"EvaluateEasing(curve, t)");',
+            'const char* text = R"x(EvaluateEasing(a, b))x";',
+            'const float v = MyEvaluateEasing(curve, t) + EvaluateEasingTable(1);',
+            'const auto name = EvaluateEasing;')) {
+        Assert-Equal 0 (Hits $clean).Count "no hit for: $clean"
+    }
+}
+
+Invoke-TestCase 'every shape of a transition field is found' {
+    $cases = @(
+        @('static constexpr uint64_t kPanelFadeDurationMs = 120u;', 'kPanelFadeDurationMs'),
+        @('constexpr uint64_t kRowSlideMs = 90u;', 'kRowSlideMs'),
+        @('constexpr double kSpinnerFrameDurationMs = 80.0;', 'kSpinnerFrameDurationMs'),
+        @('constexpr uint64_t kCaretBlinkTimeMs = 530u;', 'kCaretBlinkTimeMs'),
+        @('uint64_t _hoverTransitionStartMs = 0u;', '_hoverTransitionStartMs'),
+        @('float _animationFrom = 0.0f;', '_animationFrom'),
+        @('float _transitionTo = 1.0f;', '_transitionTo'),
+        @('std::optional<TreeExpansionAnimationState> _treeExpansionAnimation;', '_treeExpansionAnimation'),
+        @('float _sortAnimationProgress = 0.0f;', '_sortAnimationProgress'),
+        @('void SetTransitionDuration(uint64_t durationMs) noexcept;', 'SetTransitionDuration'),
+        @('void SetFadeAnimationDuration(uint64_t durationMs) noexcept;', 'SetFadeAnimationDuration'),
+        @('void SetSliderAnimationTarget(float value) noexcept;', 'SetSliderAnimationTarget'),
+        @('[[nodiscard]] float DebugGetHoverAnimationProgress() const noexcept;', 'DebugGetHoverAnimationProgress'),
+        @('[[nodiscard]] float DebugGetSelectionTransitionProgress() const noexcept;', 'DebugGetSelectionTransitionProgress'))
+    foreach ($case in $cases) {
+        $hits = Hits $case[0]
+        Assert-Equal 1 $hits.Count "one hit for: $($case[0])"
+        Assert-Equal $case[1] $hits[0].Identifier "the identifier of: $($case[0])"
+        Assert-Equal 'T' $hits[0].Kind "kind T for: $($case[0])"
+    }
+}
+
+Invoke-TestCase 'clocks, brushes, keys, delays and longer words are not transition fields' {
+    foreach ($clean in @(
+            'uint64_t GetAnimationTickMs() const noexcept;',
+            'uint64_t _lastSuppliedAnimationTickMs = 0u;',
+            'uint32_t _framesWithoutTransitionBrush = 0u;',
+            'uint64_t _animationTimelineMs = 0u;',
+            'AnimationClock _animationClockForTest;',
+            'uint64_t _animationSubscriptionId = 0u;',
+            'bool _animationSuspendedWhileHidden = false;',
+            'bool _animationPaused = false;',
+            'ID2D1SolidColorBrush* GetTransitionBrush(const D2D1_COLOR_F& color) const;',
+            'std::wstring _connectedAnimationKey;',
+            'void SetConnectedAnimationKey(std::wstring key);',
+            'void SetAnimationPaused(bool paused) noexcept;',
+            'constexpr uint64_t kTooltipMinShowDelayMs = 500u;',
+            'constexpr uint64_t kTypeaheadResetMs = 1000u;',
+            'float _hoverProgress = 0.0f;',
+            '// uint64_t _hoverTransitionStartMs = 0u;',
+            'Debug::Log(L"kPanelFadeDurationMs _treeExpansionAnimation");')) {
+        Assert-Equal 0 (Hits $clean).Count "no hit for: $clean"
+    }
+}
+
+Invoke-TestCase 'the symbol is the class of the enclosing definition, the class of a header member, or the constant itself' {
+    $source = @'
+namespace DxUi
+{
+namespace
+{
+constexpr uint64_t kGlowSlideDurationMs = 60u;
+
+float Helper(float t)
+{
+    return EvaluateEasing(EasingCurve::Linear, t);
+}
+} // namespace
+
+void Grid::Impl::Tick(uint64_t nowMs)
+{
+    _sortGlyphTransition.start = nowMs;
+}
+
+void Grid::Paint(ControlHost& host) const
+{
+    const float p = _sortGlyphTransition.progress;
+    const float q = EvaluateEasing(EasingCurve::Linear, p);
+}
+} // namespace DxUi
+'@
+    $hits = Hits $source
+    $keys = @($hits | ForEach-Object { '{0}|{1}' -f $_.Symbol, $_.Identifier })
+    Assert-Contains $keys 'kGlowSlideDurationMs|kGlowSlideDurationMs' 'a constant is its own symbol'
+    Assert-Contains $keys 'Helper|EvaluateEasing' 'a free function is its own symbol'
+    Assert-Contains $keys 'Grid::Impl|_sortGlyphTransition' 'a nested class'
+    Assert-Contains $keys 'Grid|_sortGlyphTransition' 'a class'
+    Assert-Contains $keys 'Grid|EvaluateEasing' 'a call after a member read'
+    Assert-Equal 5 $hits.Count 'the same identifier twice in one symbol is one hit'
+
+    $header = @'
+namespace DxUi
+{
+class Tree final : public Control
+{
+public:
+    void SetTransitionDuration(uint64_t durationMs) noexcept;
+
+private:
+    static constexpr uint64_t _treeExpanderAnimationDurationMs = 240u;
+    struct State
+    {
+        uint64_t _startTransition = 0;
+    } _state;
+};
+} // namespace DxUi
+'@
+    $headerHits = Hits $header 'include/DxUi/Probe.h'
+    $keys = @($headerHits | ForEach-Object { '{0}|{1}' -f $_.Symbol, $_.Identifier })
+    Assert-Contains $keys 'Tree|SetTransitionDuration' 'a public member'
+    Assert-Contains $keys 'Tree|_treeExpanderAnimationDurationMs' 'a private constant member'
+    Assert-Contains $keys 'Tree|_startTransition' 'a member of a nested struct'
+}
+
+Invoke-FixtureCase 'a motion core file is skipped and any other file with the same text is scanned' {
+    param($fixture)
+    foreach ($core in (Get-MotionCoreFiles).Keys) {
+        $path = Join-Path $fixture $core
+        New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($path)) | Out-Null
+        [IO.File]::WriteAllText($path, "float Spring::Value() { return EvaluateEasing(curve, t); }`nuint64_t _heldTransitionStartMs = 0u;`n")
+    }
+    Assert-Equal 0 @(Find-MotionCoreHits -Root $fixture).Count 'every core file is skipped'
+    New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'src/Controls') | Out-Null
+    $other = Join-Path $fixture 'src/Controls/DxUi.Other.cpp'
+    [IO.File]::WriteAllText($other, "float Other::Tick() { return EvaluateEasing(curve, t); }`n")
+    $hits = @(Find-MotionCoreHits -Root $fixture)
+    Assert-Equal 1 $hits.Count 'a file outside the core is scanned'
+    Assert-Equal 'src/Controls/DxUi.Other.cpp|Other|EvaluateEasing' ('{0}|{1}|{2}' -f $hits[0].Path, $hits[0].Symbol, $hits[0].Identifier) 'its hit'
+    New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'include/DxUi') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fixture 'include/DxUi/Public.h'), "class Public`n{`n    void SetTransitionDuration(uint64_t ms);`n};`n")
+    Assert-Equal 2 @(Find-MotionCoreHits -Root $fixture).Count 'include is scanned too'
+}
+
+Invoke-TestCase 'the motion core files each name a reason and exist in the repository' {
+    $core = Get-MotionCoreFiles
+    Assert-True ($core.Count -ge 4) 'the core list is not empty'
+    foreach ($entry in $core.GetEnumerator()) {
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string] $entry.Value)) "a reason for $($entry.Key)"
+        Assert-True (Test-Path -LiteralPath (Join-Path $root $entry.Key) -PathType Leaf) "$($entry.Key) exists"
+    }
+}
+
+Invoke-TestCase 'an allow-listed hit is accepted and a hit that is not on the list fails with its file, symbol and identifier' {
+    $hits = Hits $easingCall
+    Assert-Equal 0 (Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'E'))).Count 'a listed hit passes'
+    $findings = Findings $hits @()
+    Assert-Equal 1 $findings.Count 'an unlisted hit is one finding'
+    foreach ($part in 'src/Controls/Probe.cpp', 'Widget', 'EvaluateEasing') {
+        Assert-True ($findings[0].Contains($part)) "the message names $part : $($findings[0])"
+    }
+    $other = Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Gadget' 'EvaluateEasing' 'E'), (Entry 'src/Controls/Other.cpp' 'Widget' 'EvaluateEasing' 'E'), (Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'T'))
+    Assert-True (@($other | Where-Object { $_ -like '*Widget*EvaluateEasing*not on the allow list*' }).Count -eq 1) 'an entry for another file, symbol or kind does not allow it'
+}
+
+Invoke-TestCase 'an allow-list entry that matches nothing fails as stale' {
+    $hits = Hits $easingCall
+    $findings = Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'E'), (Entry 'src/Controls/Gone.cpp' 'Gone' 'kGoneFadeMs' 'T'))
+    Assert-Equal 1 $findings.Count 'one finding'
+    Assert-True ($findings[0] -like '*stale*' -and $findings[0].Contains('src/Controls/Gone.cpp') -and $findings[0].Contains('Gone') -and $findings[0].Contains('kGoneFadeMs')) $findings[0]
+    Assert-Equal 0 (Findings @() @()).Count 'no hit and no entry is clean'
+}
+
+Invoke-TestCase 'an allow-list entry needs a kind, a reason of one of the three forms and appears once' {
+    $hits = Hits $easingCall
+    $good = Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'E'
+    foreach ($reason in 'later slice: Grid sort glyph', 'kept public member: returns the target', 'not a transition: a delay before a submenu opens') {
+        Assert-Equal 0 (Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'E' $reason))).Count "accepted: $reason"
+    }
+    foreach ($reason in '', ' ', 'later slice:', 'because', 'later slice Grid sort glyph', 'kept public member:   ') {
+        $findings = Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'E' $reason))
+        Assert-True (@($findings | Where-Object { $_ -like '*reason*' }).Count -ge 1) "refused reason '$reason'"
+    }
+    $badKind = Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget' 'EvaluateEasing' 'X'))
+    Assert-True (@($badKind | Where-Object { $_ -like '*kind*' }).Count -ge 1) 'an unknown kind'
+    $twice = Findings $hits @($good, $good)
+    Assert-True (@($twice | Where-Object { $_ -like '*twice*' }).Count -eq 1) 'a duplicate entry'
+}
+
+Invoke-TestCase 'the repository holds no call of EvaluateEasing and no transition field outside the motion core except the reviewed allow list' {
+    $allowPath = Join-Path $root 'Tools/MotionCoreAllowList.json'
+    Assert-True (Test-Path -LiteralPath $allowPath) 'the allow list exists'
+    $findings = Get-MotionCoreFindings -Hits @(Find-MotionCoreHits -Root $root) -AllowList @(Read-MotionCoreAllowList -Path $allowPath) -Root $root
+    Assert-Equal 0 @($findings).Count ("`n" + (@($findings) -join "`n"))
+}
+
+Complete-TestRun 'Motion core scan'

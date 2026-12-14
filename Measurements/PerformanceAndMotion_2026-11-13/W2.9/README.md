@@ -1,6 +1,6 @@
 # W2.9 pointer-move cost: before and after
 
-Plan item `W2.9` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W2.9` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 rule: [pointer hit result](../../../Specs/UI/UI_InputAndAccessibility.md#pointer-hit-result).
 
 ## Counters on the same fixtures

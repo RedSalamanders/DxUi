@@ -1,0 +1,21 @@
+  FX9 hover step 1: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 2: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 3: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 4: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 5: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 6: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 7: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 8: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 9: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 10: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 11: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 12: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 13: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 14: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 15: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 16: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 17: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 18: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+  FX9 hover step 19: DxUi 0, Grid model 0, Tree model 0 C++ allocations
+FX9@rows-1m-lean hover: at most 0 DxUi, 0 Grid model and 0 Tree model C++ allocations per step
+PASS W10.1 FX9 Grid hover allocations
