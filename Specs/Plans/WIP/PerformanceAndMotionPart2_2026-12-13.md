@@ -237,7 +237,9 @@ source file do not run at the same time.
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
   transition and of a `StackPanel` glide.
 - [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
-  `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout.
+  `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout,
+  and `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for
+  3440 moves; it passed alone on the same commit).
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
 - [ ] The embedded host delivers a pointer move twice.
@@ -276,23 +278,26 @@ source file do not run at the same time.
 - [ ] `Grid::SetPendingStateText` and `SetFailedStateText` store their text and publish nothing: a text changed
   while pending or failed rows are shown keeps the old accessible name until something else publishes (read in the
   code, not tested). Set the texts before rows are shown; to correct or to state as the contract.
-- [x] Two faults older than this plan, seen in the regenerated gallery and corrected in part 1 (14 December 2026): in
-  a high-contrast theme the Hyperlink `Button` wrote its text and the `ProgressBar` drew its fill in the selection
-  fill, which only promises that the selection text reads on it. With a dark selection colour on a black window both
-  stood at 1.94 to 1. One internal rule now serves both (`ResolveHighContrastInk`): the accent when it reaches 4.5 to
-  1 against the window background, the text colour otherwise. The other themes keep the selection fill and do not
-  change. Each control has a test read from captured pixels and seen failing first; the high-contrast gallery sheet
-  was republished.
-- [ ] The same class remains in a high-contrast theme whose selection colour is dark, read in the code and not
-  corrected (14 December 2026). To decide per control with the rule above:
-  - the `Slider` touch halo ring (`Slider::Paint`) and the busy glyph of an unselected `Grid` row and of a `Grid`
-    header (`ResolveGridBusyColor`, `ResolveGridHeaderVisualStyle`) are drawn in the selection fill itself;
-  - the focus stroke of a palette made by `MakeThemePalette` is the selection fill with a tenth of the selection
-    text, so the keyboard focus ring follows it (computed at about 2.5 to 1 with the gallery's colours, not measured);
-  - the icon of an unselected `List` or `Tree` row (`ResolveListIconColor`) is the selection fill with a quarter of
-    the text colour (computed at about 3.9 to 1), and the checked `Toggle` track (`ResolveToggleVisualStyle`) is the
-    selection fill under a knob in the selection text: weak, not lost;
-  - the `ProgressBar` track stays close to the window colour, there as in the built-in light theme.
+- [x] A fault older than this plan, seen in the regenerated gallery and corrected in part 1 (14 December 2026): in a
+  high-contrast theme, marks were drawn straight on the window in the selection fill or in a colour derived from it,
+  which only promises that the selection text reads on it. With a dark selection colour on a black window they stood
+  between 1.94 and 3.9 to 1: the Hyperlink `Button` text, the `ProgressBar` fill, the `Slider` touch halo, the busy
+  glyph of a `Grid` row and header with the progress fill of a `Grid` cell, the icon of an unselected `List` or
+  `Tree` row, and the focus stroke of a palette made by `MakeThemePalette` (the border of a focused field, the caret,
+  the rectangle of the current row; the two-ring keyboard focus ring already used the text colour). One internal
+  rule serves them all (`ResolveHighContrastMark`): the colour is kept when it reaches 4.5 to 1 against the window
+  background; otherwise the mark takes the accent when that does, the text colour when it does not. A theme outside
+  high contrast, and a high-contrast theme whose selection colour reads, do not change. The tests were seen failing
+  first and the high-contrast gallery sheet was republished.
+- [ ] Left as they are in a high-contrast theme, to decide (14 December 2026):
+  - the border colours of a palette made by `MakeThemePalette` are about a fifth of the text colour (1.8 to 1 with
+    the gallery's colours, computed), so the outline of an unchecked `Toggle`, `Checkbox` or `Radio` is weaker than
+    the checked one, which is a selection fill under the selection text;
+  - the `ProgressBar` track stays close to the window colour, as in the built-in light theme: a visible track needs
+    a colour that reads on the window and differs from the fill, and the palette has no such role;
+  - the `Slider` touch halo has no test from pixels: the rule is tested where the colour is resolved;
+  - in the gallery the rich text view's focus rectangle, quote bar, image outline and table rules follow the
+    correction through the focus stroke; its search highlight outline stays in the selection fill.
 
 ## B — Compositor
 
