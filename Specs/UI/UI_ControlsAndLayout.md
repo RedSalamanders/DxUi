@@ -1406,7 +1406,9 @@ the same DIP radius, selected radius and gap constants.
 
 ### Progress bar
 
-`ProgressBar` paints a determinate fill, two segmented values or an indeterminate segment. The track is 2 DIP, or
+`ProgressBar` paints a determinate fill, two segmented values or an indeterminate segment. The fill uses the selection
+fill, except in a high-contrast theme, where it uses the accent when its contrast against the window background is at
+least 4.5 to 1 and the text colour otherwise. The track is 2 DIP, or
 4 DIP while indeterminate, unless `SetTrackHeightDip` sets a height. The indeterminate segment is 40% of the track.
 With motion it sweeps from before the track to past its end every 2,000 ms. An enabled, visible, unpaused bar requests host
 ticks, and each tick advances the sweep by the elapsed time and invalidates the host. A long gap advances only by its

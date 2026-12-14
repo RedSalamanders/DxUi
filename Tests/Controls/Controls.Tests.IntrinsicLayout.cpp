@@ -1115,6 +1115,85 @@ void TestHyperlinkInkOutsideHighContrastIsTheSelectionFill()
     }
 }
 
+// The gallery's high-contrast colours with a chosen accent; returns the largest contrast ratio, read from the captured pixels,
+// between the background and any pixel of the filled half of a determinate ProgressBar at rest.
+[[nodiscard]] double ProgressBarFillContrastInHighContrast(uint32_t accentArgb)
+{
+    double best = 0.0;
+    std::jthread fixture([&]
+    {
+        const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+        DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+        Require(blocker.Start(), "the high-contrast progress fixture cannot activate or focus desktop windows");
+        AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+        auto& host = window.Host();
+        ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+        colors.backgroundArgb          = 0xFF000000u;
+        colors.textArgb                = 0xFFFFFFFFu;
+        colors.selectionBackgroundArgb = 0xFF003B80u;
+        colors.selectionTextArgb       = 0xFFFFFFFFu;
+        colors.accentArgb              = accentArgb;
+        colors.darkMode                = TRUE;
+        colors.darkBase                = TRUE;
+        colors.highContrast            = TRUE;
+        ThemePalette theme             = MakeThemePalette(colors);
+        theme.reducedMotion            = true;
+        host.SetTheme(theme);
+        auto root = std::make_unique<Panel>();
+        auto* bar = root->AddChild<ProgressBar>();
+        bar->SetMinimum(0.0);
+        bar->SetMaximum(100.0);
+        bar->SetValue(50.0);
+        bar->SetBounds(D2D1::RectF(12.f, 12.f, 212.f, 36.f));
+        host.SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        host.Invalidate();
+        WindowHostBitmapCapture pixels;
+        Require(host.DebugCaptureBitmap(pixels) && pixels.widthPx > 0u && pixels.heightPx > 0u, "capture the resting progress bar");
+        const auto luminanceAt = [&](UINT column, UINT row)
+        {
+            const size_t offset = (static_cast<size_t>(row) * pixels.widthPx + column) * 4u;
+            return Detail::RelativeLuminanceFromSrgb(
+                pixels.bgraPixels[offset + 2u] / 255.0, pixels.bgraPixels[offset + 1u] / 255.0, pixels.bgraPixels[offset] / 255.0);
+        };
+        const double background = luminanceAt(pixels.widthPx - 4u, pixels.heightPx - 4u);
+        // The filled part: the left half of the bar, inset from the rounded end and from the midpoint.
+        const UINT left   = static_cast<UINT>(host.DipsToPixels(20.f));
+        const UINT top    = static_cast<UINT>(host.DipsToPixels(12.f));
+        const UINT right  = (std::min)(pixels.widthPx, static_cast<UINT>(host.DipsToPixels(104.f)));
+        const UINT bottom = (std::min)(pixels.heightPx, static_cast<UINT>(host.DipsToPixels(36.f)));
+        for (UINT row = top; row < bottom; ++row)
+            for (UINT column = left; column < right; ++column)
+                best = (std::max)(best, Detail::ContrastRatioFromRelativeLuminance(luminanceAt(column, row), background));
+    });
+    Require(WaitForDxUiEventWithSentMessagesUntil(fixture.native_handle(), GetTickCount64() + 30000u) == WAIT_OBJECT_0,
+            "the high-contrast progress fixture finishes including owner-thread cleanup");
+    fixture.join();
+    return best;
+}
+
+void TestProgressBarFillShowsInHighContrast()
+{
+    const double contrast = ProgressBarFillContrastInHighContrast(0xFFFFFF00u);
+    Require(contrast >= 4.5, std::format("the ProgressBar fill shows on the window in high contrast (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestProgressBarFillFallsBackToTextWhenTheAccentDoesNotRead()
+{
+    const double contrast = ProgressBarFillContrastInHighContrast(0xFF003B80u);
+    Require(contrast >= 4.5, std::format("the ProgressBar fill falls back to the text colour (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestProgressBarFillOutsideHighContrastIsTheSelectionFill()
+{
+    for (const bool dark : {false, true})
+    {
+        const ThemePalette theme = MakeDefaultThemePalette(dark);
+        const auto same          = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+        Require(same(ResolveProgressBarVisualStyle(theme).progressFill, theme.selectionFill), "outside high contrast the ProgressBar keeps the selection fill");
+    }
+}
+
 void TestEmbeddedVisualSurfaceReleaseCanDetachHost()
 {
     const auto apartment = wil::CoInitializeEx(COINIT_MULTITHREADED);
@@ -3222,6 +3301,9 @@ void RunIntrinsicLayoutTests()
     DXUI_RUN_TEST(TestButtonPreparedIconTextLayoutMatchesDrawTextW);
     DXUI_RUN_TEST(TestButtonPreparedIconTextLayoutHidePreservesWarmSibling);
     DXUI_RUN_TEST(TestHyperlinkInkReadsInHighContrast);
+    DXUI_RUN_TEST(TestProgressBarFillShowsInHighContrast);
+    DXUI_RUN_TEST(TestProgressBarFillFallsBackToTextWhenTheAccentDoesNotRead);
+    DXUI_RUN_TEST(TestProgressBarFillOutsideHighContrastIsTheSelectionFill);
     DXUI_RUN_TEST(TestHyperlinkInkFallsBackToTextWhenTheAccentDoesNotRead);
     DXUI_RUN_TEST(TestHyperlinkInkOutsideHighContrastIsTheSelectionFill);
     DXUI_RUN_TEST(TestEmbeddedVisualSurfaceReleaseCanDetachHost);

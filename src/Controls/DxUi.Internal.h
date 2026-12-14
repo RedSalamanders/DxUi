@@ -2338,6 +2338,7 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                          float hoverStrength,
                                                          float focusStrength,
                                                          bool toggled) noexcept;
+[[nodiscard]] D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept;
 [[nodiscard]] D2D1_COLOR_F ResolveHyperlinkInk(const ThemePalette& theme, bool enabled) noexcept;
 [[nodiscard]] ToggleVisualStyle ResolveToggleVisualStyle(
     const ThemePalette& theme, bool enabled, bool hovered, bool pressed, bool focused, bool keyboardFocused, bool checked) noexcept;

@@ -378,15 +378,19 @@ ButtonVisualStyle ResolveButtonVisualStyle(
     return ResolveButtonVisualStyle(theme, enabled, hovered, pressed, focused, keyboardFocused, primary, hovered ? 1.0f : 0.0f, focused ? 1.0f : 0.0f, toggled);
 }
 
+D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept
+{
+    // The selection fill only promises that the selection text reads on it, not that it reads on the window; a high-contrast
+    // theme can make it dark on a dark window. An ink drawn straight on the window takes the accent, or the text colour when
+    // the accent does not read there.
+    return ContrastRatio(theme.accent, theme.windowBackground) >= 4.5 ? theme.accent : theme.text;
+}
+
 D2D1_COLOR_F ResolveHyperlinkInk(const ThemePalette& theme, bool enabled) noexcept
 {
     if (! enabled)
         return theme.disabledText;
-    // The selection fill only promises that the selection text reads on it, not that it reads on the window; a high-contrast
-    // theme can make it dark on a dark window. There the link takes the accent, or the text colour when the accent does not read.
-    if (! theme.highContrast)
-        return theme.selectionFill;
-    return ContrastRatio(theme.accent, theme.windowBackground) >= 4.5 ? theme.accent : theme.text;
+    return theme.highContrast ? ResolveHighContrastInk(theme) : theme.selectionFill;
 }
 
 LabelVisualStyle ResolveLabelVisualStyle(const ThemePalette& theme, const std::optional<D2D1_COLOR_F>& textColorOverride) noexcept
@@ -789,7 +793,7 @@ ProgressBarVisualStyle ResolveProgressBarVisualStyle(const ThemePalette& theme) 
 {
     ProgressBarVisualStyle style{};
     style.trackFill    = BlendColor(theme.windowBackground, theme.inputFill, theme.dark ? 0.20f : 0.14f);
-    style.progressFill = theme.selectionFill;
+    style.progressFill = theme.highContrast ? ResolveHighContrastInk(theme) : theme.selectionFill;
     return style;
 }
 
