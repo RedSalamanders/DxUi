@@ -925,6 +925,14 @@ struct MenuDescriptionLayout
     return (std::max)(1, RoundToIntSaturated(scaled));
 }
 
+// A margin around the surface, which may be zero (W5.12: the popup window is the surface's tight bounds). DipExtentToPixels
+// keeps one pixel of a zero extent, which made every popup window a pixel larger than its surface on each side.
+[[nodiscard]] int DipMarginToPixels(float marginDip, UINT dpi) noexcept
+{
+    const double scaled = static_cast<double>(marginDip) * static_cast<double>(dpi) / 96.0;
+    return (std::max)(0, RoundToIntSaturated(scaled));
+}
+
 // ---------------------------------------------------------------------------
 // Menu popup window class
 // ---------------------------------------------------------------------------
@@ -3780,10 +3788,10 @@ void SynchronizeMenuAccessibility(MenuPopup& popup) noexcept
 
 [[nodiscard]] RECT ComputePopupWindowRect(const RECT& surfaceRectPx, const MenuPopupShadowMargins& shadowMargins, UINT dpi) noexcept
 {
-    const int shadowLeftPx   = DipExtentToPixels(shadowMargins.leftDip, dpi);
-    const int shadowTopPx    = DipExtentToPixels(shadowMargins.topDip, dpi);
-    const int shadowRightPx  = DipExtentToPixels(shadowMargins.rightDip, dpi);
-    const int shadowBottomPx = DipExtentToPixels(shadowMargins.bottomDip, dpi);
+    const int shadowLeftPx   = DipMarginToPixels(shadowMargins.leftDip, dpi);
+    const int shadowTopPx    = DipMarginToPixels(shadowMargins.topDip, dpi);
+    const int shadowRightPx  = DipMarginToPixels(shadowMargins.rightDip, dpi);
+    const int shadowBottomPx = DipMarginToPixels(shadowMargins.bottomDip, dpi);
 
     return RECT{surfaceRectPx.left - shadowLeftPx, surfaceRectPx.top - shadowTopPx, surfaceRectPx.right + shadowRightPx, surfaceRectPx.bottom + shadowBottomPx};
 }
@@ -3838,8 +3846,8 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
     POINT surfaceTopLeft{popup.surfaceRectPx.left, popup.surfaceRectPx.top};
     if (suggestedWindowRect)
     {
-        surfaceTopLeft.x = suggestedWindowRect->left + DipExtentToPixels(popup.shadowMargins.leftDip, dpi);
-        surfaceTopLeft.y = suggestedWindowRect->top + DipExtentToPixels(popup.shadowMargins.topDip, dpi);
+        surfaceTopLeft.x = suggestedWindowRect->left + DipMarginToPixels(popup.shadowMargins.leftDip, dpi);
+        surfaceTopLeft.y = suggestedWindowRect->top + DipMarginToPixels(popup.shadowMargins.topDip, dpi);
     }
 
     D2D1_SIZE_F sizeDip                  = ComputeMenuSize(popup.items, popup.itemCount, popup.host, &popup.acceleratorColumnWidthDip, &popup.hasSubmenuItems);
