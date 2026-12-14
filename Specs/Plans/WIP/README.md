@@ -13,7 +13,7 @@ owner, and a `git show` recovery command.
 
 - **HOLD** [RichText proofing and Markdown decoration infrastructure](RichTextProofingSupport_2026-11-24.md) — DX-SPELL-1–7 await the coordinated API. DX-SPELL-8 shipped the connected wave separately. Retain the remaining theme and DPI checks.
 
-- **ACTIVE** [Native diagram routing and rich editing improvements](NativeDiagramRoutingAndRichEditing_2026-12-05.md) — keep grouped routing, Timeline and logical table selection separate from released fit, replay, title and keyboard fixes. Track SDK adoption and broader layout and accessibility checks.
+- **ACTIVE** [Native diagram routing and rich editing improvements](NativeDiagramRoutingAndRichEditing_2026-12-05.md) — SDK 0.1.2540 delivered grouped routing, Timeline and logical table selection. Track coordinated joins, rapid editing, math metrics, table commands and accessibility.
 
 The [API 5 failure-policy execution record](../Done/FailurePolicy_2026-11-02.md#ordered-implementation-and-acceptance) closes library implementation and x64 qualification; the current plan retains formal performance-policy qualification, broader admission and product adoption separately. The owner's 7 November delivery scope requires x64 runtime tests and all three ARM64 compilation profiles, with ARM64 runtime explicitly set aside.
 

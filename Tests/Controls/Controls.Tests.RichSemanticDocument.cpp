@@ -141,6 +141,16 @@ void TestRichMathAlignedCasesAndMatrixGeometry()
                     "ordinary matrices retain centered columns");
     }
     Require(! ParseMath(L"\\begin{gathered}a&b\\end{gathered}"), "gathered rows reject multiple columns");
+    const auto rejectArray = [](std::wstring_view source, MathIssue expected)
+    {
+        const auto rejected = ParseMath(source);
+        Require(! rejected && rejected.issue == expected && rejected.root.children.empty() && ! rejected.diagnostic.empty(),
+                "a malformed array following valid atoms reports its precise failure without exposing a partial row");
+    };
+    rejectArray(LR"(x+\begin{array}{|l||r|}1&2\\3&4\end{array})", MathIssue::UnsupportedCommand);
+    rejectArray(LR"(x+\begin{darray}{c}1\\2&3\end{darray})", MathIssue::Capacity);
+    rejectArray(LR"(x+\begin{array}{c}1\\2\end{matrix})", MathIssue::MismatchedEnvironment);
+    rejectArray(LR"(x+\begin{array}{c}1\\[-1pt]2\end{array})", MathIssue::UnsupportedCommand);
 }
 void TestRichMathPreparedStyleSpacingScriptsAndLimits()
 {
@@ -160,6 +170,37 @@ void TestRichMathPreparedStyleSpacingScriptsAndLimits()
                 "completed preparation is idempotent");
         return paint;
     };
+    for (const bool display : {false, true})
+    {
+        const auto grid   = prepare(display ? LR"(\begin{darray}{|l|r|}1&2\\[2pt]3&4\end{darray})" : LR"(\begin{array}{|l|r|}1&2\\3&4\end{array})", display);
+        const auto& cells = grid->GlyphLayouts();
+        const auto& rules = grid->StrokeLayouts();
+        Require(cells.size() == 4u && rules.size() == 3u, "ruled grid retains four digits and all three vertical rules");
+        for (std::size_t cell = 0u; cell < cells.size(); ++cell)
+        {
+            const auto& digit = cells[cell];
+            const auto col    = cell % 2u;
+            const auto before = digit.origin.x - rules[col].first.x;
+            const auto after  = rules[col + 1u].first.x - digit.origin.x - digit.extent.width;
+            Require(before >= 7.79f && after >= 7.79f, "each digit clears both adjoining rules by half the 0.65 em gap at 24 DIPs");
+        }
+        const auto mixedGrid = prepare(LR"(\frac{1}{2}+\begin{array}{|c|}3\\4\end{array})", display);
+        const auto& strokes  = mixedGrid->StrokeLayouts();
+        Require(strokes.size() == 3u && strokes[0u].first.y == strokes[0u].last.y &&
+                    std::abs(strokes[0u].first.y - (strokes[1u].first.y + strokes[1u].last.y) * .5f) < .02f,
+                "the fraction bar bisects the neighboring array at the same font axis in both math styles");
+    }
+    const auto unruled = prepare(LR"(\begin{array}{c}7\end{array})");
+    for (const bool leftRule : {true, false})
+    {
+        const auto ruled   = prepare(leftRule ? LR"(\begin{array}{:c}7\end{array})" : LR"(\begin{array}{c:}7\end{array})");
+        const auto& dashes = ruled->StrokeLayouts();
+        Require(dashes.size() > 1u && ruled->GlyphLayouts().size() == 1u, "one dashed edge leaves the single cell intact");
+        const auto& digit = ruled->GlyphLayouts().front();
+        const auto gap    = leftRule ? digit.origin.x - dashes.front().first.x : dashes.front().first.x - digit.origin.x - digit.extent.width;
+        Require(gap >= 7.79f && std::abs(ruled->Size().width - unruled->Size().width - dashes.front().thickness * .5f - 7.8f) < .02f,
+                "a single dashed edge reserves half a column gap plus the half stroke and leaves the opposite edge open");
+    }
     const auto styles       = prepare(L"x+12+\\sin(x)");
     const auto& styleGlyphs = styles->GlyphLayouts();
     const auto findText     = [](const auto& glyphs, std::wstring_view text)
@@ -302,6 +343,8 @@ void TestRichMathPreparedStyleSpacingScriptsAndLimits()
         };
         setValue(0u, 1u);
         setValue(4u, 10u); // version and MathConstants parent
+        setValue(22u, 512u);
+        setValue(24u, 190u); // axis height shares the two known Device corrections
         setValue(46u, 3200u);
         setValue(48u, 190u); // superscript shift and relative Device table
         setValue(200u, 24u);
@@ -344,6 +387,19 @@ void TestRichMathPreparedStyleSpacingScriptsAndLimits()
             (nestedHighGlyphs[2u].origin.y - nestedHighGlyphs[1u].origin.y) - (nestedLowGlyphs[2u].origin.y - nestedLowGlyphs[1u].origin.y);
         Require(std::abs(nestedDelta) < .02f, "nested scripts use their own ppem instead of scaling the root's unrelated device delta");
         Require(DxUi::RichText::Detail::testRichMathConstantReads == beforeReads + 1u, "DPI-specific math values reuse one owned font-table snapshot");
+        const auto axisExpression = std::make_shared<const MathExpression>(ParseMath(LR"(\begin{array}{|c|}1\\2\end{array})"));
+        const auto gridAxis       = [&](float dpi)
+        {
+            Detail::PreparedMath grid(factory.get(), axisExpression, 24.f, false, &lowDpi, dpi);
+            unsigned turns{};
+            while (! grid.Advance())
+                Require(++turns <= 2u, "inline grid settles after both digits");
+            const auto& rules = grid.StrokeLayouts();
+            Require(rules.size() == 2u, "inline grid exposes both side rules");
+            return grid.Baseline() - (rules[0u].first.y + rules[0u].last.y) * .5f;
+        };
+        Require(std::abs(gridAxis(96.f) - gridAxis(192.f) - 1.5f) < .02f,
+                "inline grid center tracks the font axis by +1 DIP at 96 DPI and -0.5 DIP at 192 DPI");
     }
 #endif
     if (! isolatedFence->VariantLayouts().empty())

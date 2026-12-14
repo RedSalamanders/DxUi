@@ -2347,6 +2347,12 @@ Consumer context-menu observer unexpected exceptions, including bad_alloc, requi
 a delivered observer must never trigger a second fallback menu.
 Ctrl+Backspace and Ctrl+Delete erase to the preceding or following word boundary;
 rich-view deletion maps visible fragments through the structural source planner.
+For a Shift keyboard selection inside one single-line Markdown paragraph or heading,
+Backspace and Delete remove the visible fragments. Selecting up to the start of
+a formatted word preserves its opener. The planner removes both delimiters when
+the entire body is erased. A subsequent explicit selection, even at the same
+offsets, owns its exact source interval. Ctrl+Shift+Home and Ctrl+Shift+End
+also retain source boundary ownership. Undo restores the directional selection.
 Native/UIA word navigation classifies supplementary letters/digits as complete
 Unicode 17 scalars, sharing semantic word admission. Mixed BMP/supplementary
 letters form one word; emoji remain non-alphanumeric. The legacy BMP Windows
@@ -2478,8 +2484,17 @@ actions, glyph geometry or vertical navigation. The editor's host binding, exact
 source revision, viewport width, typography/resource epochs and semantic document
 identity must remain coherent. Its own source/width/resource changes still reject
 old geometry immediately, including after undo restores equal source bytes.
-Pending semantic preparation uses raw source graphemes for logical commands,
-not another Markdown dialect's v0 projection. Exact document Home/End includes
+During pending semantic preparation, logical commands default to raw source
+graphemes. A tracked body erasure at the visible start of a heading or a list
+item can retain structural ownership for the next Backspace. At the visible
+end of a list item, Delete can likewise join a compatible following sibling.
+Use the matching profile and retained syntax to prove the boundary, and apply
+only edits that remain outside the prior erasure after rebasing. Preserve the
+preceding item's marker and any checkbox. A first nested item outdents one level.
+The structural change is independently undoable. Within an inline, a single
+literal punctuation grapheme can end an undo group without losing ownership
+of the wrapper for the following word deletion. Never reuse stale geometry.
+Exact document Home/End includes
 trailing raw trivia. A collapsed visual delete from inside a transformed/object
 source token removes its complete owned token through one undoable source plan;
 programmatic replacement and imported text-service state retain exact ACPs.

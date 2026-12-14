@@ -855,6 +855,38 @@ void TestNativeDiagramOmitsCodeBackdrop()
     Require(raster(L"```mermaid\nflowchart LR\nA[Write] --> B[Review]\n```\n", true) == 0u,
             "a native graph paints no pixels with the inline-code backdrop brush");
 }
+bool RoutesShareTrack(const DxUi::RichText::Detail::FlowchartPlacedEdge& first,
+                      const DxUi::RichText::Detail::FlowchartPlacedEdge& second,
+                      bool checkGap = false)
+{
+    using namespace DxUi::RichText::Detail;
+    const auto crowded = [checkGap](double distance, double a, double b, double c, double d)
+    {
+        const auto length = std::min(std::max(a, b), std::max(c, d)) - std::max(std::min(a, b), std::min(c, d));
+        return (FlowchartLayoutTests::Near(distance, 0.0) && length > 0.0) || (checkGap && std::abs(distance) < 7.99 && length > 16.0);
+    };
+    const auto samePoint = [](FlowchartPoint first, FlowchartPoint last)
+    { return FlowchartLayoutTests::Near(first.x, last.x) && FlowchartLayoutTests::Near(first.y, last.y); };
+    for (std::size_t a = 1u; a < first.path.size(); ++a)
+    {
+        const auto a0 = first.path[a - 1u], a1 = first.path[a];
+        if (samePoint(a0, a1))
+            continue;
+        for (std::size_t b = 1u; b < second.path.size(); ++b)
+        {
+            const auto b0 = second.path[b - 1u], b1 = second.path[b];
+            if (samePoint(b0, b1))
+                continue;
+            const bool verticalA = FlowchartLayoutTests::Near(a0.x, a1.x);
+            const bool verticalB = FlowchartLayoutTests::Near(b0.x, b1.x);
+            if (verticalA && verticalB && crowded(a0.x - b0.x, a0.y, a1.y, b0.y, b1.y))
+                return true;
+            if (! verticalA && ! verticalB && crowded(a0.y - b0.y, a0.x, a1.x, b0.x, b1.x))
+                return true;
+        }
+    }
+    return false;
+}
 void TestNativeFlowchartFeedbackCorridors()
 {
     using namespace DxUi::RichText::Detail;
@@ -889,6 +921,32 @@ void TestNativeFlowchartFeedbackCorridors()
         FlowchartLayoutTests::Invariants(*plan, Require);
 
         const auto crossingCount = FlowchartLayoutTests::ProperRouteCrossings(plan->edges);
+        if (sample != 4u)
+        {
+            // Changing the direction is a new layout, not a rotation of text.
+            // Re-measure every node, label and actual orthogonal segment.
+            for (const auto direction : {L"TB", L"BT", L"LR", L"RL"})
+            {
+                std::wstring variant(sources[sample]);
+                variant.replace(variant.find(L' ') + 1u, 2u, direction);
+                const auto alternate = FlowchartLayoutTests::Graph(variant);
+                Require(alternate && alternate->outcome == FlowchartOutcome::Prepared && alternate->edges.size() == edgeCounts[sample],
+                        "orientation preserves each authored relationship");
+                PreparedFlowchart rotated;
+                rotated.Begin(write.get(), drawing.get(), alternate, {}, {1u, 1u});
+                PreparedFlowchartTests::Complete(rotated, Require);
+                const auto result = rotated.Geometry();
+                Require(rotated.Ready() && result && result->edges.size() == edgeCounts[sample], "every orientation has complete geometry");
+                FlowchartLayoutTests::Invariants(*result, Require);
+                const bool sideways = *direction == L'L' || *direction == L'R';
+                const auto cap      = sample == 1u ? (sideways ? 3u : 4u) : 0u;
+                Require(FlowchartLayoutTests::ProperRouteCrossings(result->edges) <= cap,
+                        std::format("flowchart {} direction {} stays within the measured crossing budget", sample, static_cast<int>(*direction)).c_str());
+                for (std::size_t i = 0u; i < result->edges.size(); ++i)
+                    for (std::size_t j = 0u; j < i; ++j)
+                        Require(! RoutesShareTrack(result->edges[i], result->edges[j], true), "long parallel strokes have at least eight DIPs of separation");
+            }
+        }
         if (sample == 1u || sample == 4u)
         {
             // Use the visible label rectangle and the other connectors'
@@ -917,7 +975,17 @@ void TestNativeFlowchartFeedbackCorridors()
         }
         if (sample == 1u)
         {
-            Require(crossingCount <= 7u, "F02 removes at least three crossings from the ten-crossing measured baseline");
+            Require(crossingCount <= 3u, "F02 keeps incoming branches in actual lane order at all three joins");
+            const auto& entry = plan->edges.front().path;
+            Require(std::ranges::all_of(entry, [&](const auto point) { return FlowchartLayoutTests::Near(point.y, entry.front().y); }),
+                    "the independent entry follows the first decision axis without a half-port jog");
+            for (auto e : {2u, 5u, 10u, 12u, 15u})
+            {
+                const auto& route = plan->edges[e];
+                Require(route.hasArrow && FlowchartLayoutTests::Near(route.arrow[0u].x, route.path.back().x) &&
+                            FlowchartLayoutTests::Near(route.arrow[0u].y, route.path.back().y),
+                        "the arrow moves with its exact circular port");
+            }
             const auto backoff = std::ranges::find_if(
                 graph->edges, [&](const auto& model) { return graph->nodes[model.from].key == L"Backoff" && graph->nodes[model.to].key == L"Queue"; });
             Require(backoff != graph->edges.end(), "the authored retry returns to the bounded queue");
@@ -947,7 +1015,7 @@ void TestNativeFlowchartFeedbackCorridors()
                         "every vertex is deterministic across small and large preparation turns");
         }
         if (sample == 2u)
-            Require(crossingCount <= 2u, "F03 uses clear turns to remove at least four of its six measured crossings");
+            Require(crossingCount == 0u, "F03 packs parallel transitions without crossings");
         if (sample == 3u)
         {
             const auto found = std::ranges::find_if(
@@ -959,7 +1027,7 @@ void TestNativeFlowchartFeedbackCorridors()
         }
         if (sample >= 5u)
         {
-            Require(plan->groups.size() == sample - 4u && crossingCount <= 2u, "single and nested enclosures preserve the flat F03 crossing budget");
+            Require(plan->groups.size() == sample - 4u && crossingCount == 0u, "single and nested enclosures preserve the flat F03 crossing budget");
             const auto box = plan->groups.back().bounds;
             for (const auto& edge : plan->edges)
             {
@@ -1082,35 +1150,13 @@ void TestNativeStateAndClassRoutingSamples()
     constexpr std::array<std::size_t, 3u> edgeCounts{20u, 10u, 12u};
     // Count logical intersections even where paint separates the two paths.
     // The pinned gallery formerly had 86, 9 and 20 proper intersections.
-    constexpr std::array<std::size_t, 3u> crossingLimits{2u, 0u, 0u};
-    constexpr std::array<std::size_t, 3u> bendLimits{48u, 20u, 22u};
+    constexpr std::array<std::size_t, 3u> crossingLimits{1u, 0u, 0u};
+    constexpr std::array<std::size_t, 3u> bendLimits{45u, 20u, 22u};
 
     const auto overlap = [](double a, double b, double c, double d)
     { return std::max(std::min(a, b), std::min(c, d)) < std::min(std::max(a, b), std::max(c, d)); };
     const auto samePoint = [](FlowchartPoint first, FlowchartPoint last)
     { return FlowchartLayoutTests::Near(first.x, last.x) && FlowchartLayoutTests::Near(first.y, last.y); };
-    const auto sharedTrack = [&](const FlowchartPlacedEdge& first, const FlowchartPlacedEdge& second)
-    {
-        for (std::size_t a = 1u; a < first.path.size(); ++a)
-        {
-            const auto a0 = first.path[a - 1u], a1 = first.path[a];
-            if (samePoint(a0, a1))
-                continue;
-            for (std::size_t b = 1u; b < second.path.size(); ++b)
-            {
-                const auto b0 = second.path[b - 1u], b1 = second.path[b];
-                if (samePoint(b0, b1))
-                    continue;
-                const bool verticalA = FlowchartLayoutTests::Near(a0.x, a1.x);
-                const bool verticalB = FlowchartLayoutTests::Near(b0.x, b1.x);
-                if (verticalA && verticalB && FlowchartLayoutTests::Near(a0.x, b0.x) && overlap(a0.y, a1.y, b0.y, b1.y))
-                    return true;
-                if (! verticalA && ! verticalB && FlowchartLayoutTests::Near(a0.y, b0.y) && overlap(a0.x, a1.x, b0.x, b1.x))
-                    return true;
-            }
-        }
-        return false;
-    };
 
     for (std::size_t sample = 0u; sample < sampleIndexes.size(); ++sample)
     {
@@ -1139,14 +1185,15 @@ void TestNativeStateAndClassRoutingSamples()
             if (sample == 0u)
             {
                 const auto& cancel = plan->edges[15u].path;
-                for (auto index : {9u, 10u})
-                {
-                    const auto& digest = plan->edges[index];
-                    const auto bridgeX = cancel[1u].x;
-                    Require(std::abs(bridgeX - digest.path[2u].x) >= 19.99 &&
-                                (bridgeX <= digest.label.x - 19.99 || bridgeX >= digest.label.x + digest.label.width + 19.99),
-                            "both digest bridges have 20 DIP clearance to the elbow and caption in LR and RL");
-                }
+                const auto& feeder = plan->edges[8u];
+                Require(crossings == 1u && cancel.size() >= 4u &&
+                            FlowchartLayoutTests::ProperIntersection(cancel[2u], cancel[3u], feeder.path.front(), feeder.path.back()),
+                        "the cancellation crosses the straight feed once instead of crossing both digest exits");
+                const auto bridgeX = cancel[2u].x;
+                Require(std::abs(bridgeX - feeder.path.back().x) >= 19.99 &&
+                            (bridgeX <= feeder.label.x - 19.99 || bridgeX >= feeder.label.x + feeder.label.width + 19.99) &&
+                            std::abs(feeder.path.back().y - cancel[2u].y) >= 19.99 && std::abs(feeder.path.back().y - cancel[3u].y) >= 19.99,
+                        "the single bridge clears the caption, arrow and both elbows by 20 DIPs in LR and RL");
             }
 
             // Every node-side incidence receives a different geometric port. A
@@ -1196,7 +1243,7 @@ void TestNativeStateAndClassRoutingSamples()
             // the route counter does not call that overlap a proper crossing.
             for (std::size_t first = 0u; first < plan->edges.size(); ++first)
                 for (std::size_t second = first + 1u; second < plan->edges.size(); ++second)
-                    Require(! sharedTrack(plan->edges[first], plan->edges[second]), "different state/class transitions never share a visible track");
+                    Require(! RoutesShareTrack(plan->edges[first], plan->edges[second]), "different state/class transitions never share a visible track");
 
             // Keep captions readable by preventing unrelated routes from running
             // through their measured rectangles.
@@ -1224,6 +1271,22 @@ void TestNativeStateAndClassRoutingSamples()
             }
         }
     }
+
+    // Repeat the same join with a non-arrow relation and equal captions.
+    // The order of arrival changes. The owner of each marker must not.
+    std::wstring mixed(SemanticDiagramTests::DiagramFitBody(sampleIndexes[0u]));
+    const auto transition = mixed.find(L"Backoff --> Cancelled");
+    Require(transition != std::wstring::npos, "the cancellation branch is present in the authored state fixture");
+    mixed.replace(transition, std::wstring_view{L"Backoff --> Cancelled"}.size(), L"Backoff --- Cancelled");
+    const auto graph = FlowchartLayoutTests::Graph(mixed);
+    Require(graph && graph->outcome == FlowchartOutcome::Prepared, "state transition without an arrow parses");
+    PreparedFlowchart prepared;
+    prepared.Begin(write.get(), drawing.get(), graph, {}, {1u, 1u});
+    PreparedFlowchartTests::Complete(prepared, Require);
+    const auto plan = prepared.Geometry();
+    Require(prepared.Ready() && plan && plan->edges.size() == edgeCounts[0u] && ! plan->edges[15u].hasArrow && plan->edges[16u].hasArrow &&
+                FlowchartLayoutTests::ProperRouteCrossings(plan->edges) <= 1u,
+            "equal labels do not exchange the authored arrow");
 }
 void TestNativeDiagramLabelBackdrops()
 {

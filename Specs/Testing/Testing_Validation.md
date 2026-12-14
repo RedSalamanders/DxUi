@@ -419,21 +419,25 @@ The measured F01–F04 flowchart regression checks the authored topology and pub
 In F01, the save-declined return uses its own right-side ports, and the retry return is straight.
 Require each return to preserve its label and upward arrow, take the direct Manhattan length between
 its selected ports, and avoid crossing or sharing segments with other paths.
-In F02, require at most seven proper crossings, a shorter leftward retry, unchanged attachment
+In horizontal F02, require at most three proper crossings, a straight entry, a shorter leftward retry, unchanged attachment
 and arrow direction, and label rectangles clear of foreign connector segments. Compare every
-vertex across small and large work budgets. F03 must have at most two proper crossings. Its
-single and nested enclosures must each preserve the bounds and the same two-crossing limit.
-F04 checks its straight central dependency and zero crossings. The exact dense-join sample
+vertex across small and large work budgets. F03 must have no proper crossings. Its
+single and nested enclosures must each preserve the bounds and remain free of crossings.
+F04 checks its straight central dependency and zero crossings. Remeasure F01–F04 in TB, BT, LR
+and RL. Require zero proper crossings except in F02, which allows three in LR and RL and four in TB
+and BT. Forbid shared tracks. Require at least 8 DIPs between parallel strokes that run together for
+more than 16 DIPs. Check marker ownership after reordering equal-caption transitions.
+The exact dense-join sample
 keeps four links and its single proper crossing. Its two outer links run straight with their
 arrowheads at the corresponding ports.
 
 For S01, S02 and C01, test both the authored and reflected directions with measured labels.
-Require at most 2, 0 and 0 proper intersections and 48, 20 and 22 orthogonal turns respectively.
-In both S01 directions, leave at least 20 DIPs between each digest crossing and its turn and caption.
+Require at most 1, 0 and 0 proper intersections and 45, 20 and 22 orthogonal turns respectively.
+In both S01 directions leave 20 DIPs between the cancellation bridge, its turns, the arrow and the feed caption.
 Count crossings before paint. Reject coincident ports, shared runs, short jogs and unrelated
 strokes through captions. In S02 check the straight entry, shutdown from the probe, exit and
-final approach under the quiet-interval caption. Inspect the actual Direct2D pixels at both S01
-crossings, including the upper arc, open center, short interruption and four continuing strokes.
+final approach under the quiet-interval caption. Inspect the actual Direct2D pixels at the S01
+crossing, including the upper arc, open center, short interruption and four continuing strokes.
 
 The math corpus executes all 1,135 rows of the pinned KaTeX 0.16.11 support
 table. It uses each row's original rendered math sample when present (995 rows)

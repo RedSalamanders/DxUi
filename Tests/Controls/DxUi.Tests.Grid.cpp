@@ -2990,6 +2990,7 @@ void TestGridDetachedMidPanTakesTheNextPress()
     WheelGridFixture fixture;
     DxUi::WindowHost& host = fixture.host;
     DxUi::Grid* grid       = fixture.grid;
+    EnableMotionForTest(host);
     host.DebugSetAnimationClockForTest(1'000u);
     const auto restore = wil::scope_exit([&]
     {

@@ -1,0 +1,1 @@
+- Reduce crossings in cyclic flowcharts and state diagrams by ordering arrival ports from the actual lanes, shortening parallel routes and reserving room for the remaining bridge. Check F01–F04, grouped F03 and the state and class examples.

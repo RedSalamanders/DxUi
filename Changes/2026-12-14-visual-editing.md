@@ -1,0 +1,1 @@
+- Preserve Markdown formatting when deleting a keyboard selection and join lists consistently during rapid input. Add table insertion above and to the right and keep sparse columns safe when moving them.

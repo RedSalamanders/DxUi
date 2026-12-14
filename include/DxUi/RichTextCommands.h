@@ -44,7 +44,10 @@ enum class MarkdownCommand
     InsertFootnote,
     MoveLineUp,
     MoveLineDown,
-    RenumberList
+    RenumberList,
+    // The original insertion commands add a row below or a column to the left.
+    InsertTableRowAbove,
+    InsertTableColumnRight
 };
 enum class MarkdownQuoteAction
 {

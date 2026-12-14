@@ -3459,6 +3459,14 @@ the caret on that line.
 
 GFM table commands create/remove tables, insert/delete rows/columns and edit or
 navigate cells. Unaffected cell/escape/alignment/pipe/EOL spelling MUST survive.
+`InsertTableRow` inserts below the active row. `InsertTableRowAbove` inserts
+before a body row, immediately after the separator for the first body row.
+It is unavailable on the header. Row insertion places the caret in the first
+new cell. `InsertTableColumn` inserts to the left of the current cell and
+`InsertTableColumnRight` to the right, with the caret in the added header cell.
+The added column uses an unaligned delimiter. Appending a blank column or
+moving into a padded slot may require a closing pipe on the edited row to
+distinguish an empty final cell from the preceding cell's closing delimiter.
 Header deletion promotes the first body row while retaining the delimiter row;
 last row/column deletion removes the table. Padded cells materialize only the
 missing raw delimiters/cells at their real row end; targetCell indexes the exact
@@ -4376,6 +4384,10 @@ Aligned, gathered and alignat cells use display style independently of the enclo
 Their admitted environment aliases follow the same rule. Explicit cell style declarations still take
 precedence. Ordinary matrix/array/cases cells retain text style; smallmatrix and subarray retain script
 style. `\substack` uses a centered script-style subarray and is distinct from gathered.
+Center matrix and array rows on the effective OpenType math axis with a 0.25 em fallback.
+Outer solid and dashed array rules reserve half the 0.65 em column gap on their own side.
+Unruled edges retain their intrinsic width. Measurement, placement and rule painting use
+the same padding.
 
 `RichMath.h` exposes the data-only `ParseMath` model. Supported notation includes
 fractions (`frac`, `dfrac`, `tfrac`), indexed roots, simultaneous scripts, Greek and
@@ -4697,6 +4709,13 @@ authored edge order as the tie-break. Move each measured multiplicity with its s
 For layered state and class diagrams, solve the bend offsets together within the
 existing band. Keep the original offsets if the bridge and elbow gaps cannot fit
 without changing the attachment points, track order or reserved label space.
+
+For cyclic flowcharts, use direction-aware track search in either orientation. A bounded
+join pass may exchange target slots in incoming lane order and compact parallel captions
+between adjacent faces. Preserve arrowheads on the measured face. A flat state branch can
+use a free side port to bypass several exits at once. Check coordinated changes against
+nodes, labels, existing strokes and one another before publishing. Retain the previous
+geometry if the new paths would share a track or hide an intersection.
 
 State diagrams admit nested `state ID { ... }` composites and
 `state "title" as ID { ... }` composites under the same 16-container and

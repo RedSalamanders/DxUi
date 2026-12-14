@@ -4770,7 +4770,7 @@ private:
     bool SelectTableCellRange(ControlHost& host, std::size_t anchorSite, std::size_t activeSite, bool revealCaret, bool allowSingleCell = false);
     bool ReplaceTableCellRange(std::wstring_view tsv);
     bool ClearTableCellRange() noexcept;
-    std::optional<bool> ErasePendingMarkdownBackwardJoin(ControlHost& host, RichText::Selection selection);
+    std::optional<bool> ErasePendingMarkdownJoin(ControlHost& host, RichText::Selection selection, bool backwards);
     std::optional<bool> ErasePendingMarkdownInline(ControlHost& host, RichText::Selection selection, bool backwards, bool byWord);
     [[nodiscard]] RichText::SourceResult ConfigureCodeCopy(std::function<void(std::wstring_view)> callback, std::wstring accessibleName, bool native);
     std::size_t CodeCopyElementAt(const ControlHost& host, D2D1_POINT_2F point) const noexcept;

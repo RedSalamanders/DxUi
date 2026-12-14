@@ -165,29 +165,43 @@ void TestRichMarkdownTaskBackspaceBeforePreparation()
     host.SetRoot(std::move(root));
     host.SetFocusControl(editor, false);
 
-    const std::wstring source = L"- [x] first\r\n- [ ] Xa\r\n\r\nAfter\n";
-    const std::wstring erased = L"- [x] first\r\n- [ ] a\r\n\r\nAfter\n";
-    const std::wstring joined = L"- [x] first a\r\n\r\nAfter\n";
-    constexpr Selection entry{20u, 20u}, boundary{19u, 19u}, result{11u, 11u};
-    for (const bool settle : {true, false})
+    const auto check = [&](std::wstring_view source, std::wstring_view erased, std::wstring_view joined, size_t start, size_t edge, size_t end, UINT key)
     {
-        editor->SetText(source);
-        Require(PrepareNativeContentForTests(host), "prepare sibling task items before editing");
-        editor->SetSelection(entry);
-        Require(editor->OnKeyDown(host, VK_BACK, 0u) && editor->GetText() == erased && editor->GetSelection() == boundary,
-                "Backspace erases one task-label grapheme and keeps the unchecked box");
-        Require(! editor->GetAcknowledgedSemanticDocument(host), "the first erasure retires prepared task geometry");
-        if (settle)
-            Require(PrepareNativeContentForTests(host), "settle the comparison before joining task items");
-        const auto handled = editor->OnKeyDown(host, VK_BACK, 0u);
-        if (! handled || editor->GetText() != joined || editor->GetSelection() != result)
-            std::cerr << "task join settled=" << settle << " actual '" << EncodeUtf8(editor->GetText()) << "' caret=" << editor->GetSelection().caret << '\n';
-        Require(handled && editor->GetText() == joined && editor->GetSelection() == result,
-                "the task join preserves the previous checkbox and places the caret at the join");
-        Require(editor->Undo() && editor->GetText() == erased && editor->GetSelection() == boundary && editor->Redo() && editor->GetText() == joined &&
-                    editor->GetSelection() == result,
-                "the boundary join is a separate reversible edit");
-    }
+        const Selection entry{start, start}, boundary{edge, edge}, result{end, end};
+        for (const bool settle : {true, false})
+        {
+            editor->SetText(std::wstring(source));
+            Require(PrepareNativeContentForTests(host), "prepare list items before editing");
+            editor->SetSelection(entry);
+            Require(editor->OnKeyDown(host, key, 0u) && editor->GetText() == erased && editor->GetSelection() == boundary,
+                    "the first erasure removes one grapheme and keeps all list prefixes");
+            Require(! editor->GetAcknowledgedSemanticDocument(host), "the first erasure retires prepared list geometry");
+            if (settle)
+                Require(PrepareNativeContentForTests(host), "settle the comparison before joining list items");
+            const auto handled = editor->OnKeyDown(host, key, 0u);
+            if (! handled || editor->GetText() != joined || editor->GetSelection() != result)
+                std::cerr << "list edit settled=" << settle << " actual '" << EncodeUtf8(editor->GetText()) << "' caret=" << editor->GetSelection().caret
+                          << '\n';
+            Require(handled && editor->GetText() == joined && editor->GetSelection() == result,
+                    "the structural edit preserves the preceding item and places the caret at the join or outdent");
+            Require(editor->Undo() && editor->GetText() == erased && editor->GetSelection() == boundary && editor->Redo() && editor->GetText() == joined &&
+                        editor->GetSelection() == result,
+                    "the boundary edit is a separate reversible transaction");
+            Require(editor->Undo() && editor->Undo() && editor->GetText() == source && editor->GetSelection() == entry && ! editor->CanUndo(),
+                    "two undos recover exact indentation, line endings and the original caret");
+        }
+    };
+    check(L"- [x] first\r\n- [ ] Xa\r\n\r\nAfter\n", L"- [x] first\r\n- [ ] a\r\n\r\nAfter\n", L"- [x] first a\r\n\r\nAfter\n", 20u, 19u, 11u, VK_BACK);
+    check(L"- parent\n  - one\r\n  - e\u0301two\n", L"- parent\n  - one\r\n  - two\n", L"- parent\n  - one two\n", 24u, 22u, 16u, VK_BACK);
+    check(L"10. Parent\n    - first\r\n\t- Xtwo\n", L"10. Parent\n    - first\r\n\t- two\n", L"10. Parent\n    - first two\n", 28u, 27u, 22u, VK_BACK);
+    check(L"1. Parent\r\n   1. firstX\r\n   2.\tsecond\n",
+          L"1. Parent\r\n   1. first\r\n   2.\tsecond\n",
+          L"1. Parent\r\n   1. first second\n",
+          22u,
+          22u,
+          22u,
+          VK_DELETE);
+    check(L"- parent\n  - Xchild\r\n", L"- parent\n  - child\r\n", L"- parent\n- child\r\n", 14u, 13u, 11u, VK_BACK);
 }
 void TestRichMarkdownEnterAfterHeading()
 {

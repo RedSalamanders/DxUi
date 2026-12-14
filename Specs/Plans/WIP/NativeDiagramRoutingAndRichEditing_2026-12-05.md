@@ -30,22 +30,29 @@ geometry acceptance, export seams and proven shared editing gaps.
 [Control and layout contract](../../UI/UI_ControlsAndLayout.md) · [Native input and accessibility](../../UI/UI_InputAndAccessibility.md)
 · [Rich text reference](../../../docs/rich-text.md) · [Validation](../../Testing/Testing_Validation.md)
 
-## Reconciliation, 2026-12-13
+## Reconciliation, 2026-12-14
 
 [DxUi #405](https://github.com/RedSalamanders/DxUi/pull/405) supplied the
 [qualified SDK 0.1.2539](https://github.com/RedSalamanders/DxUi/actions/runs/49034346375).
 [RedTilde #273](https://github.com/RedSalamanders/RedTilde/pull/273) consumed that exact pin.
-The December 5 and 9 counts below describe those earlier checkpoints. The last released
-gallery baseline covers 44 intended diagrams and 77 equations plus six and eight refusals.
+The December 5 and 9 counts below describe those earlier checkpoints. That gallery
+baseline covered 44 intended diagrams and 77 equations plus six and eight refusals.
 
 - [x] The original F02 and S01 fit failures, collection of 13 refused samples, and the nine-node
   pipeline are guarded by independent producer fixtures and consumer captures. Retain the
   fixed F01 returns, F04 centerline, dense joins and S02/C01 zero-crossing limits.
 - [x] Keep `GetTableCellRange`, drag and Shift selection, exact-size TSV, heading demotion,
   local anchor return and viewport-preserving focus round trips on the admitted SDK.
-- [ ] Qualify the next SDK with Timeline, nested frames, crossing clearance, ordered ER ports,
-  `TrySelectTableRange` and the read-only transition. Require new consumer evidence on the
-  exact adopted pin. Isolated candidate evidence covers development only.
+- [x] [#407](https://github.com/RedSalamanders/DxUi/pull/407) delivered Timeline, nested frames,
+  crossing clearance, ordered ER ports, `TrySelectTableRange` and the read-only transition.
+  [SDK 0.1.2540](https://github.com/RedSalamanders/DxUi/actions/runs/49153067372) at
+  `f967fdff5210147a8a6ee5401da58198cd3f18f4` was adopted by
+  [RedTilde #274](https://github.com/RedSalamanders/RedTilde/pull/274). After the
+  [clipboard isolation fix](https://github.com/RedSalamanders/RedTilde/pull/275),
+  [1.0.801](https://github.com/RedSalamanders/RedTilde/actions/runs/49244004523) passed on
+  x64 and ARM64 with 47 diagrams and 77 math objects, plus seven and eight expected refusals.
+- [ ] Qualify the next SDK for the new join routing, matrix axis and edge padding, pending
+  Markdown edits and directional table insertion. Repeat on the exact new RedTilde pin.
 
 ## 1. Recover every authored positive example
 
@@ -263,8 +270,17 @@ before fit and pan.
 - [x] **Separate nearby bridge turns.** Solve the bend offsets together on a fixed face.
   S01 has two proper cancellation crossings. The digest turns and captions clear the
   crossing line by at least 20 DIPs without adding turns, length or rank space.
-- [ ] Explore different embeddings or rank assignments to reduce S01 crossings further.
-  Search a visibility graph with incoming direction in
+- [x] **Reorder the incoming lanes and reconsider the face used by a branch.** A state join
+  can bypass multiple outgoing arcs by exchanging two arrival slots and sliding a return elbow.
+  S01 now has one crossing with 45 turns. S02 and C01 retain zero crossings and 20 and 22 turns.
+  The cyclic flowchart search considers both orientations. The measured F02 dropped from seven
+  crossings to three and from 46 turns to 44. F03 and the common-frame variant dropped from
+  two crossings to zero and from 26 turns to 24. These are local DirectWrite measurements.
+- [x] Measure F01–F04 in TB, BT, LR and RL. F01, F03 and F04 have zero crossings.
+  F02 has three crossings and 44 turns horizontally, four and 46 vertically. Reserve 8 DIPs
+  between parallel segments with more than 16 DIPs of overlap. Keep arrow markers attached
+  to the authored transition when equal-caption arrivals exchange ports.
+- [ ] Extend the bounded search beyond monotone tracks and common frames. Keep incoming direction in
   each state to charge for each bend. Reject regressions in label clearance, shared tracks, balance
   and total bends. For small planar regions, compare minimum-bend flow on a fixed embedding.
   Prefer the prior order when a small edit admits equally readable results.

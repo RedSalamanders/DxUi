@@ -605,7 +605,8 @@ template <typename Check> inline void Geometry(Check&& check)
           "stable DFS distinguishes cycles and self loops while parallel edges own separate lanes");
     // Skipping the intermediate rank keeps the forward labels on exterior
     // lanes. Adjacent labeled links now have their own corridor regressions.
-    const auto lanesGraph = Graph(L"graph TD;A-->|wide|B;A-->|n|C;A-->|m|D;B-->|back|A;C-->A;A-->M;M-->B;M-->C;M-->D");
+    constexpr std::wstring_view laneRelations = L";A-->|wide|B;A-->|n|C;A-->|m|D;B-->|back|A;C-->A;A-->M;M-->B;M-->C;M-->D";
+    const auto lanesGraph                     = Graph(std::wstring(L"graph TD") + std::wstring(laneRelations));
     const std::vector<FlowchartSize> laneNodes(lanesGraph->nodes.size(), {16.0, 12.0});
     std::vector<FlowchartSize> laneLabels(lanesGraph->edges.size(), FlowchartSize{});
     laneLabels[0u] = {100.0, 12.0};
@@ -620,6 +621,30 @@ template <typename Check> inline void Geometry(Check&& check)
               variableLanes->edges[0u].label.x + variableLanes->edges[0u].label.width < variableLanes->edges[1u].path[2u].x &&
               variableLanes->edges[3u].label.x + variableLanes->edges[3u].label.width < variableLanes->nodes[0u].bounds.x,
           "wide labels reserve only their own lane, on both sides of the graph");
+    // A tall caption can be packed above an interior horizontal track.
+    // Test visual order and clearance there, and exact exterior pitch on reversal.
+    for (const std::wstring_view dir : {std::wstring_view(L"BT"), std::wstring_view(L"LR"), std::wstring_view(L"RL")})
+    {
+        const auto varied     = Graph(std::wstring(L"graph ") + std::wstring(dir) + std::wstring(laneRelations));
+        const bool horizontal = dir != L"BT";
+        auto labels           = laneLabels;
+        if (horizontal)
+            for (auto& dimension : labels)
+                std::swap(dimension.width, dimension.height);
+        NativeFlowchartLayout variedLayout;
+        variedLayout.Begin(varied, laneNodes, labels);
+        const auto bands = Complete(variedLayout, check);
+        check(bands->issue == FlowchartLayoutIssue::None && bands->edges.size() == 9u, "the labeled fan survives a change of direction");
+        Invariants(*bands, check);
+        const auto cross = [&](std::size_t edge)
+        {
+            const auto& port = bands->edges[edge].path[2u];
+            return horizontal ? port.y : port.x;
+        };
+        check(horizontal ? cross(1u) >= cross(0u) + 8.0 && cross(2u) >= cross(1u) + 8.0
+                         : Near(cross(1u) - cross(0u), 108.0) && Near(cross(2u) - cross(1u), 16.0),
+              "sibling tracks maintain their order and sufficient separation under reflection");
+    }
     const auto sharedLanes = Place(Graph(L"flowchart TD;A-->B;B-->C;C-->D;D-->E;E-->F;A-->C;D-->F;B-->D"), check);
     check(sharedLanes->issue == FlowchartLayoutIssue::None && sharedLanes->edges.size() == 8u &&
               Near(sharedLanes->edges[5u].path[2u].x, sharedLanes->edges[6u].path[2u].x) &&
