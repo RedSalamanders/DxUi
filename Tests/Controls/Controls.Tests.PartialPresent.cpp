@@ -1121,6 +1121,22 @@ Outcome RunPopupRowHighlightCase(bool forceWarp, std::vector<ForegroundSample>& 
             failure = "the menu popup shows";
             return;
         }
+        // W5.12: the popup window is its surface's tight bounds. A pixel of window around the surface shows DWM's backdrop bare.
+        RECT popupWindow{};
+        if (GetWindowRect(popup, &popupWindow) == FALSE || EqualRect(&popupWindow, &state.surfaceRectPx) == FALSE)
+        {
+            failure = std::format("W5.12: the menu popup window is its surface's tight bounds (window {},{} to {},{}, surface {},{} to {},{}, {} dpi)",
+                                  popupWindow.left,
+                                  popupWindow.top,
+                                  popupWindow.right,
+                                  popupWindow.bottom,
+                                  state.surfaceRectPx.left,
+                                  state.surfaceRectPx.top,
+                                  state.surfaceRectPx.right,
+                                  state.surfaceRectPx.bottom,
+                                  state.dpi);
+            return;
+        }
         check.popup         = popup;
         const auto runPhase = [&](int phase)
         {
