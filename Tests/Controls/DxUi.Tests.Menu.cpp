@@ -8572,7 +8572,25 @@ void TestMenuPopupCompositionHostWindowIsTheTightSurfaceBounds()
         const UINT visibleHeightPx = static_cast<UINT>((std::max)(1ll, std::llround(static_cast<double>(popupState.visibleHeightDip) * scale)));
         if (capture.widthPx > visibleWidthPx + 1u || capture.heightPx > visibleHeightPx + 1u)
         {
-            driverFailure = "W5.12: the composition popup window is the menu surface's tight bounds, with no transparent shadow margin";
+            RECT windowRect{};
+            RECT clientRect{};
+            GetWindowRect(popupHwnd, &windowRect);
+            GetClientRect(popupHwnd, &clientRect);
+            driverFailure = std::format(
+                "W5.12: the composition popup window is the menu surface's tight bounds, with no transparent shadow margin (capture {}x{} px, surface {}x{} px "
+                "from {:.3f}x{:.3f} DIP at {} dpi, window {}x{} px, client {}x{} px, window dpi {})",
+                capture.widthPx,
+                capture.heightPx,
+                visibleWidthPx,
+                visibleHeightPx,
+                popupState.visibleWidthDip,
+                popupState.visibleHeightDip,
+                popupState.dpi,
+                windowRect.right - windowRect.left,
+                windowRect.bottom - windowRect.top,
+                clientRect.right - clientRect.left,
+                clientRect.bottom - clientRect.top,
+                GetDpiForWindow(popupHwnd));
             return;
         }
 
