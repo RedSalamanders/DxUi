@@ -298,12 +298,12 @@ void ResolveAdornmentColors(const ThemePalette& theme, AdornmentTone tone, D2D1_
 
 D2D1_COLOR_F ResolveListIconColor(const ThemePalette& theme, const D2D1_COLOR_F& textColor, bool selected) noexcept
 {
-    return selected ? textColor : BlendColor(theme.selectionFill, textColor, 0.25f);
+    return selected ? textColor : ResolveHighContrastMark(theme, BlendColor(theme.selectionFill, textColor, 0.25f));
 }
 
 D2D1_COLOR_F ResolveGridBusyColor(const ThemePalette& theme, const D2D1_COLOR_F& textColor, bool selected) noexcept
 {
-    return selected ? textColor : theme.selectionFill;
+    return selected ? textColor : ResolveHighContrastMark(theme, theme.selectionFill);
 }
 
 GridProgressVisualStyle ResolveGridProgressVisualStyle(const ThemePalette& theme,
@@ -935,7 +935,7 @@ GridHeaderVisualStyle ResolveGridHeaderVisualStyle(const ThemePalette& theme) no
     style.pressedFill    = theme.headerPressed;
     style.separator      = theme.gridLine;
     style.titleText      = theme.text;
-    style.busyGlyph      = theme.selectionFill;
+    style.busyGlyph      = ResolveHighContrastMark(theme, theme.selectionFill);
     style.sortGlyph      = theme.subduedText;
     style.groupFill      = BlendColor(theme.headerBackground, theme.surfaceBackground, 0.42f);
     style.groupSeparator = theme.gridLine;

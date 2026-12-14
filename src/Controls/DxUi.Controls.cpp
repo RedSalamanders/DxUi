@@ -8499,8 +8499,7 @@ void Slider::Paint(ControlHost& host) const
 
     if (touch > 0.0f)
     {
-        // Constrain only the extra touch feedback; ordinary thumb, tick and focus-ring painting retains its contract.
-        // Ancestor viewport and host clips stay stacked, including ScrollPanel's content-space transform.
+        // Constrain only the extra touch feedback; ancestor viewport and host clips stay stacked, ScrollPanel's transform included.
         dc->PushAxisAlignedClip(GetBounds(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto restoreClip            = wil::scope_exit([dc] { dc->PopAxisAlignedClip(); });
         const D2D1_RECT_F touchHalo = GetTouchHaloRect();
@@ -8508,7 +8507,8 @@ void Slider::Paint(ControlHost& host) const
         if (theme.highContrast)
         {
             const float ringRadius = touchRadius - (kSliderTouchHaloRingWidthDip * 0.5f);
-            DrawEllipseWithColor(host, D2D1::Ellipse(center, ringRadius, ringRadius), theme.selectionFill, kSliderTouchHaloRingWidthDip);
+            DrawEllipseWithColor(
+                host, D2D1::Ellipse(center, ringRadius, ringRadius), ResolveHighContrastMark(theme, theme.selectionFill), kSliderTouchHaloRingWidthDip);
         }
         else
         {

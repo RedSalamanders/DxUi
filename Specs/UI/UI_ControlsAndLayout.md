@@ -97,7 +97,9 @@ host typography, flow and bounds before painting. Hover painting uses only the
 prepared width and creates no DirectWrite measuring layout. Text, font, bounds,
 flow and host typography/resource changes retire the measurement.
 The Hyperlink button text and its hover underline use the selection fill, except in a high-contrast theme where that colour does not reach 4.5 to 1 against the window
-background: there they use the accent when it does, the text colour otherwise.
+background: there they use the accent when it does, the text colour otherwise. The busy glyph of a `Grid` row and
+header, the busy and progress fill of a `Grid` row and the icon of an unselected `List`, `Grid` or `Tree` row follow the
+same rule; a selected row keeps the row text colour.
 
 Label mnemonic changes invalidate the owner only when the normalized mnemonic
 changes. Labels with a mnemonic or typography override prepare their DirectWrite
@@ -1442,7 +1444,7 @@ slider, a translucent touch halo paints the 48 DIP grab area, so feedback shows 
 | Track | 6 DIP capsule | — | — | Paint. Fill and remainder share that thickness with no extra stroke. Inset 12 DIP from each end. |
 | Inner thumb | 14 DIP | 20 DIP | 16 DIP | Paint. Accent fill matching the track: visible at rest, with a thin chrome rim on hover and clear pressed feedback. |
 | Chrome disc | 24 DIP | 24 DIP | 24 DIP | Paint. Opaque gray disc under the inner thumb. It does not scale with hover or press and is not the hit target. |
-| Touch halo | — | — | 48 DIP while a touch drags | Paint. The accent at 24% opacity under the chrome disc. It grows from the disc to the grab area as the drag begins and shrinks away after the release; a cancelled drag removes it at once. High contrast draws it as an opaque 2 DIP accent ring. Paint is clipped to the Slider's bounds and any active ancestor viewport and host clips; a short Slider shows only the part that fits and never enlarges its hit target. A mouse or pen drag never shows it. |
+| Touch halo | — | — | 48 DIP while a touch drags | Paint. The accent at 24% opacity under the chrome disc. It grows from the disc to the grab area as the drag begins and shrinks away after the release; a cancelled drag removes it at once. High contrast draws it as an opaque 2 DIP ring in the selection fill, except where that colour does not reach 4.5 to 1 against the window background: there in the accent when it does, the text colour otherwise. Paint is clipped to the Slider's bounds and any active ancestor viewport and host clips; a short Slider shows only the part that fits and never enlarges its hit target. A mouse or pen drag never shows it. |
 | Hit band | 48 DIP | 48 DIP | 48 DIP | Pointer only. Centered on the track. Clipped to control bounds when the control is shorter. Not painted. |
 | Thumb grab | 24 DIP radius from thumb center | same | same | Pointer only. Half the hit band. A contact in this circle drags from the current value; a contact on the track outside it seeks. |
 

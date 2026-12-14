@@ -1256,6 +1256,45 @@ void TestHighContrastFocusStrokeLeavesDerivedColoursAlone()
     Require(SameColor(plain.focusStroke, BlendColor(plain.selectionFill, plain.selectionText, 0.10f)), "outside high contrast the focus stroke is unchanged");
 }
 
+void TestHighContrastRowMarksReadOnTheWindow()
+{
+    const ThemePalette theme = MakeHighContrastMarkPalette(false);
+    const auto require       = [&](const D2D1_COLOR_F& color, const char* what)
+    {
+        const double contrast = ContrastOnTheWindow(theme, color);
+        Require(contrast >= 4.5, std::format("{} reads on the window in high contrast ({:.2f} to 1)", what, contrast).c_str());
+    };
+    require(ResolveGridBusyColor(theme, theme.text, false), "the Grid busy colour");
+    require(ResolveGridHeaderVisualStyle(theme).busyGlyph, "the Grid header busy glyph");
+    require(ResolveGridProgressVisualStyle(theme, theme.windowBackground, theme.text, false).fill, "the Grid progress fill");
+    require(ResolveListIconColor(theme, theme.text, false), "the unselected row icon");
+}
+
+void TestHighContrastRowMarksKeepWhatReadsAndWhatIsOutsideHighContrast()
+{
+    for (const bool highContrast : {true, false})
+    {
+        for (const bool bright : {true, false})
+        {
+            if (highContrast && ! bright)
+                continue; // the dark selection palette is the corrected case
+            const ThemePalette theme = MakeHighContrastMarkPalette(bright, highContrast);
+            Require(SameColor(ResolveGridBusyColor(theme, theme.text, false), theme.selectionFill), "the Grid busy colour keeps the selection fill");
+            Require(SameColor(ResolveGridHeaderVisualStyle(theme).busyGlyph, theme.selectionFill), "the Grid header busy glyph keeps the selection fill");
+            Require(SameColor(ResolveGridProgressVisualStyle(theme, theme.windowBackground, theme.text, false).fill, theme.selectionFill),
+                    "the Grid progress fill keeps the selection fill");
+            Require(SameColor(ResolveListIconColor(theme, theme.text, false), BlendColor(theme.selectionFill, theme.text, 0.25f)),
+                    "the unselected row icon keeps its blend");
+        }
+    }
+    for (const auto& theme : {MakeHighContrastMarkPalette(false), MakeHighContrastMarkPalette(true), MakeHighContrastMarkPalette(false, false)})
+    {
+        Require(SameColor(ResolveGridBusyColor(theme, theme.selectionText, true), theme.selectionText),
+                "a selected row's busy colour is the text colour passed");
+        Require(SameColor(ResolveListIconColor(theme, theme.selectionText, true), theme.selectionText), "a selected row's icon is the text colour passed");
+    }
+}
+
 void TestEmbeddedVisualSurfaceReleaseCanDetachHost()
 {
     const auto apartment = wil::CoInitializeEx(COINIT_MULTITHREADED);
@@ -3371,6 +3410,8 @@ void RunIntrinsicLayoutTests()
     DXUI_RUN_TEST(TestHighContrastFocusStrokeReadsOnTheWindow);
     DXUI_RUN_TEST(TestHighContrastMarksKeepASelectionColourThatReads);
     DXUI_RUN_TEST(TestHighContrastFocusStrokeLeavesDerivedColoursAlone);
+    DXUI_RUN_TEST(TestHighContrastRowMarksReadOnTheWindow);
+    DXUI_RUN_TEST(TestHighContrastRowMarksKeepWhatReadsAndWhatIsOutsideHighContrast);
     DXUI_RUN_TEST(TestEmbeddedVisualSurfaceReleaseCanDetachHost);
     DXUI_RUN_TEST(TestEmbeddedVisualCancellationCanReenterDetach);
     DXUI_RUN_TEST(TestEmbeddedVisualPreparationCanDetachHost);
