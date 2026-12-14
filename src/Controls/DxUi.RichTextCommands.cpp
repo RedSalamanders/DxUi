@@ -179,7 +179,8 @@ bool IsCommandFeatureEnabled(const MarkdownSyntax& syntax, MarkdownCommand comma
     if (command == MarkdownCommand::ToggleStyle && style == MarkdownTextStyle::Strikethrough)
         return HasMarkdownExtension(extensions, MarkdownExtensions::Strikethrough);
     if ((command >= MarkdownCommand::InsertTable && command <= MarkdownCommand::PreviousTableCell) ||
-        (command >= MarkdownCommand::SetTableAlignment && command <= MarkdownCommand::MoveTableColumnRight))
+        (command >= MarkdownCommand::SetTableAlignment && command <= MarkdownCommand::MoveTableColumnRight) ||
+        command == MarkdownCommand::InsertTableRowAbove || command == MarkdownCommand::InsertTableColumnRight)
         return HasMarkdownExtension(extensions, MarkdownExtensions::Tables);
     return true;
 }
@@ -3861,6 +3862,11 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
             if (terminal)
                 tail += L' ';
         }
+        // A trailing pipe on its own closes the preceding cell. Preserve the
+        // new empty cell even when the input row has no outer pipes.
+        if (! terminal && value.empty() &&
+            (request.command == MarkdownCommand::InsertTableColumn || request.command == MarkdownCommand::InsertTableColumnRight))
+            tail += L" |";
         Add(at, at, tail);
         return at + caret + value.size();
     };
@@ -4026,9 +4032,15 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
                     std::wstring tail(0u, L' ');
                     for (auto c = slots.size(); c <= std::max(column, other); ++c)
                         tail += terminal ? L"|  " : L" | ";
+                    // Without a closing pipe, parsing the padded row would
+                    // discard the final empty slot as a trailing delimiter.
+                    if (! terminal)
+                        tail += L" |";
                     replacement.insert(at - range.first, tail);
                 }
                 const auto paddedSlots = MarkdownTableCells(replacement, {0u, replacement.size()}, false);
+                if (paddedSlots.size() <= std::max(column, other))
+                    return;
                 const auto first = paddedSlots[std::min(column, other)], second = paddedSlots[std::max(column, other)];
                 const std::wstring firstValue(std::wstring_view(replacement).substr(first.first, first.last - first.first));
                 const std::wstring secondValue(std::wstring_view(replacement).substr(second.first, second.last - second.first));
@@ -4037,10 +4049,12 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
                 if (range.first == selectedRange.first && range.last == selectedRange.last)
                 {
                     const auto movedSlots = MarkdownTableCells(replacement, {0u, replacement.size()}, false);
-                    const auto newFirst   = movedSlots[other].first;
-                    const auto base       = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(range.first) + delta) + newFirst;
-                    plan._after           = {base + plan._before.anchor - oldSlot.first, base + plan._before.caret - oldSlot.first};
-                    explicitSelection     = true;
+                    if (other >= movedSlots.size())
+                        return;
+                    const auto newFirst = movedSlots[other].first;
+                    const auto base     = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(range.first) + delta) + newFirst;
+                    plan._after         = {base + plan._before.anchor - oldSlot.first, base + plan._before.caret - oldSlot.first};
+                    explicitSelection   = true;
                 }
                 Add(range.first, range.last, replacement);
                 delta += static_cast<std::ptrdiff_t>(replacement.size()) - static_cast<std::ptrdiff_t>(range.last - range.first);
@@ -4184,6 +4198,11 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
             break;
         }
         case MarkdownCommand::InsertTableRow: insertRow(row); break;
+        case MarkdownCommand::InsertTableRowAbove:
+            if (rowIndex == 0u)
+                return;
+            insertRow(rows[rowIndex - 1u]);
+            break;
         case MarkdownCommand::DeleteTableRow:
         {
             if (row == rows.front())
@@ -4243,9 +4262,11 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
             break;
         }
         case MarkdownCommand::InsertTableColumn:
+        case MarkdownCommand::InsertTableColumnRight:
         case MarkdownCommand::DeleteTableColumn:
         {
-            const bool insert = request.command == MarkdownCommand::InsertTableColumn;
+            const bool insert    = request.command != MarkdownCommand::DeleteTableColumn;
+            const auto insertion = column + (request.command == MarkdownCommand::InsertTableColumnRight ? 1u : 0u);
             if (insert && (columns == 64u || (columns + 1u) * rows.size() > 4096u))
             {
                 failure = SourceResult::CapacityExceeded;
@@ -4266,9 +4287,10 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
                 const auto slots = MarkdownTableCells(text, ranges[r], false);
                 if (insert)
                 {
-                    if (column < slots.size())
+                    std::size_t caret{};
+                    if (insertion < slots.size())
                     {
-                        if (column == 0u)
+                        if (insertion == 0u)
                         {
                             auto first = ranges[r].first;
                             while (first < ranges[r].last && Space(text[first]))
@@ -4284,13 +4306,14 @@ void MarkdownCommandPlanner::Table(const MarkdownCommandRequest& request, std::o
                                 continue;
                             }
                         }
-                        Add(slots[column].first, slots[column].first, r == 1u ? L" --- |" : L"  |");
+                        Add(slots[insertion].first, slots[insertion].first, r == 1u ? L" --- |" : L"  |");
+                        caret = slots[insertion].first + 1u;
                     }
                     else
-                        static_cast<void>(appendCells(ranges[r], column, r == 1u ? L"---" : L""));
+                        caret = appendCells(ranges[r], insertion, r == 1u ? L"---" : L"");
                     if (r == 0u)
                     {
-                        plan._after       = {slots[column].first + 1u, slots[column].first + 1u};
+                        plan._after       = {caret, caret};
                         explicitSelection = true;
                     }
                 }
@@ -4618,7 +4641,7 @@ static SourceResult TryBuildMarkdownCommandCore(const SourceSnapshot& source,
     Failure::Scope failureScope;
     if (request.text.size() > Document::MaximumUnits || request.destination.size() > Document::MaximumUnits || request.title.size() > Document::MaximumUnits)
         return SourceResult::CapacityExceeded;
-    if (static_cast<unsigned>(request.command) > static_cast<unsigned>(MarkdownCommand::RenumberList))
+    if (static_cast<unsigned>(request.command) > static_cast<unsigned>(MarkdownCommand::InsertTableColumnRight))
         return SourceResult::InvalidSource;
     const auto admission = Detail::MarkdownCommandPlanner::Admission(source, revision, syntax, selection);
     if (admission != SourceResult::Success)
@@ -4673,6 +4696,8 @@ static SourceResult TryBuildMarkdownCommandCore(const SourceSnapshot& source,
         case MarkdownCommand::MoveTableRowUp:
         case MarkdownCommand::MoveTableRowDown:
         case MarkdownCommand::MoveTableColumnLeft:
+        case MarkdownCommand::InsertTableRowAbove:
+        case MarkdownCommand::InsertTableColumnRight:
         case MarkdownCommand::MoveTableColumnRight: builder.Table(request, selectedExtent); break;
         default: return SourceResult::InvalidSource;
     }

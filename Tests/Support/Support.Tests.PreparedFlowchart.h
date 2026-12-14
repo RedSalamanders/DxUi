@@ -337,7 +337,7 @@ template <typename Check> inline void StateSampleBridgeRasterOracle(Check&& chec
                     check(hasInk(x - 10.0, y, 1) && hasInk(x + 10.0, y, 1), "both sides of the bridge remain visible beyond the label backdrops");
                 }
         }
-    check(crossings == 2u, "both cancellation crossings in the S01 raster fixture were inspected");
+    check(crossings == 1u, "the only cancellation crossing in S01 has a visible bridge");
 }
 template <typename Check> inline void RasterOracle(Check&& check)
 {

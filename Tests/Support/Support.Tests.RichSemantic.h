@@ -1090,7 +1090,14 @@ inline void Tables()
 
     const std::wstring table(L"| a | b |\r\n| :--- | ---: |\r\n| x | y |\r\n| m | n |\r\n");
     const auto x = table.find(L"x"), y = table.find(L"y");
-    request                = {};
+    request         = {};
+    request.command = MarkdownCommand::InsertTableRowAbove;
+    Unavailable(table, {2u, 2u}, request);
+    Exact(table, {y, y}, request, L"| a | b |\r\n| :--- | ---: |\r\n| | |\r\n| x | y |\r\n| m | n |\r\n", Selection{x, x});
+    request.command = MarkdownCommand::InsertTableColumnRight;
+    Exact(table, {x, x}, request, L"| a |  | b |\r\n| :--- | --- | ---: |\r\n| x |  | y |\r\n| m |  | n |\r\n", Selection{6u, 6u});
+    Exact(table, {y, y}, request, L"| a | b |  |\r\n| :--- | ---: | --- |\r\n| x | y |  |\r\n| m | n |  |\r\n", Selection{10u, 10u});
+    Exact(L"a | b\n- | -\nx | y", {16u, 16u}, request, L"a | b |  |\n- | - | ---\nx | y |  |", Selection{8u, 8u});
     request.command        = MarkdownCommand::SetTableAlignment;
     request.tableAlignment = MarkdownAlignment::Center;
     Exact(table, {y, y}, request, L"| a | b |\r\n| :--- | :---: |\r\n| x | y |\r\n| m | n |\r\n");
@@ -1134,6 +1141,10 @@ inline void Tables()
     const std::wstring paddedMoved(L"| b | a | c |\n| - | - | - |\n|  | x |\n");
     const auto paddedX = paddedMove.find(L"x"), paddedTarget = paddedMoved.find(L"x");
     Exact(paddedMove, {paddedX, paddedX}, request, paddedMoved, Selection{paddedTarget, paddedTarget});
+    const std::wstring sparseMove(L"| a | b | c |\n| - | - | - |\np | x\n");
+    const std::wstring sparseMoved(L"| a | c | b |\n| - | - | - |\np |  | x |\n");
+    const auto sparseX = sparseMove.find(L"x"), sparseTarget = sparseMoved.find(L"x");
+    Exact(sparseMove, {sparseX, sparseX}, request, sparseMoved, Selection{sparseTarget, sparseTarget});
     request.command = MarkdownCommand::MoveTableRowUp;
     const std::wstring paddedHeader(L"| x |  |  |\n| - | - | - |\n| a | b | c |\n");
     Exact(paddedMove, {paddedX, paddedX}, request, paddedHeader, Selection{paddedHeader.find(L"x"), paddedHeader.find(L"x")});

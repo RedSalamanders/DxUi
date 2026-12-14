@@ -1689,16 +1689,13 @@ class PreparedMath final
                 auto matrixName = MatrixBase(node.text);
                 if (matrixName.starts_with(L"darray:"))
                     matrixName.remove_prefix(1u);
-                const bool fenced        = matrixName != L"matrix" && matrixName != L"smallmatrix" && matrixName != L"subarray" && matrixName != L"aligned" &&
-                                           matrixName != L"gathered" && matrixName != L"alignat" && ! matrixName.starts_with(L"array:");
-                const bool rightCases    = MatrixCore(node.text) == L"rcases" || MatrixCore(node.text) == L"drcases";
-                const bool leftCases     = MatrixCore(node.text) == L"cases" || MatrixCore(node.text) == L"dcases";
-                const float leftPadding  = fenced && ! rightCases ? box.size * .4f : 0.f;
-                const float rightPadding = fenced && ! leftCases ? box.size * .4f : 0.f;
+                const float leftPadding  = MatrixEdgePadding(matrixName, node.columns, 0u, box.size);
+                const float rightPadding = MatrixEdgePadding(matrixName, node.columns, node.columns, box.size);
                 const auto width         = std::accumulate(widths.begin(), widths.begin() + node.columns, 0.f) +
-                                           box.size * .65f * static_cast<float>(MatrixCore(node.text) == L"alignat" ? 0u : node.columns - 1u) + leftPadding +
+                                           box.size * MatrixColumnGapEm * static_cast<float>(matrixName == L"alignat" ? 0u : node.columns - 1u) + leftPadding +
                                            rightPadding;
-                box.extent               = {width, totalHeight * .5f + box.size * .25f, std::max(0.f, totalHeight * .5f - box.size * .25f)};
+                const float axisAtSize   = MathConstantAt(12u, box.size, _axis);
+                box.extent               = {width, totalHeight * .5f + axisAtSize, std::max(0.f, totalHeight * .5f - axisAtSize)};
                 continue;
             }
             if (node.kind == Accent && ExtensibleArrow(node.text) && node.children.size() == 2u)
@@ -2414,6 +2411,15 @@ class PreparedMath final
         return name != L"matrix" && name != L"smallmatrix" && name != L"subarray" && name != L"aligned" && name != L"gathered" && name != L"alignat" &&
                ! name.starts_with(L"array:");
     }
+    static constexpr float MatrixColumnGapEm = .65f;
+    static float MatrixEdgePadding(std::wstring_view name, unsigned columns, unsigned edge, float size) noexcept
+    {
+        // A ruled outer edge needs the same clearance as either half of an internal rule's column gap.
+        if (name.starts_with(L"array:"))
+            return name.size() > 7u + columns + edge && name[7u + columns + edge] != L'.' ? size * MatrixColumnGapEm * .5f : 0.f;
+        const bool open = edge == 0u ? name == L"rcases" || name == L"drcases" : name == L"cases" || name == L"dcases";
+        return MatrixHasFences(name) && ! open ? size * .4f : 0.f;
+    }
     static float MatrixCellOffset(std::wstring_view core, std::wstring_view name, unsigned col, float remaining) noexcept
     {
         const auto alignment = core.starts_with(L"array:") ? core[6u + col] : (name.size() != core.size() ? core.back() : L'c');
@@ -2446,24 +2452,23 @@ class PreparedMath final
         if (matrixCore.starts_with(L"array:") && matrixCore.size() > 6u + node.columns)
         {
             const auto rules = std::wstring_view(matrixCore).substr(7u + node.columns);
-            float boundary   = x;
+            float boundary   = x + MatrixEdgePadding(matrixCore, node.columns, 0u, box.size);
             for (unsigned col = 0u; col <= node.columns; ++col)
             {
                 if (rules[col] == L'|' || rules[col] == L':')
                 {
-                    const float ruleX = std::clamp(boundary - (col > 0u && col < node.columns ? box.size * .325f : 0.f), x, x + box.extent.width);
+                    const float ruleX = col == 0u ? x : col == node.columns ? x + box.extent.width : boundary - box.size * MatrixColumnGapEm * .5f;
                     if (rules[col] == L':')
                         DashedLine(ruleX, top, ruleX, bottom, stroke);
                     else
                         Stroke(ruleX, top, ruleX, bottom, stroke);
                 }
                 if (col < node.columns)
-                    boundary += widths[col] + (col + 1u < node.columns ? box.size * .65f : 0.f);
+                    boundary += widths[col] + box.size * MatrixColumnGapEm;
             }
         }
         const auto matrixName = MatrixBase(matrixCore);
-        if (matrixName != L"matrix" && matrixName != L"smallmatrix" && matrixName != L"subarray" && matrixName != L"aligned" && matrixName != L"gathered" &&
-            matrixName != L"alignat" && ! matrixName.starts_with(L"array:"))
+        if (MatrixHasFences(matrixName))
         {
             const auto left =
                 matrixName == L"pmatrix"                                                                                                               ? L'('
@@ -2513,15 +2518,13 @@ class PreparedMath final
             const float above     = rowInk.above;
             auto cell             = rowFirst;
             const auto matrixName = MatrixBase(matrixCore);
-            const bool fenced     = MatrixHasFences(matrixName);
-            float cellX           = x + (fenced && matrixCore != L"rcases" && matrixCore != L"drcases" ? box.size * .4f : 0.f);
-            cell                  = rowFirst;
+            float cellX           = x + MatrixEdgePadding(matrixName, node.columns, 0u, box.size);
             for (unsigned col = 0; col < node.columns; ++col)
             {
                 const float remaining = widths[col] - _boxes[cell].extent.width;
                 const float offset    = MatrixCellOffset(matrixCore, matrixName, col, remaining);
                 Place(cell, cellX + offset, y + above);
-                cellX += widths[col] + (matrixCore == L"alignat" ? 0.f : box.size * .65f);
+                cellX += widths[col] + (matrixCore == L"alignat" ? 0.f : box.size * MatrixColumnGapEm);
                 cell = NextSibling(cell);
             }
             y += rowInk.above + rowInk.below + (row + 1u < rows ? box.size * .3f : 0.f) + MatrixGap(node.text, row, box.size);

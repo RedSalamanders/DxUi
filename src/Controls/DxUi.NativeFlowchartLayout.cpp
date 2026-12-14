@@ -344,6 +344,9 @@ struct NativeFlowchartLayout::Preparation
         LayerPorts,
         LayerAlign,
         LayerBends,
+        LayerJoins,
+        ParallelLanes,
+        OrderArrivals,
         OrderInitialize,
         OrderAccumulate,
         OrderSort,
@@ -400,6 +403,8 @@ struct NativeFlowchartLayout::Preparation
     }
     Stage AfterSearch() const noexcept
     {
+        if (routeCycles && plan->edges.size() <= FlowchartLayers::Limit)
+            return Stage::ParallelLanes;
         return sharedEnclosure ? Stage::GroupPositions : Stage::TransformNodes;
     }
     // Candidate ordering is private to staging; model identities never move.
@@ -523,8 +528,6 @@ struct NativeFlowchartLayout::Preparation
         horizontal = graph->direction == FlowchartDirection::LeftRight || graph->direction == FlowchartDirection::RightLeft;
         if (CanUseLayers())
             layers = std::make_unique<FlowchartLayers>();
-        if (horizontal && graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && edges.size() >= 3u && nodes.size() >= 3u)
-            routeSearch = std::make_unique_for_overwrite<OrthogonalSearch>();
         // Wrapping a graph in one or more titles does not change any peer's
         // routing region. Measure those frames after the routes, from the ink.
         sharedEnclosure = graph->family == NativeDiagramFamily::Flowchart && ! hasNotes && ! graph->groups.empty() &&
@@ -1219,6 +1222,8 @@ struct NativeFlowchartLayout::Preparation
                         compactRouting = false;
                 routeCycles = graph->family == NativeDiagramFamily::Flowchart && SingleRegion() && ! hasNotes &&
                               std::ranges::any_of(plan->edges, [](const auto& edge) { return edge.route != FlowchartRoute::Forward; });
+                if (routeCycles && graph->edges.size() >= 3u && graph->nodes.size() >= 3u)
+                    routeSearch = std::make_unique_for_overwrite<OrthogonalSearch>();
                 for (std::size_t node = 0u; node < graph->nodes.size(); ++node)
                     ++rowCount[rank[node]];
                 // A single path through nested frames has one unobstructed
@@ -1803,7 +1808,7 @@ struct NativeFlowchartLayout::Preparation
             return (static_cast<double>(useOrdering ? orderPosition[node] : originalPosition[node]) + .5) /
                    static_cast<double>(std::max(std::size_t{1u}, rowCount[rank[node]]));
         };
-        const bool left  = back || ((ranksBalanced || (routeCycles && horizontal)) && position(edge.from) + position(edge.to) < 1.0);
+        const bool left  = back || ((ranksBalanced || routeCycles) && position(edge.from) + position(edge.to) < 1.0);
         leftRoute[index] = left;
         laneWidth[index] = edge.label.empty() ? PortGap : std::max(PortGap, Cross(edgeLabels[index]) + Margin);
         std::array<std::uint64_t, RankWords> occupied{};
@@ -2112,11 +2117,44 @@ struct NativeFlowchartLayout::Preparation
         placed.hasLabel = ! edge.label.empty();
         placed.label    = {outer + 4.0, mid - Major(edgeLabels[index]) / 2.0, Cross(edgeLabels[index]), Major(edgeLabels[index])};
     }
+    // A lone entry can follow the decision tip without squeezing a second
+    // branch into its port. Move the entire first node by half a pitch.
+    void AlignEntry() noexcept
+    {
+        if (! routeCycles || ! relationshipAttachments || rowCount[0] != 1u || rowCount[1] != 1u || useOrdering)
+            return;
+        for (const auto& model : graph->edges)
+        {
+            auto& entry          = plan->nodes[model.from];
+            const auto& decision = plan->nodes[model.to];
+            if (entry.rank != 0u || decision.rank != 1u || decision.shape != FlowchartShape::Diamond || ! model.label.empty() || incoming[model.from] != 0u ||
+                outgoing[model.from] != 2u || incoming[model.to] != 1u || relationshipAttachments->sides[model.from][1u].count != 2u)
+                continue;
+            const auto axis = decision.bounds.x + decision.bounds.width / 2.0;
+            for (const auto& peer : graph->edges)
+                if (peer.from == model.from && peer.to != model.to)
+                {
+                    const auto& bounds = plan->nodes[peer.to].bounds;
+                    const auto pitch   = horizontal ? 10.0 : PortGap;
+                    const auto center  = bounds.x + bounds.width / 2.0;
+                    const auto delta   = axis + std::copysign(pitch / 2.0, center - axis) - (entry.bounds.x + entry.bounds.width / 2.0);
+                    if (center != axis && std::abs(delta) <= pitch && entry.bounds.x + delta >= bandLeft &&
+                        entry.bounds.x + entry.bounds.width + delta <= bandLeft + bandWidth)
+                    {
+                        entry.bounds.x += delta;
+                        entry.label.x += delta;
+                    }
+                    return;
+                }
+        }
+    }
     void Routes()
     {
+        if (! cursor && ! layers)
+            AlignEntry();
         if (cursor == plan->edges.size())
         {
-            Then(layers ? Stage::TransformNodes : useOrdering && ! restoringRoutes ? Stage::RouteCompare : AfterRouting());
+            Then(layers ? Stage::LayerJoins : useOrdering && ! restoringRoutes ? Stage::RouteCompare : AfterRouting());
             return;
         }
         const auto index       = cursor++;
@@ -2196,10 +2234,18 @@ struct NativeFlowchartLayout::Preparation
                     if (! departs && ! arrives)
                         continue;
                     const auto target = departs ? candidate.to : candidate.from;
-                    // A return lane on the left gets the first port; the
-                    // remaining slots follow the order of the opposite nodes.
-                    const auto order = routeCycles && otherBack ? -1.0 : center(target);
-                    const auto own   = routeCycles && back ? -1.0 : center(opposite);
+                    // Keep the outside slot available on the short return's
+                    // near flank. A narrow face cannot cross two port pitches
+                    // after the forward branch has taken its place.
+                    const auto flank = [&](const auto& link)
+                    {
+                        const auto axis = bandLeft + bandWidth * .5;
+                        const bool outside =
+                            horizontal && rank[link.from] <= rank[link.to] + 2u && center(link.from) > axis && center(link.to) >= axis - Margin;
+                        return outside ? std::numeric_limits<double>::max() : -1.0;
+                    };
+                    const auto order = routeCycles && otherBack ? flank(candidate) : center(target);
+                    const auto own   = routeCycles && back ? flank(edge) : center(opposite);
                     if (std::pair{order, other} < std::pair{own, index})
                         offset += pitch(other, departs);
                 }
@@ -2332,6 +2378,163 @@ struct NativeFlowchartLayout::Preparation
                 result += v.x > std::min(h.x, he.x) && v.x < std::max(h.x, he.x) && h.y > std::min(v.y, ve.y) && h.y < std::max(v.y, ve.y);
             }
         return result;
+    }
+    // A linked chain of virtual vertices cannot change sides within a rank.
+    // At a join this can send a branch through every exit of its neighbor.
+    // Try the near face instead, exchanging the two arrival ports and moving
+    // a return elbow out of the way. Evaluate all changes as one transaction.
+    void LayerJoins() noexcept
+    {
+        if (cursor == plan->edges.size())
+        {
+            Then(Stage::TransformNodes);
+            return;
+        }
+        const auto i       = cursor++;
+        const auto& a      = graph->edges[i];
+        const auto& branch = plan->edges[i];
+        if (graph->family != NativeDiagramFamily::State || rank[a.from] + 1u != rank[a.to] || ! FlatAttachmentSide(plan->nodes[a.from].shape) ||
+            branch.style != FlowchartLineStyle::Solid || branch.path.size() != 6u)
+            return;
+        std::size_t crossings{};
+        for (const auto& peer : plan->edges)
+            if (&peer != &branch)
+                crossings += ProperCrossings(branch.path, peer.path);
+        if (crossings < 2u)
+            return;
+        for (std::size_t j = 0u; j < plan->edges.size(); ++j)
+        {
+            const auto& b       = graph->edges[j];
+            const auto& sibling = plan->edges[j];
+            if (a.to != b.to || a.from == b.from || rank[a.from] != rank[b.from] || sibling.style != FlowchartLineStyle::Solid || sibling.path.size() != 6u ||
+                sibling.label.width != branch.label.width || sibling.label.height != branch.label.height)
+                continue;
+            if (TryLayerJoin(i, j))
+                return;
+        }
+    }
+    bool TryLayerJoin(std::size_t i, std::size_t j) noexcept
+    {
+        auto& branches       = plan->edges;
+        const auto& a        = graph->edges[i];
+        const auto& b        = graph->edges[j];
+        const auto& first    = plan->nodes[a.from].bounds;
+        const auto& nextNode = plan->nodes[b.from].bounds;
+        const auto sign      = first.x < nextNode.x ? 1.0 : -1.0;
+        const auto exit      = sign > 0.0 ? first.x + first.width : first.x;
+        const auto nearFace  = sign > 0.0 ? nextNode.x : nextNode.x + nextNode.width;
+        const auto farFace   = sign > 0.0 ? nextNode.x + nextNode.width : nextNode.x;
+        const auto track     = branches[j].path.back().x;
+        const auto turn      = nextNode.y - NodeGap;
+        const auto side      = first.y + PortGap;
+        if ((nearFace - exit) * sign < 2.0 * PortGap || (track - farFace) * sign < Margin || first.height < 2.0 * PortGap || side < turn + PortGap ||
+            branches[j].path[2u].x != track)
+            return false;
+        auto around = branches[j], through = branches[i];
+        const auto lane    = (exit + nearFace) / 2.0;
+        around.path        = {{{{exit, side}, {lane, side}, {lane, turn}, {track, turn}, {track, around.path.back().y}}}, 5u};
+        through.path[0u]   = branches[j].path.front();
+        through.path[1u].x = through.path.front().x;
+        if (through.path[1u].y < through.path.front().y + Margin)
+            return false;
+        // A flat exit can usually take the inside track directly. Keep
+        // sufficient pitch for both captions and the last rounded elbow.
+        const auto inside = through.path.back().x - sign * 12.0;
+        if (FlatAttachmentSide(plan->nodes[b.from].shape) && inside >= nextNode.x + Margin && inside <= nextNode.x + nextNode.width - Margin &&
+            (track - inside) * sign >= through.label.width + 2.0)
+        {
+            through.label.x    = inside - through.label.width / 2.0;
+            through.path[0u].x = through.path[1u].x = through.path[2u].x = through.path[3u].x = inside;
+            if (through.hasLabel)
+            {
+                for (std::size_t p = 0u; p < branches.size(); ++p)
+                    if (p != i && p != j &&
+                        (TouchesConnector(through.label, branches[p].path, FeedbackClearance) ||
+                         (branches[p].hasLabel && Touches(through.label, branches[p].label, FeedbackClearance))))
+                        return false;
+                for (const auto& node : plan->nodes)
+                    if (Touches(through.label, node.bounds, FeedbackClearance))
+                        return false;
+            }
+        }
+
+        auto adjust = NoIndex;
+        Connector shifted{};
+        for (std::size_t k = 0u; k < branches.size(); ++k)
+        {
+            const auto& path = branches[k].path;
+            if (graph->edges[k].from != a.from || branches[k].route != FlowchartRoute::Back || path.size() != 6u || path[1u].y < turn - PortGap ||
+                (path[2u].x - lane) * sign <= 0.0)
+                continue;
+            if (adjust != NoIndex || path[3u].y > turn - 2.0 * PortGap)
+                return false;
+            adjust        = k;
+            shifted       = path;
+            shifted[1u].y = shifted[2u].y = turn - 12.0;
+            const auto& label             = branches[k].label;
+            if (branches[k].hasLabel && (label.y < shifted[3u].y + Margin || label.y + label.height > shifted[2u].y - Margin))
+                return false;
+        }
+        // The only permitted new intersection is on a clear straight feeder.
+        // Check the whole displaced set against nodes, labels and each other.
+        auto feeder          = NoIndex;
+        const auto candidate = [&](std::size_t k) -> const Connector&
+        {
+            return k == i ? around.path : k == j ? through.path : k == adjust ? shifted : branches[k].path;
+        };
+        for (const auto k : {i, j, adjust})
+        {
+            if (k == NoIndex)
+                continue;
+            const auto& path = candidate(k);
+            for (std::size_t step = 1u; step < path.size(); ++step)
+            {
+                const auto bounds = SegmentBounds(path[step - 1u], path[step]);
+                if (! bounds.width && ! bounds.height)
+                    continue;
+                if (bounds.width + bounds.height < 10.0)
+                    return false;
+                for (std::size_t n = 0u; n < plan->nodes.size(); ++n)
+                    if (! (step == 1u && graph->edges[k].from == n) && ! (step + 1u == path.size() && graph->edges[k].to == n) &&
+                        Touches(bounds, plan->nodes[n].bounds, FeedbackClearance))
+                        return false;
+                for (std::size_t p = 0u; p < branches.size(); ++p)
+                {
+                    const auto& peer  = candidate(p);
+                    const auto& label = p == i ? around : p == j ? through : branches[p];
+                    if (p == k)
+                        continue;
+                    if (label.hasLabel && Touches(bounds, label.label, FeedbackClearance))
+                        return false;
+                    if (! TouchesConnector(bounds, peer, FeedbackClearance))
+                        continue;
+                    if (k != i || step != 3u || feeder != NoIndex || graph->edges[p].to != b.from || branches[p].style != FlowchartLineStyle::Solid ||
+                        ! std::ranges::all_of(peer, [&](auto point) { return point.x == peer.front().x; }) || peer.front().x < bounds.x + 20.0 ||
+                        peer.front().x > bounds.x + bounds.width - 20.0 || peer.front().y > turn - 20.0 || peer.back().y < turn + 20.0 ||
+                        (label.hasLabel && label.label.y + label.label.height > turn - 20.0))
+                        return false;
+                    feeder = p;
+                }
+            }
+        }
+        if (feeder != NoIndex)
+        {
+            // Remove collinear waypoints that would truncate the bridge.
+            auto& line = branches[feeder].path;
+            line[1u]   = line.back();
+            line.count = 2u;
+        }
+        if (adjust != NoIndex)
+            branches[adjust].path = shifted;
+        // A state transition can be unmarked. Keep marker ownership, style
+        // and authored relation with the original edge, even for equal labels.
+        branches[i].path  = around.path;
+        branches[i].arrow = around.arrow;
+        branches[i].label = around.label;
+        branches[j].path  = through.path;
+        branches[j].arrow = through.arrow;
+        branches[j].label = through.label;
+        return true;
     }
     void CompareRoutes()
     {
@@ -3161,6 +3364,273 @@ struct NativeFlowchartLayout::Preparation
         FinishRouteSearch(cursor++);
         searchingRoute = false;
     }
+    // Keep an incoming return clear of a parallel outgoing branch. Slide
+    // the final elbow into free space nearer the target, preserving both ports.
+    void SpaceReturn(std::size_t edge) noexcept
+    {
+        auto& route = plan->edges[edge];
+        auto& path  = route.path;
+        if (path.size() < 4u || route.style == FlowchartLineStyle::Invisible)
+            return;
+        const auto turn = path.size() - 3u;
+        const auto lane = SegmentBounds(path[turn], path[turn + 1u]);
+        if (lane.width < PortGap || lane.height != 0.0 || lane.y - path.back().y < 2.0 * PortGap || path[turn - 1u].y <= lane.y)
+            return;
+        const auto runsAlongside = [&](const auto& peer)
+        {
+            if (&peer == &route || peer.style == FlowchartLineStyle::Invisible)
+                return false;
+            for (std::size_t j = 1u; j < peer.path.size(); ++j)
+            {
+                const auto other = SegmentBounds(peer.path[j - 1u], peer.path[j]);
+                if (other.height == 0.0 && std::abs(lane.y - other.y) < Margin &&
+                    std::min(lane.x + lane.width, other.x + other.width) > std::max(lane.x, other.x) + PortGap)
+                    return true;
+            }
+            return false;
+        };
+        if (! std::ranges::any_of(plan->edges, runsAlongside))
+            return;
+        const FlowchartRect swept{lane.x, lane.y - PortGap, lane.width, PortGap};
+        const FlowchartRect moved{lane.x, swept.y, lane.width, 0.0};
+        for (const auto& node : plan->nodes)
+            if (Touches(swept, node.bounds, FeedbackClearance))
+                return;
+        for (const auto& peer : plan->edges)
+            if ((peer.hasLabel && Touches(swept, peer.label, FeedbackClearance)) ||
+                (&peer != &route && peer.style != FlowchartLineStyle::Invisible &&
+                 (TouchesConnector(swept, peer.path, 0.0) || TouchesConnector(moved, peer.path, FeedbackClearance))))
+                return;
+        path[turn].y = path[turn + 1u].y = moved.y;
+    }
+    // Two labeled relationships can leave adjacent ports in the same order
+    // they enter the destination, yet cross twice on the way to exterior
+    // tracks. Pack their captions between the faces before assigning ports.
+    void ParallelLanes() noexcept
+    {
+        if (cursor == plan->edges.size())
+        {
+            Then(Stage::OrderArrivals);
+            return;
+        }
+        const auto i        = cursor++;
+        const auto& model   = graph->edges[i];
+        const auto eligible = [](const auto& edge)
+        {
+            return edge.route == FlowchartRoute::Forward && edge.hasLabel && edge.path.size() == 6u && ! edge.separateCrossings &&
+                   edge.style == FlowchartLineStyle::Solid;
+        };
+        if (plan->edges[i].route == FlowchartRoute::Back)
+        {
+            SpaceReturn(i);
+            return;
+        }
+        if (! eligible(plan->edges[i]) || rank[model.from] + 1u != rank[model.to])
+            return;
+        for (auto j = i + 1u; j < plan->edges.size(); ++j)
+        {
+            if (graph->edges[j].from != model.from || graph->edges[j].to != model.to || ! eligible(plan->edges[j]))
+                continue;
+            auto a = plan->edges[i], b = plan->edges[j];
+            if (ProperCrossings(a.path, b.path) < 2u)
+                continue;
+            const auto sign = a.path.front().x < b.path.front().x ? 1.0 : -1.0;
+            if ((b.path.back().x - a.path.back().x) * sign < Margin)
+                continue;
+            const auto pack = [&](auto& edge, double x)
+            {
+                auto& path = edge.path;
+                if (path[3u].y - path[2u].y < edge.label.height + Margin)
+                    return false;
+                edge.label.x = x - edge.label.width / 2.0;
+                edge.label.y = (path[2u].y + path[3u].y - edge.label.height) / 2.0;
+                path[2u].x = path[3u].x = x;
+                return true;
+            };
+            if (! pack(a, a.path.front().x) || ! pack(b, b.path.back().x - sign * std::max(PortGap, b.label.width * .65)) ||
+                ConnectorCost(a.path).first + ConnectorCost(b.path).first >=
+                    ConnectorCost(plan->edges[i].path).first + ConnectorCost(plan->edges[j].path).first)
+                return;
+            const auto clear = [&](std::size_t edge, const auto& route, const auto& other)
+            {
+                for (std::size_t n = 0u; n < plan->nodes.size(); ++n)
+                {
+                    const auto bounds = plan->nodes[n].bounds;
+                    if (Touches(bounds, route.label, FeedbackClearance) ||
+                        (n != model.from && n != model.to && TouchesConnector(bounds, route.path, FeedbackClearance)))
+                        return false;
+                }
+                for (std::size_t p = 0u; p < plan->edges.size(); ++p)
+                {
+                    if (p == edge)
+                        continue;
+                    const auto& peer = p == i || p == j ? other : plan->edges[p];
+                    if (TouchesConnector(route.label, peer.path, FeedbackClearance) ||
+                        (peer.hasLabel && (Touches(peer.label, route.label, FeedbackClearance) || TouchesConnector(peer.label, route.path, FeedbackClearance))))
+                        return false;
+                    for (std::size_t leg = 1u; leg < route.path.size(); ++leg)
+                        if (TouchesConnector(SegmentBounds(route.path[leg - 1u], route.path[leg]), peer.path, FeedbackClearance))
+                            return false;
+                }
+                return true;
+            };
+            if (clear(i, a, b) && clear(j, b, a))
+            {
+                plan->edges[i] = a;
+                plan->edges[j] = b;
+            }
+            return;
+        }
+    }
+    // A reduced crossing count is meaningless if a turn lands on another
+    // stroke or two tracks merge. Require every contact to be a proper crossing.
+    static bool AmbiguousContact(const Connector& a, const Connector& b) noexcept
+    {
+        for (std::size_t i = 1u; i < a.size(); ++i)
+        {
+            const auto first = SegmentBounds(a[i - 1u], a[i]);
+            if (first.width + first.height == 0.0)
+                continue;
+            for (std::size_t j = 1u; j < b.size(); ++j)
+            {
+                const auto second = SegmentBounds(b[j - 1u], b[j]);
+                if (second.width + second.height == 0.0 || ! Touches(first, second, 0.0))
+                    continue;
+                if (! ProperCrossings(std::span(a.begin() + i - 1u, 2u), std::span(b.begin() + j - 1u, 2u)))
+                    return true;
+            }
+        }
+        return false;
+    }
+    // Long routes can approach a join from the opposite side to their
+    // source. Sort the *actual* incoming lanes after the grid search. Treat
+    // the port and its arrow as one slot, including any curved-face inset.
+    void OrderArrivals() noexcept
+    {
+        if (cursor == plan->nodes.size())
+        {
+            Then(sharedEnclosure ? Stage::GroupPositions : Stage::TransformNodes);
+            return;
+        }
+        const auto node = cursor++;
+        if (incoming[node] < 2u || ! SupportsSeparatePorts(plan->nodes[node].shape))
+            return;
+        struct Arrival
+        {
+            std::size_t edge{}, elbow{};
+            double approach{};
+            Connector path;
+            FlowchartRect label;
+        };
+        std::array<Arrival, 12u> arrivals{};
+        std::array<std::size_t, 12u> slots{};
+        std::size_t count{};
+        for (std::size_t i = 0u; i < plan->edges.size(); ++i)
+        {
+            const auto& edge = plan->edges[i];
+            if (graph->edges[i].to != node || edge.route != FlowchartRoute::Forward)
+                continue;
+            const auto& path = edge.path;
+            if (count == slots.size() || graph->edges[i].markerAtStart || edge.style != FlowchartLineStyle::Solid || edge.separateCrossings ||
+                ! edge.hasArrow || path.size() < 4u)
+                return;
+            auto elbow = path.size() - 1u;
+            while (elbow && path[elbow - 1u].x == path.back().x)
+                --elbow;
+            if (elbow < 2u || path[elbow].y >= path.back().y)
+                return;
+            slots[count]      = i;
+            const auto spine  = elbow == 2u && path.back().y - path[elbow].y > (path.back().y - path.front().y) * .5;
+            arrivals[count++] = {i, elbow, spine ? path.back().x : path[elbow - 1u].x, path, edge.label};
+        }
+        if (count < 2u)
+            return;
+        const auto order = std::span(arrivals).first(count);
+        std::ranges::sort(order, [](const auto& a, const auto& b) { return a.approach != b.approach ? a.approach < b.approach : a.edge < b.edge; });
+        std::ranges::sort(std::span(slots).first(count), [&](auto a, auto b) { return plan->edges[a].path.back().x < plan->edges[b].path.back().x; });
+        for (std::size_t k = 0u; k < count; ++k)
+        {
+            auto& current   = order[k];
+            auto& path      = current.path;
+            const auto port = plan->edges[slots[k]].path.back();
+            if (current.label.y >= path[current.elbow].y)
+                current.label.x += port.x - path.back().x;
+            for (std::size_t p = current.elbow; p < path.size(); ++p)
+                path[p].x = port.x;
+            path.back() = port;
+            // Stagger elbows that previously overlapped on their way to the
+            // same face. The outer track must turn closest to the target.
+            if (k == 0u)
+                continue;
+            auto& prior = order[k - 1u];
+            if (prior.path[prior.elbow].y != path[current.elbow].y || prior.approach == current.approach)
+                continue;
+            const bool above = current.approach < prior.path.back().x;
+            const bool below = prior.approach > port.x;
+            if (! above && ! below)
+                continue;
+            auto& outer     = above ? prior : current;
+            const auto turn = outer.path[outer.elbow].y;
+            if (turn + PortGap + Margin > outer.path.back().y || plan->edges[outer.edge].hasLabel)
+                return;
+            for (auto& point : outer.path)
+                if (point.y == turn)
+                    point.y += PortGap;
+        }
+        std::size_t beforeHits{}, afterHits{};
+        bool sharedTrack{};
+        const auto original = [&](const Arrival& item) -> const Connector& { return plan->edges[item.edge].path; };
+        for (const auto& item : order)
+        {
+            for (const auto& other : order)
+                if (other.edge < item.edge)
+                {
+                    sharedTrack = sharedTrack || AmbiguousContact(original(item), original(other));
+                    beforeHits += ProperCrossings(original(item), original(other));
+                    afterHits += ProperCrossings(item.path, other.path);
+                }
+        }
+        if (afterHits > beforeHits || (afterHits == beforeHits && ! sharedTrack))
+            return;
+        for (const auto& item : order)
+        {
+            const auto movedLabel = plan->edges[item.edge].hasLabel && plan->edges[item.edge].label.x != item.label.x;
+            if (movedLabel && ! FeedbackLabelClear(item.edge, item.label))
+                return;
+            for (std::size_t n = 0u; n < plan->nodes.size(); ++n)
+                if (n != node && n != graph->edges[item.edge].from && TouchesConnector(plan->nodes[n].bounds, item.path, 0.0))
+                    return;
+            for (const auto& other : order)
+                if (other.edge != item.edge &&
+                    (AmbiguousContact(item.path, other.path) ||
+                     (plan->edges[other.edge].hasLabel &&
+                      (TouchesConnector(other.label, item.path, 0.0) || (plan->edges[item.edge].hasLabel && Touches(item.label, other.label, 0.0))))))
+                    return;
+            for (std::size_t e = 0u; e < plan->edges.size(); ++e)
+            {
+                const auto& peer = plan->edges[e];
+                if (e == item.edge || peer.style == FlowchartLineStyle::Invisible)
+                    continue;
+                if (peer.hasLabel && TouchesConnector(peer.label, item.path, 0.0))
+                    return;
+                if ((graph->edges[e].to != node || peer.route != FlowchartRoute::Forward) &&
+                    (AmbiguousContact(item.path, peer.path) || ProperCrossings(item.path, peer.path) > ProperCrossings(original(item), peer.path)))
+                    return;
+            }
+        }
+        for (std::size_t k = 0u; k < count; ++k)
+        {
+            auto& edge       = plan->edges[order[k].edge];
+            const auto start = edge.path.back(), end = order[k].path.back();
+            for (auto& point : edge.arrow)
+            {
+                point.x += end.x - start.x;
+                point.y += end.y - start.y;
+            }
+            edge.path  = order[k].path;
+            edge.label = order[k].label;
+        }
+    }
     void TransformNodes()
     {
         if (cursor == plan->nodes.size())
@@ -3368,6 +3838,9 @@ struct NativeFlowchartLayout::Preparation
             case Stage::NoteCollision: NoteCollision(); break;
             case Stage::GroupPositions: GroupPositions(); break;
             case Stage::Routes: Routes(); break;
+            case Stage::LayerJoins: LayerJoins(); break;
+            case Stage::ParallelLanes: ParallelLanes(); break;
+            case Stage::OrderArrivals: OrderArrivals(); break;
             case Stage::RouteCompare: CompareRoutes(); break;
             case Stage::RestoreNodes: RestoreNodes(); break;
             case Stage::ShortenRoutes: ShortenRoutes(); break;

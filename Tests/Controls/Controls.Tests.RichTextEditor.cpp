@@ -2302,6 +2302,13 @@ void TestRichTextEditorGraphicalTableRange()
     paste(L"one\ttwo");
     Require(editor->GetText() == original && ! editor->CanUndo() && editor->GetTableCellRange() == rectangle,
             "a size mismatch keeps the range, caret and source unchanged");
+    const auto beforePaste = editor->GetSelection();
+    for (const auto* invalid : {L"one\ttwo\r\nthree", L"one\ttwo\r\nthree\tfour\r\nfive\tsix", L"\"unterminated\ttwo\r\nthree\tfour"})
+    {
+        paste(invalid);
+        Require(editor->GetText() == original && ! editor->CanUndo() && editor->GetTableCellRange() == rectangle && editor->GetSelection() == beforePaste,
+                "ragged, oversized and malformed TSV leave the graphical range intact");
+    }
     paste(L"first\tsecond\r\nthird\tfourth");
     Require(editor->GetText() == updated && ! editor->GetTableCellRange() && editor->CanUndo(), "TSV fills all four cells and dismisses the range");
     Require(editor->Undo() && editor->GetText() == original && ! editor->CanUndo() && editor->Redo() && editor->GetText() == updated,
@@ -2848,6 +2855,41 @@ void TestRichTextEditorModifiedVisualErase()
                 "rapid word erase before reflow clears the remaining text and decoration together");
         Require(editor->Undo() && editor->GetText() == (backwards ? L"**wor**\r\n" : L"**ord**\r\n"),
                 "undo separates rapid word deletion from the preceding character deletion");
+
+        const auto punctuated = backwards ? L"**caf\u00e9!**\r\n" : L"**!caf\u00e9**\r\n";
+        const auto initial    = backwards ? 7u : 2u;
+        editor->SetText(punctuated);
+        RenderEditor(window);
+        editor->SetSelection({initial, initial});
+        Require(editor->OnKeyDown(host, key, 0u) && editor->GetText() == L"**caf\u00e9**\r\n" && editor->GetSelection() == Selection{caret, caret} &&
+                    ! editor->GetAcknowledgedSemanticDocument(host),
+                "punctuation is a separate grapheme at either inline boundary");
+        Require(editor->OnKeyDown(host, key, MK_CONTROL) && editor->GetText() == L"\r\n" && editor->GetSelection() == Selection{0u, 0u},
+                "rapid word deletion still owns the wrapper after punctuation");
+        Require(editor->Undo() && editor->GetText() == L"**caf\u00e9**\r\n" && editor->GetSelection() == Selection{caret, caret} && editor->Undo() &&
+                    editor->GetText() == punctuated && editor->GetSelection() == Selection{initial, initial} && editor->Redo() && editor->Redo() &&
+                    editor->GetText() == L"\r\n" && editor->GetSelection() == Selection{0u, 0u},
+                "punctuation and word edits retain separate undo and redo boundaries");
+
+        editor->SetText(L"one **two**");
+        RenderEditor(window);
+        const Selection extended = backwards ? Selection{6u, 0u} : Selection{0u, 6u};
+        editor->SetSelection({extended.anchor, extended.anchor});
+        Require(editor->OnKeyDown(host, backwards ? VK_LEFT : VK_RIGHT, MK_CONTROL | MK_SHIFT) && editor->GetSelection() == extended,
+                "word extension reaches the next visible edge past a bold opener in either direction");
+        Require(editor->OnKeyDown(host, key, 0u) && editor->GetText() == L"**two**" && editor->GetSelection() == Selection{0u, 0u},
+                "erasing the selection leaves the next word's markup intact");
+        Require(editor->Undo() && editor->GetText() == L"one **two**" && editor->GetSelection() == extended && editor->Redo() &&
+                    editor->GetText() == L"**two**" && editor->GetSelection() == Selection{0u, 0u},
+                "undo restores the directional selection and redo restores the deletion");
+        Require(editor->Undo(), "restore the original source for an explicit source selection");
+        RenderEditor(window);
+        editor->SetSelection({extended.anchor, extended.anchor});
+        Require(editor->OnKeyDown(host, backwards ? VK_LEFT : VK_RIGHT, MK_CONTROL | MK_SHIFT) && editor->GetSelection() == extended,
+                "recreate a graphical selection before explicitly replacing it at the same offsets");
+        editor->SetSelection(extended);
+        Require(editor->OnKeyDown(host, key, 0u) && editor->GetText() == L"two**" && editor->Undo() && editor->GetText() == L"one **two**",
+                "an explicit source interval owns the exact supplied offsets, including the opening markers");
     }
 }
 void TestRichTextEditorSpellingSquiggleIsContinuousAcrossThemes()

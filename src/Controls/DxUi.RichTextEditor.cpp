@@ -95,6 +95,28 @@ size_t MarkdownJoinBoundary(const RichText::SemanticDocument& document, const Ri
     const auto& map = document.Map();
     return map.ToSource(map.ToDisplay(edge), backwards ? RichText::MappingAffinity::Leading : RichText::MappingAffinity::Trailing);
 }
+// An extended visual selection can end just inside the next bold opener
+// (e.g. Ctrl+Shift+Right over "one **two**"). Delete only visible fragments
+// within one inline body. The planner still owns removal of emptied wrappers.
+std::vector<RichText::MarkdownRange> SelectedInlineFragments(const RichText::SemanticDocument& document, RichText::MarkdownRange selection)
+{
+    using namespace RichText;
+    for (const auto& node : document.Syntax()->Nodes())
+    {
+        if ((node.block.kind != MarkdownBlockKind::Paragraph && ! IsMarkdownHeading(node.block.kind)) || selection.first < node.block.content.first ||
+            selection.last > node.block.content.last || node.lines.size() != 1u)
+            continue;
+        const auto& map    = document.Map();
+        const auto display = map.DisplayRanges(selection);
+        if (display.size() != 1u)
+            break;
+        auto fragments = map.SourceRanges(display.front());
+        if (! fragments.empty() && fragments.front().first >= selection.first && fragments.back().last <= selection.last)
+            return fragments;
+        break;
+    }
+    return {};
+}
 std::optional<RichText::MarkdownListKind> UniformListKind(const RichText::MarkdownSyntax& syntax,
                                                           std::size_t first,
                                                           std::size_t last,
@@ -890,16 +912,16 @@ struct RichTextEditor::State
     // SelectionChanged binds that choice to the new selection epoch, and it
     // holds only while that epoch, the source revision and the binding are
     // current, so any later selection change or edit returns to Downstream.
-    struct UpstreamCaret
+    struct CaretIdentity
     {
         uint64_t revision{}, selectionEpoch{}, binding{};
         size_t caret{};
-        bool operator==(const UpstreamCaret&) const noexcept = default;
+        bool operator==(const CaretIdentity&) const noexcept = default;
     };
-    std::optional<UpstreamCaret> upstreamCaret, pendingUpstreamCaret;
+    std::optional<CaretIdentity> upstreamCaret, pendingUpstreamCaret, visualKeyboardSelection;
     RichText::CaretAffinity CaretAffinityAt(size_t source, uint64_t selectionEpoch) const noexcept
     {
-        return upstreamCaret && *upstreamCaret == UpstreamCaret{document.Revision(), selectionEpoch, bindingRevision, source}
+        return upstreamCaret && *upstreamCaret == CaretIdentity{document.Revision(), selectionEpoch, bindingRevision, source}
                    ? RichText::CaretAffinity::Upstream
                    : RichText::CaretAffinity::Downstream;
     }
@@ -908,7 +930,7 @@ struct RichTextEditor::State
     {
         pendingUpstreamCaret.reset();
         if (affinity == RichText::CaretAffinity::Upstream)
-            pendingUpstreamCaret = UpstreamCaret{document.Revision(), selectionEpoch + 1u, bindingRevision, source};
+            pendingUpstreamCaret = CaretIdentity{document.Revision(), selectionEpoch + 1u, bindingRevision, source};
     }
 };
 #pragma warning(pop)
@@ -3342,7 +3364,8 @@ RichText::SourceResult RichTextEditor::TryBuildCurrentMarkdownCommand(const Rich
         }
     if (resolved.targetCell == MarkdownNoNode &&
         ((request.command >= MarkdownCommand::InsertTableRow && request.command <= MarkdownCommand::PreviousTableCell) ||
-         (request.command >= MarkdownCommand::SetTableAlignment && request.command <= MarkdownCommand::MoveTableColumnRight)))
+         (request.command >= MarkdownCommand::SetTableAlignment && request.command <= MarkdownCommand::MoveTableColumnRight) ||
+         request.command == MarkdownCommand::InsertTableRowAbove || request.command == MarkdownCommand::InsertTableColumnRight))
         if (auto* host = GetHost(); host && LayoutIsCurrent(*host))
             if (const auto* geometry = _state->layout.SemanticGeometry())
             {
@@ -3398,7 +3421,7 @@ std::optional<RichText::MarkdownCommandState> RichTextEditor::QueryMarkdownComma
 {
     using namespace RichText;
     _state->lastListStateAncestorSteps = 0u;
-    if (static_cast<unsigned>(request.command) > static_cast<unsigned>(MarkdownCommand::RenumberList))
+    if (static_cast<unsigned>(request.command) > static_cast<unsigned>(MarkdownCommand::InsertTableColumnRight))
         return std::nullopt;
     MarkdownCommandState result;
     if (! Editable() || ! _state->markdownRendering || _state->mode != ViewMode::Rich || _state->sourceEditing)
@@ -4003,7 +4026,7 @@ void RichTextEditor::SelectionChanged(bool synchronizeTextInput, bool preservePr
     // Bind a caret affinity chosen for exactly this selection change; any other
     // change leaves the bound affinity stale, which reads as Downstream.
     if (const auto pending = std::exchange(_state->pendingUpstreamCaret, std::nullopt);
-        pending && *pending == State::UpstreamCaret{Revision(), _state->document._selectionEpoch, _state->bindingRevision, GetSelection().caret})
+        pending && *pending == State::CaretIdentity{Revision(), _state->document._selectionEpoch, _state->bindingRevision, GetSelection().caret})
         _state->upstreamCaret = pending;
     _state->preparedCommand.reset();
     _state->keyboardNavigationDocument.reset();
@@ -6418,6 +6441,10 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
         }
         state.ChooseCaretAffinity(target.position, target.affinity, state.document._selectionEpoch);
         state.document.SetSelection({extend ? selection.anchor : target.position, target.position});
+        // Only a visual extension owns inline fragments. Ctrl+Shift+Home/End
+        // and explicit selection setters retain exact source ownership.
+        if (extend && ! (byWord && (key == VK_HOME || key == VK_END)))
+            state.visualKeyboardSelection = State::CaretIdentity{Revision(), state.document._selectionEpoch, state.bindingRevision, target.position};
         state.sourceCaretSite = target.site;
         state.preferredCaretX = preferredX;
         SelectionChanged(true, true);
@@ -6465,33 +6492,35 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
     state.preferredCaretX = preferredX;
     SelectionChanged(true, true);
 }
-std::optional<bool> RichTextEditor::ErasePendingMarkdownBackwardJoin(ControlHost& host, RichText::Selection selection)
+std::optional<bool> RichTextEditor::ErasePendingMarkdownJoin(ControlHost& host, RichText::Selection selection, bool backwards)
 {
     using namespace RichText;
     const auto syntax = _state->preparedRichSyntax;
-    if (! syntax || syntax != _state->markdown.Published() || syntax->SourceRegion() || ! _state->preparedRichSource)
+    if (! syntax || syntax != _state->markdown.Published() || syntax->SourceRegion() || ! _state->preparedRichSource || ! _state->markdownProfile ||
+        syntax->Profile() != *_state->markdownProfile)
         return std::nullopt;
     const auto previous       = *_state->preparedRichSource;
     const auto source         = Snapshot();
     const auto change         = source.ChangedRangeFrom(previous);
     const bool trackedErasure = change.kind == SourceChangeKind::TrackedEdits;
-    if (change.kind == SourceChangeKind::FullReplacement || (trackedErasure && (selection.caret > change.begin || change.currentEnd != change.begin)))
+    if (change.kind == SourceChangeKind::FullReplacement || (trackedErasure && (selection.caret > change.begin || change.currentEnd != change.begin)) ||
+        (! backwards && (! trackedErasure || selection.caret != change.begin)))
         return std::nullopt;
 
-    // A deletion on the first body line can leave the retained opening syntax
-    // valid until the replacement publication. Require the exact visible
-    // boundary for either heading demotion or a join at a task label.
+    // Match the visible boundary in the retained document. A forward deletion
+    // moved the end of the body left, while Backspace left its start in place.
+    const auto oldCaret = backwards ? selection.caret : change.previousEnd;
     const auto document = _state->semantic.Published();
     const auto& nodes   = syntax->Nodes();
     for (const auto& node : nodes)
     {
         const auto body    = node.block.content;
-        const bool heading = IsMarkdownHeading(node.block.kind);
-        const bool task    = node.block.kind == MarkdownBlockKind::Paragraph && node.parent != MarkdownNoNode &&
-                             nodes[node.parent].block.kind == MarkdownBlockKind::ListItem && nodes[node.parent].task != MarkdownTask::None;
-        if ((! heading && ! task) || selection.caret < body.first || selection.caret > body.last)
+        const bool heading = backwards && IsMarkdownHeading(node.block.kind);
+        const bool listItem =
+            node.block.kind == MarkdownBlockKind::Paragraph && node.parent != MarkdownNoNode && nodes[node.parent].block.kind == MarkdownBlockKind::ListItem;
+        if ((! heading && ! listItem) || oldCaret < body.first || oldCaret > body.last)
             continue;
-        if (task && (! trackedErasure || selection.caret != change.begin || ! document || document->Syntax() != syntax))
+        if (listItem && (! trackedErasure || selection.caret != change.begin || ! document || document->Syntax() != syntax))
             continue;
         if (trackedErasure)
         {
@@ -6502,16 +6531,29 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownBackwardJoin(ControlHost
             if (! bodyStart || ! eraseEnd || bodyStart->line != eraseEnd->line)
                 continue;
         }
-        const auto boundary = document && document->Syntax() == syntax ? MarkdownJoinBoundary(*document, node, true) : body.first;
-        if (selection.caret != boundary)
+        const auto boundary = document && document->Syntax() == syntax ? MarkdownJoinBoundary(*document, node, backwards) : body.first;
+        if (oldCaret != boundary)
             continue;
         if (MarkdownCommandInputBlocked(&host, this))
             return false;
         MarkdownCommandRequest request;
-        request.command = MarkdownCommand::JoinBackward;
+        request.command = backwards ? MarkdownCommand::JoinBackward : MarkdownCommand::JoinForward;
         std::optional<MarkdownCommandPlan> plan;
-        if (TryBuildMarkdownCommand(previous, syntax->Revision(), syntax, selection, request, plan) != SourceResult::Success || ! plan->IsApplicable())
-            return task ? std::nullopt : std::optional{false};
+        if (TryBuildMarkdownCommand(previous, syntax->Revision(), syntax, {oldCaret, oldCaret}, request, plan) != SourceResult::Success ||
+            ! plan->IsApplicable())
+            return listItem ? std::nullopt : std::optional{false};
+
+        if (! backwards)
+        {
+            // A compatible sibling join replaces only the following separator
+            // and list prefix. Never rebase an edit spanning the erased text.
+            if (plan->Edits().size() != 1u || plan->Edits().front().source.first < change.previousEnd || plan->After().Start() < change.previousEnd)
+                return false;
+            const auto& edit   = plan->Edits().front();
+            const auto removed = change.previousEnd - change.begin;
+            const std::array edits{SourceEdit{{edit.source.first - removed, edit.source.last - removed}, edit.replacement}};
+            return ApplySourceEdits(source, Revision(), edits, {plan->After().anchor - removed, plan->After().caret - removed});
+        }
 
         std::vector<SourceEdit> edits;
         edits.reserve(plan->Edits().size());
@@ -6519,9 +6561,9 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownBackwardJoin(ControlHost
         for (const auto& edit : plan->Edits())
         {
             auto range = edit.source;
-            if (task)
+            if (listItem)
             {
-                // A task join can replace the earlier line break and checkbox
+                // A list join can replace the earlier line break and marker
                 // with a space. Its edits and resulting caret must precede the
                 // body deletion so they apply without using stale source.
                 if (range.last > change.begin)
@@ -6543,7 +6585,7 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownBackwardJoin(ControlHost
             }
             edits.push_back({range, edit.replacement});
         }
-        if (task && plan->After().End() > retainedBoundary)
+        if (listItem && plan->After().End() > retainedBoundary)
             return std::nullopt;
         return ApplySourceEdits(source, Revision(), edits, plan->After());
     }
@@ -6561,11 +6603,23 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownInline(ControlHost& host
     const auto source   = Snapshot();
     const auto change   = source.ChangedRangeFrom(previous);
     if (change.kind != SourceChangeKind::TrackedEdits || selection.caret != change.begin || change.currentEnd != change.begin ||
-        change.previousEnd - change.begin > 64u || ! IsHistoryWordElement(previous.Slice(change.begin, change.previousEnd)))
+        change.previousEnd <= change.begin || change.previousEnd - change.begin > 64u)
         return std::nullopt;
 
-    const auto& map   = document->Map();
-    const auto erased = map.SourceRanges({map.ToDisplay(change.begin), map.ToDisplay(change.previousEnd)});
+    const auto& map    = document->Map();
+    const auto start   = map.ToDisplay(change.begin);
+    const auto removed = previous.Slice(change.begin, change.previousEnd);
+    // Punctuation ends an undo run, but still belongs to the surrounding
+    // inline. Accept one literal display grapheme as well as a word run.
+    if (! IsHistoryWordElement(removed))
+    {
+        const auto glyph = RichText::Detail::SemanticEraseRange(map.Display(), start, false, false);
+        std::wstring buffer;
+        if (removed.find_first_of(L"\r\n") != std::wstring_view::npos || glyph.first != start || glyph.second != start + removed.size() ||
+            map.DisplayText({glyph.first, glyph.second}, buffer) != removed)
+            return std::nullopt;
+    }
+    const auto erased = map.SourceRanges({start, map.ToDisplay(change.previousEnd)});
     if (erased.size() != 1u || erased.front() != MarkdownRange{change.begin, change.previousEnd})
         return std::nullopt;
     const auto oldCaret      = backwards ? change.begin : change.previousEnd;
@@ -6640,7 +6694,13 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
         if (_state->markdownRendering && _state->mode == RichText::ViewMode::Rich)
             if (const auto syntax = GetMarkdownSyntax())
             {
-                const std::array ranges{RichText::MarkdownRange{selection.Start(), selection.End()}};
+                const RichText::MarkdownRange selected{selection.Start(), selection.End()};
+                std::vector<RichText::MarkdownRange> fragments;
+                if (_state->visualKeyboardSelection ==
+                    State::CaretIdentity{Revision(), _state->document._selectionEpoch, _state->bindingRevision, selection.caret})
+                    if (const auto document = GetSemanticDocument())
+                        fragments = SelectedInlineFragments(*document, selected);
+                const auto ranges = fragments.empty() ? std::span(&selected, 1u) : std::span<const RichText::MarkdownRange>(fragments);
                 std::optional<RichText::MarkdownCommandPlan> plan;
                 if (RichText::TryBuildMarkdownDeletion(Snapshot(), Revision(), syntax, selection, ranges, plan) != RichText::SourceResult::Success)
                     return false;
@@ -6666,9 +6726,9 @@ bool RichTextEditor::Erase(ControlHost& host, bool backwards, bool byWord, bool 
                 break;
             }
         }
-        else if (backwards)
+        else
         {
-            if (const auto erased = ErasePendingMarkdownBackwardJoin(host, selection))
+            if (const auto erased = ErasePendingMarkdownJoin(host, selection, backwards))
                 return erased.value();
         }
     }
