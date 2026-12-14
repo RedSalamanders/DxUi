@@ -1194,6 +1194,68 @@ void TestProgressBarFillOutsideHighContrastIsTheSelectionFill()
     }
 }
 
+// The gallery's high-contrast colours; the selection fill is dark on the dark window (about 1.94 to 1) unless `brightSelection`.
+[[nodiscard]] ThemePalette MakeHighContrastMarkPalette(bool brightSelection, bool highContrast = true)
+{
+    ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+    colors.backgroundArgb          = 0xFF000000u;
+    colors.textArgb                = 0xFFFFFFFFu;
+    colors.selectionBackgroundArgb = brightSelection ? 0xFF1AEBFFu : 0xFF003B80u;
+    colors.selectionTextArgb       = brightSelection ? 0xFF000000u : 0xFFFFFFFFu;
+    colors.accentArgb              = 0xFFFFFF00u;
+    colors.darkMode                = TRUE;
+    colors.darkBase                = TRUE;
+    colors.highContrast            = highContrast ? TRUE : FALSE;
+    return MakeThemePalette(colors);
+}
+
+[[nodiscard]] double ContrastOnTheWindow(const ThemePalette& theme, const D2D1_COLOR_F& color)
+{
+    return Detail::ContrastRatioFromRelativeLuminance(
+        Detail::RelativeLuminanceFromSrgb(color.r, color.g, color.b),
+        Detail::RelativeLuminanceFromSrgb(theme.windowBackground.r, theme.windowBackground.g, theme.windowBackground.b));
+}
+
+[[nodiscard]] bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+void TestHighContrastFocusStrokeReadsOnTheWindow()
+{
+    const ThemePalette theme = MakeHighContrastMarkPalette(false);
+    const double stroke      = ContrastOnTheWindow(theme, theme.focusStroke);
+    Require(stroke >= 4.5, std::format("the focus stroke reads on the window in high contrast ({:.2f} to 1)", stroke).c_str());
+    const TextFieldVisualStyle field = ResolveTextFieldVisualStyle(theme, true, false, true, true, std::nullopt);
+    const double caret               = ContrastOnTheWindow(theme, field.caret);
+    const double border              = ContrastOnTheWindow(theme, field.border);
+    Require(caret >= 4.5, std::format("the caret reads on the window in high contrast ({:.2f} to 1)", caret).c_str());
+    Require(border >= 4.5, std::format("the focused field border reads on the window in high contrast ({:.2f} to 1)", border).c_str());
+}
+
+void TestHighContrastMarksKeepASelectionColourThatReads()
+{
+    const ThemePalette theme = MakeHighContrastMarkPalette(true);
+    Require(SameColor(theme.focusStroke, BlendColor(theme.selectionFill, theme.selectionText, 0.10f)), "a selection colour that reads keeps the focus stroke");
+    Require(SameColor(ResolveHyperlinkInk(theme, true), theme.selectionFill), "a selection colour that reads is kept for the Hyperlink");
+    Require(SameColor(ResolveProgressBarVisualStyle(theme).progressFill, theme.selectionFill),
+            "a selection colour that reads is kept for the ProgressBar fill");
+}
+
+void TestHighContrastFocusStrokeLeavesDerivedColoursAlone()
+{
+    const ThemePalette theme   = MakeHighContrastMarkPalette(false);
+    const D2D1_COLOR_F derived = BlendColor(theme.selectionFill, theme.selectionText, 0.10f);
+    const auto rgb             = [&](const D2D1_COLOR_F& c) { return c.r == derived.r && c.g == derived.g && c.b == derived.b; };
+    Require(rgb(theme.hoverFill) && rgb(theme.pressedFill), "hover and pressed fills keep the colour derived from the unadjusted stroke");
+    Require(SameColor(theme.inputBorder, BlendColor(theme.border, derived, 0.18f)), "the input border keeps its derivation");
+    Require(SameColor(theme.buttonBorder, BlendColor(theme.border, derived, 0.12f)), "the button border keeps its derivation");
+    Require(SameColor(theme.buttonHotFill, BlendColor(theme.buttonFill, derived, 0.10f)), "the hot button fill keeps its derivation");
+    Require(SameColor(theme.buttonPressedFill, BlendColor(theme.buttonFill, derived, 0.18f)), "the pressed button fill keeps its derivation");
+    const ThemePalette plain = MakeHighContrastMarkPalette(false, false);
+    Require(SameColor(plain.focusStroke, BlendColor(plain.selectionFill, plain.selectionText, 0.10f)), "outside high contrast the focus stroke is unchanged");
+}
+
 void TestEmbeddedVisualSurfaceReleaseCanDetachHost()
 {
     const auto apartment = wil::CoInitializeEx(COINIT_MULTITHREADED);
@@ -3306,6 +3368,9 @@ void RunIntrinsicLayoutTests()
     DXUI_RUN_TEST(TestProgressBarFillOutsideHighContrastIsTheSelectionFill);
     DXUI_RUN_TEST(TestHyperlinkInkFallsBackToTextWhenTheAccentDoesNotRead);
     DXUI_RUN_TEST(TestHyperlinkInkOutsideHighContrastIsTheSelectionFill);
+    DXUI_RUN_TEST(TestHighContrastFocusStrokeReadsOnTheWindow);
+    DXUI_RUN_TEST(TestHighContrastMarksKeepASelectionColourThatReads);
+    DXUI_RUN_TEST(TestHighContrastFocusStrokeLeavesDerivedColoursAlone);
     DXUI_RUN_TEST(TestEmbeddedVisualSurfaceReleaseCanDetachHost);
     DXUI_RUN_TEST(TestEmbeddedVisualCancellationCanReenterDetach);
     DXUI_RUN_TEST(TestEmbeddedVisualPreparationCanDetachHost);

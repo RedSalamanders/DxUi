@@ -380,6 +380,13 @@ capture), so a transient surface no longer shows anything from outside the view,
 `TransientSurfaceBackdrop` without a capture, which drew no backdrop, now blurs the view behind the surface. An
 application that fills the capture fields itself keeps its picture. Pixel baselines of blurred popups change.
 
+### High-contrast marks
+
+Behaviour change (nothing is needed in code). With a high-contrast theme whose selection colour does not reach 4.5 to 1
+against the window background, these marks take the accent (the text colour when the accent does not read either)
+instead: the Hyperlink button text, the ProgressBar fill and `ThemePalette::focusStroke` (focused field border, caret,
+current row rectangle). Other themes, and high-contrast themes whose selection colour reads, do not change.
+
 ### Public structures that grew
 
 Not a compile break: these public structures gained fields at their end, so positional initialisation of the fields

@@ -2339,6 +2339,9 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                          float focusStrength,
                                                          bool toggled) noexcept;
 [[nodiscard]] D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept;
+// A mark the other themes draw in a selection colour. In a high-contrast theme it keeps that colour when it reads
+// on the window (4.5 to 1) and otherwise takes the high-contrast ink; outside high contrast it is returned as given.
+[[nodiscard]] D2D1_COLOR_F ResolveHighContrastMark(const ThemePalette& theme, const D2D1_COLOR_F& preferred) noexcept;
 [[nodiscard]] D2D1_COLOR_F ResolveHyperlinkInk(const ThemePalette& theme, bool enabled) noexcept;
 [[nodiscard]] ToggleVisualStyle ResolveToggleVisualStyle(
     const ThemePalette& theme, bool enabled, bool hovered, bool pressed, bool focused, bool keyboardFocused, bool checked) noexcept;

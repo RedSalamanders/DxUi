@@ -96,8 +96,8 @@ Hyperlink button underline width is prepared with the current text, content font
 host typography, flow and bounds before painting. Hover painting uses only the
 prepared width and creates no DirectWrite measuring layout. Text, font, bounds,
 flow and host typography/resource changes retire the measurement.
-The Hyperlink button text and its hover underline use the selection fill, except in a high-contrast theme, where they use
-the accent when its contrast against the window background is at least 4.5 to 1 and the text colour otherwise.
+The Hyperlink button text and its hover underline use the selection fill, except in a high-contrast theme where that colour does not reach 4.5 to 1 against the window
+background: there they use the accent when it does, the text colour otherwise.
 
 Label mnemonic changes invalidate the owner only when the normalized mnemonic
 changes. Labels with a mnemonic or typography override prepare their DirectWrite
@@ -1407,8 +1407,8 @@ the same DIP radius, selected radius and gap constants.
 ### Progress bar
 
 `ProgressBar` paints a determinate fill, two segmented values or an indeterminate segment. The fill uses the selection
-fill, except in a high-contrast theme, where it uses the accent when its contrast against the window background is at
-least 4.5 to 1 and the text colour otherwise. The track is 2 DIP, or
+fill, except in a high-contrast theme where that colour does not reach 4.5 to 1 against the window background: there it
+uses the accent when it does, the text colour otherwise. The track is 2 DIP, or
 4 DIP while indeterminate, unless `SetTrackHeightDip` sets a height. The indeterminate segment is 40% of the track.
 With motion it sweeps from before the track to past its end every 2,000 ms. An enabled, visible, unpaused bar requests host
 ticks, and each tick advances the sweep by the elapsed time and invalidates the host. A long gap advances only by its

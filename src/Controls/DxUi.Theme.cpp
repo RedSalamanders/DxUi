@@ -386,11 +386,18 @@ D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept
     return ContrastRatio(theme.accent, theme.windowBackground) >= 4.5 ? theme.accent : theme.text;
 }
 
+D2D1_COLOR_F ResolveHighContrastMark(const ThemePalette& theme, const D2D1_COLOR_F& preferred) noexcept
+{
+    if (! theme.highContrast)
+        return preferred;
+    return ContrastRatio(preferred, theme.windowBackground) >= 4.5 ? preferred : ResolveHighContrastInk(theme);
+}
+
 D2D1_COLOR_F ResolveHyperlinkInk(const ThemePalette& theme, bool enabled) noexcept
 {
     if (! enabled)
         return theme.disabledText;
-    return theme.highContrast ? ResolveHighContrastInk(theme) : theme.selectionFill;
+    return ResolveHighContrastMark(theme, theme.selectionFill);
 }
 
 LabelVisualStyle ResolveLabelVisualStyle(const ThemePalette& theme, const std::optional<D2D1_COLOR_F>& textColorOverride) noexcept
@@ -793,7 +800,7 @@ ProgressBarVisualStyle ResolveProgressBarVisualStyle(const ThemePalette& theme) 
 {
     ProgressBarVisualStyle style{};
     style.trackFill    = BlendColor(theme.windowBackground, theme.inputFill, theme.dark ? 0.20f : 0.14f);
-    style.progressFill = theme.highContrast ? ResolveHighContrastInk(theme) : theme.selectionFill;
+    style.progressFill = ResolveHighContrastMark(theme, theme.selectionFill);
     return style;
 }
 
@@ -1234,6 +1241,8 @@ ThemePalette MakeThemePalette(const ThemeColors& viewerTheme) noexcept
     {
         palette.focusStrokeOuter = palette.text;
         palette.focusStrokeInner = palette.windowBackground;
+        // The stroke is drawn as a mark (field border, caret, current row); adjusted last so nothing derived from it changes.
+        palette.focusStroke = ResolveHighContrastMark(palette, palette.focusStroke);
         // No translucent edge fades: content meets the viewport's edge solid (W5.7).
         palette.scrollEdgeFadeDip = 0.0f;
     }
