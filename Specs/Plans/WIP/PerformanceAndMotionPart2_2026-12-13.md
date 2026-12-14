@@ -289,6 +289,18 @@ source file do not run at the same time.
   background; otherwise the mark takes the accent when that does, the text colour when it does not. A theme outside
   high contrast, and a high-contrast theme whose selection colour reads, do not change. The tests were seen failing
   first and the high-contrast gallery sheet was republished.
+- [x] A fault of `W5.12`, found by the first run of the `Menu` suite on a desktop and corrected in part 1 (14
+  December 2026): every menu popup window was one pixel larger than its surface on each side. `W5.12` made the
+  margins around the surface zero, but the helper that turned them into pixels keeps one pixel of any extent. The
+  menu sat one pixel up and left of its computed place, and a strip two pixels wide at its right and bottom edges
+  showed DWM's backdrop without the menu's fill. A zero margin now stays zero pixels (`DipMarginToPixels` in
+  `DxUi.Menu.cpp`). `TestMenuPopupCompositionHostWindowIsTheTightSurfaceBounds` (suite `Menu`, focus-taking)
+  measured a window of 130 by 100 pixels around a surface of 128 by 98, and now prints what it measures. The same
+  bound is checked without the focus in `TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage` (suite
+  `WindowHost`), seen failing without the correction (one pixel on each side at 144 dpi) and passing with it. The
+  gallery's theme sheets were regenerated: their menu pictures no longer carry the two extra pixels. The `Menu`
+  suite stopped at that test, so the tests behind it had not run on a desktop when this line was written: see the
+  focus-taking suites above.
 - [ ] Left as they are in a high-contrast theme, to decide (14 December 2026):
   - the border colours of a palette made by `MakeThemePalette` are about a fifth of the text colour (1.8 to 1 with
     the gallery's colours, computed), so the outline of an unchecked `Toggle`, `Checkbox` or `Radio` is weaker than
