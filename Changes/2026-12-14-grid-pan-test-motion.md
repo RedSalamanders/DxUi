@@ -1,0 +1,1 @@
+- Give the grid touch-pan regression an explicit animated theme so it checks overscroll and capture cleanup on every runner.
