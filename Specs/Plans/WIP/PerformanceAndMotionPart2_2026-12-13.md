@@ -231,8 +231,12 @@ source file do not run at the same time.
 
 ### Checks owed across items
 
-- [ ] The focus-taking suites (`Menu`, `MenuResources`, `MenuResourceScaling`, `MenuTextLayoutResources`, the
-  `NativeTextInput` point-query test) on the changes named above and on two `W5.7` menu tests.
+- [x] The focus-taking suites `Menu`, `NativeTextInput`, `MenuResources` and `MenuResourceScaling`, run on a desktop
+  on 14 December 2026 on the changes of part 1: all four pass, `Menu` whole (142 tests, the two `W5.7` menu tests
+  among them). The first runs of `Menu` found the popup window fault recorded below and an out-of-date picture
+  baseline: `menu_popup_acrylic_light.png` still held the shadow margin that `W5.12` removed. It was rewritten (128
+  by 128 pixels, from 148 by 150) and looked at: the same rows at the same places, without the drawn shadow.
+- [ ] The focus-taking suite `MenuTextLayoutResources` has not run on the changes of part 1.
 - [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
   transition and of a `StackPanel` glide.
@@ -298,9 +302,8 @@ source file do not run at the same time.
   measured a window of 130 by 100 pixels around a surface of 128 by 98, and now prints what it measures. The same
   bound is checked without the focus in `TestPartialPresentMenuPopupRowHighlightReachesThePresentedImage` (suite
   `WindowHost`), seen failing without the correction (one pixel on each side at 144 dpi) and passing with it. The
-  gallery's theme sheets were regenerated: their menu pictures no longer carry the two extra pixels. The `Menu`
-  suite stopped at that test, so the tests behind it had not run on a desktop when this line was written: see the
-  focus-taking suites above.
+  gallery's theme sheets were regenerated: their menu pictures no longer carry the two extra pixels. With the
+  correction the `Menu` suite passes whole on a desktop: see the focus-taking suites above.
 - [ ] Left as they are in a high-contrast theme, to decide (14 December 2026):
   - the border colours of a palette made by `MakeThemePalette` are about a fifth of the text colour (1.8 to 1 with
     the gallery's colours, computed), so the outline of an unchecked `Toggle`, `Checkbox` or `Radio` is weaker than
