@@ -1808,7 +1808,21 @@ struct NativeFlowchartLayout::Preparation
             return (static_cast<double>(useOrdering ? orderPosition[node] : originalPosition[node]) + .5) /
                    static_cast<double>(std::max(std::size_t{1u}, rowCount[rank[node]]));
         };
-        const bool left  = back || ((ranksBalanced || routeCycles) && position(edge.from) + position(edge.to) < 1.0);
+        // Keep labeled, rank-skipping siblings in a single ordered band.
+        // Splitting the fan across opposite faces breaks label pitch and
+        // places some of its lanes among the returns. Choose the flank
+        // from the midpoint of the two outer targets, with stable ties.
+        auto firstTarget = position(edge.to);
+        auto lastTarget  = firstTarget;
+        if (routeCycles && ! back && ! edge.label.empty() && outgoing[edge.from] > 1u && rank[edge.to] > rank[edge.from] + 1u)
+            for (const auto& sibling : graph->edges)
+                if (sibling.from == edge.from && rank[sibling.to] == rank[edge.to] && ! sibling.label.empty())
+                {
+                    const auto target = position(sibling.to);
+                    firstTarget       = std::min(firstTarget, target);
+                    lastTarget        = std::max(lastTarget, target);
+                }
+        const bool left  = back || ((ranksBalanced || routeCycles) && position(edge.from) + .5 * (firstTarget + lastTarget) < 1.0);
         leftRoute[index] = left;
         laneWidth[index] = edge.label.empty() ? PortGap : std::max(PortGap, Cross(edgeLabels[index]) + Margin);
         std::array<std::uint64_t, RankWords> occupied{};
