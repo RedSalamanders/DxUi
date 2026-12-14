@@ -12,6 +12,7 @@
 #include "Support.Tests.TestWindowActivationGuard.h"
 #include "Support/Diagnostics.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
+#include "Support/Motion.h"
 #include "Support/WindowMessages.h"
 #include "Support/WorkCounters.h"
 
@@ -64,6 +65,13 @@ inline void EnableMotionForTest(DxUi::WindowHost& host)
     host.SetTheme(theme);
 }
 
+// W5.4: a state set before a control's first paint on its host lands at once. A windowless host paints nothing, so a test
+// that moves a control on one marks the control painted first (a test seam, DXUI_ENABLE_DIAGNOSTICS).
+inline void MarkPaintedForTest(const DxUi::Control& control) noexcept
+{
+    DxUi::PaintExtentAccess::MarkPaintedForTest(control);
+}
+
 inline void Require(bool condition, const char* message)
 {
     if (! condition)
@@ -71,6 +79,13 @@ inline void Require(bool condition, const char* message)
         std::cerr << "FAILED: " << message << '\n';
         DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
+}
+
+// A wheel notch animates to where it leads (W5.7, "Scrolling feel"): a test that reads where the wheel took a scroller lands
+// that motion first, as the frames that follow would, by ticking the control well past any settle instant.
+template <class ScrollingControl> inline void SettleScrollMotionForTest(DxUi::ControlHost& host, ScrollingControl& control)
+{
+    static_cast<void>(control.Tick(host, host.GetAnimationTickMs() + 60'000u));
 }
 
 // Gives the process a lines-per-notch setting through the test seam, never the real system setting, and applies it as a
@@ -539,6 +554,16 @@ inline void RequireFloatNear(float actual, float expected, float epsilon, const 
         std::cerr << "FAILED: " << message << '\n';
         DxUiTestFailureReports::EndRunAfterFailedCheck();
     }
+}
+
+// The progress a control's motion field (W5.4) shows elapsedMs after it starts from rest at 0 toward 1 under `token`: the
+// reference the tests of the old linear and eased timings compare to since the controls moved to the motion core.
+[[nodiscard]] inline float ReferenceMotionProgress(DxUi::Detail::MotionToken token, uint64_t elapsedMs) noexcept
+{
+    constexpr uint64_t kStartUs = 1'000'000u;
+    DxUi::Detail::MotionValue value(0.0f, token);
+    value.Retarget(1.0f, kStartUs, DxUi::MotionPolicy{false});
+    return value.SampleAt(kStartUs + elapsedMs * 1'000u).value;
 }
 
 inline bool& DxUiWriteBaselinesFlag() noexcept
@@ -1468,6 +1493,13 @@ template <typename Sequence> [[nodiscard]] ForegroundRunResult RunWhileForegroun
     if (! run.held)
         SkipDxUiTest(run.SkipReason(what).c_str());
     return run.held;
+}
+
+// Hands a WM_POINTER* message to the window's own procedure. SendMessageW refuses a pointer message on the same thread whenever
+// a WH_CALLWNDPROC(RET) hook is installed (other desktop software installs one at times), and PostMessageW always refuses it.
+inline LRESULT DeliverPointerMessageForTest(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    return CallWindowProcW(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC)), hwnd, message, wParam, lParam);
 }
 
 // Delivers to `window` what Windows sends when another application's window takes the foreground from it, in the order

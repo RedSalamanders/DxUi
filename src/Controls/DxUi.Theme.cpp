@@ -298,12 +298,12 @@ void ResolveAdornmentColors(const ThemePalette& theme, AdornmentTone tone, D2D1_
 
 D2D1_COLOR_F ResolveListIconColor(const ThemePalette& theme, const D2D1_COLOR_F& textColor, bool selected) noexcept
 {
-    return selected ? textColor : BlendColor(theme.selectionFill, textColor, 0.25f);
+    return selected ? textColor : ResolveHighContrastMark(theme, BlendColor(theme.selectionFill, textColor, 0.25f));
 }
 
 D2D1_COLOR_F ResolveGridBusyColor(const ThemePalette& theme, const D2D1_COLOR_F& textColor, bool selected) noexcept
 {
-    return selected ? textColor : theme.selectionFill;
+    return selected ? textColor : ResolveHighContrastMark(theme, theme.selectionFill);
 }
 
 GridProgressVisualStyle ResolveGridProgressVisualStyle(const ThemePalette& theme,
@@ -314,6 +314,22 @@ GridProgressVisualStyle ResolveGridProgressVisualStyle(const ThemePalette& theme
     GridProgressVisualStyle style{};
     style.track = BlendColor(selected ? rowFill : theme.inputBorder, rowFill, 0.72f);
     style.fill  = ResolveGridBusyColor(theme, rowText, selected);
+    return style;
+}
+
+GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
+    const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected, bool failed) noexcept
+{
+    GridPlaceholderVisualStyle style{};
+    if (theme.highContrast)
+    {
+        // System colours stay pure: no tint, an outline in the row's own role.
+        style.outline = failed ? theme.errorText : selected ? rowText : theme.disabledText;
+        return style;
+    }
+    const float amount = failed ? 0.20f : selected ? 0.25f : theme.dark ? 0.12f : 0.10f;
+    style.fill         = BlendColor(opaqueRowFill, failed ? theme.errorText : rowText, amount);
+    style.fill.a       = 1.0f;
     return style;
 }
 
@@ -360,6 +376,28 @@ ButtonVisualStyle ResolveButtonVisualStyle(
     const ThemePalette& theme, bool enabled, bool hovered, bool pressed, bool focused, bool keyboardFocused, bool primary, bool toggled) noexcept
 {
     return ResolveButtonVisualStyle(theme, enabled, hovered, pressed, focused, keyboardFocused, primary, hovered ? 1.0f : 0.0f, focused ? 1.0f : 0.0f, toggled);
+}
+
+D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept
+{
+    // The selection fill only promises that the selection text reads on it, not that it reads on the window; a high-contrast
+    // theme can make it dark on a dark window. An ink drawn straight on the window takes the accent, or the text colour when
+    // the accent does not read there.
+    return ContrastRatio(theme.accent, theme.windowBackground) >= 4.5 ? theme.accent : theme.text;
+}
+
+D2D1_COLOR_F ResolveHighContrastMark(const ThemePalette& theme, const D2D1_COLOR_F& preferred) noexcept
+{
+    if (! theme.highContrast)
+        return preferred;
+    return ContrastRatio(preferred, theme.windowBackground) >= 4.5 ? preferred : ResolveHighContrastInk(theme);
+}
+
+D2D1_COLOR_F ResolveHyperlinkInk(const ThemePalette& theme, bool enabled) noexcept
+{
+    if (! enabled)
+        return theme.disabledText;
+    return ResolveHighContrastMark(theme, theme.selectionFill);
 }
 
 LabelVisualStyle ResolveLabelVisualStyle(const ThemePalette& theme, const std::optional<D2D1_COLOR_F>& textColorOverride) noexcept
@@ -415,6 +453,9 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
         style.showFocus  = enabled && focusAmount > 0.0f;
         if (style.showFocus && ! theme.highContrast)
             style.focus = ScaleAlpha(style.focus, focusAmount);
+        // The border fades in with the hover or focus strength, as it shows with either (W5.4 review A, L-A7).
+        if (style.showBorder && ! theme.highContrast)
+            style.border = ScaleAlpha(style.border, ClampUnit(hoverAmount + focusAmount - (hoverAmount * focusAmount)));
         if (enabled && pressed)
         {
             style.textOffsetXDip = 1.0f;
@@ -739,18 +780,15 @@ RadioButtonVisualStyle ResolveRadioButtonVisualStyle(const ThemePalette& theme,
         style.circleFill   = enabled ? theme.selectionFill : BlendColor(style.circleFill, theme.selectionFill, theme.dark ? 0.28f : 0.18f);
         style.circleBorder = enabled ? BlendColor(theme.selectionFill, theme.selectionText, theme.highContrast ? 0.24f : 0.08f) : style.circleBorder;
         style.dotFill      = theme.selectionText;
-        // Inner dot size: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec §3.3)
+        // Inner dot size: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec §3.3), continuous with the hover amount (W5.4: the
+        // hover progress grows the dot as the Toggle's grows its knob, with no jump half way).
         if (pressed)
         {
             style.dotDiameterDip = 6.0f;
         }
-        else if (hoverAmount > 0.5f)
-        {
-            style.dotDiameterDip = 10.0f;
-        }
         else
         {
-            style.dotDiameterDip = 8.0f;
+            style.dotDiameterDip = 8.0f + 2.0f * std::clamp(hoverAmount, 0.0f, 1.0f);
         }
     }
 
@@ -762,7 +800,7 @@ ProgressBarVisualStyle ResolveProgressBarVisualStyle(const ThemePalette& theme) 
 {
     ProgressBarVisualStyle style{};
     style.trackFill    = BlendColor(theme.windowBackground, theme.inputFill, theme.dark ? 0.20f : 0.14f);
-    style.progressFill = theme.selectionFill;
+    style.progressFill = ResolveHighContrastMark(theme, theme.selectionFill);
     return style;
 }
 
@@ -897,7 +935,7 @@ GridHeaderVisualStyle ResolveGridHeaderVisualStyle(const ThemePalette& theme) no
     style.pressedFill    = theme.headerPressed;
     style.separator      = theme.gridLine;
     style.titleText      = theme.text;
-    style.busyGlyph      = theme.selectionFill;
+    style.busyGlyph      = ResolveHighContrastMark(theme, theme.selectionFill);
     style.sortGlyph      = theme.subduedText;
     style.groupFill      = BlendColor(theme.headerBackground, theme.surfaceBackground, 0.42f);
     style.groupSeparator = theme.gridLine;
@@ -1203,6 +1241,10 @@ ThemePalette MakeThemePalette(const ThemeColors& viewerTheme) noexcept
     {
         palette.focusStrokeOuter = palette.text;
         palette.focusStrokeInner = palette.windowBackground;
+        // The stroke is drawn as a mark (field border, caret, current row); adjusted last so nothing derived from it changes.
+        palette.focusStroke = ResolveHighContrastMark(palette, palette.focusStroke);
+        // No translucent edge fades: content meets the viewport's edge solid (W5.7).
+        palette.scrollEdgeFadeDip = 0.0f;
     }
 
     // Rainbow mode: derive accent variants from the (potentially animated) accent

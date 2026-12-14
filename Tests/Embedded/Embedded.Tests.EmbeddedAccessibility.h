@@ -152,6 +152,7 @@ public:
 
 static void TestEmbeddedGridOffscreenGetItem(GraphicsFixture& gpu)
 {
+    EmbeddedGridGetItemModel model;
     EmbeddedScene scene;
     Hr(scene.Initialize(gpu.device.get()), "embedded GridPattern scene");
     auto& view       = scene.view;
@@ -159,7 +160,6 @@ static void TestEmbeddedGridOffscreenGetItem(GraphicsFixture& gpu)
     auto* grid       = rootControl->AddChild<DxUi::Grid>();
     grid->SetBounds(D2D1::RectF(0, 0, 560, 280));
     grid->SetAccessibleName(L"Virtual results");
-    EmbeddedGridGetItemModel model;
     grid->SetModel(&model);
     view.Controls().SetRoot(std::move(rootControl));
     Hr(view.Prepare(720, 510, 96), "prepare embedded GridPattern scene");
@@ -258,13 +258,13 @@ struct EmbeddedSelectionTreeDelegate final : DxUi::ITreeDelegate
 
 static void TestEmbeddedTreeMultiSelect(GraphicsFixture& gpu)
 {
+    EmbeddedSelectionTreeModel model;
     EmbeddedScene scene;
     Hr(scene.Initialize(gpu.device.get()), "multi-select tree scene");
     auto& view    = scene.view;
     auto controls = std::make_unique<DxUi::Panel>();
     auto* tree    = controls->AddChild<DxUi::Tree>();
     tree->SetBounds(D2D1::RectF(0, 0, 300, 180));
-    EmbeddedSelectionTreeModel model;
     EmbeddedSelectionTreeDelegate delegate;
     tree->SetModel(&model);
     tree->SetDelegate(&delegate);
@@ -380,13 +380,13 @@ static void TestEmbeddedAccessibilityContainsAThrowingModelGetter(GraphicsFixtur
             outItem = DxUi::TreeItemData{.id = visibleIndex + 1u, .text = L"Row " + std::to_wstring(visibleIndex + 1u)};
         }
     };
+    ThrowingTreeModel model;
     EmbeddedScene scene;
     Hr(scene.Initialize(gpu.device.get()), "throwing model scene");
     auto& view    = scene.view;
     auto controls = std::make_unique<DxUi::Panel>();
     auto* tree    = controls->AddChild<DxUi::Tree>();
     tree->SetBounds(D2D1::RectF(0, 0, 300, 180));
-    ThrowingTreeModel model;
     tree->SetModel(&model);
     view.Controls().SetRoot(std::move(controls));
     Hr(view.Prepare(720, 510, 144), "prepare the tree");

@@ -126,9 +126,29 @@ including capture established by a release callback.
 
 Pass view-local physical pixel coordinates to `DispatchPointer`. Convert application screen/client coordinates
 through the actual displayed viewport transform, including animation offsets. Pass Move/Down/Up/Wheel/Leave/Cancel
-and the appropriate modifiers. Set `device` to the contact's device so a touch drag gets touch feedback (a slider's touch
-halo): for a mouse message your window received, `PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())` while you
-handle it. An event that names no device is the mouse. Pass MiddleDown/MiddleUp too: the release reaches the control
+and the appropriate modifiers. Set `pointer.device` to the contact's device so a touch drag gets touch feedback (a
+slider's touch halo): for a mouse message your window received, `PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo())`
+while you handle it. An event that names no device is the mouse. If your window handles `WM_POINTER*` for touch and pen,
+also set `pointer.id` to `GET_POINTERID_WPARAM(wParam)` and, for a pen, its pressure (`POINTER_PEN_INFO::pressure / 1024`),
+tilt and barrel button: two contacts down at once then keep separate capture, `Cancel` or `Leave` with an id ends that
+contact only, a `Cancel` naming no contact leaves a second contact's gesture alone, and a touch while your pen is in range
+is rejected (see [touch and pen contacts](../Specs/UI/UI_InputAndAccessibility.md#touch-and-pen-contacts)). Pointer id 0
+names no contact: it is never tracked and acts as the mouse. The host tracks at most 10 contacts at once; an event of a
+contact it does not track (one beyond the 10, one whose `Down` it never received, one a `Cancel` ended) reaches no
+control and `DispatchPointer` returns false for it, except the `Leave` of the contact whose events gave the hover, which
+ends that hover and returns true. A pen `Move` with a nonzero `pressure` or a held button in `modifiers` is in contact:
+a pen whose `Down` never arrived does not start hovering. While a contact is pressed as primary, mouse events (id 0)
+other than the wheel are consumed and return true, and so is the rest of a mouse press consumed that way, until its `Up`
+or `MiddleUp` with no button left in `modifiers`. The embedded host has no long press.
+A touch or pen drag pans `ScrollPanel`, `Grid` and `Tree` and flings at the release (see
+[scrolling feel](../Specs/UI/UI_InputAndAccessibility.md#scrolling-feel)); the fling's velocity is fitted on the samples'
+times. Set `pointer.timeUs` to each sample's time in microseconds on one steady clock (for `WM_POINTER*`,
+`POINTER_INFO::PerformanceCount` converted with `QueryPerformanceFrequency`); left at 0, the host stamps the event
+with your application clock (the time you last passed to `Tick`, in microseconds), never with the system's. Samples
+stamped alike give no fling, so either set `timeUs` or advance your clock between the samples of a drag.
+A touch drag on a `Tree` pans and never reorders rows; a pen reorders only with its barrel button pressed or inverted.
+A native window host does this itself: it handles `WM_POINTER*` for touch and pen in its client area, so Windows promotes
+none of them to mouse messages, and turns a touch held still for 800 ms into a right click when it lifts. Pass MiddleDown/MiddleUp too: the release reaches the control
 (`OnMouseMiddleUp`), and a captured primary drag that the control let a middle press join keeps its capture until the
 last of the two buttons is up. A paint-dirty view still accepts hit-tested pointer gestures while its geometry is
 coherent; Prepare before composition, and after bounds, tree, visibility or enabled changes that bump the interaction
@@ -251,7 +271,9 @@ the next visible sized `Prepare` allocates one surface and re-rasterizes the con
 reuses, and 256 configured text formats; at preparation start a cache above its bound releases what neither of the last
 two preparations used). `retainedTextLayouts` and `retainedTextLayoutUnits` report the text layouts controls keep between
 frames and the UTF-16 units they shape; `retainedBitmaps` and `retainedBitmapBytes` report kept bitmaps and decoded
-images other than the surface. These are counted when you call `GetStatistics`, so query them outside your frame
+images other than the surface; `pageSnapshotBytes` reports the part of them a `PageHost` transition holds (its
+snapshots of the outgoing page and the connected element, at most 16 MiB per `PageHost`, 0 outside a transition;
+`DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`). These are counted when you call `GetStatistics`, so query them outside your frame
 loop's hot path; hiding a view returns a Grid's layouts and the surface. `DXUI_HAS_RETAINED_RESOURCE_STATISTICS` marks
 headers that have these fields. A Grid's single-line cells draw from the glyph runs captured from their layouts and keep
 no layout, so `retainedTextLayouts` does not count them; `retainedGlyphRunCells` does (`DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`
@@ -451,6 +473,69 @@ The last native host on a UI thread releases that module's cached animation HWND
 failure-host uninstallation. Other attached hosts retain their subscriptions and idle cache. Detachment from a
 timer callback defers window destruction until the callback returns; no private animation shutdown call is needed.
 
+## Borrowed work scheduler
+
+DxUi prepares content on the host's owner thread and creates no worker for it. An application that already runs a thread pool may lend it to a host,
+exactly as it lends the device: `host.SetWorkScheduler(scheduler)` on an embedded view's `Controls()` or on a native
+`ControlHost`, from the host's owner thread (once the host has one, a call from another thread is refused; before a
+window host's `Attach`, after its `Detach`, or before an embedded view's first `Attach`, any thread may set it, ordered
+before the attachment by the application). `DXUI_HAS_WORK_SCHEDULER` marks
+headers that have it. Without a scheduler (the default, and after `SetWorkScheduler(nullptr)`) a `RichTextEditor` keeps
+slicing its Markdown parse and semantic build cooperatively on the owner thread, as before.
+
+What a scheduler takes is exactly this: a `RichTextEditor`'s Markdown parse and semantic build, after the first slice of
+each request. The owner thread begins every request and runs its first slice as it does without a scheduler, so a
+one-character edit is prepared there and submits nothing; a larger request hands the rest of its parse to one item and,
+once that returns, the rest of its build to another (two round trips). DirectWrite text layout, painting and UI
+Automation stay on the owner thread, and image decoding is the application's own work (it receives the image requests).
+
+```cpp
+class PoolScheduler final : public DxUi::IWorkScheduler
+{
+public:
+    HRESULT Submit(std::shared_ptr<DxUi::WorkItem> item) noexcept override
+    {
+        // Run Execute on any thread, then Complete on the host's owner thread, exactly once.
+        return _pool.Post([this, item] { item->Execute(); PostToUiThread([item] { item->Complete(); }); });
+    }
+};
+view.Controls().SetWorkScheduler(std::make_shared<PoolScheduler>(/* ... */));
+```
+
+The contract for a scheduler:
+
+- `Submit` is called on the owner thread. Return a failure to refuse an item: the editor then does that work on the owner
+  thread, and a refused item is never called. Running `Execute` and `Complete` inside `Submit` is allowed (the work is then
+  done before `Submit` returns).
+- `Execute` may run on any thread, at most once; it touches only the item's own CPU objects (no device, no DirectWrite,
+  no control). `Complete` must run on the host's owner thread, exactly once, after `Execute` returned or instead of it: an
+  item completed without `Execute` is dropped and its work is done on the owner thread at the next preparation.
+- Complete every accepted item, or replace or remove the scheduler. A scheduler that never runs an item holds the whole
+  host's frame (see below) until the scheduler is replaced or removed. An edit withdraws the unstarted item and begins a
+  new request on the owner thread: the wait ends when that request's parse and build fit in its first slice, but work it
+  leaves after that slice goes to the same scheduler, and the wait goes on. `SetWorkScheduler` with another scheduler or `nullptr` (also from
+  inside `Submit`) takes back every item that has not started or has executed and resumes the waiting editors on the
+  owner; a running item finishes alone and its result is discarded.
+- The host keeps its own reference to every item it submitted until the item comes back, so a scheduler that lets go of
+  an item without calling it frees nothing while the host waits for it. An item may outlive its editor and its host: it
+  owns everything `Execute` reads, and its `Complete` after the editor is gone does nothing but release the item's work
+  on the owner thread.
+- `Execute` runs DxUi's Markdown parse and semantic build steps on your thread inside DxUi's failure scope, as any call
+  to them does: your registered failure services are entered from that thread, and `UnregisterModule` reports busy while
+  a step runs. The parser, builder and the objects they share with you (accessibility labels, an adopted syntax's owner,
+  with any deleter you gave them) are released on the owner thread, never on yours, as long as you keep this contract.
+
+Waiting holds the whole host's frame. While an item is away the host presents no new frame, as during a cooperative
+preparation, for as long as the scheduler takes: a window host does not paint the frame, and an embedded view's `Prepare`
+returns `S_FALSE`. Meanwhile the last frame stays, text and keyboard input stay open, and edits are accepted. An item that
+is never completed holds the frame until the scheduler is replaced or removed. An embedded view also reports
+`NeedsPreparation` false, refuses pointer input and cancels a gesture captured over the waiting editor, as while a
+cooperative preparation continues. The completion asks for a turn as that host's cooperative continuation does: an
+embedded view calls `requestPreparation`, with no whole repaint and no UI Automation invalidation of its own; a window host
+invalidates for a continuation frame, which repaints the whole window and raises an undeclared UI Automation invalidation,
+as every window host continuation does. A result is published only at the next preparation and only when it was computed
+for the current text: an edit while an item is pending or running withdraws or cancels it
+([contract](../Specs/Core/Core_PerformanceAndResources.md#borrowed-scheduler)).
 ## Device recovery and ownership
 
 Create a new shared pool for the replacement application device, then call `ReplaceDevice(pool)` on every view.

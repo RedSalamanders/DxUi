@@ -337,6 +337,8 @@ __declspec(noinline) inline void TestComboBoxPopupParity(GraphicsFixture& gpu)
 {
     const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
     IncrementalParity::RunParityScript(ComboPopupScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
+    // W5.12: an Acrylic list blurs the view's own surface; content changes behind it.
+    IncrementalParity::RunParityScript(ComboBlurScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
 }
 
 inline void Run(GraphicsFixture& gpu)

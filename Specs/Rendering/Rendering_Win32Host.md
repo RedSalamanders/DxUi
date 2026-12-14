@@ -1000,3 +1000,18 @@ stack, for receipts and an application's own budget decisions. A software adapte
 registers for no budget-change notification: it would need a wait armed while the window is idle. Work counters
 `memory.swapChainsReleasedUnseen`, `memory.deviceTrims`, `memory.direct2dClears` and `memory.immediateContextFlushes`
 count the work. Tests: `Controls.Tests.VideoMemory.cpp` (WindowHost suite).
+
+### Compositor layers
+
+Status: library-internal mechanism, first slice (performance and motion plan item W5.9); no public API, and no control
+uses it, so nothing an application sees changes. In `CompositionSwapChain` mode a native host can hold a subtree in a
+DirectComposition surface of its own, the content of a child visual of the host's root visual, instead of painting it
+into the main surface; the compositor then draws that layer above the main surface
+(`src/Controls/DxUi.CompositionLayers.h`). Only a diagnostics test seam promotes a subtree (a child of a `PopupLayer`),
+with offset 0 and opacity 1, and the whole layer is painted again in every frame whose paint area meets it. A subtree a
+layer cannot show as the main surface would stays in, or goes back to, the main surface: under a `PageHost` transition,
+under the device-scale paint of a translated subtree ([render effects](../UI/UI_ControlsAndLayout.md#render-effects)),
+with a blurred backdrop pane or a popup material surface inside it, under an ancestor transform other than a
+translation at unit scale, or under an open Direct2D layer. An embedded host and a host in `HwndSwapChain` mode never
+create the layers' state, and without it a panel's paint pays one null test. Promotion by the controls themselves,
+moving and fading a layer in the compositor, and its use by motion are planned work, not built.

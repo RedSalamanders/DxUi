@@ -5,6 +5,9 @@
 // solid brush. The layout is laid out in natural measuring mode with no pixels-per-DIP argument, so its runs are DIPs that
 // no DPI, device or rendering parameter changes: the capture takes them unsnapped, relative to the layout's origin, and
 // every draw snaps them as DirectWrite's own draw of the layout would at that transform and DPI.
+// The same capture and draw serve the host's retained text table (plan item W6.5, ControlHost::RetainedTextLayout and
+// TextLayoutCacheAccess in DxUi.WindowHost.cpp; Specs/Core/Core_PerformanceAndResources.md, "Retained text glyph runs"),
+// whose strings are drawn into any render target, a command list's included.
 #include <DxUi/Failure.h>
 #include <d2d1_1.h>
 #include <d2d1helper.h>
@@ -42,7 +45,8 @@ struct CellGlyphRun
 
 // The runs of one cell: the first inline (most cells have one), any others in `more`, and every run's glyph data in one
 // byte vector, so a cell holds at most two heap blocks besides this object. Clear releases the font faces and keeps the
-// storage, so a released entry's next value captures without allocating.
+// storage, so a released entry's next value captures without allocating; the Grid and the host's text table keep the
+// storage of released entries as bounded spares for their next captures.
 struct CellGlyphRuns
 {
     CellGlyphRun first;
@@ -81,6 +85,8 @@ struct CellGlyphRuns
         return sizeof(CellGlyphRuns) + uint64_t(more.capacity()) * sizeof(CellGlyphRun) + uint64_t(glyphs.capacity());
     }
 };
+// RetainedTextInk (DxUi.h) tags a pointer to runs in its lowest bit.
+static_assert(alignof(CellGlyphRuns) >= 2u);
 
 // Whether a font face draws only outline glyphs: a colour font, or one with bitmap or SVG glyph images, keeps its layout.
 [[nodiscard]] inline bool IsPlainOutlineFace(IDWriteFontFace* face) noexcept
@@ -271,8 +277,8 @@ private:
 }
 
 // How the draw snaps a run's baseline and clips to the layout's box. The defaults reproduce DrawTextLayout with
-// D2D1_DRAW_TEXT_OPTIONS_CLIP exactly (W9.4 receipt): DirectWrite's draw of a layout rounds the baseline's y to whole
-// device pixels through the transform and the DPI, leaving x unsnapped, and the CLIP option is a per-primitive
+// D2D1_DRAW_TEXT_OPTIONS_CLIP exactly (W9.4 receipt): DirectWrite's draw of a layout rounds the baseline's y through the
+// transform and the DPI (SnapCellGlyphRunAxis), leaving x unsnapped, and the CLIP option is a per-primitive
 // (antialiased) axis-aligned clip of the box. The other forms are kept for the pixel comparison tests only.
 enum class CellGlyphRunSnap : uint8_t
 {
@@ -292,17 +298,24 @@ struct CellGlyphRunDrawOptions
     CellGlyphRunClip clip = CellGlyphRunClip::PerPrimitive;
 };
 
-// Rounds a DIP coordinate to the device pixel grid along one axis of an axis-aligned transform.
+// Rounds a DIP coordinate along one axis of an axis-aligned transform as DirectWrite's draw of a layout into Direct2D does.
+// Direct2D reports the world transform and the DPI as pixels per DIP, and DirectWrite scales the coordinate by both but adds
+// the transform's translation unscaled: it rounds dip * scale * pixelsPerDip + translation. Where the translation is not a
+// whole number of DIPs at a DPI above 96, that differs from rounding the device position (dip * scale + translation) *
+// pixelsPerDip, and so does the baseline (W6.5 fix round; measured with a snapping renderer and by the host's pixel tests).
+// The arithmetic is float, as DirectWrite's, but DirectWrite's order of operations is not known: about a million DIPs from the
+// origin under a scale, where one float step is a tenth of a pixel, the baseline can differ from DirectWrite's in its last
+// bits and the glyphs then rasterize a subpixel apart (Core_PerformanceAndResources.md, "Retained text glyph runs").
 [[nodiscard]] inline float SnapCellGlyphRunAxis(float dip, float scale, float translation, float pixelsPerDip) noexcept
 {
-    const float device = (dip * scale + translation) * pixelsPerDip;
-    return ((std::floor(device + 0.5f) / pixelsPerDip) - translation) / scale;
+    const float toPixels = scale * pixelsPerDip;
+    return (std::floor(dip * toPixels + translation + 0.5f) - translation) / toPixels;
 }
 
 // Draws the runs with their layout's origin at `origin`. false (nothing drawn): the transform is not axis-aligned, which
 // no snapping here reproduces; the caller draws a layout instead.
 [[nodiscard]] inline bool DrawCellGlyphRuns(
-    ID2D1DeviceContext& dc, const CellGlyphRuns& runs, D2D1_POINT_2F origin, ID2D1Brush* brush, CellGlyphRunDrawOptions options = {}) noexcept
+    ID2D1RenderTarget& dc, const CellGlyphRuns& runs, D2D1_POINT_2F origin, ID2D1Brush* brush, CellGlyphRunDrawOptions options = {}) noexcept
 {
     D2D1_MATRIX_3X2_F transform{};
     dc.GetTransform(&transform);
@@ -336,7 +349,7 @@ struct CellGlyphRunDrawOptions
         glyphRun.glyphOffsets       = run.offsetsAt != kNoGlyphOffsets ? reinterpret_cast<const DWRITE_GLYPH_OFFSET*>(data + run.offsetsAt) : nullptr;
         glyphRun.isSideways         = FALSE;
         glyphRun.bidiLevel          = run.bidiLevel;
-        dc.DrawGlyphRun(D2D1::Point2F(x, y), &glyphRun, nullptr, brush, static_cast<DWRITE_MEASURING_MODE>(run.measuringMode));
+        dc.DrawGlyphRun(D2D1::Point2F(x, y), &glyphRun, brush, static_cast<DWRITE_MEASURING_MODE>(run.measuringMode));
     }
     if (clip)
         dc.PopAxisAlignedClip();

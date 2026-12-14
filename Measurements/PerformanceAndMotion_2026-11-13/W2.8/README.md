@@ -1,6 +1,6 @@
 # W2.8 Format and brush caches: before and after on FX12 and FX11
 
-Plan item `W2.8` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); contract
+Plan item `W2.8` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); contract
 "Format and brush caches" in [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md#format-and-brush-caches).
 
 - **Scenarios**: fixture `FX12` ([definition](../../../Tests/Embedded/Embedded.Tests.PerformanceFixtureFx12.h)), variants

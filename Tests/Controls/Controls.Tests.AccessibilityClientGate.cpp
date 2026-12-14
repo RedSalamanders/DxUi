@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <iostream>
@@ -467,6 +469,113 @@ void TestAccessibilityClientGateFx6EmbeddedEveryFrameBuildsNothing()
         view.Detach();
     }),
                      "run FX6 embedded in a retained application STA");
+}
+
+// W5.3 part F (point 2), measurement only: one transform moves a Panel over 1, 100 and 1,000 accessible Buttons in an
+// embedded view, one translation per 16 ms frame; per frame, the publications, the accessibility work counters and the
+// property events raised (BoundingRectangle apart), with no client and with the test client subscribed to BoundingRectangle
+// while the desktop listens. Prints its numbers; asserts only that the scene ran.
+void MeasureAccessibilityCostUnderAMovingEffect()
+{
+    char* requested = nullptr;
+    size_t length   = 0u;
+    if (_dupenv_s(&requested, &length, "DXUI_MEASURE_EFFECT_UIA") != 0 || ! requested)
+    {
+        std::cerr << "    [W5.3 F2] measurement not run (set DXUI_MEASURE_EFFECT_UIA=1)\n";
+        return;
+    }
+    std::free(requested);
+    RequireSucceeded(DxUiFailureTests::RunRetainedAccessibilitySta(
+                         []()
+    {
+        DxUi::TestSupport::ScopedWindowActivationBlocker activation;
+        Require(activation.Start(), "the effect UIA measurement's STA refuses activation");
+        // [0]: every property event raised; [1]: BoundingRectangle's.
+        std::array<std::atomic<uint64_t>, 2u> raised{};
+        DxUi::DebugSetAccessibilityPropertyEventHookForTest(
+            [](long property, void* context) noexcept
+        {
+            auto& counts = *static_cast<std::array<std::atomic<uint64_t>, 2u>*>(context);
+            counts[0].fetch_add(1u, std::memory_order_relaxed);
+            if (property == UIA_BoundingRectanglePropertyId)
+                counts[1].fetch_add(1u, std::memory_order_relaxed);
+        },
+            &raised);
+        const auto clearHook = wil::scope_exit([] { DxUi::DebugSetAccessibilityPropertyEventHookForTest(nullptr, nullptr); });
+        GraphicsFixture graphics;
+        RequireSucceeded(graphics.Create(), "create WARP device for the effect UIA measurement");
+        constexpr UINT kWidth = 320u, kHeight = 200u;
+        constexpr int kFrames = 30;
+        for (const size_t count : {size_t{1u}, size_t{100u}, size_t{1'000u}})
+            for (const bool client : {false, true})
+            {
+                DxUi::EmbeddedHost view;
+                std::shared_ptr<DxUi::GraphicsDevice> pool;
+                RequireSucceeded(DxUi::GraphicsDevice::Create(graphics.device.get(), pool), "create the measurement's graphics pool");
+                RequireSucceeded(view.Attach(std::move(pool), StoppedTestClock()), "attach the measurement view");
+                auto root          = std::make_unique<DxUi::Panel>();
+                DxUi::Panel* mover = root->AddChild<DxUi::Panel>();
+                mover->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+                for (size_t index = 0u; index < count; ++index)
+                {
+                    const float x = static_cast<float>(index % 40u) * 8.0f;
+                    const float y = static_cast<float>(index / 40u) * 8.0f;
+                    mover->AddChild<DxUi::Button>(std::format(L"B{}", index))->SetBounds(D2D1::RectF(x, y, x + 7.0f, y + 7.0f));
+                }
+                view.Controls().SetRoot(std::move(root));
+                RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare the measurement view");
+                {
+                    EmbeddedUiaTest::Bridge bridge(view, kWidth, kHeight);
+                    const SystemListeners listeners(client);
+                    RequireSucceeded(bridge.Attach(false, 0x57355F02ull), "attach the measurement view's accessibility");
+                    std::optional<UiaTest::Client> uia;
+                    if (client)
+                    {
+                        UiaTest::Subscription subscription;
+                        subscription.properties = {UIA_BoundingRectanglePropertyId};
+                        uia.emplace(bridge.Hwnd(), std::move(subscription), [&bridge] { bridge.Pump(); });
+                        static_cast<void>(uia->Root());
+                        uia->Settle(300u);
+                    }
+                    const uint64_t publications = Publications();
+                    const uint64_t bounds       = raised[1].load();
+                    const uint64_t all          = raised[0].load();
+                    const size_t heardBefore    = uia ? uia->Events().size() : 0u;
+                    const DxUi::Detail::WorkCounterScope work;
+                    for (int frame = 1; frame <= kFrames; ++frame)
+                    {
+                        mover->SetRenderTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(frame), 0.0f), DxUi::PropertyMotion::Immediate);
+                        RequireSucceeded(view.Prepare(kWidth, kHeight, 96.0f), "prepare a measured frame");
+                        static_cast<void>(bridge.Update());
+                        bridge.Pump();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    }
+                    if (uia)
+                        uia->Settle(300u);
+                    const auto delta     = work.Delta().accessibility;
+                    const auto perFrame  = [](uint64_t value) { return static_cast<double>(value) / static_cast<double>(kFrames); };
+                    const size_t heardBy = uia ? uia->Events().size() - heardBefore : 0u;
+                    std::cerr << std::format("    [W5.3 F2] {:>4} Buttons, {}: per frame {:.2f} publications ({:.2f} snapshot builds, {:.2f} incremental), "
+                                             "{:.2f} mutations, {:.2f} records marked, {:.2f} records cloned, {:.2f} point-hit rebuilds, {:.2f} geometry "
+                                             "publications deferred; property events raised {:.2f} (BoundingRectangle {:.2f}); client heard {} events in all\n",
+                                             count,
+                                             client ? "test client subscribed, desktop listening" : "no client",
+                                             perFrame(Publications() - publications),
+                                             perFrame(delta.snapshotBuilds),
+                                             perFrame(delta.incrementalPublications),
+                                             perFrame(delta.mutations),
+                                             perFrame(delta.recordsMarked),
+                                             perFrame(delta.recordsCloned),
+                                             perFrame(delta.pointHitRebuilds),
+                                             perFrame(delta.geometryPublicationsDeferred),
+                                             perFrame(raised[0].load() - all),
+                                             perFrame(raised[1].load() - bounds),
+                                             heardBy);
+                }
+                view.Detach();
+            }
+    }),
+                     "run the effect UIA measurement in a retained application STA");
 }
 
 namespace

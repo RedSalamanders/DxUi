@@ -12,6 +12,10 @@
 // The raster images are the W7.8 decode scenarios (Support.Tests.RichImage.h) decoded at build time; the application side of
 // image loading (TakePendingImageRequests, CompleteImageRequest) is serviced before every step's action, as an application
 // would after each preparation.
+//
+// W10.2: a gate may lend the scene's host a borrowed scheduler (UseWorkScheduler, before the build). The editor then parses
+// and builds in the scheduler's work items, and the application decodes its images in one of them too, off the owner thread:
+// the requests the first preparations expose are completed once that item has completed, at the same step as without one.
 #include "Embedded.Tests.PerformanceFixture.h"
 #include "Support.Tests.RichImage.h"
 
@@ -170,11 +174,23 @@ inline constexpr std::wstring_view kFormulaMarker    = L"+b}";
 class Scene final : public Scenario
 {
 public:
+    // W10.2: the application's scheduler, lent to the host by Build. Call before the build.
+    void UseWorkScheduler(std::shared_ptr<DxUi::IWorkScheduler> scheduler) noexcept
+    {
+        _scheduler = std::move(scheduler);
+    }
+
     HRESULT Build(Context& context) override
     {
         _width  = context.variant.width;
         _height = context.variant.height;
-        RETURN_IF_FAILED(DecodeImages());
+        if (_scheduler)
+        {
+            context.controls.SetWorkScheduler(_scheduler);
+            RETURN_IF_FAILED(SubmitImageDecode());
+        }
+        else
+            RETURN_IF_FAILED(DecodeImages(*_images));
         const DocumentShape& shape = ShapeOf(context.variant);
         _fenceLine                 = L"\nv" + std::to_wstring(shape.fenceLines / 2u) + L";";
         auto owned                 = std::make_unique<DxUi::RichTextEditor>(BuildSource(shape));
@@ -246,7 +262,45 @@ public:
     }
 
 private:
-    HRESULT DecodeImages()
+    struct Images
+    {
+        std::shared_ptr<const DxUi::RichText::RichImage> png, jpeg, svg, svg2;
+        bool ready = false;
+    };
+    // The application's image decode as one work item of its scheduler: it decodes into its own images on the scheduler's
+    // thread, and hands them to the scene when the scheduler completes it.
+    class ImageDecodeItem final : public DxUi::WorkItem
+    {
+    public:
+        explicit ImageDecodeItem(std::shared_ptr<Images> target) noexcept : _target(std::move(target))
+        {
+        }
+        void Execute() noexcept override
+        {
+            _decoded = DecodeImages(_images);
+        }
+        void Complete() noexcept override
+        {
+            if (SUCCEEDED(_decoded))
+            {
+                _images.ready = true;
+                *_target      = _images;
+            }
+        }
+
+    private:
+        std::shared_ptr<Images> _target;
+        Images _images;
+        HRESULT _decoded = E_PENDING;
+    };
+    HRESULT SubmitImageDecode()
+    try
+    {
+        return _scheduler->Submit(std::make_shared<ImageDecodeItem>(_images));
+    }
+    CATCH_RETURN();
+
+    static HRESULT DecodeImages(Images& images)
     try
     {
         const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -259,31 +313,44 @@ private:
         RETURN_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put())));
         const auto scenarios = RichImageTests::DecodeScenarios(factory.get());
         // The W7.8 PNG and the first EXIF-oriented JPEG.
-        RETURN_IF_FAILED(RichImageTests::Decode(factory.get(), scenarios.at(0u).encoded, _png));
-        RETURN_IF_FAILED(RichImageTests::Decode(factory.get(), scenarios.at(1u).encoded, _jpeg));
+        RETURN_IF_FAILED(RichImageTests::Decode(factory.get(), scenarios.at(0u).encoded, images.png));
+        RETURN_IF_FAILED(RichImageTests::Decode(factory.get(), scenarios.at(1u).encoded, images.jpeg));
         constexpr std::string_view svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 30'><rect width='40' height='30' fill='#2060c0'/>"
                                          "<circle cx='20' cy='15' r='9' fill='#f0c020'/></svg>";
-        RETURN_IF_FAILED(DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(svg)), _svg));
+        RETURN_IF_FAILED(DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(svg)), images.svg));
         // A second vector picture, a different image: its own placement, so the preparation rasterizes two SVGs (W7.7).
         constexpr std::string_view second = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 30'><rect width='40' height='30' fill='#c04040'/>"
                                             "<path d='M4 26 L20 4 L36 26 Z' fill='#ffffff'/></svg>";
-        return DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(second)), _svg2);
+        RETURN_IF_FAILED(DxUi::RichText::RichImage::CreateSvg(80u, 60u, std::as_bytes(std::span(second)), images.svg2));
+        images.ready = true;
+        return S_OK;
     }
     CATCH_RETURN();
 
-    // The application's half of image loading: completes every request the last preparation exposed.
+    // The application's half of image loading: completes every request the last preparation exposed. With a scheduler, the
+    // requests taken while its decode item is outstanding are held and completed with the next ones once it has completed.
     void ServiceImages()
     {
-        _requests.clear();
-        _editor->TakePendingImageRequests(_requests);
+        if (! _scheduler)
+            _requests.clear();
+        _editor->TakePendingImageRequests(_scheduler ? _taken : _requests); // replaces its argument
+        if (_scheduler)
+            _requests.insert(_requests.end(), _taken.begin(), _taken.end());
+        if (! _images->ready)
+            return;
         for (const DxUi::RichText::RichImageRequest& request : _requests)
         {
             const std::wstring_view source = request.Source();
-            const auto image = source.ends_with(L"first.png") ? _png : source.ends_with(L"second.jpg") ? _jpeg : source.ends_with(L"shape2.svg") ? _svg2 : _svg;
+            const auto& images             = *_images;
+            const auto image               = source.ends_with(L"first.png")    ? images.png
+                                             : source.ends_with(L"second.jpg") ? images.jpeg
+                                             : source.ends_with(L"shape2.svg") ? images.svg2
+                                                                               : images.svg;
             static_cast<void>(_editor->CompleteImageRequest(request, image));
         }
+        if (_scheduler)
+            _requests.clear();
     }
-
     // Places the caret at `offset` units into the first occurrence of `marker`.
     void Seek(std::wstring_view marker, size_t offset)
     {
@@ -294,8 +361,9 @@ private:
     }
 
     DxUi::RichTextEditor* _editor = nullptr;
-    std::shared_ptr<const DxUi::RichText::RichImage> _png, _jpeg, _svg, _svg2;
-    std::vector<DxUi::RichText::RichImageRequest> _requests;
+    std::shared_ptr<DxUi::IWorkScheduler> _scheduler;
+    std::shared_ptr<Images> _images = std::make_shared<Images>();
+    std::vector<DxUi::RichText::RichImageRequest> _requests, _taken;
     std::wstring _fenceLine;
     UINT _width  = 0u;
     UINT _height = 0u;

@@ -28,11 +28,35 @@ void SetFreshPreparationForTest(bool enabled) noexcept;
 // (-CandidateEnvironment DXUI_PAINT_REGIONS=0, read by the test executables) and the oracle's reference use it. Set it on the UI
 // thread before attaching hosts, not while a frame paints.
 void SetPaintRegionsEnabledForTest(bool enabled) noexcept;
+// W5.12: while enabled on the calling thread, every copy of the view for an overlay backdrop fails (as a refused
+// CopyFromBitmap would), so the pane is not ready and the overlay paints its Solid surface.
+void SetSurfaceBackdropCopyFailureForTest(bool enabled) noexcept;
+// W5.12 (review N8): while set on the calling thread, a pyramid build does not make its padding run, so the corner block padded
+// at both edges is copied pixel by pixel, as before N8: the reference of the padding's pixel test.
+void SetSurfaceBackdropPaddingRunRefusedForTest(bool refused) noexcept;
+// W5.12 (review M6): while set on the calling thread, the named step of ApplyPopupWindowSystemBackdrop fails as a refused DWM
+// call would (that step sets nothing; the others run), so the function returns false and a menu popup resolves its material
+// to Solid. None: every step runs.
+enum class PopupWindowBackdropStep : uint8_t
+{
+    None,
+    DarkMode, // DWMWA_USE_IMMERSIVE_DARK_MODE
+    Backdrop, // DWMWA_SYSTEMBACKDROP_TYPE
+    Corners,  // DWMWA_WINDOW_CORNER_PREFERENCE
+    Frame,    // DwmExtendFrameIntoClientArea
+};
+void SetPopupWindowSystemBackdropFailureForTest(PopupWindowBackdropStep failing) noexcept;
 // W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region (on by default,
 // process-wide). Off, a region paint releases nothing and one that turns whole releases nothing either, as before W9.5: the
 // same-binary baseline of the W9.5 receipt and the negative control of its tests. Set it between paints.
 void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept;
 [[nodiscard]] bool TextLayoutRegionReleaseEnabled() noexcept;
+// W6.5: the host's text table keeps the glyph runs captured from a new string's layout and releases the layout (on by default,
+// process-wide). Off, every retained string keeps its layout and is drawn with DrawTextLayout, as before W6.5: the same-binary
+// baseline of the W6.5 receipt and of performance-timing.ps1 (-CandidateEnvironment DXUI_TEXT_GLYPH_RUNS=0, read by the embedded
+// test executable). Only new captures follow it; set it before a paint, or release the table.
+void SetTextGlyphRunsEnabledForTest(bool enabled) noexcept;
+[[nodiscard]] bool TextGlyphRunsEnabled() noexcept;
 // W9.5: draws that showed none of their string's ink, since the process started, by what became of the entry's place: kept where
 // its ink was last on screen, given the visible part of the drawing control, or nowhere (TextLayoutCacheAccess::BeginPaint).
 void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept;
@@ -41,6 +65,10 @@ void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t
 // over fractional positions then lands on neighbouring float sizes, each a new key of the host's layout table. The same-binary
 // baseline of the stable-box measurements and the old computation of its pixel proof. Set it between paints.
 void SetTreeNominalTextBoxForTest(bool enabled) noexcept;
+// W5.13: a subtree under a snapped pure translation is painted at 96 DPI with the pixel scale in its world transform, where the
+// surface's pixels per DIP is not whole (on by default, on the calling thread). Off, it is painted at the surface's DPI with
+// the translation in DIPs, as before: the reference of the pixel-identity test. Set it between paints.
+void SetTranslatedSubtreeAtDeviceScaleForTest(bool enabled) noexcept;
 // The frame verifier of paint regions and culling (W4.10), dormant until a test program turns it on (the Debug test programs
 // do, for every suite). While on, every embedded preparation that painted a region, culled a child or skipped a clip paints
 // the same scene again, at the same time, whole and with regions and culling off, into a scratch surface it creates and

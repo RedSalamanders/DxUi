@@ -953,25 +953,47 @@ Outcome RunDisclosureChevronCase(uint64_t& verified, uint64_t& mismatches)
 
 // The gallery's split-button menu, opened with ContextMenu::Show from a non-activated owner. The checks run on the menu's own
 // thread, from the modal loop's peek hook: the presented-image capture must answer the popup's WM_PAINT itself, so it runs on
-// the thread that owns the popup. A request is made in two phases so that the popup paints between them: phase 1 renders the
-// whole frame into the back buffer (DebugCaptureContextMenuPopupBitmap, which presents nothing) as the expected image; phase 2
-// lets the popup paint (UpdateWindow) and reads the presented image until it equals that frame.
-// A row highlight repaints the whole popup (InvalidatePopup invalidates the whole window): these are whole frames presented under W4.9.
+// the thread that owns the popup. A request is made in three phases so that the popup paints between them: phase 1 renders the
+// whole frame into the back buffer (DebugCaptureContextMenuPopupBitmap, which presents nothing), which shows that the state
+// changed the popup's frame; phase 2 lets the popup paint (UpdateWindow) its frame as it presents it (a region frame where W4.9
+// allows) and reads the presented image until it is steady; phase 3 makes the popup present the same state as one whole frame
+// (paint regions off, the whole window invalidated) and reads it the same way.
+// W5.12: the popup window takes DWM's transient backdrop, which the presented image holds under the popup's translucent surface
+// and which no offscreen frame of the library holds. So the presented image after the frame W4.9 presents is compared with the
+// presented image of the same state presented whole, both read the same way: PRESENTED against PRESENTED.
 struct PopupPresentedCheck
 {
     HWND popup = nullptr;
     std::atomic<int> phase{0};
     wil::unique_event done{wil::EventOptions::ManualReset};
-    PresentedWindowImage expected;
+    PresentedWindowImage expected;     // the whole frame, offscreen (phase 1)
+    PresentedWindowImage presented;    // the presented image after the frame the popup presented itself (phase 2)
+    PresentedWindowImage presentedAll; // the presented image of the same state presented whole (phase 3)
     PresentedCaptureStatus status = PresentedCaptureStatus::Captured;
     size_t differences            = SIZE_MAX;
     uint64_t presents = 0u, presentsPartial = 0u, renders = 0u;
+    uint64_t wholePresents                      = 0u; // the presents of phase 3's whole frame (review N9: at least one before its image is read)
     const DxUi::Detail::WorkCounterScope* scope = nullptr;
 };
 
-// A menu popup has no redirection bitmap (WS_EX_NOREDIRECTIONBITMAP), so the capture has no GDI layer to paint a backdrop on:
-// its premultiplied swap chain is composed over black.
-constexpr COLORREF kPopupBackdrop = RGB(0, 0, 0);
+// Reads the popup's presented image until two reads in a row are equal (one compositor frame each): the frame it presented has
+// been taken by the compositor.
+[[nodiscard]] PresentedCaptureStatus ReadSteadyPresentedImage(HWND popupHwnd, PresentedWindowImage& out)
+{
+    PresentedWindowImage last;
+    const PresentedCaptureStatus first = DxUi::TestSupport::CapturePresentedClient(popupHwnd, last);
+    if (first != PresentedCaptureStatus::Captured)
+        return first;
+    return DxUi::TestSupport::WaitForPresentedFrame(popupHwnd,
+                                                    [&](const PresentedWindowImage& shown)
+    {
+        const bool steady = CountDifferences(shown, last) == 0u;
+        if (! steady)
+            last = shown;
+        return steady;
+    },
+                                                    out);
+}
 
 void PopupPresentedCheckHook(void* context, HWND popupHwnd, UINT) noexcept
 {
@@ -984,16 +1006,13 @@ void PopupPresentedCheckHook(void* context, HWND popupHwnd, UINT) noexcept
         DxUi::WindowHostBitmapCapture whole;
         check.expected = {};
         if (DxUi::DebugCaptureContextMenuPopupBitmap(popupHwnd, whole))
-            check.expected = DxUi::TestSupport::ComposeOverBackdrop(whole.widthPx, whole.heightPx, whole.bgraPixels, true, kPopupBackdrop);
+            check.expected = DxUi::TestSupport::ComposeOverBackdrop(whole.widthPx, whole.heightPx, whole.bgraPixels, true, RGB(0, 0, 0));
         check.done.SetEvent();
     }
     else if (phase == 2)
     {
         static_cast<void>(UpdateWindow(popupHwnd));
-        PresentedWindowImage image;
-        check.status = DxUi::TestSupport::WaitForPresentedFrame(
-            popupHwnd, [&](const PresentedWindowImage& shown) { return CountDifferences(shown, check.expected) == 0u; }, image);
-        check.differences = CountDifferences(image, check.expected);
+        check.status = ReadSteadyPresentedImage(popupHwnd, check.presented);
         if (check.scope)
         {
             const auto delta      = check.scope->Delta();
@@ -1001,6 +1020,23 @@ void PopupPresentedCheckHook(void* context, HWND popupHwnd, UINT) noexcept
             check.presentsPartial = delta.frame.presentsPartial;
             check.renders         = delta.frame.renders;
         }
+        check.done.SetEvent();
+    }
+    else if (phase == 3)
+    {
+        // The same state, presented as one whole frame. Review N9: the whole frame must have been presented (the presents counter
+        // advanced) and the image read must be steady after it, so the comparison never takes the image phase 2 left on screen.
+        const bool regions          = DxUi::Detail::PaintRegionsEnabled();
+        const uint64_t presentsWere = DxUi::Detail::Work().frame.presents;
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        static_cast<void>(InvalidateRect(popupHwnd, nullptr, FALSE));
+        static_cast<void>(UpdateWindow(popupHwnd));
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        check.wholePresents = DxUi::Detail::Work().frame.presents - presentsWere;
+        PresentedWindowImage image;
+        check.status       = check.status != PresentedCaptureStatus::Captured ? check.status : ReadSteadyPresentedImage(popupHwnd, image);
+        check.presentedAll = image;
+        check.differences  = CountDifferences(image, check.presented);
         check.done.SetEvent();
     }
 }
@@ -1085,6 +1121,23 @@ Outcome RunPopupRowHighlightCase(bool forceWarp, std::vector<ForegroundSample>& 
             failure = "the menu popup shows";
             return;
         }
+        // W5.12: the popup window is its surface's tight bounds. A pixel of window around the surface shows DWM's backdrop bare.
+        // Both rectangles are the popup's own, in physical pixels: this thread is not per-monitor DPI aware, so it does not ask the
+        // system for the window's rectangle.
+        if (EqualRect(&state.windowRectPx, &state.surfaceRectPx) == FALSE)
+        {
+            failure = std::format("W5.12: the menu popup window is its surface's tight bounds (window {},{} to {},{}, surface {},{} to {},{}, {} dpi)",
+                                  state.windowRectPx.left,
+                                  state.windowRectPx.top,
+                                  state.windowRectPx.right,
+                                  state.windowRectPx.bottom,
+                                  state.surfaceRectPx.left,
+                                  state.surfaceRectPx.top,
+                                  state.surfaceRectPx.right,
+                                  state.surfaceRectPx.bottom,
+                                  state.dpi);
+            return;
+        }
         check.popup         = popup;
         const auto runPhase = [&](int phase)
         {
@@ -1098,31 +1151,33 @@ Outcome RunPopupRowHighlightCase(bool forceWarp, std::vector<ForegroundSample>& 
             }
             return check.done.is_signaled();
         };
-        PresentedWindowImage previousExpected;
+        PresentedWindowImage previousExpected, previousPresented;
         const auto checkState = [&](const char* what)
         {
             DxUi::ContextMenuPopupDebugState now{};
             static_cast<void>(DxUi::DebugGetContextMenuPopupState(popup, now));
-            if (! runPhase(1) || check.expected.bgraPixels.empty() || ! runPhase(2))
+            if (! runPhase(1) || check.expected.bgraPixels.empty() || ! runPhase(2) || ! runPhase(3))
             {
                 failure = std::string("the popup check runs: ") + what;
                 return false;
             }
             const size_t changedFromPrevious = previousExpected.bgraPixels.empty() ? SIZE_MAX : CountDifferences(previousExpected, check.expected);
-            lines.push_back(std::format("{}: hovered {} keyboard {}; presented image {} ({} differences from the whole frame); whole frame differs from "
-                                        "the previous state's at {} pixels; since the open {} renders, {} presents, {} partial",
-                                        what,
-                                        now.hoveredIndex ? static_cast<int>(*now.hoveredIndex) : -1,
-                                        now.keyboardIndex ? static_cast<int>(*now.keyboardIndex) : -1,
-                                        DxUi::TestSupport::DescribePresentedCaptureStatus(check.status),
-                                        check.differences,
-                                        changedFromPrevious == SIZE_MAX ? std::string("(first)") : std::to_string(changedFromPrevious),
-                                        check.renders,
-                                        check.presents,
-                                        check.presentsPartial));
-            if (check.status != PresentedCaptureStatus::Captured)
+            lines.push_back(std::format(
+                "{}: hovered {} keyboard {}; presented image {} ({} differences from the same state presented whole); whole "
+                "frame differs from the previous state's at {} pixels; since the open {} renders, {} presents, {} partial; {} present(s) of the whole frame",
+                what,
+                now.hoveredIndex ? static_cast<int>(*now.hoveredIndex) : -1,
+                now.keyboardIndex ? static_cast<int>(*now.keyboardIndex) : -1,
+                DxUi::TestSupport::DescribePresentedCaptureStatus(check.status),
+                check.differences,
+                changedFromPrevious == SIZE_MAX ? std::string("(first)") : std::to_string(changedFromPrevious),
+                check.renders,
+                check.presents,
+                check.presentsPartial,
+                check.wholePresents));
+            if (check.status != PresentedCaptureStatus::Captured || check.wholePresents == 0u || check.differences != 0u)
             {
-                failure = std::string("the presented popup equals its whole frame: ") + what;
+                failure = std::string("the presented popup equals the same state presented whole: ") + what;
                 return false;
             }
             if (changedFromPrevious == 0u)
@@ -1130,7 +1185,14 @@ Outcome RunPopupRowHighlightCase(bool forceWarp, std::vector<ForegroundSample>& 
                 failure = std::string("the highlight changed the popup's whole frame: ") + what;
                 return false;
             }
-            previousExpected = check.expected;
+            // The change reached the presented image too (the popup did not keep presenting the previous state).
+            if (! previousPresented.bgraPixels.empty() && CountDifferences(previousPresented, check.presented) == 0u)
+            {
+                failure = std::string("the highlight reached the presented image: ") + what;
+                return false;
+            }
+            previousExpected  = check.expected;
+            previousPresented = check.presented;
             return true;
         };
         if (! checkState("opened"))

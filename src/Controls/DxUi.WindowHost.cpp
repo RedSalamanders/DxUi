@@ -1,5 +1,6 @@
 #include <DxUi/Failure.h>
 
+#include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
 #include "DxUi.RetainedCaches.h"
 #include "TextClipboard.h"
@@ -36,6 +37,9 @@
 #include <windowsx.h>
 
 #include "DxUi.FramePacer.h"
+#include "DxUi.GridGlyphRuns.h"
+#include "DxUi.PointerContacts.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.Typography.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support/AnimationDispatcher.h"
@@ -812,7 +816,84 @@ thread_local bool failNextAccessibilityRegistrationForTest = false;
     const auto& hosts = GetAttachedWindowHosts();
     return std::ranges::find(hosts, host, &WindowHostAttachment::host) != hosts.end();
 }
+} // namespace
 
+namespace
+{
+// The native host attached to `hwnd` on this thread, or nullptr.
+[[nodiscard]] ControlHost* FindThreadWindowHost(HWND hwnd) noexcept
+{
+    const std::scoped_lock lock(GetAttachedWindowHostsMutex());
+    for (const WindowHostAttachment& attachment : GetAttachedWindowHosts())
+        if (attachment.hwnd == hwnd && attachment.ownerThreadId == GetCurrentThreadId())
+            return attachment.host;
+    return nullptr;
+}
+} // namespace
+
+bool IsThreadWindowHost(HWND hwnd) noexcept
+{
+    return hwnd && FindThreadWindowHost(hwnd) != nullptr;
+}
+
+uint32_t MenuLoopOpeningContact(HWND ownerHwnd, bool* secondButton) noexcept
+{
+    // W5.8 review 5 M-a: the contact a host of this thread is delivering now, whichever host (an embedded one, a native one on
+    // another window than the owner): only when nothing is being delivered, the owner window's host.
+    if (const Detail::ContactDelivery* const delivery = Detail::ContactDelivery::Current())
+    {
+        ControlHost* const host = delivery->Host();
+        if (! host || delivery->Id() == 0u || delivery->Ending())
+            return 0u;
+        const std::optional<bool> pressedSecond = PointerContactAccess::PressedContactSecondButton(*host, delivery->Id());
+        if (! pressedSecond)
+            return 0u;
+        if (secondButton)
+            *secondButton = *pressedSecond;
+        return delivery->Id();
+    }
+    ControlHost* const host = ownerHwnd ? FindThreadWindowHost(ownerHwnd) : nullptr;
+    const uint32_t id       = host ? PointerContactAccess::DispatchedContactId(*host) : 0u;
+    if (id != 0u && secondButton)
+        *secondButton = PointerContactAccess::PressedContactSecondButton(*host, id).value_or(false);
+    return id;
+}
+
+std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t pointerId) noexcept
+{
+    // The loop runs inside the opening contact's delivery, so its host is the delivering one; the owner window's host only
+    // when nothing is being delivered (as MenuLoopOpeningContact found it).
+    const Detail::ContactDelivery* const delivery = Detail::ContactDelivery::Current();
+    ControlHost* const host = delivery && delivery->Id() == pointerId ? delivery->Host() : delivery ? nullptr : FindThreadWindowHost(ownerHwnd);
+    if (! host)
+        return std::nullopt;
+    const std::optional<bool> secondButton = PointerContactAccess::PressedContactSecondButton(*host, pointerId);
+    PointerContactAccess::ContactLiftedElsewhere(*host, pointerId);
+    return secondButton;
+}
+
+void EndMenuLoopMouseHold(HWND ownerHwnd) noexcept
+{
+    // As MenuLoopOpeningContact: the delivering host (an embedded one has no button state to clear the flag later), only when
+    // nothing is being delivered the owner window's host.
+    const Detail::ContactDelivery* const delivery = Detail::ContactDelivery::Current();
+    ControlHost* const host                       = delivery ? delivery->Host() : ownerHwnd ? FindThreadWindowHost(ownerHwnd) : nullptr;
+    if (host)
+        PointerContactAccess::ForgetMouseHeld(*host);
+}
+
+std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept
+{
+    ControlHost* const host = FindThreadWindowHost(hwnd);
+    if (! host)
+        return std::nullopt;
+    const std::optional<bool> secondButton = PointerContactAccess::PressedContactSecondButton(*host, pointerId);
+    PointerContactAccess::ContactLiftedElsewhere(*host, pointerId);
+    return secondButton;
+}
+
+namespace
+{
 [[nodiscard]] uint64_t NextNativeAttachmentRevision() noexcept
 {
     thread_local uint64_t revision = 0u;
@@ -1633,6 +1714,10 @@ bool IsControlEffectivelyInteractive(const Control* root, const Control* target)
 
 bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept
 {
+    // A contact that lifted in a nested loop its handler ran owns nothing, in either host (W5.8).
+    const std::optional<bool> contactPressed = PointerContactAccess::DispatchedContactPressed(host);
+    if (contactPressed && ! *contactPressed)
+        return false;
     const HWND hwnd = host.GetHwnd();
     if (! hwnd || host.IsEmbedded())
     {
@@ -1641,6 +1726,12 @@ bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept
     if (const HWND capture = GetCapture(); capture && capture != hwnd)
     {
         return false;
+    }
+    // A touch or pen contact the host handles as WM_POINTER (W5.8) sets no mouse button state: its press still owns the pointer
+    // while the contact is tracked and pressed (checked above).
+    if (contactPressed)
+    {
+        return true;
     }
     // The thread's button state advances as its loops read pointer messages. Either button covers swapped buttons.
     return ! rightButton || GetKeyState(VK_RBUTTON) < 0 || GetKeyState(VK_LBUTTON) < 0;
@@ -1796,6 +1887,7 @@ ControlHost::ControlHost() = default;
 ControlHost::~ControlHost()
 {
     NativeHostCall::Abandon(*this);
+    Detail::ContactDelivery::Abandon(*this);
     if (_fileDropState)
         _fileDropState->live = false;
     Detach();
@@ -1922,6 +2014,7 @@ void ControlHost::AbandonRetainedControlObserversForProcessExit() noexcept
     // transition. Clear every non-owning observer before ReleaseCapture or TSF can
     // synchronously re-enter the host and before any retained-tree membership walk.
     ClearPendingPointerDoubleClick();
+    ResetPointerContacts(false);
     _capturedControl = nullptr;
     _hoveredControl  = nullptr;
     _focusedControl  = nullptr;
@@ -2436,6 +2529,51 @@ bool ControlHost::SetSystemBackdrop(BackdropType type) noexcept
     return SUCCEEDED(hr);
 }
 
+namespace
+{
+thread_local Detail::PopupWindowBackdropStep t_popupWindowBackdropFailingStep =
+    Detail::PopupWindowBackdropStep::None; // Detail::SetPopupWindowSystemBackdropFailureForTest
+}
+
+void Detail::SetPopupWindowSystemBackdropFailureForTest(PopupWindowBackdropStep failing) noexcept
+{
+    t_popupWindowBackdropFailingStep = failing;
+}
+
+bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept
+{
+    if (! hwnd)
+        return false;
+    const Detail::PopupWindowBackdropStep failing = t_popupWindowBackdropFailingStep;
+    const auto attribute                          = [hwnd, failing](Detail::PopupWindowBackdropStep step, DWORD name, const void* value, DWORD size) noexcept
+    { return failing == step ? E_FAIL : DwmSetWindowAttribute(hwnd, name, value, size); };
+    // Review M6: DWM's transient backdrop tint and its border follow the window's light or dark mode: the theme's. A popup window
+    // lives for one menu session, whose theme does not change; each window is given it when it is made.
+    const BOOL darkMode          = dark ? TRUE : FALSE;
+    const HRESULT darkModeResult = attribute(Detail::PopupWindowBackdropStep::DarkMode, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
+    // W5.12 (A1, A12): the DWM transient backdrop (Desktop Acrylic) behind the whole popup window, unconditionally on the
+    // supported baseline; DWM draws the small rounded corners, the border and the shadow around the tight window. The frame is
+    // extended over the whole client area (a "sheet of glass"), so nothing of the window's own covers the backdrop where the
+    // popup's composition content is transparent.
+    const DWM_SYSTEMBACKDROP_TYPE backdrop     = DWMSBT_TRANSIENTWINDOW;
+    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUNDSMALL;
+    const MARGINS sheet{-1, -1, -1, -1};
+    const HRESULT backdropResult = attribute(Detail::PopupWindowBackdropStep::Backdrop, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+    const HRESULT cornersResult  = attribute(Detail::PopupWindowBackdropStep::Corners, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    const HRESULT frameResult    = failing == Detail::PopupWindowBackdropStep::Frame ? E_FAIL : DwmExtendFrameIntoClientArea(hwnd, &sheet);
+    if (FAILED(backdropResult) || FAILED(cornersResult) || FAILED(frameResult) || FAILED(darkModeResult))
+    {
+        Debug::Warning(L"DxUi::ApplyPopupWindowSystemBackdrop: hwnd=0x{:X} backdrop=0x{:08X} corners=0x{:08X} frame=0x{:08X} darkMode=0x{:08X}",
+                       reinterpret_cast<uintptr_t>(hwnd),
+                       static_cast<uint32_t>(backdropResult),
+                       static_cast<uint32_t>(cornersResult),
+                       static_cast<uint32_t>(frameResult),
+                       static_cast<uint32_t>(darkModeResult));
+    }
+    // Any failed step resolves the popup to Solid (review M6): without the frame's extension the window's own surface covers
+    // the backdrop, and without the theme's mode or the corners DWM draws a tint and border that do not match the popup.
+    return SUCCEEDED(backdropResult) && SUCCEEDED(cornersResult) && SUCCEEDED(frameResult) && SUCCEEDED(darkModeResult);
+}
 #if DXUI_ENABLE_DIAGNOSTICS
 D2D1_RECT_F ControlHost::DebugGetTooltipBoundsDip() const noexcept
 {
@@ -2557,6 +2695,7 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
         // text layout.
         DropPendingTooltipShowWhileHidden();
         TextLayoutCacheAccess::Release(*this);
+        SurfaceBackdropAccess::Release(*this); // nor any overlay backdrop scratch (W5.12, review L1)
         // It presents no frame now: a deferred geometry-only accessibility publication is published, not held (W8.2).
         SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
         OnFrameScheduleChanged();
@@ -2762,6 +2901,9 @@ void ControlHost::AddScheduleRequest(
         }
     }
     _tickRequests.push_back(std::move(added));
+    // W5.6: a wake moves its due requests into _tickDue; it grows here, where the schedule grows, never inside a wake.
+    if (_tickDue.capacity() < _tickRequests.capacity())
+        _tickDue.reserve(_tickRequests.capacity());
     OnFrameScheduleChanged();
 }
 
@@ -2782,7 +2924,15 @@ void ControlHost::RestoreTickRequest(const TickRequest& request) noexcept
 {
     if (! request.control || request.lifetime.expired() || request.control->GetHost() != this)
         return;
-    AddScheduleRequest(*request.control, request.kind, request.dueTickMs, request.motion, request.motionLoop, request.motionSettleTickMs, &request.motionHeld);
+    // W5.6 review 8: `request` may be an element of _tickDue, which AddScheduleRequest may reallocate: copied first.
+    const Control& control            = *request.control;
+    const TickRequestKind kind        = request.kind;
+    const uint64_t dueTickMs          = request.dueTickMs;
+    const bool motion                 = request.motion;
+    const bool motionLoop             = request.motionLoop;
+    const uint64_t motionSettleTickMs = request.motionSettleTickMs;
+    const bool motionHeld             = request.motionHeld;
+    AddScheduleRequest(control, kind, dueTickMs, motion, motionLoop, motionSettleTickMs, &motionHeld);
 }
 
 bool ControlHost::ForgetControl(const Control& control) noexcept
@@ -2872,6 +3022,12 @@ ControlHost::FrameScheduleWake ControlHost::GetFrameScheduleWake() const noexcep
     const std::optional<uint64_t> tooltipDue = GetTooltipWakeDueTickMs();
     bool hasDeadline                         = tooltipDue.has_value();
     uint64_t earliestDue                     = tooltipDue.value_or(0u);
+    // W5.3: an effect moved under the resting mouse: the next wake resolves its hover (at once).
+    if (_effectHoverDue && _restingMouse == RestingMouse::Free)
+    {
+        hasDeadline = true;
+        earliestDue = 0u;
+    }
     // A deferred geometry-only accessibility publication wakes at its settle or interval (W8.2).
     if (const std::optional<uint64_t> accessibilityDue = AccessibilityGeometryWakeDueTickMs(*this);
         accessibilityDue && (! hasDeadline || *accessibilityDue < earliestDue))
@@ -3004,6 +3160,9 @@ void ControlHost::OnFrameScheduleChanged() noexcept
             if (_embeddedPublishedWake.kind == FrameScheduleWake::Kind::None)
                 _animationTimelineRebase = true;
             _embeddedPublishedWake = wake;
+            // The wake changes nothing UI Automation reads (what moves declares its own repaint): declared, so a motion
+            // that starts from idle (a wheel notch's spring) keeps the next publication incremental (W5.7 re-review).
+            const AttestedInvalidation wakeOnly(this);
             Invalidate();
         }
         else if (wake.kind == FrameScheduleWake::Kind::None)
@@ -3834,6 +3993,18 @@ void ControlHost::CaptureMouse(Control* control) noexcept
     {
         return;
     }
+    // A secondary touch or pen contact's capture is its own slot (W5.8): Windows already delivers its messages here, and the
+    // host's capture and the window's mouse capture belong to the mouse and the primary contact.
+    if (_contactCaptureScope.id != 0u)
+    {
+        if (auto* const contact = _pointerContacts ? _pointerContacts->Find(_contactCaptureScope) : nullptr)
+        {
+            contact->captured         = control;
+            contact->capturedLifetime = control ? control->GetLifetimeToken() : std::weak_ptr<int>{};
+            contact->capturedBounds   = control ? control->GetBounds() : D2D1_RECT_F{};
+        }
+        return;
+    }
     ++_captureRequestRevision;
     _capturedControl = control;
     _capturedBounds  = control ? control->GetBounds() : D2D1_RECT_F{};
@@ -3855,11 +4026,26 @@ void ControlHost::CaptureMouse(Control* control) noexcept
 
 Control* ControlHost::GetCapturedControl() const noexcept
 {
+    // While the host calls a secondary contact's control, that contact's slot (nothing once the contact has ended).
+    if (_contactCaptureScope.id != 0u)
+    {
+        const auto* const contact = _pointerContacts ? _pointerContacts->Find(_contactCaptureScope) : nullptr;
+        return contact ? contact->LiveCaptured() : nullptr;
+    }
     return _capturedControl;
 }
 
 void ControlHost::ReleaseMouseCapture() noexcept
 {
+    if (_contactCaptureScope.id != 0u)
+    {
+        if (auto* const contact = _pointerContacts ? _pointerContacts->Find(_contactCaptureScope) : nullptr)
+        {
+            contact->captured = nullptr;
+            contact->capturedLifetime.reset();
+        }
+        return;
+    }
     ++_captureRequestRevision;
     _capturedControl = nullptr;
     if (_hwnd && GetCapture() == _hwnd)
@@ -3917,6 +4103,8 @@ void ControlHost::RememberPointerButtonDown(Control* target, UINT buttonDownMess
     _pendingPointerDoubleClick.pointPx     = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     _pendingPointerDoubleClick.tickMs      = GetTickCount64();
     _pendingPointerDoubleClick.doubleClick = false;
+    if (_pointerContacts)
+        _pointerContacts->doubleClickOwnerId = _pointerDetails.id; // W5.8: the pointer whose click this is
 }
 
 bool ControlHost::ShouldTreatPointerDownAsDoubleClick(Control* target, D2D1_POINT_2F pointDip) const noexcept
@@ -3957,6 +4145,8 @@ void ControlHost::RememberPointerDownDip(Control* target, D2D1_POINT_2F pointDip
         POINT{static_cast<LONG>(std::lround(DipsToPixels(pointDip.x))), static_cast<LONG>(std::lround(DipsToPixels(pointDip.y)))};
     _pendingPointerDoubleClick.tickMs      = GetTickCount64();
     _pendingPointerDoubleClick.doubleClick = false;
+    if (_pointerContacts)
+        _pointerContacts->doubleClickOwnerId = _pointerDetails.id; // W5.8: the pointer whose click this is
 }
 
 HWND ControlHost::GetHwnd() const noexcept
@@ -3972,6 +4162,11 @@ D2D1_RECT_F ControlHost::GetClientBoundsDip() const noexcept
 float ControlHost::GetDpi() const noexcept
 {
     return static_cast<float>(_dpi == 0 ? USER_DEFAULT_SCREEN_DPI : _dpi);
+}
+
+float ControlHost::GetPaintScale() const noexcept
+{
+    return PaintExtentAccess::PixelScale(*this);
 }
 
 float ControlHost::PixelsToDip(float pixels) const noexcept
@@ -4036,7 +4231,12 @@ InputModality ControlHost::GetInputModality() const noexcept
 
 PointerDevice ControlHost::GetPointerDevice() const noexcept
 {
-    return _pointerDevice;
+    return _pointerDetails.device;
+}
+
+const PointerDetails& ControlHost::GetPointerDetails() const noexcept
+{
+    return _pointerDetails;
 }
 
 bool ControlHost::IsKeyboardFocusVisible() const noexcept
@@ -4071,7 +4271,8 @@ uint64_t ControlHost::GetResourceGeneration() const noexcept
 }
 bool ControlHost::HasPendingContentPreparation() const noexcept
 {
-    return _pendingStages.content || _preparedContentResources != GetResourceGeneration() || _preparedContentTypography != GetTypographyRevision();
+    return _pendingStages.content || _contentPreparationWaiting || _preparedContentResources != GetResourceGeneration() ||
+           _preparedContentTypography != GetTypographyRevision();
 }
 
 uint64_t ControlHost::GetInteractionRevision() const noexcept
@@ -4328,7 +4529,10 @@ ID2D1SolidColorBrush* ControlHost::GetSolidBrush(const D2D1_COLOR_F& color) cons
 #endif
 
     const uint32_t key = PackColor(color);
-    const auto it      = _brushCache.find(key);
+    // A color noted in between by the paint's noted-colors scope (W5.4) is drawn exactly, through a transition brush.
+    if (_transitionBrushScopes != 0u && TransitionBrushScope::IsNoted(*this, key, color))
+        return GetTransitionBrush(color, true);
+    const auto it = _brushCache.find(key);
     if (it != _brushCache.end())
     {
         it->second.lastUse = _paintFrame;
@@ -4342,15 +4546,30 @@ ID2D1SolidColorBrush* ControlHost::GetSolidBrush(const D2D1_COLOR_F& color) cons
     // A key draws the exact color it was first asked for with, whoever asks for it later.
     const D2D1_COLOR_F keyColor = it != _brushCache.end() ? it->second.color : color;
     // A transition in progress draws a color no keyed brush holds through the frame's next transition brush, so no brush is
-    // created per animated color; the key keeps only its color (TransitionBrushScope).
-    if (_transitionBrushScopes != 0u)
+    // created per animated color (TransitionBrushScope; a noted-colors scope only for the colors noted in between). Nor is a
+    // key recorded for it (W5.4): an in-between color is drawn for one frame, and an entry per frame's color was an
+    // allocation per animated frame and lasting cache growth. Past the pool's limit the shared fallback brush serves it,
+    // counted, never a keyed entry.
+    if (_transitionBrushScopes != 0u && TransitionBrushScope::TakesTransitionBrush(*this, key, color))
     {
-        if (ID2D1SolidColorBrush* const transition = GetTransitionBrush(keyColor, false))
+        if (! TransitionBrushScope::SharesColors(*this))
+            return GetTransitionBrush(keyColor, true);
+        // W5.5: a plain scope's color that an earlier plain request of this frame took a brush for takes that brush, which
+        // still holds exactly it (_sharedTransitionColors).
+        for (size_t index = 0u; index < _sharedTransitionColorCount; ++index)
         {
-            if (it == _brushCache.end())
-                _brushCache.emplace(key, SolidBrushEntry{nullptr, keyColor, _paintFrame});
-            return transition;
+            const SharedTransitionColor& shared = _sharedTransitionColors[index];
+            if (shared.slot >= _transitionBrushesUsed || _transitionBrushes[shared.slot].get() != shared.brush)
+                continue;
+            const D2D1_COLOR_F held = shared.brush->GetColor();
+            if (held.r == keyColor.r && held.g == keyColor.g && held.b == keyColor.b && held.a == keyColor.a)
+                return shared.brush;
         }
+        const size_t slot                 = _transitionBrushesUsed;
+        ID2D1SolidColorBrush* const brush = GetTransitionBrush(keyColor, true);
+        if (brush && _transitionBrushesUsed == slot + 1u && _sharedTransitionColorCount < kSharedTransitionColors)
+            _sharedTransitionColors[_sharedTransitionColorCount++] = SharedTransitionColor{brush, slot};
+        return brush;
     }
 
     wil::com_ptr<ID2D1SolidColorBrush> brush;
@@ -4392,7 +4611,9 @@ ID2D1SolidColorBrush* ControlHost::GetTransitionBrush(const D2D1_COLOR_F& color,
         ++Detail::Work().frame.brushColorReuses;
         return brush;
     }
-    if (_transitionBrushes.size() < kTransitionBrushLimit)
+    // The pool grows to the frame's need (W5.4: every in-between color of every control moving in the frame), once: the next
+    // frames of the motion reuse it.
+    if (_transitionBrushes.size() < kTransitionBrushPoolLimit)
     {
         wil::com_ptr<ID2D1SolidColorBrush> brush;
         if (SUCCEEDED(CountedCreateSolidColorBrush(_d2dContext, color, brush.addressof())) && brush)
@@ -4407,6 +4628,9 @@ ID2D1SolidColorBrush* ControlHost::GetTransitionBrush(const D2D1_COLOR_F& color,
     }
     if (! orFallback)
         return nullptr;
+    // One shared brush for every request past the pool's limit (or when none can be made): a degradation, counted, in which a
+    // caller that fetched two before drawing draws both in the last color.
+    ++Detail::Work().frame.transitionBrushFallbacks;
     if (! _fallbackBrush)
         static_cast<void>(CountedCreateSolidColorBrush(_d2dContext, color, _fallbackBrush.addressof()));
     if (_fallbackBrush)
@@ -4418,7 +4642,8 @@ void ControlHost::ReleaseBrushes() const noexcept
 {
     _brushCache.clear();
     _transitionBrushes.clear();
-    _transitionBrushesUsed = 0u;
+    _transitionBrushesUsed      = 0u;
+    _sharedTransitionColorCount = 0u;
 }
 
 bool ControlHost::CopyTextToClipboard(std::wstring_view text) const noexcept
@@ -4459,6 +4684,11 @@ TextClipboardPreference ControlHost::GetClipboardPreference() const noexcept
 void ControlHost::DebugSetPointerDevice(PointerDevice device) noexcept
 {
     SetPointerDevice(device);
+}
+
+void ControlHost::DebugSetPointerDetails(const PointerDetails& details) noexcept
+{
+    SetPointerDetails(details);
 }
 
 uint64_t ControlHost::DebugGetInvalidateCount() const noexcept
@@ -5059,8 +5289,6 @@ try
     }
     const uint64_t attachment = _nativeAttachmentRevision;
     const NativeHostCall hostCall(*this);
-    if (Detail::Trace::Listening()) [[unlikely]]
-        TraceWindowHostInput(_trace, msg);
     // W3.7: whether a handler of this host is pumping messages (a pending move then never renders its owed frame from here).
     ++_messageDepth;
     const auto leaveMessage = wil::scope_exit([&]() noexcept
@@ -5068,6 +5296,82 @@ try
         if (hostCall.IsAlive())
             --_messageDepth;
     });
+    // W5.8: every message resolves the capture a control asks for to the host's own, even one that arrives inside a secondary
+    // contact's handler (a nested message loop): only that handler's own calls act on its contact's slot.
+    const ContactCaptureKey outerCaptureScope = std::exchange(_contactCaptureScope, ContactCaptureKey{});
+    // W5.8: a touch or pen contact's client WM_POINTER* message is this host's (UI_InputAndAccessibility.md, "Touch and pen
+    // contacts"): handled here, so DefWindowProc never promotes it to mouse messages. The primary contact's message becomes
+    // the mouse message promotion would have produced and runs the mouse path below with the contact's details; a secondary
+    // contact, a rejected one and an ending are handled whole. The mouse, a touchpad and non-client messages stay Windows'.
+    PointerMessagePlan pointerPlan;
+    const ContactDispatch outerDispatch = _contactDispatch;
+    bool contactFrame                   = _contactDispatch == ContactDispatch::PrimaryNext;
+    _contactDispatch                    = contactFrame ? ContactDispatch::Primary : ContactDispatch::None;
+    // The contact whose event is dispatched: none for any message but a primary contact's own (a mouse message pumped inside a
+    // contact's handler is the mouse's); a synthetic frame (the long press's press and release) keeps the value its caller set.
+    const ContactCaptureKey outerDispatched =
+        _pointerContacts ? std::exchange(_pointerContacts->dispatched, contactFrame ? _pointerContacts->dispatched : ContactCaptureKey{}) : ContactCaptureKey{};
+    // W5.8 review 5 M-a: what this host delivers, for a menu loop the message's handler runs (MenuLoopOpeningContact): no
+    // contact for any message but a primary contact's own; a synthetic frame (the long press's release) is that contact's,
+    // and keeps whether its caller's delivery is the contact's end. Declared before endContactFrame, so the frames
+    // FinishPrimaryContactMessage sends are still this delivery's.
+    const uint32_t frameContactId                      = contactFrame && _pointerContacts ? _pointerContacts->dispatched.id : 0u;
+    const Detail::ContactDelivery* const outerDelivery = Detail::ContactDelivery::Current();
+    Detail::ContactDelivery delivery(*this,
+                                     frameContactId,
+                                     frameContactId != 0u && outerDelivery && outerDelivery->Host() == this && outerDelivery->Id() == frameContactId &&
+                                         outerDelivery->Ending());
+    const auto endContactFrame = wil::scope_exit([&]() noexcept
+    {
+        // The pointer message is the host's whatever the mouse path did with it: DefWindowProc must never promote it.
+        if (pointerPlan.route == PointerMessageRoute::Mouse)
+            handled = true;
+        if (! hostCall.IsAlive())
+            return;
+        _contactDispatch = outerDispatch == ContactDispatch::PrimaryNext ? ContactDispatch::None : outerDispatch;
+        if (_pointerContacts)
+            _pointerContacts->dispatched = outerDispatched;
+        _contactCaptureScope = outerCaptureScope;
+        if (pointerPlan.route != PointerMessageRoute::Mouse)
+            return;
+        // The frames FinishPrimaryContactMessage sends (the long press) are the contact's own: they dispatch its key.
+        if (_pointerContacts)
+            _pointerContacts->dispatched = ContactCaptureKey{pointerPlan.details.id, pointerPlan.generation};
+        FinishPrimaryContactMessage(hwnd, pointerPlan);
+        if (hostCall.IsAlive() && _pointerContacts)
+            _pointerContacts->dispatched = outerDispatched;
+    });
+    if (msg >= WM_POINTERUPDATE && msg <= WM_POINTERCAPTURECHANGED)
+    {
+        // A captured control removed (and perhaps destroyed) since the last message is pruned before any contact path reads it.
+        PruneStaleInteractionStateForMessage();
+        if (! hostCall.IsAlive() || _hwnd != hwnd)
+        {
+            handled = true;
+            return 0;
+        }
+        pointerPlan = RoutePointerMessage(msg, wp, lp);
+        if (pointerPlan.route == PointerMessageRoute::Consumed)
+        {
+            handled = true;
+            if (hostCall.IsAlive())
+                EndPointerHitEvent();
+            return 0;
+        }
+        contactFrame = pointerPlan.route == PointerMessageRoute::Mouse;
+        if (contactFrame)
+        {
+            _contactDispatch = ContactDispatch::Primary;
+            if (_pointerContacts)
+                _pointerContacts->dispatched = ContactCaptureKey{pointerPlan.details.id, pointerPlan.generation};
+            // The contact's own lift (its release, or a long press's click) ends it: a menu that opens there has no
+            // opening contact.
+            delivery.Retarget(pointerPlan.details.id, pointerPlan.finish.has_value());
+        }
+    }
+    if (Detail::Trace::Listening()) [[unlikely]]
+        TraceWindowHostInput(_trace, msg);
+    NoteRestingMouseMessage(msg, wp, lp, contactFrame);
 
     // A pointer event lasts from a client-area WM_SETCURSOR for this window to the end of the next message this host
     // handles, which is the client mouse message Windows delivers with it: any other message this host handles, and that one
@@ -5155,35 +5459,29 @@ try
         return 0;
     }
 
-    MessagePruneSnapshot const messagePruneSnapshot = CaptureMessagePruneSnapshot();
-    if (! CanReuseMessagePruneSnapshot(messagePruneSnapshot))
-    {
-        MessagePrunePass pass{};
-        pass.entry                  = messagePruneSnapshot;
-        pass.serial                 = ++_messagePrunePassSerial;
-        _messagePruneSnapshot.valid = false;
-        CancelStaleCapture(&pass);
-        PruneStaleInteractionState(&pass);
-#if DXUI_ENABLE_DIAGNOSTICS
-        _debugMessagePruneResolverNodeVisitCount += pass.resolverNodeVisits;
-#endif
-        if (CanPublishMessagePrunePass(pass))
-        {
-            MessagePruneSnapshot completed = pass.entry;
-            for (size_t index = 0u; index < completed.observers.size(); ++index)
-            {
-                completed.observers[index].lifetime = pass.validatedObserverLifetimes[index];
-                completed.observers[index].path     = pass.validatedObserverPaths[index];
-            }
-            completed.valid       = true;
-            _messagePruneSnapshot = std::move(completed);
-        }
-    }
+    PruneStaleInteractionStateForMessage();
     if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)
     {
         // A touch or pen contact promoted to this mouse message says so in the extra information of the message being
-        // handled now, and the control that handles it reads the device from the host.
-        SetPointerDevice(PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo()));
+        // handled now, and the control that handles it reads the device from the host. A contact this host handles as
+        // WM_POINTER (W5.8) brings its own details; a promoted message (another window's contact, or Windows' own) is counted.
+        if (pointerPlan.route == PointerMessageRoute::Mouse)
+            SetPointerDetails(pointerPlan.details);
+        else if (! contactFrame)
+        {
+            const PointerDevice device = PointerDeviceFromMessageExtraInfo(GetMessageExtraInfo());
+            if (device != PointerDevice::Mouse)
+                ++Detail::Work().frame.promotedMouseMessages;
+            SetPointerDevice(device);
+            // The mouse's own message: the hover is the mouse's again, and its press counts against a pending long press.
+            if (_pointerContacts)
+            {
+                if (msg == WM_MOUSEMOVE)
+                    _pointerContacts->hoverOwnerId = 0u;
+                if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDBLCLK)
+                    ++_pointerContacts->pressSerial;
+            }
+        }
     }
 
     LRESULT accessibilityResult = 0;
@@ -5403,6 +5701,7 @@ try
             if (minimize)
             {
                 TextLayoutCacheAccess::Release(*this); // a minimized window paints nothing and keeps no retained text layout
+                SurfaceBackdropAccess::Release(*this); // nor any overlay backdrop scratch (W5.12, review L1)
                 _motionHostUnseen = true;              // its motion is caught up by the first frame after the restore (W3.4)
             }
             if (firstMinimize)
@@ -5519,6 +5818,10 @@ try
                 break;
             }
             handled = true;
+            // A deactivated window's touch and pen contacts end (W5.8); the mouse's capture is left as before.
+            EndEveryPointerContact();
+            if (! hostCall.IsAlive() || _hwnd != hwnd)
+                return 0;
             OnKillFocus(false);
             return 0;
         case WM_ACTIVATEAPP:
@@ -5527,6 +5830,9 @@ try
                 break;
             }
             handled = true;
+            EndEveryPointerContact();
+            if (! hostCall.IsAlive() || _hwnd != hwnd)
+                return 0;
             OnKillFocus(false);
             return 0;
         case WM_MOUSEACTIVATE: handled = true; return MA_ACTIVATE;
@@ -5550,17 +5856,25 @@ try
             const auto point = D2D1::Point2F(PixelsToDip(static_cast<float>(client.x)), PixelsToDip(static_cast<float>(client.y)));
             if (HandleTooltipInspectionPointer(msg, point))
                 return 0;
-            TRACKMOUSEEVENT tme{};
-            tme.cbSize    = sizeof(tme);
-            tme.dwFlags   = TME_LEAVE | (nonClient ? TME_NONCLIENT : 0u);
-            tme.hwndTrack = hwnd;
-            TrackMouseEvent(&tme);
+            // A touch or pen contact (W5.8) does not move the cursor: its WM_POINTERLEAVE ends its hover, not the mouse's leave.
+            if (! contactFrame)
+            {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize    = sizeof(tme);
+                tme.dwFlags   = TME_LEAVE | (nonClient ? TME_NONCLIENT : 0u);
+                tme.hwndTrack = hwnd;
+                TrackMouseEvent(&tme);
+            }
             if (nonClient)
             {
                 ++_pointerMoveRevision;
                 UpdateHover(point, 0u);
                 return 0;
             }
+            // W5.8: the mouse never drives a primary contact's gesture, nor the rest of its own consumed press; consumed here,
+            // its move never replaces or merges with a contact's pending move.
+            if (! contactFrame && PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Move, static_cast<UINT>(wp)))
+                return 0;
             // W3.7: while a frame is in flight the move waits for the next paced frame, merged with any move already waiting.
             if (DeferPointerMove(wp, lp))
                 return 0;
@@ -5605,6 +5919,9 @@ try
         case WM_MOUSELEAVE:
         {
             handled = msg == WM_MOUSELEAVE;
+            // W5.8 review 5: the mouse left without the host holding its capture, so a held press's release never comes here.
+            if (msg == WM_MOUSELEAVE && ! _capturedControl)
+                _mouseHeld = false;
             if (HandleTooltipInspectionPointer(msg, D2D1::Point2F()))
                 return 0;
             Control* const originalRoot     = _root.get();
@@ -5638,9 +5955,29 @@ try
         case WM_MBUTTONDOWN:
         {
             SetInputModality(InputModality::Pointer);
+            // W5.8: a primary contact's gesture, or the rest of a consumed mouse press, consumes the middle press too.
+            if (PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
+            {
+                handled = true;
+                return 0;
+            }
             const auto point = PointFromLParam(lp);
             Control* target  = _capturedControl ? _capturedControl : HitTestControl(point);
-            handled          = target && target->OnMouseMiddleDown(*this, point, static_cast<UINT>(wp));
+            // One control serves one pointer at a time (W5.8): a middle press on a control a contact's slot holds is consumed.
+            if (! _capturedControl && HoldsAnyPointerCapture(target))
+            {
+                PointerContactAccess::ConsumePress(*this, 0u);
+                handled = true;
+                return 0;
+            }
+            const auto local = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+            // W5.8 reviews 5 and 6: a handled mouse press holds the mouse, marked before its handler so a clear inside it sticks.
+            const bool marks                        = target && local;
+            const std::weak_ptr<int> targetLifetime = marks ? target->GetLifetimeToken() : std::weak_ptr<int>{};
+            const bool heldBefore                   = marks && PointerContactAccess::MarkMouseHeld(*this);
+            handled                                 = marks && target->OnMouseMiddleDown(*this, *local, static_cast<UINT>(wp));
+            if (marks && hostCall.IsAlive() && (! handled || targetLifetime.expired()))
+                PointerContactAccess::RestoreMouseHeld(*this, heldBefore);
             if (handled)
                 return 0;
             break;
@@ -5648,9 +5985,20 @@ try
         case WM_MBUTTONUP:
         {
             // The release reaches the control as its press did; a gesture holding the capture consumes it either way.
-            const auto point          = PointFromLParam(lp);
-            Control* const target     = _capturedControl ? _capturedControl : HitTestControl(point);
-            const bool controlHandled = target && target->OnMouseMiddleUp(*this, point, static_cast<UINT>(wp));
+            if (PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
+            {
+                handled = true;
+                return 0;
+            }
+            const auto point      = PointFromLParam(lp);
+            Control* const target = _capturedControl ? _capturedControl : HitTestControl(point);
+            if (! _capturedControl && HoldsAnyPointerCapture(target))
+            {
+                handled = true; // W5.8: a release over a control another pointer holds is not its own
+                return 0;
+            }
+            const auto local          = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+            const bool controlHandled = target && local && target->OnMouseMiddleUp(*this, *local, static_cast<UINT>(wp));
             handled                   = controlHandled || _capturedControl != nullptr;
             if (handled)
                 return 0;
@@ -5663,6 +6011,10 @@ try
         {
             handled = true;
             SetInputModality(InputModality::Pointer);
+            // W5.8: while a contact is pressed as primary the gesture is that contact's; the rest of a consumed mouse press
+            // stays consumed.
+            if (! contactFrame && PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Down, static_cast<UINT>(wp)))
+                return 0;
             const D2D1_POINT_2F point = PointFromLParam(lp);
             if (HandleTooltipInspectionPointer(msg, point))
                 return 0;
@@ -5690,6 +6042,14 @@ try
             {
                 target = HitTestControl(point);
             }
+            // One control serves one pointer at a time (W5.8): a press of the mouse or of a new primary contact on a control a
+            // contact's capture slot holds is consumed, and so is the rest of that pointer's gesture there (no capture is taken).
+            if (! pressInGesture && HoldsAnyPointerCapture(target))
+            {
+                // The refused pointer stays refused until it ends (a contact: rejected; the mouse: until its buttons are up).
+                PointerContactAccess::ConsumePress(*this, contactFrame && _pointerContacts ? _pointerContacts->dispatched.id : 0u);
+                return 0;
+            }
             const bool rightButton = msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK;
             // Many DxUi hosts attach to existing STATIC/custom windows that never emit
             // WM_*BUTTONDBLCLK, so detect the second down here and route it through the
@@ -5699,10 +6059,21 @@ try
             const bool doubleClick                  = ! tripleClick && (IsPointerDoubleClickMessage(msg) || sameClickSequence);
             const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
             const uint64_t focusBeforeDispatch      = _focusRequestRevision;
-            const bool controlHandled               = target && (tripleClick   ? target->OnMouseTripleClick(*this, point, rightButton, static_cast<UINT>(wp))
-                                                                 : doubleClick ? target->OnMouseDoubleClick(*this, point, rightButton, static_cast<UINT>(wp))
-                                                                               : target->OnMouseDown(*this, point, rightButton, static_cast<UINT>(wp)));
-            Control* liveControl                    = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
+            const auto local                        = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+            // W5.8 reviews 5 and 6: a handled mouse press holds the mouse (never a contact's frame), marked before its handler so
+            // a clear inside it (a deactivation, the end of a menu loop it ran) sticks; a press that holds nothing restores it.
+            const bool marksMouse      = ! contactFrame && target && local;
+            const bool mouseHeldBefore = marksMouse && PointerContactAccess::MarkMouseHeld(*this);
+            const auto unmarkMouse     = [&]() noexcept
+            {
+                if (marksMouse)
+                    PointerContactAccess::RestoreMouseHeld(*this, mouseHeldBefore);
+            };
+            const bool controlHandled = target && local &&
+                                        (tripleClick   ? target->OnMouseTripleClick(*this, *local, rightButton, static_cast<UINT>(wp))
+                                         : doubleClick ? target->OnMouseDoubleClick(*this, *local, rightButton, static_cast<UINT>(wp))
+                                                       : target->OnMouseDown(*this, *local, rightButton, static_cast<UINT>(wp)));
+            Control* liveControl      = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
             if (IsContextMenuDiagnosticsEnabled())
             {
                 const POINT messagePointPx{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -5737,10 +6108,13 @@ try
                                            DescribeWindowHostTraceControl(_hoveredControl),
                                            DescribeWindowHostTraceControl(_capturedControl));
             }
+            if (! controlHandled || ! liveControl)
+                unmarkMouse();
             if (controlHandled && liveControl)
             {
                 if (IsTooltipInspectionActive())
                 {
+                    unmarkMouse();
                     ClearPendingPointerDoubleClick();
                     return 0;
                 }
@@ -5763,12 +6137,17 @@ try
                 liveControl = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
                 if (! liveControl)
                 {
+                    unmarkMouse();
                     ClearPendingPointerDoubleClick();
                     return 0;
                 }
                 if (PressStillOwnsPointer(*this, rightButton))
                 {
                     CaptureMouse(liveControl);
+                }
+                else
+                {
+                    unmarkMouse();
                 }
                 if (tripleClick || (doubleClick && rightButton))
                 {
@@ -5801,7 +6180,9 @@ try
         case WM_LBUTTONUP:
         case WM_RBUTTONUP:
         {
-            handled                   = true;
+            handled = true;
+            if (! contactFrame && PointerContactAccess::ConsumeNativeMouseInput(*this, PointerContactAccess::MouseInput::Up, static_cast<UINT>(wp)))
+                return 0;
             const D2D1_POINT_2F point = PointFromLParam(lp);
             if (HandleTooltipInspectionPointer(msg, point))
                 return 0;
@@ -5810,13 +6191,16 @@ try
             if (! target)
             {
                 target = HitTestControl(point);
+                // A release over a control another pointer's capture slot holds is not its own (W5.8): consumed.
+                if (HoldsAnyPointerCapture(target))
+                    return 0;
             }
             const bool rightButton                  = msg == WM_RBUTTONUP;
             const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
             bool controlHandled                     = false;
-            if (target)
+            if (const auto local = RenderEffectsAccess::PointFor(target, point); target && local) // W5.3: its own coordinates
             {
-                controlHandled = target->OnMouseUp(*this, point, rightButton, static_cast<UINT>(wp));
+                controlHandled = target->OnMouseUp(*this, *local, rightButton, static_cast<UINT>(wp));
             }
             Control* const liveControl = RevalidateDispatchedControl(targetLifetime, _root.get(), target);
             // A control that reports its own record changes (W8.2) leaves nothing for a whole-window republish to find.
@@ -5889,7 +6273,8 @@ try
                     alt = GetKeyState(VK_MENU) < 0;
                 }
                 const UINT modifiers = wheelKeys | (alt ? kModifierAlt : 0u);
-                handled              = target->OnMouseWheel(*this, point, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)), modifiers);
+                const auto local     = RenderEffectsAccess::PointFor(target, point); // W5.3: in the target's own coordinates
+                handled              = local && target->OnMouseWheel(*this, *local, static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)), modifiers);
                 // A scroll moves what the window shows: bounds, offscreen state and point hits are published again.
                 if (handled)
                     RefreshWindowHostAccessibilitySnapshot(_hwnd, this);
@@ -6122,6 +6507,7 @@ try
             handled = false;
             return 0;
         case WM_CAPTURECHANGED:
+        {
             handled = true;
             if (_releasingTooltipDismissCapture)
             {
@@ -6131,7 +6517,16 @@ try
             {
                 return 0;
             }
+            // Another window took the capture (a menu loop, a drag and drop, a modal size or move): every touch and pen contact
+            // ends too (W5.8), each control told once. The host's own release (lParam NULL) ends only the host's capture.
+            const Control* const told = _capturedControl;
             CancelCapturedControlInteraction();
+            if (const HWND gaining = reinterpret_cast<HWND>(lp); gaining && gaining != hwnd && hostCall.IsAlive() && _hwnd == hwnd)
+                ResetPointerContacts(true, told);
+            else if (! gaining && hostCall.IsAlive())
+                _mouseHeld = false; // W5.8 review 5: the release of a held mouse press may never come here
+            if (! hostCall.IsAlive() || _hwnd != hwnd)
+                return 0;
             // The capture-lost callback runs application code, which may remove or replace the hovered control. Resolve
             // the hover observer through the live tree before touching it; a removed control is never dereferenced.
             if (_hoveredControl)
@@ -6154,16 +6549,26 @@ try
             OnTooltipScheduleChanged();
             Invalidate();
             return 0;
+        }
         case WM_CANCELMODE:
+        {
             handled = true;
             if (HandleTooltipInspectionPointer(msg, D2D1::Point2F()))
             {
                 return 0;
             }
+            // Every touch and pen contact ends with the mouse's gesture (W5.8), each control told once.
+            const Control* const told = _capturedControl;
             CancelCapturedControlInteraction();
+            if (! hostCall.IsAlive() || _hwnd != hwnd)
+                return 0;
+            ResetPointerContacts(true, told);
+            if (! hostCall.IsAlive() || _hwnd != hwnd)
+                return 0;
             ClearPendingPointerDoubleClick();
             ClearTooltip();
             return 0;
+        }
         case WM_NCDESTROY:
             handled = true;
             ReleaseMouseCapture();
@@ -6557,6 +6962,9 @@ bool ControlHost::EnsureDeviceResources() noexcept
         ReleaseTopLevelDxgiFactory();
         CancelPreparedContent();
         CancelPreparedVisualContent();
+        // W5.9: the layers were made on the old device and go with its target, uncommitted: the new chain's first present and its
+        // content commit replace everything the old target showed (round 2a, review finding 6).
+        CompositionLayersAccess::ReleaseAll(*this, false);
         DiscardSizeDependentResources(L"shared-generation-change");
         // A new device: the brushes of the old device context go with it.
         ReleaseBrushes();
@@ -7040,6 +7448,9 @@ void ControlHost::PrepareForSwapChainResize() noexcept
         _frameEndWork |= FrameEndWork::kResetTarget;
         return;
     }
+    // W5.9: the compositor layers are demoted at a resize, a DPI change and every discard (their subtrees paint in the main surface
+    // again; the frame after these is whole); a visual goes once a presented frame holds its subtree (round 2a, review finding 6).
+    CompositionLayersAccess::DemoteAll(*this);
     if (_d2dContext && _targetBitmap)
     {
         // EndDraw has already submitted D2D work.  Flushing the D2D context
@@ -7115,6 +7526,8 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
         return;
     _releasedWhileUnseen     = true;
     _frameReadyForShow.valid = false;
+    // W5.9: the compositor layers go first, inside the commit below when there is one.
+    CompositionLayersAccess::ReleaseAll(*this, ! (_dcompVisual && _dcompDevice));
     // A composition visual keeps its content alive: without this the released chain's buffers stay allocated.
     if (_dcompVisual && _dcompDevice)
     {
@@ -7352,6 +7765,7 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     }
     ++_resourceGeneration;
     _contentGeometryChanged = false;
+    CompositionLayersAccess::ReleaseAll(*this, true); // W5.9: before the device, context and visuals they were made on
     if (_d2dContext || _targetBitmap || _swapChain || _d3dContext)
     {
         PrepareForSwapChainResize();
@@ -7361,6 +7775,7 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     ReleaseBrushes();
     _brushFailureLogKeys.clear();
     _fallbackBrush.reset();
+    SurfaceBackdropAccess::Release(*this); // W5.12: the backdrop pyramid was made on this device
     _targetBitmap.reset();
     ReleaseFramePacerChain();
     _compositionContent = CompositionContent::None;
@@ -7382,9 +7797,51 @@ void ControlHost::DiscardDeviceResources(bool cancelPrepared) noexcept
     ReleaseTopLevelDxgiFactory();
 }
 
+void ControlHost::EndTransitionBrushFrame(bool wholeFrame) noexcept
+{
+    // A painted frame that drew no transition color returns the pool to its first kTransitionBrushLimit brushes (W5.4) when it
+    // was a whole frame, when no motion is pending in the frame schedule (nothing can ask for the brushes at the next frame: a
+    // motion's landing frame on a view that then goes idle, with no further frame), or when it is the
+    // kTransitionBrushIdleFrames-th such frame in a row (a view that keeps animating something else through region frames;
+    // review A, L-A5). A motion of many controls keeps its pool for its whole run: each of its frames draws.
+    _framesWithoutTransitionBrush = _transitionBrushesUsed != 0u ? 0u : std::min(_framesWithoutTransitionBrush + 1u, kTransitionBrushIdleFrames);
+    if (_transitionBrushesUsed == 0u && _transitionBrushes.size() > kTransitionBrushLimit)
+    {
+        // Pending motion: a request that asks for frames or is tagged as motion (a deadline alone, such as a caret's blink, is
+        // none).
+        const auto motionPending = [this]() noexcept
+        {
+            return std::any_of(_tickRequests.begin(), _tickRequests.end(), [](const TickRequest& request) noexcept {
+                return ! request.lifetime.expired() && (request.motion || request.kind != TickRequestKind::Deadline);
+            });
+        };
+        if (wholeFrame || _framesWithoutTransitionBrush == kTransitionBrushIdleFrames || ! motionPending())
+            _transitionBrushes.resize(kTransitionBrushLimit);
+    }
+    // The table's first kTransitionBrushLimit places are made at the end of the host's first painted frame, outside any
+    // animated frame: the first fading frame of a motion then allocates nothing (W5.5, round 2b). Only a frame that needs more
+    // brushes than that grows it.
+    if (_transitionBrushes.capacity() == 0u)
+    {
+        try
+        {
+            _transitionBrushes.reserve(kTransitionBrushLimit);
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
+    _transitionBrushesUsed      = 0u;
+    _sharedTransitionColorCount = 0u;
+}
+
 void ControlHost::TrimCaches(bool fullFrame) noexcept
 {
+    // The transition brushes are judged at the end of each painted frame (EndTransitionBrushFrame); a frame that ended early
+    // starts the next one with none in use.
     _transitionBrushesUsed      = 0u;
+    _sharedTransitionColorCount = 0u;
     const bool brushesOverBound = _brushCache.size() > kSolidBrushCacheLimit;
     const bool formatsOverBound = _configuredTextFormats.size() > kConfiguredTextFormatCacheLimit;
     // Ordinarily a region retains the cache frame for controls it does not draw. Under pressure it ages the maps as a
@@ -7421,31 +7878,45 @@ void ControlHost::TrimCaches(bool fullFrame) noexcept
 #if defined(_DEBUG)
 namespace
 {
-// Whether `format` still has the properties the retained `layout` was created with, those the key does not hash included.
-[[nodiscard]] bool RetainedLayoutMatchesFormat(IDWriteTextLayout& layout, IDWriteTextFormat& format) noexcept
+// A hash of the properties of `format` that the retained table's key does not hash. A layout answers with the properties of the
+// format it was made from, so the hash taken from an entry's new layout is compared with the format of every later hit
+// (RetainedTextLayout::debugFormatHash), whether the entry then holds its layout or glyph runs (W6.5).
+[[nodiscard]] uint64_t RetainedFormatHash(IDWriteTextFormat& format) noexcept
 {
-    DWRITE_TRIMMING layoutTrimming{}, formatTrimming{};
-    wil::com_ptr<IDWriteInlineObject> layoutSign, formatSign;
-    DWRITE_LINE_SPACING_METHOD layoutMethod{}, formatMethod{};
-    float layoutSpacing = 0.0f, layoutBaseline = 0.0f, formatSpacing = 0.0f, formatBaseline = 0.0f;
-    std::array<wchar_t, 128> layoutName{}, formatName{};
-    if (FAILED(layout.GetTrimming(&layoutTrimming, layoutSign.put())) || FAILED(format.GetTrimming(&formatTrimming, formatSign.put())) ||
-        FAILED(layout.GetLineSpacing(&layoutMethod, &layoutSpacing, &layoutBaseline)) ||
-        FAILED(format.GetLineSpacing(&formatMethod, &formatSpacing, &formatBaseline)))
-        return true; // nothing to compare
-    if (layoutTrimming.granularity != formatTrimming.granularity || layoutTrimming.delimiter != formatTrimming.delimiter ||
-        layoutTrimming.delimiterCount != formatTrimming.delimiterCount || layoutSign.get() != formatSign.get() || layoutMethod != formatMethod ||
-        layoutSpacing != formatSpacing || layoutBaseline != formatBaseline || layout.GetFlowDirection() != format.GetFlowDirection() ||
-        layout.GetIncrementalTabStop() != format.GetIncrementalTabStop())
-        return false;
-    if (SUCCEEDED(layout.GetLocaleName(layoutName.data(), static_cast<UINT32>(layoutName.size()))) &&
-        SUCCEEDED(format.GetLocaleName(formatName.data(), static_cast<UINT32>(formatName.size()))) && std::wstring_view(layoutName.data()) != formatName.data())
-        return false;
-    if (SUCCEEDED(layout.GetFontFamilyName(layoutName.data(), static_cast<UINT32>(layoutName.size()))) &&
-        SUCCEEDED(format.GetFontFamilyName(formatName.data(), static_cast<UINT32>(formatName.size()))) &&
-        std::wstring_view(layoutName.data()) != formatName.data())
-        return false;
-    return true;
+    uint64_t hash   = 0xCBF29CE484222325ull;
+    const auto feed = [&hash](const void* data, size_t bytes) noexcept
+    {
+        const auto* const at = static_cast<const unsigned char*>(data);
+        for (size_t index = 0u; index < bytes; ++index)
+            hash = (hash ^ at[index]) * 0x100000001B3ull;
+    };
+    DWRITE_TRIMMING trimming{};
+    wil::com_ptr<IDWriteInlineObject> sign;
+    if (SUCCEEDED(format.GetTrimming(&trimming, sign.put())))
+    {
+        feed(&trimming, sizeof(trimming));
+        const auto signAddress = reinterpret_cast<uintptr_t>(sign.get());
+        feed(&signAddress, sizeof(signAddress));
+    }
+    DWRITE_LINE_SPACING_METHOD method{};
+    float spacing = 0.0f, baseline = 0.0f;
+    if (SUCCEEDED(format.GetLineSpacing(&method, &spacing, &baseline)))
+    {
+        feed(&method, sizeof(method));
+        feed(&spacing, sizeof(spacing));
+        feed(&baseline, sizeof(baseline));
+    }
+    const DWRITE_FLOW_DIRECTION flow = format.GetFlowDirection();
+    const float tabStop              = format.GetIncrementalTabStop();
+    feed(&flow, sizeof(flow));
+    feed(&tabStop, sizeof(tabStop));
+    std::array<wchar_t, 128> name{};
+    if (SUCCEEDED(format.GetLocaleName(name.data(), static_cast<UINT32>(name.size()))))
+        feed(name.data(), std::wstring_view(name.data()).size() * sizeof(wchar_t));
+    name.fill(L'\0');
+    if (SUCCEEDED(format.GetFontFamilyName(name.data(), static_cast<UINT32>(name.size()))))
+        feed(name.data(), std::wstring_view(name.data()).size() * sizeof(wchar_t));
+    return hash;
 }
 } // namespace
 #endif
@@ -7455,6 +7926,9 @@ namespace
 // W9.5: a region paint ends a generation of the host's text layout table for the strings inside its region; off, as before
 // (Detail::SetTextLayoutRegionReleaseForTest).
 bool g_textLayoutRegionRelease = true;
+// W6.5: a new retained string keeps the glyph runs captured from its layout in place of the layout; off, as before
+// (Detail::SetTextGlyphRunsEnabledForTest).
+bool g_textGlyphRuns = true;
 // The region paints in a row that must paint over an entry's place without drawing it before it is released.
 constexpr uint8_t kTextLayoutRegionAbsences = 2u;
 // RetainedTextLayout::placeFlags. kTextLayoutPlaceKept: the last draw showed no ink and kept the place (or gave one to an entry
@@ -7543,6 +8017,16 @@ void SetTextLayoutRegionReleaseForTest(bool enabled) noexcept
 bool TextLayoutRegionReleaseEnabled() noexcept
 {
     return g_textLayoutRegionRelease;
+}
+
+void SetTextGlyphRunsEnabledForTest(bool enabled) noexcept
+{
+    g_textGlyphRuns = enabled;
+}
+
+bool TextGlyphRunsEnabled() noexcept
+{
+    return g_textGlyphRuns;
 }
 
 void GetTextLayoutPlaceTotalsForTest(uint64_t& kept, uint64_t& control, uint64_t& nowhere) noexcept
@@ -7748,6 +8232,43 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
             SetSecondAbsences(entry, 0u);
             entry.placeFlags |= kTextLayoutSecondJoined | kTextLayoutDrawnSecond;
         };
+        // W6.5: whether glyph runs reproduce this draw. They reproduce DrawTextLayout's snapping of the baseline under an
+        // axis-aligned transform with positive scales; a mirrored, rotated or skewed transform, or a draw without snapping,
+        // needs the layout.
+        const auto runsDrawThis = [&]() noexcept
+        {
+            D2D1_MATRIX_3X2_F current{};
+            target->GetTransform(&current);
+            return (options & D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) == 0 && current._12 == 0.0f && current._21 == 0.0f && current._11 > 0.0f && current._22 > 0.0f;
+        };
+        // Draws a live entry at the box's origin: from its captured runs when it holds them and they reproduce this draw (with
+        // the box clipped per primitive as D2D1_DRAW_TEXT_OPTIONS_CLIP clips it), otherwise with its layout. An entry held as
+        // runs that meets a draw they cannot make gets its layout back, rebuilt once and kept until the entry is released.
+        const auto drawEntry = [&](ControlHost::RetainedTextLayout& entry)
+        {
+            const D2D1_POINT_2F origin = D2D1::Point2F(rect.left, rect.top);
+            if (const Detail::CellGlyphRuns* const runs = entry.ink.GlyphRuns())
+            {
+                const Detail::CellGlyphRunDrawOptions runOptions{Detail::CellGlyphRunSnap::Vertical,
+                                                                 (options & D2D1_DRAW_TEXT_OPTIONS_CLIP) != 0 ? Detail::CellGlyphRunClip::PerPrimitive
+                                                                                                              : Detail::CellGlyphRunClip::Never};
+                if (runsDrawThis() && Detail::DrawCellGlyphRuns(*target, *runs, origin, brush, runOptions))
+                {
+                    ++Detail::Work().text.textGlyphRunDraws;
+                    return;
+                }
+                wil::com_ptr<IDWriteTextLayout> rebuilt;
+                if (FAILED(CountedCreateTextLayout(factory, text.data(), static_cast<UINT32>(text.size()), format, width, height, rebuilt.put())) || ! rebuilt)
+                {
+                    drawText();
+                    return;
+                }
+                ++Detail::Work().text.textGlyphRunRebuilds;
+                ReleaseInk(host, entry);
+                entry.ink.SetLayout(std::move(rebuilt));
+            }
+            target->DrawTextLayout(origin, entry.ink.Layout(), brush, options);
+        };
         bool hit    = false;
         auto& entry = FindTextLayoutEntry(host._textLayoutCache,
                                           keyHash,
@@ -7761,20 +8282,20 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         {
 #if defined(_DEBUG)
             // Host text formats are immutable once created: the key holds a format by identity and hashes only some of its
-            // properties. A layout keeps every property of the format it was made from, so a hit compares the rest.
-            if (! RetainedLayoutMatchesFormat(*entry.layout, *format))
+            // properties. The entry kept a hash of the rest from its layout when it was made, so a hit compares them.
+            if (entry.debugFormatHash != RetainedFormatHash(*format))
                 Debug::Error(L"DxUi::ControlHost: a text format changed after a retained layout was made from it; host formats must not change.");
 #endif
             ++Detail::Work().text.textLayoutCacheHits;
             entry.lastUse = generation;
             notePlace(entry, inkPixels(entry.overhang), ! ownTarget);
             noteInk(entry.overhang);
-            target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
+            drawEntry(entry);
             return;
         }
         // At the bound a full set offers the least recently used way; when this paint drew every way, evicting one would
         // lay its string out again later in the paint, so the string is drawn without retention instead.
-        if (entry.layout && entry.lastUse == generation)
+        if (entry.ink && entry.lastUse == generation)
         {
             ++Detail::Work().text.textLayoutCacheOverflows;
             drawText();
@@ -7798,7 +8319,7 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         // W9.5: the string laid out again where a region paint released it (that slot of its set still holds its key).
         const auto ways = std::span(host._textLayoutCache).subspan(FindTextLayoutSetStart(keyHash, host._textLayoutCache.size()), kTextLayoutWays);
         for (ControlHost::RetainedTextLayout& way : ways)
-            if (way.releasedByRegion && ! way.layout && way.keyHash == keyHash && way.width == width && way.height == height &&
+            if (way.releasedByRegion && ! way.ink && way.keyHash == keyHash && way.width == width && way.height == height &&
                 EqualRect(&way.drawnPx, &placePx) != FALSE && way.text == text)
             {
                 ++Detail::Work().text.textLayoutCacheRegionRemisses;
@@ -7807,8 +8328,39 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
             }
         ReserveTextStorage(entry.text, text.size());
         entry.text.assign(text);
-        entry.format           = format;
-        entry.layout           = std::move(layout);
+        entry.format = format;
+#if defined(_DEBUG)
+        entry.debugFormatHash = RetainedFormatHash(*layout);
+#endif
+        ReleaseInk(host, entry); // the way this string takes may still hold an evicted string's runs
+        entry.ink.SetLayout(std::move(layout));
+        // W6.5: a layout that draws nothing but plain outline glyph runs on one line is kept as those runs, about 6 bytes a
+        // glyph, and released (about 18 KB of DirectWrite storage). A layout that draws more (an underline, an inline object
+        // such as a trimming sign, a colour or bitmap font, sideways text, several lines) is refused and kept; so is one first
+        // drawn where the runs cannot reproduce the draw. The test seam keeps every layout. The runs' storage is a released
+        // entry's when the table keeps one (TextLayoutCacheAccess::ReleaseInk), so a scroll step captures without allocating.
+        if (g_textGlyphRuns && runsDrawThis())
+        {
+            ++Detail::Work().text.textGlyphRunCaptures;
+            auto& spares = host._textGlyphRunSpares;
+            if (spares.capacity() == 0u)
+                spares.reserve(kTextGlyphRunSpareLimit);
+            std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs;
+            if (! spares.empty())
+            {
+                runs = std::move(spares.back());
+                spares.pop_back();
+            }
+            else
+                runs.reset(new Detail::CellGlyphRuns());
+            if (Detail::CaptureCellGlyphRuns(*entry.ink.Layout(), *runs, text.size()))
+                entry.ink.SetGlyphRuns(std::move(runs));
+            else
+            {
+                ++Detail::Work().text.textGlyphRunRefusals;
+                KeepSpare(host, std::move(runs));
+            }
+        }
         entry.keyHash          = keyHash;
         entry.lastUse          = generation;
         entry.width            = width;
@@ -7823,7 +8375,7 @@ void TextLayoutCacheAccess::DrawBox(ControlHost& host,
         entry.regionAbsences   = 0u;
         noteInk(entry.overhang);
         ++Detail::Work().text.textLayoutCacheMisses;
-        target->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), entry.layout.get(), brush, options);
+        drawEntry(entry);
     }
     catch (const std::bad_alloc&)
     {
@@ -7893,9 +8445,9 @@ void TextLayoutCacheAccess::EndPaint(ControlHost& host) noexcept
     EndTextLayoutPaint(host._textLayoutCache,
                        host._textLayoutPaintGeneration,
                        kTextLayoutCacheInitialEntries,
-                       [](ControlHost::RetainedTextLayout& entry) noexcept
+                       [&host](ControlHost::RetainedTextLayout& entry) noexcept
     {
-        entry.layout.reset();
+        ReleaseInk(host, entry);
         entry.format.reset();
         // A whole paint that does not draw a string shows it nowhere: a later miss of it is not a region's early release.
         entry.releasedByRegion = false;
@@ -7918,7 +8470,7 @@ void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
         uint64_t released = 0u;
         for (ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
         {
-            if (! entry.layout)
+            if (! entry.ink)
                 continue;
             // Each place this paint painted over without drawing the string there counts an absence. An entry placed nowhere
             // (an empty place) is absent from every completed region paint that does not draw it.
@@ -7941,7 +8493,7 @@ void TextLayoutCacheAccess::CountRegionAbsences(ControlHost& host) noexcept
             const bool secondDropped = secondPlaced && secondAbsences >= kTextLayoutRegionAbsences;
             if (firstDropped && (! secondPlaced || secondDropped) && ! drawn)
             {
-                entry.layout.reset();
+                ReleaseInk(host, entry);
                 entry.format.reset();
                 entry.releasedByRegion = true;
                 ++released;
@@ -7973,12 +8525,29 @@ void TextLayoutCacheAccess::Release(ControlHost& host) noexcept
     static_assert(sizeof(ControlHost::RetainedTextLayout) == 128u);
 #endif
     std::vector<ControlHost::RetainedTextLayout>().swap(host._textLayoutCache);
+    decltype(host._textGlyphRunSpares)().swap(host._textGlyphRunSpares);
+}
+
+void TextLayoutCacheAccess::KeepSpare(ControlHost& host, std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs) noexcept
+{
+    if (! runs)
+        return;
+    runs->Clear();
+    // The spares' storage is reserved at the first capture, so keeping one never allocates; beyond the bound the runs are freed.
+    auto& spares = host._textGlyphRunSpares;
+    if (spares.size() < spares.capacity())
+        spares.push_back(std::move(runs));
+}
+
+void TextLayoutCacheAccess::ReleaseInk(ControlHost& host, ControlHost::RetainedTextLayout& entry) noexcept
+{
+    KeepSpare(host, entry.ink.TakeGlyphRuns());
+    entry.ink.Reset();
 }
 
 size_t TextLayoutCacheAccess::Entries(const ControlHost& host) noexcept
 {
-    return static_cast<size_t>(
-        std::ranges::count_if(host._textLayoutCache, [](const ControlHost::RetainedTextLayout& entry) { return entry.layout != nullptr; }));
+    return static_cast<size_t>(std::ranges::count_if(host._textLayoutCache, [](const ControlHost::RetainedTextLayout& entry) { return entry.IsLive(); }));
 }
 
 uint64_t TextLayoutCacheAccess::ResidentBytes(const ControlHost& host) noexcept
@@ -7988,9 +8557,24 @@ uint64_t TextLayoutCacheAccess::ResidentBytes(const ControlHost& host) noexcept
     constexpr size_t inlineCapacity = (16u / sizeof(wchar_t)) - 1u;
     uint64_t bytes                  = uint64_t(host._textLayoutCache.capacity()) * sizeof(ControlHost::RetainedTextLayout);
     for (const ControlHost::RetainedTextLayout& entry : host._textLayoutCache)
+    {
         if (entry.text.capacity() > inlineCapacity)
             bytes += uint64_t(entry.text.capacity() + 1u) * sizeof(wchar_t);
+        // W6.5: captured glyph runs are DxUi's own storage, counted by capacity (a layout's is DirectWrite's, not seen here).
+        if (const Detail::CellGlyphRuns* const runs = entry.ink.GlyphRuns())
+            bytes += runs->ResidentBytes();
+    }
+    // The spare run storage released entries left for the next captures.
+    bytes += uint64_t(host._textGlyphRunSpares.capacity()) * sizeof(void*);
+    for (const auto& spare : host._textGlyphRunSpares)
+        bytes += spare->ResidentBytes();
     return bytes;
+}
+
+size_t TextLayoutCacheAccess::GlyphRunEntries(const ControlHost& host) noexcept
+{
+    return static_cast<size_t>(
+        std::ranges::count_if(host._textLayoutCache, [](const ControlHost::RetainedTextLayout& entry) { return entry.ink.GlyphRuns() != nullptr; }));
 }
 
 void DrawHostText(ControlHost& host,
@@ -8043,14 +8627,14 @@ size_t ControlHost::DebugCountGlyphRunEligibleTextLayouts() const noexcept
     size_t eligible = 0u;
     for (const RetainedTextLayout& entry : _textLayoutCache)
     {
-        if (! entry.layout || ! entry.format || std::ranges::any_of(entry.text, [](wchar_t unit) { return IS_HIGH_SURROGATE(unit); }))
+        if (! entry.ink.Layout() || ! entry.format || std::ranges::any_of(entry.text, [](wchar_t unit) { return IS_HIGH_SURROGATE(unit); }))
             continue;
         DWRITE_TRIMMING trimming{};
         wil::com_ptr<IDWriteInlineObject> sign;
         DWRITE_LINE_METRICS line{};
         UINT32 lines = 0u;
         if (SUCCEEDED(entry.format->GetTrimming(&trimming, sign.put())) && trimming.granularity == DWRITE_TRIMMING_GRANULARITY_NONE &&
-            SUCCEEDED(entry.layout->GetLineMetrics(&line, 1u, &lines)) && lines == 1u)
+            SUCCEEDED(entry.ink.Layout()->GetLineMetrics(&line, 1u, &lines)) && lines == 1u)
             ++eligible;
     }
     return eligible;
@@ -8471,11 +9055,11 @@ bool ControlHost::DeferPointerMove(WPARAM wParam, LPARAM lParam) noexcept
             return false;
     }
     ++Detail::Work().frame.pointerMovesCoalesced;
-    auto& pending  = _pendingPointerMove;
-    pending.wParam = wParam;
-    pending.lParam = lParam;
-    pending.device = _pointerDevice;
-    pending.moves  = merging ? pending.moves + 1u : 1u;
+    auto& pending   = _pendingPointerMove;
+    pending.wParam  = wParam;
+    pending.lParam  = lParam;
+    pending.pointer = _pointerDetails;
+    pending.moves   = merging ? pending.moves + 1u : 1u;
     // The latest move's event replaces a merged one's: the dispatch is at the latest point.
     pending.hit = std::move(eventHit);
     if (Detail::Trace::Listening()) [[unlikely]]
@@ -8533,9 +9117,9 @@ void ControlHost::FlushPendingPointerMove() noexcept
     _framePacer->pointerMovePending = false;
     _framePacer->pointerFlushPosted = false;
     // The move's own device while it is dispatched; then the device of the message being handled, if any, again.
-    const uint64_t attachment   = _nativeAttachmentRevision;
-    const PointerDevice current = _pointerDevice;
-    SetPointerDevice(move.device);
+    const uint64_t attachment    = _nativeAttachmentRevision;
+    const PointerDetails current = _pointerDetails;
+    SetPointerDetails(move.pointer);
     // W2.9: the move is dispatched in its own pointer event, with the hit result its cursor query left (none when it had no
     // cursor query: an event of its own); then the event of the message being handled, if any, again.
     const bool outerEventOpen     = _pointerHitEventOpen;
@@ -8545,7 +9129,7 @@ void ControlHost::FlushPendingPointerMove() noexcept
     DispatchPointerMove(move.wParam, move.lParam, move.firstInput, move.lastInput, move.firstArrival, move.lastArrival, move.moves);
     if (hostCall.IsAlive() && IsAttachedWindowHostRegistered(this) && _nativeAttachmentRevision == attachment)
     {
-        SetPointerDevice(current);
+        SetPointerDetails(current);
         _pointerHitEventOpen = outerEventOpen;
         _pointerHitCache     = outerEventOpen ? std::move(outerEventHit) : PointerHitCache{};
     }
@@ -9450,6 +10034,12 @@ try
     if (! _nativePresentationVisible)
         return;
     const NativeHostCall hostCall(*this);
+    // W5.9: what the frame changed in the compositor layers is committed once, after its present (one null test without layers).
+    const auto endLayerFrame        = wil::scope_exit([&]() noexcept
+    {
+        if (hostCall.IsAlive())
+            CompositionLayersAccess::EndFrame(*this);
+    });
     const uint64_t attachment       = _nativeAttachmentRevision;
     const auto presentationRevision = _nativePresentationRevision;
     const auto frameStillCurrent    = [&]() noexcept
@@ -9673,6 +10263,7 @@ try
         const VerifiedFrameClockHoldScope clockHold(this, verifyRegion && ! _animationClockForTest.has_value());
 #endif
         ++Detail::Work().frame.renders;
+        CompositionLayersAccess::BeginFrame(*this, captureOnly, ! isPartialDirty, region); // W5.9: the host's own frame (one null test without layers)
         _d2dContext->BeginDraw();
         drewIntoBackBuffer = true;
         auto endDrawGuard  = wil::scope_exit([&]() noexcept { (void)Detail::EndDrawNative(_d2dContext.get()); });
@@ -9719,9 +10310,12 @@ try
             _d2dContext->Clear(clearColor);
             if (_root)
             {
-                Detail::NotePaintDispatch();
                 const PaintExtentAccess::PaintingScope painting(*this, *_root);
-                _root->Paint(*this);
+                if (! painting.SkipsPaint()) // W5.3: a root at opacity 0 paints nothing, as any control
+                {
+                    Detail::NotePaintDispatch();
+                    _root->Paint(*this);
+                }
             }
             if (_initialRootChildBatchFrame == &initialBatchFrame)
             {
@@ -9809,6 +10403,8 @@ try
             pixelsPainted += static_cast<uint64_t>(_widthPx) * _heightPx;
         }
         Detail::Work().frame.pixelsPainted += pixelsPainted;
+        SurfaceBackdropAccess::EndFrame(*this); // W5.12: released once no blurred pane is left on the surface
+        EndTransitionBrushFrame(paintedWhole);
 
         endDrawGuard.release();
         const HRESULT actualEndDrawResult = Detail::EndDrawNative(_d2dContext.get());
@@ -10002,9 +10598,10 @@ try
         presentUs = frameClock.ElapsedUs(presentStartedAt, frameClock.Now());
     }
 
-    if (IsDeviceLossHResult(hrBatchFlush) || IsDeviceLossHResult(hrDraw) || IsDeviceLossHResult(hrPresent))
+    const HRESULT hrLayers = CompositionLayersAccess::DeviceLoss(*this); // W5.9: a layer paint's device loss (one null test without layers)
+    if (IsDeviceLossHResult(hrBatchFlush) || IsDeviceLossHResult(hrDraw) || IsDeviceLossHResult(hrPresent) || IsDeviceLossHResult(hrLayers))
     {
-        const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : hrPresent);
+        const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : (FAILED(hrPresent) ? hrPresent : hrLayers));
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
         EndFrameInFlight(); // the frame is over: its own discards below run now
@@ -10344,6 +10941,33 @@ bool ControlHost::CanPublishMessagePrunePass(const MessagePrunePass& pass) const
     return true;
 }
 
+void ControlHost::PruneStaleInteractionStateForMessage() noexcept
+{
+    MessagePruneSnapshot const messagePruneSnapshot = CaptureMessagePruneSnapshot();
+    if (CanReuseMessagePruneSnapshot(messagePruneSnapshot))
+        return;
+    MessagePrunePass pass{};
+    pass.entry                  = messagePruneSnapshot;
+    pass.serial                 = ++_messagePrunePassSerial;
+    _messagePruneSnapshot.valid = false;
+    CancelStaleCapture(&pass);
+    PruneStaleInteractionState(&pass);
+#if DXUI_ENABLE_DIAGNOSTICS
+    _debugMessagePruneResolverNodeVisitCount += pass.resolverNodeVisits;
+#endif
+    if (CanPublishMessagePrunePass(pass))
+    {
+        MessagePruneSnapshot completed = pass.entry;
+        for (size_t index = 0u; index < completed.observers.size(); ++index)
+        {
+            completed.observers[index].lifetime = pass.validatedObserverLifetimes[index];
+            completed.observers[index].path     = pass.validatedObserverPaths[index];
+        }
+        completed.valid       = true;
+        _messagePruneSnapshot = std::move(completed);
+    }
+}
+
 void ControlHost::CancelStaleCapture([[maybe_unused]] MessagePrunePass* pass) noexcept
 {
     // PruneStaleInteractionState drops such a capture silently, which would leave a disabled or hidden slider,
@@ -10400,7 +11024,10 @@ void ControlHost::CancelCapturedControlInteraction() noexcept
         return;
     }
 
-    const std::weak_ptr<int> lifetime = captured->GetLifetimeToken();
+    // A control removed from the tree (and perhaps destroyed) between messages is never dereferenced: its capture is dropped
+    // silently, as the stale-capture prune drops it (W5.8 paths cancel outside the message prune too).
+    const bool inTree                 = IsControlInTree(_root.get(), captured);
+    const std::weak_ptr<int> lifetime = inTree ? captured->GetLifetimeToken() : std::weak_ptr<int>{};
     _capturedControl                  = nullptr;
     if (_hwnd && GetCapture() == _hwnd)
     {
@@ -10473,6 +11100,7 @@ void ControlHost::PruneStaleInteractionState(MessagePrunePass* pass) noexcept
             ReleaseCapture();
         }
     }
+    PruneContactCaptures();
 
     const ControlInteractionState hoveredState = classifyInteractionState(_hoveredControl, MessagePruneObserverIndex::Hover);
     if (_hoveredControl && ! hoveredState.effectivelyInteractive)
@@ -10581,6 +11209,10 @@ void ControlHost::ResetRootInteractionState() noexcept
     }
     if (Control* const live = RevalidateDispatchedControl(focusedLifetime, _root.get(), focused); live && live != _focusedControl)
         NotifyControlFocusChanged(live, false);
+    // W5.8: every touch and pen contact ends with the interaction state; a secondary contact's control still in the tree
+    // loses its capture as the primary's does (a control told above is not told again), and the contacts' later messages are
+    // consumed.
+    ResetPointerContacts(true, captured);
 }
 
 void ControlHost::AdvanceHitRevision() noexcept
@@ -10654,7 +11286,7 @@ try
     Control* const root            = _root.get();
     const auto rootLifetime        = root->GetLifetimeToken();
     const auto interactionRevision = _interactionRevision;
-    Control* const overlayTarget   = root->HitTestOverlay(pointDip);
+    Control* const overlayTarget   = RenderEffectsAccess::HitTestOverlay(*root, pointDip); // W5.3: through the root's effects
     if (rootLifetime.expired() || _root.get() != root || _interactionRevision != interactionRevision)
     {
         return nullptr;
@@ -10665,7 +11297,7 @@ try
     }
 
     ++Detail::Work().frame.treeVisitsHitTest;
-    Control* const target = root->HitTest(pointDip);
+    Control* const target = RenderEffectsAccess::HitTest(*root, pointDip);
     return ! rootLifetime.expired() && _root.get() == root && _interactionRevision == interactionRevision && target &&
                    IsControlEffectivelyInteractive(root, target)
                ? target
@@ -10687,7 +11319,11 @@ WindowHostCursorKind ControlHost::ResolveCursorKindForPoint(D2D1_POINT_2F pointD
     {
         target = HitTestControl(pointDip);
     }
-    return target ? target->ResolveCursorKind(*this, pointDip) : WindowHostCursorKind::Default;
+    if (! target)
+        return WindowHostCursorKind::Default;
+    // W5.3: in the target's own coordinates, as its pointer events; a point that cannot be mapped gives the default cursor.
+    const std::optional<D2D1_POINT_2F> local = RenderEffectsAccess::PointFor(target, pointDip);
+    return local ? target->ResolveCursorKind(*this, *local) : WindowHostCursorKind::Default;
 }
 
 HCURSOR ControlHost::ResolveCursorHandle(WindowHostCursorKind cursorKind) const noexcept
@@ -10707,6 +11343,59 @@ HCURSOR ControlHost::ResolveCursorHandle(WindowHostCursorKind cursorKind) const 
         case WindowHostCursorKind::Default:
         default: return arrowCursor;
     }
+}
+
+void ControlHost::NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool contactFrame) noexcept
+{
+    switch (msg)
+    {
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MBUTTONDBLCLK:
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONUP:
+        case WM_XBUTTONDBLCLK:
+            // A contact's frame (a mouse message Windows promoted, or one the host made for a contact) is no mouse at rest.
+            if (contactFrame)
+            {
+                _restingMouse = RestingMouse::Away;
+                return;
+            }
+            _restingMouse          = (LOWORD(wParam) & Detail::kMouseButtonKeys) != 0u ? RestingMouse::Held : RestingMouse::Free;
+            _restingMouseModifiers = static_cast<UINT>(wParam);
+            _restingMousePointDip = D2D1::Point2F(PixelsToDip(static_cast<float>(GET_X_LPARAM(lParam))), PixelsToDip(static_cast<float>(GET_Y_LPARAM(lParam))));
+            return;
+        case WM_MOUSELEAVE:
+        case WM_NCMOUSEMOVE:
+        case WM_NCMOUSELEAVE:
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+            // A contact's own input leaves no hover behind; the mouse's next move makes it rest again.
+            _restingMouse = RestingMouse::Away;
+            return;
+        default: return;
+    }
+}
+
+bool ControlHost::MarkEffectHoverDue() noexcept
+{
+    // A bool, whatever the pointer does; it runs no code of the application.
+    return ! std::exchange(_effectHoverDue, true);
+}
+
+void ControlHost::AskEffectHoverWake() noexcept
+{
+    // Only a resting, free mouse makes the mark wake the schedule (GetFrameScheduleWake reads the same pair).
+    if (_effectHoverDue && _restingMouse == RestingMouse::Free)
+        OnFrameScheduleChanged();
 }
 
 void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
@@ -10781,11 +11470,14 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
                 return;
         }
     }
-    if (_hoveredControl)
+    // A control a contact's capture slot holds moves only with that contact (W5.8): another pointer's hover move over it (the
+    // mouse, a hovering pen, a consumed press) changes its hover but never drives its gesture.
+    if (_hoveredControl && (_capturedControl || ! HoldsAnyPointerCapture(_hoveredControl)))
     {
         Control* const moveTarget                   = _hoveredControl;
         const std::weak_ptr<int> moveTargetLifetime = moveTarget->GetLifetimeToken();
-        static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, pointDip, modifiers); }));
+        if (const auto local = RenderEffectsAccess::PointFor(moveTarget, pointDip)) // W5.3: in the target's own coordinates
+            static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, *local, modifiers); }));
         revalidateHover(moveTarget, moveTargetLifetime);
         if (! current())
             return;
@@ -10950,7 +11642,809 @@ void ControlHost::SetInputModality(InputModality modality) noexcept
 
 void ControlHost::SetPointerDevice(PointerDevice device) noexcept
 {
-    _pointerDevice = device;
+    _pointerDetails = PointerDetails{.device = device, .timeUs = Detail::PointerClockNowUs(*this)};
+}
+
+void ControlHost::SetPointerDetails(const PointerDetails& details) noexcept
+{
+    _pointerDetails = details;
+    // W5.7: an event without a sample time is stamped at dispatch, so a fling always has times to fit: a window host from the
+    // pointer clock, an embedded host from the application's clock (it reads no clock of its own).
+    if (_pointerDetails.timeUs == 0u)
+        _pointerDetails.timeUs = Detail::PointerClockNowUs(*this);
+}
+
+// W5.8 pointer input (UI_InputAndAccessibility.md, "Touch and pen contacts").
+namespace Detail
+{
+namespace
+{
+struct PointerSampleOverride final
+{
+    PointerSampleReader reader = nullptr;
+    void* context              = nullptr;
+};
+thread_local constinit PointerSampleOverride t_pointerSampleOverride{};
+} // namespace
+
+bool ReadPointerSample(UINT32 pointerId, PointerSample& sample) noexcept
+{
+    sample = PointerSample{};
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_pointerSampleOverride.reader)
+        return t_pointerSampleOverride.reader(t_pointerSampleOverride.context, pointerId, sample);
+#endif
+    if (GetPointerType(pointerId, &sample.type) == FALSE)
+        return false;
+    if (sample.type == PT_PEN)
+    {
+        if (GetPointerPenInfo(pointerId, &sample.pen) == FALSE)
+            return false;
+        sample.info = sample.pen.pointerInfo;
+        return true;
+    }
+    return GetPointerInfo(pointerId, &sample.info) != FALSE;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void SetPointerSampleReaderForTest(PointerSampleReader reader, void* context) noexcept
+{
+    t_pointerSampleOverride = PointerSampleOverride{reader, reader ? context : nullptr};
+}
+#endif
+
+PointerDetails PointerDetailsFromSample(const PointerSample& sample) noexcept
+{
+    PointerDetails details;
+    details.device = sample.type == PT_PEN ? PointerDevice::Pen : PointerDevice::Touch;
+    details.id     = sample.info.pointerId;
+    // W5.7: the sample's own time, from its performance count (the clock PointerClockNowUs reads), else its tick count.
+    details.timeUs =
+        sample.info.PerformanceCount != 0u ? Detail::PerformanceCountToUs(sample.info.PerformanceCount) : static_cast<uint64_t>(sample.info.dwTime) * 1'000u;
+    if (sample.type == PT_PEN)
+    {
+        // Pressure is 0..1024: dividing by a power of two keeps every value exact.
+        if ((sample.pen.penMask & PEN_MASK_PRESSURE) != 0u)
+            details.pressure = static_cast<float>((std::min)(sample.pen.pressure, UINT32{1024u})) / 1024.0f;
+        if ((sample.pen.penMask & PEN_MASK_TILT_X) != 0u)
+            details.tiltXDegrees = static_cast<float>(sample.pen.tiltX);
+        if ((sample.pen.penMask & PEN_MASK_TILT_Y) != 0u)
+            details.tiltYDegrees = static_cast<float>(sample.pen.tiltY);
+        details.barrel   = (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
+        details.inverted = (sample.pen.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0u;
+    }
+    else
+        details.confident = (sample.info.pointerFlags & POINTER_FLAG_CONFIDENCE) != 0u;
+    return details;
+}
+} // namespace Detail
+
+void ControlHost::PointerContactsDeleter::operator()(PointerContacts* contacts) const noexcept
+{
+    delete contacts;
+}
+
+bool ControlHost::IsDispatchingPointerContact() const noexcept
+{
+    return _contactDispatch == ContactDispatch::Primary;
+}
+
+namespace
+{
+// Whether Windows still reports pointer `id` as a contact in progress (`pressed`) or a pen in range. A stale entry (an end
+// Windows never sent here, or a pointer id Windows reused) is not.
+[[nodiscard]] bool PointerStillLive(uint32_t id, bool pressed) noexcept
+{
+    Detail::PointerSample sample;
+    if (! Detail::ReadPointerSample(id, sample) || (sample.type != PT_TOUCH && sample.type != PT_PEN))
+        return false;
+    const POINTER_FLAGS flags = sample.info.pointerFlags;
+    if ((flags & POINTER_FLAG_CANCELED) != 0u)
+        return false;
+    return pressed ? (flags & POINTER_FLAG_INCONTACT) != 0u : (flags & POINTER_FLAG_INRANGE) != 0u;
+}
+} // namespace
+
+bool PointerContactAccess::ConsumeNativeMouseInput(ControlHost& host, MouseInput input, UINT buttonsHeld) noexcept
+{
+    auto* const table         = host._pointerContacts.get();
+    const auto* const primary = table && ! table->mouseConsumed ? table->PressedPrimary() : nullptr;
+    if (primary && ! PointerStillLive(primary->id, true))
+    {
+        const NativeHostCall hostCall(host);
+        host.EndPointerContact(primary->id);
+        if (! hostCall.IsAlive())
+            return true; // the host is gone: nothing more of this message
+    }
+    return ConsumeMouseInput(host, input, buttonsHeld);
+}
+
+ControlHost::ContactRoute ControlHost::TrackPointerContact(
+    const PointerDetails& details, ContactEvent event, bool inContact, D2D1_POINT_2F pointDip, bool checkLiveness) noexcept
+{
+    using Contact = PointerContacts::Contact;
+    // Pointer id 0 names no contact (the mouse, or a mouse message Windows promoted from a contact): never tracked.
+    if (details.id == 0u)
+        return ContactRoute{ContactRole::Primary, false, 0u};
+    const NativeHostCall hostCall(*this);
+    Contact* contact = _pointerContacts ? _pointerContacts->Find(details.id) : nullptr;
+    if (contact && event == ContactEvent::Down && contact->phase != Contact::Phase::InRange)
+    {
+        // A press for an id still pressed here: its end never arrived, or Windows reused the id. The old contact ends as a
+        // cancel (its control loses its capture) and this press starts a fresh one.
+        EndPointerContact(details.id);
+        if (! hostCall.IsAlive())
+            return ContactRoute{ContactRole::Rejected, false, 0u};
+        contact = _pointerContacts ? _pointerContacts->Find(details.id) : nullptr;
+    }
+    if (contact && event != ContactEvent::Down)
+    {
+        contact->details = details;
+        return ContactRoute{contact->role, true, contact->generation};
+    }
+    // Tracking starts at a press, or at a hovering pen's first move (a pen in range rejects touch: palm rejection).
+    const bool starts = event == ContactEvent::Down || (event == ContactEvent::Move && ! inContact && details.device == PointerDevice::Pen);
+    if (! starts)
+        return ContactRoute{ContactRole::Primary, false, 0u};
+    if (! _pointerContacts)
+    {
+        _pointerContacts.reset(new (std::nothrow) PointerContacts());
+        if (! _pointerContacts)
+            return ContactRoute{ContactRole::Rejected, false, 0u};
+    }
+    // The contacts a press's role depends on (a primary contact, a pen in range) are checked to be still alive first; a dead
+    // one is ended properly, its control told it lost its capture.
+    if (event == ContactEvent::Down && checkLiveness)
+    {
+        EndDeadPointerContacts(details.id);
+        if (! hostCall.IsAlive() || ! _pointerContacts)
+            return ContactRoute{ContactRole::Rejected, false, 0u};
+    }
+    PointerContacts& table = *_pointerContacts;
+    contact                = table.Find(details.id);
+    if (! contact)
+    {
+        if (table.count == table.contacts.size())
+            return ContactRoute{ContactRole::Rejected, false, 0u};
+        contact             = &table.contacts[table.count++];
+        *contact            = Contact{};
+        contact->id         = details.id;
+        contact->generation = ++table.nextGeneration;
+        contact->role       = ContactRole::Primary;
+    }
+    contact->device  = details.device;
+    contact->details = details;
+    if (event != ContactEvent::Down)
+        return ContactRoute{contact->role, true, contact->generation}; // a pen coming into range: hover only
+    // Each press decides the contact's role: primary when no other contact is pressed as primary and no mouse press holds the
+    // host's capture or is still held (W5.8 review 4); a touch while a pen is in range is a resting hand.
+    ++table.pressSerial;
+    // Each press is a contact of its own: a pen pressing again from its hover gets a new generation, so a slot key taken for an
+    // earlier press never matches this one.
+    contact->generation   = ++table.nextGeneration;
+    contact->phase        = Contact::Phase::Pressed;
+    contact->pressDip     = pointDip;
+    contact->secondButton = details.barrel;
+    contact->captured     = nullptr;
+    contact->capturedLifetime.reset();
+    contact->pressCapture = nullptr;
+    contact->pressCaptureLifetime.reset();
+    contact->pressSerial = table.pressSerial;
+    bool penInRange      = false;
+    for (size_t index = 0u; index < table.count; ++index)
+        penInRange = penInRange || (table.contacts[index].id != details.id && table.contacts[index].device == PointerDevice::Pen);
+    if (details.device == PointerDevice::Touch && penInRange)
+        contact->role = ContactRole::Rejected;
+    else if (table.PressedPrimary(details.id) || _capturedControl || _mouseHeld)
+        contact->role = ContactRole::Secondary;
+    else
+        contact->role = ContactRole::Primary;
+    return ContactRoute{contact->role, true, contact->generation};
+}
+
+void ControlHost::EndDeadPointerContacts(uint32_t except) noexcept
+{
+    const NativeHostCall hostCall(*this);
+    // Each end may run a control's callback, which may change the table: start again after one, at most once per entry.
+    for (size_t pass = 0u; pass < Detail::kMaxPointerContacts && hostCall.IsAlive() && _pointerContacts; ++pass)
+    {
+        uint32_t dead = 0u;
+        for (size_t index = 0u; index < _pointerContacts->count && dead == 0u; ++index)
+        {
+            const auto& contact = _pointerContacts->contacts[index];
+            if (contact.id != except && ! PointerStillLive(contact.id, contact.phase != PointerContacts::Contact::Phase::InRange))
+                dead = contact.id;
+        }
+        if (dead == 0u)
+            return;
+        EndPointerContact(dead);
+    }
+}
+
+void ControlHost::EndPointerContact(uint32_t id) noexcept
+{
+    auto* contact = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    if (! contact)
+        return;
+    const ContactCaptureKey key{id, contact->generation};
+    const NativeHostCall hostCall(*this);
+    // The pending paced move is dispatched first, as before any other input (W3.7).
+    if (_framePacer && _framePacer->pointerMovePending)
+    {
+        FlushPendingPointerMove();
+        if (! hostCall.IsAlive())
+            return;
+        contact = _pointerContacts ? _pointerContacts->Find(key) : nullptr;
+        if (! contact)
+            return;
+    }
+    const bool pressed = contact->phase != PointerContacts::Contact::Phase::InRange;
+    if (pressed && contact->role == ContactRole::Secondary)
+        static_cast<void>(DispatchSecondaryContact(id, ContactEvent::Cancel, D2D1::Point2F(), 0u));
+    else if (pressed && contact->role == ContactRole::Primary)
+    {
+        // The primary contact's capture is the host's: its control loses it, never released or clicked.
+        const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::Primary);
+        CancelCapturedControlInteraction();
+        if (! hostCall.IsAlive())
+            return;
+        _contactDispatch = outerDispatch;
+        ClearPendingPointerDoubleClick();
+    }
+    if (! hostCall.IsAlive())
+        return;
+    if (_pointerContacts && _pointerContacts->Find(key))
+        _pointerContacts->Remove(id);
+    // The hover this contact gave ends with it: Windows may send this window no WM_POINTERLEAVE after the pointer's capture
+    // moved elsewhere.
+    if (_pointerContacts && _pointerContacts->hoverOwnerId == id)
+    {
+        _pointerContacts->hoverOwnerId = 0u;
+        if (! _capturedControl)
+            UpdateHover(D2D1::Point2F(-1e6f, -1e6f), 0u);
+    }
+}
+
+void ControlHost::FinishPointerContact(uint32_t id, ContactEvent event) noexcept
+{
+    auto* const contact = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    if (! contact)
+        return;
+    // A pen that lifts stays in range, hovering, until it leaves; a refused press stays refused only until its lift, so the
+    // hovering pen's role is primary again (its next press is decided afresh).
+    if (event == ContactEvent::Up && contact->device == PointerDevice::Pen)
+    {
+        contact->role         = ContactRole::Primary;
+        contact->phase        = PointerContacts::Contact::Phase::InRange;
+        contact->secondButton = false;
+        contact->captured     = nullptr;
+        contact->capturedLifetime.reset();
+        contact->pressCapture = nullptr;
+        contact->pressCaptureLifetime.reset();
+        return;
+    }
+    // Windows sends no WM_POINTERLEAVE while a contact is maintained: a leave never ends a pressed contact.
+    if (event == ContactEvent::Leave && contact->phase != PointerContacts::Contact::Phase::InRange)
+        return;
+    if (event == ContactEvent::Up || event == ContactEvent::Cancel || event == ContactEvent::Leave)
+        _pointerContacts->Remove(id);
+}
+
+bool ControlHost::HoldsAnyPointerCapture(const Control* control) const noexcept
+{
+    if (! control)
+        return false;
+    if (_capturedControl == control)
+        return true;
+    if (_pointerContacts)
+        for (size_t index = 0u; index < _pointerContacts->count; ++index)
+            if (_pointerContacts->contacts[index].LiveCaptured() == control)
+                return true;
+    return false;
+}
+
+bool ControlHost::ReleaseContactCapturesOf(const Control* control) noexcept
+{
+    bool released = false;
+    if (control && _pointerContacts)
+        for (size_t index = 0u; index < _pointerContacts->count; ++index)
+        {
+            auto& contact = _pointerContacts->contacts[index];
+            // The slot of the control itself, or of a ScrollPanel that forwards the control's gesture.
+            if (Control* const captured = contact.LiveCaptured();
+                captured && IsControlInTree(_root.get(), captured) && (captured == control || ControlCaptureAccess::GestureOwnerOf(captured) == control))
+            {
+                contact.captured = nullptr;
+                contact.capturedLifetime.reset();
+                released = true;
+            }
+        }
+    return released;
+}
+
+void ControlHost::CancelContactCapturesInSubtree(const Control* subtree) noexcept
+{
+    if (! subtree || ! _pointerContacts || _pointerContacts->count == 0u)
+        return;
+    // Each control is told once, after every slot that held it is cleared, in its contact's capture scope.
+    struct Lost
+    {
+        Control* control = nullptr;
+        std::weak_ptr<int> lifetime;
+        ContactCaptureKey key{};
+    };
+    std::array<Lost, Detail::kMaxPointerContacts> lost{};
+    size_t lostCount = 0u;
+    for (size_t index = 0u; index < _pointerContacts->count; ++index)
+    {
+        auto& contact           = _pointerContacts->contacts[index];
+        Control* const captured = contact.LiveCaptured();
+        if (! captured || ! IsControlInTree(subtree, captured))
+            continue;
+        lost[lostCount++] = Lost{captured, std::move(contact.capturedLifetime), ContactCaptureKey{contact.id, contact.generation}};
+        contact.captured  = nullptr;
+    }
+    const NativeHostCall hostCall(*this);
+    for (size_t index = 0u; index < lostCount && hostCall.IsAlive(); ++index)
+    {
+        Control* const live = RevalidateDispatchedControl(lost[index].lifetime, _root.get(), lost[index].control);
+        if (! live)
+            continue;
+        const ContactCaptureKey outerScope = std::exchange(_contactCaptureScope, lost[index].key);
+        static_cast<void>(TryControlCallback([&] { live->OnCaptureLost(*this); }));
+        if (hostCall.IsAlive())
+            _contactCaptureScope = outerScope;
+    }
+}
+
+bool ControlHost::DispatchSecondaryContact(uint32_t id, ContactEvent event, D2D1_POINT_2F pointDip, UINT modifiers) noexcept
+{
+    auto* contact = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    if (! contact || contact->role != ContactRole::Secondary)
+        return false;
+    const ContactCaptureKey key{id, contact->generation};
+    // The contact's capture slot, through its lifetime token and the tree: a control destroyed or moved out of the tree is
+    // never touched.
+    Control* const held     = contact->LiveCaptured();
+    Control* const captured = held && IsControlInTree(_root.get(), held) ? held : nullptr;
+    if (contact->captured && ! captured)
+    {
+        contact->captured = nullptr;
+        contact->capturedLifetime.reset();
+    }
+    const bool interactive = captured && IsControlEffectivelyInteractive(_root.get(), captured);
+    Control* target        = nullptr;
+    switch (event)
+    {
+        case ContactEvent::Down:
+            if (captured)
+                return true; // a pen pressing again in one gesture
+            // No hover, no focus, no overlay dismissal and no double click: the hit test is its own.
+            target = HitTestControl(pointDip);
+            if (! target)
+                return false;
+            // One control, one contact: a control the mouse or another contact holds takes no second gesture, and the refused
+            // contact stays refused until it ends.
+            if (HoldsAnyPointerCapture(target))
+            {
+                PointerContactAccess::ConsumePress(*this, id);
+                return true;
+            }
+            break;
+        case ContactEvent::Move:
+        case ContactEvent::Up:
+            if (! captured)
+                return false;
+            if (! interactive)
+                event = ContactEvent::Cancel; // disabled or hidden while held: its gesture is canceled
+            target = captured;
+            break;
+        case ContactEvent::Cancel:
+        case ContactEvent::Leave:
+            if (! captured)
+                return false;
+            target = captured;
+            break;
+    }
+
+    // The contact's slot is the capture while its control is called: a control reads, takes and releases its gesture through
+    // GetCapturedControl, CaptureMouse and ReleaseMouseCapture as for the mouse, and the host's capture is untouched. A message
+    // a handler pumps resolves to its own capture again (HandleMessage and every embedded entry open the host's scope).
+    const NativeHostCall hostCall(*this);
+    const ContactCaptureKey outerScope      = std::exchange(_contactCaptureScope, key);
+    const ContactCaptureKey outerDispatched = std::exchange(_pointerContacts->dispatched, key);
+    const auto restoreScope                 = wil::scope_exit([&]() noexcept
+    {
+        if (! hostCall.IsAlive())
+            return;
+        _contactCaptureScope = outerScope;
+        if (_pointerContacts)
+            _pointerContacts->dispatched = outerDispatched;
+    });
+    // W5.8 review 5 M-a: this contact's event, for a menu loop its handler runs; its lift, cancel or leave is its end.
+    const Detail::ContactDelivery delivery(*this, id, event != ContactEvent::Down && event != ContactEvent::Move);
+    const std::weak_ptr<int> targetLife = target->GetLifetimeToken();
+    const bool secondButton             = contact->secondButton;
+    _pointerDetails                     = contact->details;
+    SetInputModality(InputModality::Pointer);
+    bool handled     = false;
+    const auto local = RenderEffectsAccess::PointFor(target, pointDip); // W5.3: in the target's own coordinates
+    switch (event)
+    {
+        case ContactEvent::Down:
+            static_cast<void>(TryControlCallback([&]
+            { handled = local && target->OnMouseDown(*this, *local, secondButton, Detail::ContactKeys(modifiers, true, secondButton)); }));
+            break;
+        case ContactEvent::Move:
+            static_cast<void>(
+                TryControlCallback([&] { handled = local && target->OnMouseMove(*this, *local, Detail::ContactKeys(modifiers, true, secondButton)); }));
+            break;
+        case ContactEvent::Up:
+            static_cast<void>(TryControlCallback([&]
+            { handled = local && target->OnMouseUp(*this, *local, secondButton, Detail::ContactKeys(modifiers, false, secondButton)); }));
+            break;
+        case ContactEvent::Cancel:
+        case ContactEvent::Leave:
+            contact->captured = nullptr;
+            contact->capturedLifetime.reset();
+            static_cast<void>(TryControlCallback([&] { target->OnCaptureLost(*this); }));
+            handled = true;
+            break;
+    }
+    if (! hostCall.IsAlive())
+        return handled;
+    // The callbacks may have ended every contact (a detach, a new root, a cancel) or this one: an ended contact's control is
+    // never installed again.
+    contact = _pointerContacts ? _pointerContacts->Find(key) : nullptr;
+    if (! contact)
+        return handled;
+    // A handled press holds its control for the contact, as the host captures a handled mouse press; a contact that lifted in
+    // a nested loop its handler ran (a pen hovering on) holds nothing.
+    if (event == ContactEvent::Down && handled && ! contact->LiveCaptured() && contact->phase != PointerContacts::Contact::Phase::InRange)
+    {
+        if (Control* const live = RevalidateInteractiveDispatchedControl(targetLife, _root.get(), target); live && ! HoldsAnyPointerCapture(live))
+        {
+            contact->captured         = live;
+            contact->capturedLifetime = live->GetLifetimeToken();
+            contact->capturedBounds   = live->GetBounds();
+        }
+    }
+    if (event != ContactEvent::Down && event != ContactEvent::Move)
+    {
+        contact->captured = nullptr;
+        contact->capturedLifetime.reset();
+    }
+    return handled;
+}
+
+void ControlHost::ResetPointerContacts(bool notify, const Control* alreadyTold) noexcept
+{
+    // A reset also frees a mouse press that was consumed or is held: its release may never come.
+    _mouseHeld = false;
+    if (! _pointerContacts)
+        return;
+    _pointerContacts->mouseConsumed = false;
+    if (_pointerContacts->count == 0u)
+        return;
+    // Forget every contact first: a callback below cannot reach a contact being ended, and its capture calls act on nothing.
+    struct Lost
+    {
+        Control* control = nullptr;
+        std::weak_ptr<int> lifetime;
+        ContactCaptureKey key{};
+    };
+    std::array<Lost, Detail::kMaxPointerContacts> lost{};
+    size_t lostCount = 0u;
+    for (size_t index = 0u; index < _pointerContacts->count; ++index)
+    {
+        auto& contact = _pointerContacts->contacts[index];
+        if (Control* const captured = contact.LiveCaptured(); captured && captured != alreadyTold)
+        {
+            bool duplicate = false;
+            for (size_t seen = 0u; seen < lostCount; ++seen)
+                duplicate = duplicate || lost[seen].control == captured;
+            if (! duplicate)
+                lost[lostCount++] = Lost{captured, std::move(contact.capturedLifetime), ContactCaptureKey{contact.id, contact.generation}};
+        }
+        contact = PointerContacts::Contact{};
+    }
+    _pointerContacts->count = 0u;
+    if (! notify)
+        return;
+    const NativeHostCall hostCall(*this);
+    for (size_t index = 0u; index < lostCount && hostCall.IsAlive(); ++index)
+    {
+        Control* const live = RevalidateDispatchedControl(lost[index].lifetime, _root.get(), lost[index].control);
+        if (! live)
+            continue;
+        const ContactCaptureKey outerScope = std::exchange(_contactCaptureScope, lost[index].key);
+        static_cast<void>(TryControlCallback([&] { live->OnCaptureLost(*this); }));
+        if (hostCall.IsAlive())
+            _contactCaptureScope = outerScope;
+    }
+}
+
+void ControlHost::EndEveryPointerContact() noexcept
+{
+    _mouseHeld = false; // a deactivation forgets a held mouse press too, with or without contacts (W5.8 review 5)
+    if (! _pointerContacts || _pointerContacts->count == 0u)
+        return;
+    const NativeHostCall hostCall(*this);
+    if (_framePacer && _framePacer->pointerMovePending)
+    {
+        FlushPendingPointerMove();
+        if (! hostCall.IsAlive() || ! _pointerContacts)
+            return;
+    }
+    // The primary contact's capture is the host's: it ends with the contacts (the mouse's own capture is left alone).
+    const Control* told = nullptr;
+    if (_pointerContacts->PressedPrimary())
+    {
+        told                                = _capturedControl;
+        const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::Primary);
+        CancelCapturedControlInteraction();
+        if (! hostCall.IsAlive())
+            return;
+        _contactDispatch = outerDispatch;
+        ClearPendingPointerDoubleClick();
+    }
+    ResetPointerContacts(true, told);
+}
+
+void ControlHost::PruneContactCaptures() noexcept
+{
+    if (! _pointerContacts || _pointerContacts->count == 0u)
+        return;
+    // Silent, as the primary capture's prune: a control that left the tree is never called; one still in the tree but no
+    // longer interactive is canceled at its contact's next event (DispatchSecondaryContact).
+    for (size_t index = 0u; index < _pointerContacts->count; ++index)
+    {
+        auto& contact = _pointerContacts->contacts[index];
+        if (contact.captured && (contact.capturedLifetime.expired() || ! IsControlInTree(_root.get(), contact.captured)))
+        {
+            contact.captured = nullptr;
+            contact.capturedLifetime.reset();
+        }
+    }
+}
+
+ControlHost::PointerMessagePlan ControlHost::RoutePointerMessage(UINT& msg, WPARAM& wp, LPARAM& lp) noexcept
+{
+    PointerMessagePlan plan;
+    switch (msg)
+    {
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+        case WM_POINTERENTER:
+        case WM_POINTERLEAVE:
+        case WM_POINTERCAPTURECHANGED: break;
+        default: return plan;
+    }
+    using Contact   = PointerContacts::Contact;
+    const UINT32 id = GET_POINTERID_WPARAM(wp);
+    // Pointer id 0 names no contact: nothing of this host's.
+    if (id == 0u)
+        return plan;
+    const NativeHostCall hostCall(*this);
+    Contact* tracked = _pointerContacts ? _pointerContacts->Find(id) : nullptr;
+    // Another window took the pointer's capture: Windows sends this contact nothing more. The pointer may already be gone.
+    if (msg == WM_POINTERCAPTURECHANGED)
+    {
+        if (! tracked)
+            return plan;
+        ++Detail::Work().frame.pointerContactMessages;
+        plan.route = PointerMessageRoute::Consumed;
+        EndPointerContact(id);
+        return plan;
+    }
+    Detail::PointerSample sample;
+    if (! Detail::ReadPointerSample(id, sample) || (sample.type != PT_TOUCH && sample.type != PT_PEN))
+    {
+        // A contact this host tracks that Windows no longer knows has ended.
+        if (tracked)
+        {
+            plan.route = PointerMessageRoute::Consumed;
+            EndPointerContact(id);
+        }
+        return plan;
+    }
+    ++Detail::Work().frame.pointerContactMessages;
+    plan.route                = PointerMessageRoute::Consumed;
+    plan.details              = Detail::PointerDetailsFromSample(sample);
+    const POINTER_FLAGS flags = sample.info.pointerFlags;
+    const bool inContact      = (flags & POINTER_FLAG_INCONTACT) != 0u;
+    const bool canceled       = (flags & POINTER_FLAG_CANCELED) != 0u;
+    POINT clientPx            = sample.info.ptPixelLocation;
+    if (_hwnd)
+        static_cast<void>(ScreenToClient(_hwnd, &clientPx));
+    const D2D1_POINT_2F pointDip = D2D1::Point2F(PixelsToDip(static_cast<float>(clientPx.x)), PixelsToDip(static_cast<float>(clientPx.y)));
+    const UINT modifiers         = static_cast<UINT>(sample.info.dwKeyStates) & (MK_SHIFT | MK_CONTROL);
+    const LPARAM clientLp        = MAKELPARAM(static_cast<short>(clientPx.x), static_cast<short>(clientPx.y));
+
+    ContactEvent event = ContactEvent::Move;
+    switch (msg)
+    {
+        case WM_POINTERDOWN: event = ContactEvent::Down; break;
+        case WM_POINTERUP: event = ContactEvent::Up; break;
+        case WM_POINTERLEAVE: event = ContactEvent::Leave; break;
+        case WM_POINTERENTER:
+            // A touch enters just before it presses; a pen enters when it comes in range and hovers.
+            if (sample.type == PT_TOUCH)
+                return plan;
+            break;
+        default: break;
+    }
+    // Windows cancels a contact it judged accidental (a palm) or lost: its gesture ends as a capture loss, never a click.
+    if (canceled && event != ContactEvent::Leave)
+    {
+        if (tracked)
+            EndPointerContact(id);
+        return plan;
+    }
+    const ContactRoute route = TrackPointerContact(plan.details, event, inContact, pointDip, true);
+    if (! hostCall.IsAlive())
+        return plan;
+    PointerContacts* const table = _pointerContacts.get();
+    tracked                      = route.tracked && table ? table->Find(ContactCaptureKey{id, route.generation}) : nullptr;
+    plan.generation              = route.generation;
+    // A leave ends the host's hover only when this contact gave it (a finished, secondary or rejected contact's leave changes
+    // nothing for the others); it forgets a contact no longer pressed.
+    if (event == ContactEvent::Leave)
+    {
+        if (tracked)
+            FinishPointerContact(id, ContactEvent::Leave);
+        if (table && table->hoverOwnerId == id)
+        {
+            table->hoverOwnerId = 0u;
+            msg                 = WM_MOUSELEAVE;
+            wp                  = 0u;
+            lp                  = 0;
+            plan.route          = PointerMessageRoute::Mouse;
+        }
+        return plan;
+    }
+    // A contact the host does not track (no press seen here, no room) and a rejected one reach no control.
+    if (! tracked || route.role == ContactRole::Rejected)
+    {
+        if (tracked && event == ContactEvent::Up)
+            FinishPointerContact(id, ContactEvent::Up);
+        return plan;
+    }
+    Contact& contact = *tracked;
+    // A hovering pen gives the host's hover when no primary contact is down and no capture is held; otherwise it hovers nothing.
+    if (contact.phase == Contact::Phase::InRange)
+    {
+        if (event == ContactEvent::Move && ! inContact && ! _capturedControl && ! table->PressedPrimary(id))
+        {
+            table->hoverOwnerId = id;
+            msg                 = WM_MOUSEMOVE;
+            wp                  = modifiers;
+            lp                  = clientLp;
+            plan.route          = PointerMessageRoute::Mouse;
+        }
+        return plan;
+    }
+    if (contact.role == ContactRole::Secondary)
+    {
+        if (_framePacer && _framePacer->pointerMovePending)
+        {
+            FlushPendingPointerMove();
+            if (! hostCall.IsAlive() || ! _pointerContacts || ! _pointerContacts->Find(ContactCaptureKey{id, route.generation}))
+                return plan;
+        }
+        if (event == ContactEvent::Down || event == ContactEvent::Up || inContact)
+            static_cast<void>(DispatchSecondaryContact(id, event, pointDip, modifiers));
+        if (hostCall.IsAlive() && event == ContactEvent::Up)
+            FinishPointerContact(id, ContactEvent::Up);
+        return plan;
+    }
+    // Primary: the contact's message becomes the mouse message promotion would have produced, handled by the mouse path.
+    plan.route          = PointerMessageRoute::Mouse;
+    table->hoverOwnerId = id;
+    switch (event)
+    {
+        case ContactEvent::Down:
+            msg                 = contact.secondButton ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
+            wp                  = Detail::ContactKeys(modifiers, true, contact.secondButton);
+            lp                  = clientLp;
+            contact.pressLp     = clientLp;
+            contact.pressTimeMs = sample.info.dwTime;
+            plan.recordPress    = true;
+            break;
+        case ContactEvent::Move:
+            if (inContact && contact.phase == Contact::Phase::Pressed)
+            {
+                const float dx = pointDip.x - contact.pressDip.x;
+                const float dy = pointDip.y - contact.pressDip.y;
+                if (dx * dx + dy * dy > Detail::kPointerHoldSlopDip * Detail::kPointerHoldSlopDip)
+                    contact.phase = Contact::Phase::Moved;
+            }
+            msg = WM_MOUSEMOVE;
+            wp  = Detail::ContactKeys(modifiers, inContact, contact.secondButton);
+            lp  = clientLp;
+            break;
+        case ContactEvent::Up:
+        {
+            // A long press: a touch held still from its press for the hold time, with no other press meanwhile and its press's
+            // capture kept, ends as a secondary-button click at its press point (as Windows' press-and-hold promoted it).
+            const bool captureKept =
+                contact.pressCapture ? ! contact.pressCaptureLifetime.expired() && _capturedControl == contact.pressCapture : _capturedControl == nullptr;
+            const bool longPress = contact.device == PointerDevice::Touch && contact.phase == Contact::Phase::Pressed && ! contact.secondButton &&
+                                   static_cast<DWORD>(sample.info.dwTime - contact.pressTimeMs) >= Detail::kPointerHoldMs &&
+                                   table->pressSerial == contact.pressSerial && captureKept &&
+                                   // A press that is itself a held gesture (a Slider set at the press, a thumb or splitter
+                                   // drag, a password reveal) ends as its ordinary release.
+                                   ! HeldPressAccess::PressIsHeldGesture(_capturedControl);
+            if (! longPress)
+            {
+                msg         = contact.secondButton ? WM_RBUTTONUP : WM_LBUTTONUP;
+                wp          = Detail::ContactKeys(modifiers, false, contact.secondButton);
+                lp          = clientLp;
+                plan.finish = ContactEvent::Up;
+                break;
+            }
+            const LPARAM pressLp = contact.pressLp;
+            const ContactCaptureKey key{id, route.generation};
+            if (_framePacer && _framePacer->pointerMovePending)
+            {
+                FlushPendingPointerMove();
+                if (! hostCall.IsAlive())
+                    return PointerMessagePlan{PointerMessageRoute::Consumed};
+            }
+            // The press's control loses its capture (no primary click); then the secondary button presses and releases.
+            const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::Primary);
+            CancelCapturedControlInteraction();
+            if (! hostCall.IsAlive())
+                return PointerMessagePlan{PointerMessageRoute::Consumed};
+            _contactDispatch = outerDispatch;
+            ClearPendingPointerDoubleClick();
+            if (! _pointerContacts || ! _pointerContacts->Find(key))
+            {
+                plan.route = PointerMessageRoute::Consumed; // ended meanwhile: no click
+                return plan;
+            }
+            msg                = WM_RBUTTONDOWN;
+            wp                 = Detail::ContactKeys(modifiers, true, true);
+            lp                 = pressLp;
+            plan.longPressUp   = true;
+            plan.longPressKeys = Detail::ContactKeys(modifiers, false, true);
+            plan.longPressLp   = pressLp;
+            plan.finish        = ContactEvent::Up;
+            break;
+        }
+        case ContactEvent::Leave:
+        case ContactEvent::Cancel: break; // handled above
+    }
+    return plan;
+}
+
+void ControlHost::FinishPrimaryContactMessage(HWND hwnd, const PointerMessagePlan& plan) noexcept
+{
+    const NativeHostCall hostCall(*this);
+    const ContactCaptureKey key{plan.details.id, plan.generation};
+    // The capture the primary press took, which its long press must still hold at the lift.
+    if (plan.recordPress)
+    {
+        if (auto* const contact = _pointerContacts ? _pointerContacts->Find(key) : nullptr)
+        {
+            Control* const captured       = _capturedControl && IsControlInTree(_root.get(), _capturedControl) ? _capturedControl : nullptr;
+            contact->pressCapture         = captured;
+            contact->pressCaptureLifetime = captured ? captured->GetLifetimeToken() : std::weak_ptr<int>{};
+        }
+    }
+    // A long press's secondary press was this message: its release follows at the same point, as the mouse path's own message.
+    if (plan.longPressUp && _hwnd == hwnd && _pointerContacts && _pointerContacts->Find(key))
+    {
+        const ContactDispatch outerDispatch = std::exchange(_contactDispatch, ContactDispatch::PrimaryNext);
+        bool ignored                        = false;
+        static_cast<void>(HandleMessage(hwnd, WM_RBUTTONUP, plan.longPressKeys, plan.longPressLp, ignored));
+        if (! hostCall.IsAlive())
+            return;
+        _contactDispatch = outerDispatch;
+    }
+    if (plan.finish)
+        FinishPointerContact(plan.details.id, *plan.finish);
 }
 
 void ControlHost::UpdateModifierStateForKey(UINT virtualKey, bool keyDown, bool /*systemKey*/) noexcept
@@ -11180,6 +12674,18 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
         case DueTicksOutcome::Done: break;
     }
 
+    // W5.3: a transform or clip effect moved (in these ticks, or by a change since the last wake): content moved under a mouse
+    // at rest, so its hover is resolved again there, once, as a move at that point would. Never while a button is down, a
+    // control holds the capture, or a contact is pressed or hovers; a tick in which no such effect moved does nothing here.
+    if (std::exchange(_effectHoverDue, false) && _restingMouse == RestingMouse::Free && ! _capturedControl && ! _mouseHeld &&
+        ! (_pointerContacts && (_pointerContacts->hoverOwnerId != 0u || _pointerContacts->PressedPrimary())))
+    {
+        ++Detail::Work().frame.effectHoverUpdates;
+        UpdateHover(_restingMousePointDip, _restingMouseModifiers);
+        if (frame.abandoned)
+            return false;
+    }
+
     // The tooltip's deadline, read now rather than at the start of the wake: a Tick above may have dismissed, replaced or
     // re-armed it, and a deadline whose waiting mode has ended is gone with it. The layer is ticked only when it is due;
     // between its deadlines it is never ticked.
@@ -11203,7 +12709,7 @@ bool ControlHost::TickTreeForSchedule(Control& control, uint64_t nowTickMs, cons
     bool again                        = false;
     // One Tick per control per wake: the walk's Tick stands for a due request of the same control.
     BlankDueControl(control);
-    static_cast<void>(TryControlCallback([&] { again = control.Tick(*this, nowTickMs); }));
+    static_cast<void>(TryControlCallback([&] { again = RenderEffectsAccess::Tick(control, *this, nowTickMs); }));
     if (frame.abandoned || _nativePresentationRevision != presentationRevision)
         return false;
     if (lifetime.expired() || control.GetHost() != this)
@@ -11401,7 +12907,8 @@ ControlHost::DueTicksOutcome ControlHost::TickDueSnapshot(uint64_t nowTickMs, co
         ++Detail::Work().frame.tickCalls;
         const bool motion = _tickDue[index].motion;
         bool again        = false;
-        static_cast<void>(TryControlCallback([&] { again = control->Tick(*this, nowTickMs); }));
+        // W5.3: a control's render effects advance with its Tick.
+        static_cast<void>(TryControlCallback([&] { again = RenderEffectsAccess::Tick(*control, *this, nowTickMs); }));
         if (frame.abandoned)
             return DueTicksOutcome::Abandoned;
         // Whatever the request was, true asks for the next frame, unless the control was cancelled, forgotten or moved

@@ -54,20 +54,13 @@ template <typename Map> [[nodiscard]] uint64_t UnorderedMapBytes(const Map& map)
     constexpr uint64_t node = (2u * sizeof(void*)) + sizeof(typename Map::value_type);
     return (uint64_t(map.size()) + 1u) * node + uint64_t(map.bucket_count()) * 2u * sizeof(void*);
 }
-[[nodiscard]] uint64_t BitmapBytes(ID2D1Bitmap* bitmap) noexcept
-{
-    if (! bitmap)
-        return 0u;
-    const D2D1_SIZE_U size = bitmap->GetPixelSize();
-    return uint64_t(size.width) * size.height * 4u; // DxUi bitmaps are 32-bit BGRA.
-}
 } // namespace
 
 // Rows of per-host caches. Each names the member it covers in its comment.
 std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
 {
     {
-        static constexpr std::array<RetainedHostCacheRow, 8u> rows{{
+        static constexpr std::array<RetainedHostCacheRow, 9u> rows{{
             // ControlHost::_brushCache, its _transitionBrushes (W2.8) and _brushFailureLogKeys, the warnings already written.
             {"ControlHost._brushCache",
              [](const ControlHost& host) noexcept { return host._brushCache.size() + host._transitionBrushes.size(); },
@@ -86,9 +79,9 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
              [](const ControlHost& host) noexcept { return UnorderedMapBytes(host._configuredTextFormats); }},
             // ControlHost::_textLayoutCache, the retained layouts of the plain text the last paint drew (W2.1), with
             // _textLayoutCacheTypography (the revision they were made under; the test seams _debugTextLayoutCacheLimit and
-            // _debugTextLayoutCacheDisabled hold no cache): live layouts; bytes are the table and its key strings only. DirectWrite
-            // keeps the layouts' own storage, about 18 KB of heap per short string (W2.1 receipt): 1,014 entries report about
-            // 147 KB here while the process holds about 18 MB of heap for them (see kTextLayoutCacheMaxEntries).
+            // _debugTextLayoutCacheDisabled hold no cache) and _textGlyphRunSpares (W6.5): live entries; bytes are the table, its
+            // key strings, the glyph runs entries hold and the spare run storage. DirectWrite keeps the layouts' own storage, about
+            // 18 KB of heap per short string (W2.1 receipt), which the entries held as glyph runs (W6.5) have released.
             {"ControlHost._textLayoutCache",
              [](const ControlHost& host) noexcept { return TextLayoutCacheAccess::Entries(host); },
              [](ControlHost& host) noexcept { TextLayoutCacheAccess::Release(host); },
@@ -109,6 +102,14 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
             host._richTitleHoverCache.title = std::wstring(0u, L' ');
         },
              [](const ControlHost& host) noexcept { return StringBytes(host._richTitleHoverCache.title); }},
+            // ControlHost::_surfaceBackdropCache (W5.12): the shared backdrop pyramid of in-window and embedded overlays, a
+            // context of its own, the copy of the view under the blurred panes, its downsampled levels, one pane's blurred
+            // scratch and the crop and blur effects. Its pixels are made again in every paint pass from the surface the pass
+            // paints, so a fresh frame draws the same; bounded by SurfaceBackdropCache::kMaxCopyBytes (DxUi.Internal.h).
+            {"ControlHost._surfaceBackdropCache",
+             [](const ControlHost& host) noexcept { return SurfaceBackdropAccess::Entries(host); },
+             [](ControlHost& host) noexcept { SurfaceBackdropAccess::Release(host); },
+             [](const ControlHost& host) noexcept { return SurfaceBackdropAccess::ResidentBytes(host); }},
             // The shared native device stack of the host's thread, kept past its last native host or popup while an EmbeddedHost
             // is attached on the thread (W2.4; DxUi.WindowHost.cpp, SharedWindowHostGraphicsResources): at most one per thread,
             // counted only while no native host uses it. Its memory belongs to the D3D11, Direct2D and DirectComposition
@@ -145,7 +146,7 @@ std::span<const RetainedHostCacheRow> RetainedCacheAccess::HostRows() noexcept
 std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noexcept
 {
     {
-        static constexpr std::array<RetainedControlCacheRow, 25u> rows{{
+        static constexpr std::array<RetainedControlCacheRow, 24u> rows{{
             // Panel::_paintExtent, the painted extent of a panel and its visible descendants (W4.10): recomputed on demand.
             {"Panel._paintExtent",
              [](const Control& control) noexcept { return PaintExtentAccess::CachedExtents(control); },
@@ -305,27 +306,6 @@ std::span<const RetainedControlCacheRow> RetainedCacheAccess::ControlRows() noex
                 combo->InvalidatePopupLayoutCaches();
         },
              [](const Control&) noexcept { return uint64_t{0u}; }}, // fixed fields inside the control
-            // ComboBox::_popupBackdropBitmap and _popupBackdropDevice: the bitmap made from the captured backdrop. The
-            // capture itself (_popupBackdropCapture) is the screen as it was at open and is kept (see the exemptions).
-            {"ComboBox._popupBackdropBitmap",
-             [](const Control& control) noexcept
-        {
-            const auto* combo = dynamic_cast<const ComboBox*>(&control);
-            return combo ? Present(combo->_popupBackdropBitmap != nullptr) : 0u;
-        },
-             [](Control& control) noexcept
-        {
-            if (auto* combo = dynamic_cast<ComboBox*>(&control))
-            {
-                combo->_popupBackdropBitmap.reset();
-                combo->_popupBackdropDevice.reset();
-            }
-        },
-             [](const Control& control) noexcept
-        {
-            const auto* combo = dynamic_cast<const ComboBox*>(&control);
-            return combo ? BitmapBytes(combo->_popupBackdropBitmap.get()) : 0u;
-        }},
             // ComboBox::_popupSurfaceCache, the open list's retained surface (W2.4): shadow pass masks and effects, the shadow
             // bitmap, the blurred backdrop as a bitmap (no blur effect is kept) and its layer clip, the glaze and shade
             // gradients. Bounded per popup (DxUi.Internal.h,
@@ -708,9 +688,6 @@ std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexce
          "A rich editor's document of _nativeTextInputStateCache as its immutable source revision (Rich text-input snapshots); session "
          "state, not paint state."},
         {"ControlHost._dwriteFactory", "The borrowed shared DirectWrite factory; device replacement owns it."},
-        {"ComboBox._popupBackdropCapture",
-         "The screen pixels captured when the popup opened: an input from outside DxUi that a fresh frame could not rebuild. "
-         "Oracle scenes pin OverlayMaterial::Solid, which captures nothing."},
         {"Grid._cellVisibleText", "Scratch string reused within one paint; ReleaseCellTextResources frees it."},
         {"Accessibility.eventBaseline",
          "eventBaseline and diffBaseline decide which UI Automation events a publication raises, not what the snapshot holds; "
@@ -728,6 +705,12 @@ std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexce
          "clip and blurred capture (cachedClipGeometry, cachedBlurredBitmap with cachedBlurDip, made from cachedBlurSource; W2.4) are "
          "released by its own ReleaseRetainedBlur, SetCapture and Reset, and replaced when the device, DPI, blur or shape changes."},
         {"MenuFlyoutItem.BitmapIcon.cachedBitmap", "Bitmap made from an application HBITMAP for a native menu popup; see MenuPopup."},
+        {"PageHost._transitionState",
+         "A page transition's snapshots (outgoing page, connected source, a retarget's composite) and the device context they are "
+         "made on (W5.6): the pictures one transition shows, never rebuilt and never read by a frame at rest. All of it is released "
+         "when the transition ends (it lands, lands at once on a size, DPI or device change, or the PageHost is hidden or leaves "
+         "its host), so a drop between frames has nothing to drop at rest; the oracle compares the transition's frames "
+         "(TestPageTransitionParity)."},
     }};
     return exemptions;
 }

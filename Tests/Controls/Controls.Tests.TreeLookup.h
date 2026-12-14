@@ -462,13 +462,21 @@ inline void TestTreeToggleWithoutPublicationDropsTheIdIndex()
     tree->SetModel(nullptr);
 }
 
-// A collapse keeps whole records only for the rows it removes, read in place (no copy), equal to the rows the model had;
-// an expansion keeps none. Both happen under the host's animation, at any row count up to the 4,096-row capacity.
+// W5.5: an animated collapse or expansion keeps no row record and reads only the toggled item (before and after the change),
+// whatever the row count: the rows glide on the shared recorder's band rule, and a collapse's removed rows are one picture.
+// This tree never paints, so it makes no picture: the picture's reads on a painted tree are bounded by the viewport in
+// Embedded.Tests.TreeDataPaths.h (TestTreeLargeFolderCollapseReadsOnlyTheViewport, TestTreeGlideGateOnFx11 and
+// TestFx11TreeTransitionsReadTheItemTheIndexAndThePicture).
 inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
 {
     using namespace DxUi;
     WindowHost host;
     EnableMotionForTest(host);
+    // The test's own clock: every toggle below happens at one instant, however long the calls between them take (under the
+    // address sanitizer the real clock moved a step between the collapse and the expansion).
+    const uint64_t held     = GetTickCount64() + 700'000u;
+    const auto restoreClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    host.DebugSetAnimationClockForTest(held);
     auto root  = std::make_unique<Panel>();
     auto* tree = root->AddChild<Tree>();
     tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 140.0f));
@@ -492,31 +500,59 @@ inline void TestTreeCollapseKeepsOnlyItsRemovedRowsInPlace()
     Require(tree->RequestExpandedState(0u, false), "the first folder collapses");
     const Detail::WorkCounters collapse = collapseScope.Delta();
     Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the collapse animates");
-    const std::span<const TreeItemData> records = tree->DebugGetExpansionRecords();
-    Require(records.size() == 8u && collapse.lists.treeExpansionRecords == 8u, "the collapse keeps its eight removed rows and nothing else");
-    Require(collapse.lists.treeExpansionRecordCopies == 0u, "no record is copied");
-    for (size_t index = 0u; index < records.size(); ++index)
-        Require(records[index].id == folderRows[index].id && records[index].text == folderRows[index].text && records[index].depth == folderRows[index].depth &&
-                    records[index].parentId == folderRows[index].parentId,
-                "each record is the model's row before the collapse");
-    // A second toggle before the first finishes replaces the records.
+    // W5.5: a collapse keeps no row record (its removed rows are one picture, made only once the tree has painted). What it
+    // reads (review M4): the toggled item before and after the change and what its lookup reads, and (W5.5 round 6) the row
+    // after the item once before the change, to see whether the publication moved other rows; no other removed row, since
+    // this unpainted tree draws no picture of them.
+    Require(tree->DebugGetExpansionRecords().empty(), "the collapse keeps no row record");
+    Require(collapse.lists.treeIdIndexBuilds == 0u && collapse.lists.treeItemReads == 1u + 1u + 1u + 1u,
+            "the collapse reads the item, the row after it, the default lookup's one row and the item again");
+    Require(folderRows.size() == 8u, "the folder had eight rows");
+    // A second toggle before the first finishes glides on from where the rows are.
     const Detail::WorkCounterScope expandScope;
     Require(tree->RequestExpandedState(0u, true), "the folder expands again before the collapse ends");
     const Detail::WorkCounters expand = expandScope.Delta();
-    Require(tree->DebugGetExpansionRecords().empty() && expand.lists.treeExpansionRecords == 0u && expand.lists.treeExpansionRecordCopies == 0u,
-            "an expansion keeps no record");
-    // The rows read after an animated toggle become the index of a default-lookup model: finding the toggled item reads no row.
+    Require(tree->DebugGetExpansionRecords().empty(), "an expansion keeps no record");
+    // The second lookup of this default-lookup model also builds the id index (TestTreeVerifiedLookupCatchesASilentModelChange):
+    // the item, the row after it before the change (W5.5 round 6), the default lookup's one row, the index's 27 rows, the item
+    // again and, because the expansion would glide, the row after it once more where the rows moved to (round 6): was the
+    // row after the item moved down by exactly the inserted rows, or did the delegate change other rows too?
+    Require(expand.lists.treeIdIndexBuilds == 1u && expand.lists.treeItemReads == 1u + 1u + 1u + 27u + 1u + 1u,
+            "the expansion reads the item twice, the row after it twice, the lookup's one row and the index's 27 rows");
+    // The host's clock has not moved since the collapse: the rows below are still where they were drawn, so the expansion
+    // that reopens the folder at that instant leaves them there and nothing glides (the two bands merge to rest).
+    Require(! tree->DebugGetExpansionAnimationItemId(), "an expansion at the collapse's instant leaves the rows where they are");
+    // An animated collapse reads the item and the row after it (once, before the change: round 6, to see whether the
+    // publication moved other rows), then the lookup of the item after the change. The reads: the toggled item before the
+    // change (row 0), the row after it (row 1), the model's lookup of its id after the change (this model keeps ITreeModel's
+    // default lookup, which reads rows from 0 up to the item: row 0 only), and the item at the row the lookup gave. The tree
+    // has not painted, so the collapse makes no ghost and reads none of its other removed rows.
     {
-        const ScopedTreeIdLookup lookup(Tree::DebugIdLookup::Index);
+        const ScopedTreeIdLookup lookup(Tree::DebugIdLookup::Model);
         const Detail::WorkCounterScope scope;
         Require(tree->RequestExpandedState(0u, false), "the folder collapses again");
         const Detail::WorkCounters work = scope.Delta();
-        Require(work.lists.treeIdIndexBuilds == 0u && work.lists.treeModelLookups == 0u, "the toggled item is found in the adopted rows");
-        Require(work.lists.treeItemReads == 27u + 1u + 19u + 1u,
-                "an animated collapse reads the 27 rows before, the item, the 19 rows after and the item again, and nothing else");
+        Require(work.lists.treeIdIndexBuilds == 0u && work.lists.treeModelLookups == 1u, "no id index is built for the glide: the model is asked once");
+        Require(work.lists.treeItemReads == 1u + 1u + 1u + 1u,
+                "an animated collapse reads the item, the row after it, the lookup's one row and the item again, and no other row");
+        Require(tree->DebugGetExpansionAnimationItemId() == 1u, "the collapse glides");
+    }
+    // The index mode (the default) on this default-lookup model: the toggle keeps no rows to find the item in, so the item
+    // after the change is found through the id index, built once from the rows the model has then (27 after the expansion),
+    // and no row is read beyond the item before and after and the row after the item (once before the change, and once more
+    // after it, where the expansion's rows moved it: W5.5 round 6).
+    {
+        const ScopedTreeIdLookup lookup(Tree::DebugIdLookup::Index);
+        const Detail::WorkCounterScope scope;
+        Require(tree->RequestExpandedState(0u, true), "the folder expands again");
+        const Detail::WorkCounters work = scope.Delta();
+        Require(model.GetVisibleItemCount() == 27u, "the expansion shows the 27 rows");
+        Require(work.lists.treeIdIndexBuilds == 1u && work.lists.treeModelLookups == 0u, "the index mode builds the id index once and asks the model nothing");
+        Require(work.lists.treeItemReads == 1u + 1u + 27u + 1u + 1u,
+                "an animated expansion in the index mode reads the item, the row after it, the index's 27 rows, the item again and the row after it again");
     }
     tree->SetModel(nullptr);
-    Require(tree->DebugGetExpansionRecords().empty(), "SetModel releases the records");
+    Require(tree->DebugGetExpansionRecords().empty() && ! tree->DebugGetExpansionAnimationItemId(), "SetModel ends the glide");
 }
 
 inline void RunTreeLookupTests()

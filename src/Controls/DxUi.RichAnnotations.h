@@ -354,8 +354,10 @@ private:
     }
     std::optional<D2D1_RECT_F> Bounds(const AccessibilitySnapshot& snapshot, const AccessibilityControlNavigationSnapshot& record) const noexcept
     {
-        auto bounds     = record.Text().controlRichText->annotations[_index].bounds;
-        const auto clip = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, _path, 0u, 0u, 0u);
+        // W5.3: stored in the editor's own coordinates, resolved to where they are shown (the editor's render effects and scrolls).
+        const auto& stored = record.Text().controlRichText->annotations[_index].bounds;
+        auto bounds        = stored ? ResolveInControlScope(FindSnapshotControlScope(snapshot, _path), *stored) : std::nullopt;
+        const auto clip    = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, _path, 0u, 0u, 0u);
         if (! bounds || ! clip)
             return std::nullopt;
         bounds->left   = std::max(bounds->left, clip->left);

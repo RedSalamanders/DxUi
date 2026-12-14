@@ -12,6 +12,11 @@ Implemented capabilities are listed in [capabilities.json](../../capabilities.js
 targets are acceptance contracts, not claims of current support.
 
 Consumers provide colors and style tokens. Shared controls support light, dark, high contrast and reduced motion.
+`ThemePalette::scrollEdgeFadeDip` (16 DIP, the `scroll-edge-fade` size token) is the depth of the fades a `Grid` or `Tree` paints
+at a viewport edge content is scrolled past; `MakeThemePalette` sets it to 0 (no fade) in high contrast, and 0 turns
+the fades off in any theme. No fade is painted in high contrast whatever its value (a palette whose `highContrast` is set,
+hand-built ones included). It is the struct's last field, so positional initialisation of the fields before it is
+unchanged ([Scrolling feel](UI_InputAndAccessibility.md#scrolling-feel)).
 Outside high contrast, `MakeThemePalette` uses an alert pair the consumer supplies as given. In high contrast it uses
 the user's `text` on `windowBackground` for every severity, even when application alert colors were supplied. Severity
 remains available through labels and icons. Slider touch feedback uses the system Highlight (`selectionFill`), and
@@ -131,3 +136,133 @@ that the queried frames are fully visible.
 The extracted MotionPolicy resolves immediately to the target when reduced motion is enabled and otherwise keeps
 the caller's animated progress. Shared controls paint with consumer-supplied theme tokens; text shaping and control
 rendering are implemented in DxUi.lib. Pending work is consumer integration, not another library extraction.
+
+### Motion core
+
+Status: implemented (performance and motion plan item W5.1, 4 December 2026) as a private facility, with no public API.
+Since W5.4's first slice the state changes of the controls the design system lists under its motion section move on it
+through [animated assignment](UI_ControlsAndLayout.md#animated-assignment), and so do render effects, page transitions,
+layout glides and the wheel spring of the scrollers; transitions not moved onto it keep their own contracts.
+
+`Detail::MotionValue` (`src/Support/Motion.h`, at most 24 bytes) is one animated scalar named by a design-system token
+([tokens](../DesignSystem/tokens.json), `motion`). A spring token (`spring.micro`, `spring.control`, `spring.spatial`)
+follows the closed form of its damping regime: `omega = 2 pi / response`, under-damped, critical or over-damped by its
+damping ratio. A timed token (`curve.page`, `curve.fade`, `curve.loop`, `curve.blink`) plays a CSS `cubic-bezier` or
+`steps(n, jump-start | jump-end | jump-none | jump-both)` over its duration, repeated a finite number of times or forever,
+optionally alternating. The cubic-bezier solver (Newton's method with a bisection fallback, within `1e-9` of the input
+progress) also serves `EvaluateEasing`.
+
+- Time is microseconds on the host's animation clock (`ControlHost::GetAnimationTickMs` times 1,000 at the public `Tick`
+  boundary). A value is a pure function of that time and its last start or retarget, so samples at any frame rate agree
+  at shared instants; tests inject the clock through `DebugSetAnimationClockForTest` natively and `AdvanceAnimation`
+  embedded.
+- Every time comes from one monotonic host clock and every call is made on the owning thread. A retarget or token change
+  at an instant earlier than the motion's start (inside a delay) acts at the start instant, so the rest of the delay is
+  kept and a motion never moves back in time.
+- A retarget keeps value and velocity continuous (C1): a spring continues from them; a moving timed value takes a cubic
+  Hermite segment from (value, velocity) to (target, 0) over the token's duration, and one at rest plays its curve. The
+  velocity carried into the Hermite segment is limited to `|v0 T| <= 3 |target - x0|` (the Fritsch-Carlson bound with an
+  end tangent of 0): toward the target the segment is monotone and never passes it; away from it the segment goes back past
+  its start by at most `7/25 |target - x0|` and never passes the target. Where the limit does not bite the velocity is
+  exactly continuous. A timed retarget to the value the motion has at that instant lands at once. A spring's own velocity
+  is never limited; its overshoot is the token's damping. A target equal to where the motion
+  ends (its start, for an even alternating count) keeps the motion. A start may be delayed (it holds its start value), and
+  members of a staggered group are delayed by `index * stagger`.
+- Same instant: a change (a retarget in any form, `RetargetUnlanded`, `Restart`) at the instant the motion started, or at
+  the instant an earlier change landed it, acts on the state before that earlier change, so two changes at one instant
+  give exactly what the last one alone gives from that state, whatever their kinds: spring then timed then spring, timed
+  then spring then timed, a restart then a spring or timed change, a first change that landed (a timed retarget to the
+  current value, a value already at its target) then another. Within its 24 bytes the value keeps, for that, the start
+  value, the velocity before any limit and whether that velocity was read from a timed motion (a flags byte), and applies
+  every limit where it samples. One exception: a last change whose target and spec are those of the motion before the
+  first would alone have kept that motion, which is gone; it continues from that instant's value and velocity instead
+  (for a spring the same path up to the rounding of its stored start; for a timed token a Hermite segment instead of the
+  rest of its curve). A token change (`SetToken`) after a change at the same instant makes that change as if it had been
+  made with the new token (a `Restart` included: it restarts under the new token, with no velocity). A `steps` curve that jumps at its start (`jump-start`, `jump-both`), changed at its start
+  instant, continues from the value before its jump; no design-system token jumps at its start.
+- A value's spec is fixed between two starts. Changing it in flight (`SetToken(token, now)`, a retarget with a new token
+  or a second spec) samples the motion with the old spec and continues with the new one from that value and velocity,
+  under the same limit when the new spec is timed. A velocity read from a timed motion and handed to a spring is limited
+  to `omega |target - x0|`, the largest a critically damped spring absorbs without passing its target (a curve's slope has
+  no bound where its time axis stands still, as `cubic-bezier(0, 0, ...)` at its start): toward the target an under-damped
+  token passes it by a few percent of the remaining distance, and pointing away the value goes beyond its start by at
+  most about a quarter of the distance. A token change during a delay keeps the delay.
+- A non-finite target, start or velocity snaps the value to its last finite target (0 when it never had one); it asks for
+  no frame. A spring's displacement is added to its target in double precision and rounded once, so a value moving between
+  very large finite values (`-3e38` to `3e38`) samples finite values; its velocity there can exceed a float, and a change
+  from that velocity snaps.
+- A spring lands on its target at its settle bound `t_s` for the tolerance `settleEpsilon`: the last instant at which
+  `|x| = eps`, found on the descending side of the last hump of `|x|` whose peak exceeds `eps` by a bracketed Newton
+  iteration that keeps the upper end of the bracket, so `|x| <= eps` for every `t >= t_s` and `t_s` exceeds the crossing
+  by less than a hundredth of a microsecond before rounding up to the microsecond. The closed forms `ln((|A|+|B|)/eps)/(zeta
+  omega)` under-damped, `2 ln((|A| + 2|B|/(e omega))/eps)/omega` critical and `ln((|C1|+|C2|)/eps)/|r1|` over-damped only
+  bracket the search; the bound is continuous across `zeta = 1`. A finite curve lands at the end of its last iteration
+  (where it began, for an even alternating count); a loop never lands. A landed value is at rest and its frame-schedule
+  need is none.
+- The frame schedule ([frame schedule](../Rendering/Rendering_Win32Host.md#frame-schedule)): a moving value needs every
+  frame, a delay or a `steps` curve needs one deadline (the delay's end, the next instant its step can change), and a
+  value at its settle instant needs that frame to land. `SettleUs` names the instant a transition settles, as tagged
+  unseen motion does.
+- Every start, retarget and advance consults `MotionPolicy`: under reduced motion a value lands on its target at once,
+  a loop rests, and nothing asks for a frame. Sampling and `NextWake` take no policy: a value moving when reduced motion
+  turns on asks for one more frame, and the `Advance` of that frame lands it.
+- `Detail::MotionSequence` chains at most four segments inline; each starts at the instant the previous one landed, so the
+  chain is the same at every frame rate. Played on a moving value, a first segment without a delay is a retarget with its
+  token (value and velocity kept); one with a delay starts at rest from the current value and holds it through the delay.
+  Neither type allocates.
+- `Restart(target, now, policy, token)` starts `token`'s curve from the (unlanded) value the motion has now, with no
+  velocity (W5.2: the channels of a color moving into a looping or steps token run that curve together); it keeps the
+  velocity it had for a second change at the same instant, which acts as if the restart had not happened.
+  `SampleUnlanded` samples a spring's closed form without the settle solve, for a caller that keeps its own landing
+  instant, and `RetargetUnlanded(target, now, policy, token)` retargets from that unlanded state (a spring past its own
+  settle instant continues from its closed form, not from its target). Each settle solve is counted (work counter
+  `frame.motionSpringSettleSolves`).
+
+### Animated colors
+
+Status: implemented (performance and motion plan item W5.2) as a private facility. No library control declares an
+`AnimatedColor` field yet: the controls of W5.4's first slice move scalar fields
+([animated assignment](UI_ControlsAndLayout.md#animated-assignment)). The 172
+static `BlendColor` derivations of the theme resolvers are not animations and keep `BlendColor`, which still lerps the
+gamma-encoded components and alpha straight.
+
+`Detail::MotionColor` (`src/Support/Motion.h`, at most 144 bytes) is one animated color: four `MotionValue`s, one per
+channel, the exact target, the color it last started from rest at, the instant it lands and the space the channels move
+in. It never allocates.
+
+- Channels are premultiplied: `(r*a, g*a, b*a, a)` in gamma-encoded sRGB, or `(L*a, A*a, B*a, a)` in OKLab (Ottosson's
+  matrices, float math, no table). A brush takes the straight color: the channels divided back by alpha; an alpha at or
+  below zero gives transparent black, and every component is clamped to `[0, 1]` (a spring may overshoot). A transparent
+  end is all zeros, so a fade from or to transparency keeps the other end's components at every instant: no dark fringe.
+- A pair moves in OKLab when the deltaE_OK between its premultiplied-sRGB midpoint and its premultiplied-OKLab midpoint
+  exceeds `motion.color.perceptualThreshold` (0.02, the just-noticeable difference in deltaE_OK), otherwise in
+  premultiplied sRGB. The space is chosen only when the color starts from rest, for the pair (rest color, new target);
+  while it moves it keeps its space whatever the new target, so no moving state is converted between spaces. Each channel
+  retargets through `MotionValue::RetargetUnlanded` under a spring or curve token, or `MotionValue::Restart` under a
+  looping, repeating, alternating or steps token (below): value and velocity continuous from its unlanded state, under the
+  core's velocity limits. Consequence: a near pair in flight retargeted to a far color finishes in premultiplied sRGB, as
+  `BlendColor` would; its next start from rest takes the perceptual path again. A color retargeted at or after its landing
+  instant, before an advance landed it (it already paints its target), lands first and starts from rest, its space chosen
+  again.
+- Same instant: a retarget at the instant the color started from rest is a start from that rest color, its space chosen
+  for (rest color, last target): grey to a near grey then to a far blue in one instant takes the space and the path of grey
+  to blue alone. Any other retarget at the instant of an earlier one acts, channel by channel, on the state before it (the
+  core's same-instant rule, with its one exception).
+- A looping, repeating, alternating or steps token restarts every channel from where it is with no velocity, so the color
+  loops or steps as a whole; a steps color waits for its jumps (`NextWake` gives the next one).
+- A color lands as a whole, at the latest instant any of its moving channels would land alone (a spring channel's settle
+  bound depends on its amplitude), computed once when it is retargeted; until then every channel follows its closed form
+  with no settle solve, so no channel lands before the others and a frame solves nothing. The premultiplied channels keep
+  their exact proportion (the straight color constant while only alpha moves) for a fade of one color from rest, in either
+  space; more generally, while every channel moves under one spring, or one curve from rest, with no velocity limit biting,
+  each channel is the same weighted sum of the channels of the colors the motion started from and was sent to, so the
+  straight color is their mix in the motion's space weighted by the alpha each contributes, never darker for lack of alpha.
+  From rest a critically damped spring or a curve keeps both weights non-negative (the color stays between its two ends,
+  at any alpha); an under-damped spring's overshoot, or a velocity carried into a retarget in flight, can turn a weight
+  negative and push the color slightly past one of the colors it mixes, within the clamp. A Hermite or hand-off limit that
+  bites on some channels only moves them independently. At
+  rest a color samples exactly its target, and a retarget to that target changes nothing. A retarget in flight to the target
+  it already has, under the same token, keeps the motion.
+- The target is always finite: a target with a non-finite component lands a moving color on its last finite target and
+  changes nothing at rest.
+- Under reduced motion a retarget lands at once.

@@ -183,6 +183,19 @@ source and run revision-checked IME transactions. Tree/bounds/visibility/focus/
 resource changes revoke pending text permission. Replacement, hiding, zero extent
 and detach cancel obsolete staging.
 
+Borrowed-scheduler waiting (plan item `W10.2`): while content preparation waits only for a work item handed to the
+application's `IWorkScheduler`, Prepare returns S_FALSE without composing, and NeedsPreparation is false at that
+revision: the view asks for no turn while it waits. Waiting holds the whole view's frame, as a cooperative preparation
+does, for as long as the scheduler takes; an item never completed holds it until the scheduler is replaced or removed.
+Text and keyboard input stay available as for pending content, and `PrepareInteraction` keeps that state (it withdraws
+only an interaction layout it cannot acknowledge, as before pull request 388). The item's `Complete`, on the owner
+thread, marks the content for preparation and calls `requestPreparation`, as a continuing preparation's request does: no
+whole repaint and no UI Automation invalidation of its own. A completion delivered during the view's own walk, after its
+control was visited, leaves the content pending, not waiting, against the revision observed before the walk, so the
+view still needs preparation even when the pass ends incomplete. An edit makes the view prepare again (the new
+request's leftover work goes to the same scheduler); `SetWorkScheduler` does too, and a recalled item's work then
+continues through the new scheduler or cooperatively. A waiting view composes nothing partial, as above
+([contract](../Core/Core_PerformanceAndResources.md#borrowed-scheduler)).
 `GraphicsDevice::Create` retains an application-created BGRA-capable D3D11 device and creates D2D/DWrite resources,
 embedded shader objects and composition state. It never creates a D3D device. Each EmbeddedHost retains the shared
 pool, its own ControlHost and one offscreen BGRA surface. Two density variants use two EmbeddedHosts with the same
@@ -283,7 +296,9 @@ The view owns no timer or worker; the application decides when to call. Rules:
    after nothing, `Continuous` after a deadline, an earlier deadline) through the existing `requestPreparation`
    callback, the one owner wake of the view (`WakeSchedule` of the
    [explicit state machines](../Plans/Done/ExplicitStateMachines_2026-11-10.md) catalog `1.1`): the change marks the view
-   dirty, and that wake coalesces like any other until the next `Prepare`. A request raised inside a wake is returned by
+   dirty, and that wake coalesces like any other until the next `Prepare`. The wake declares its invalidation to UI
+   Automation (it changes nothing a client reads; what moves declares its own repaint), so motion that starts from idle,
+   such as a wheel notch's spring, leaves the next publication incremental. A request raised inside a wake is returned by
    that `AdvanceAnimation` instead; a request raised while painting (an indeterminate progress bar, a busy grid) does not
    re-dirty the view inside the preparation that painted it, because it is no sooner than the one already reported.
    An application that sleeps until the last request it read is therefore never left asleep; it reads the request after
@@ -332,7 +347,8 @@ replacement peak, allocation/preparation/composition counts and the per-view cac
 `cachedTextFormats`) are queryable. `GetStatistics` also counts, by a read-only walk of the tree that allocates
 nothing and never runs inside Composite, the text layouts the view's controls and tooltip keep between preparations
 (`retainedTextLayouts`, with the UTF-16 units they shape in `retainedTextLayoutUnits`) and their retained bitmaps and
-decoded images other than the surface (`retainedBitmaps`, `retainedBitmapBytes`). It covers Label, Button and its
+decoded images other than the surface (`retainedBitmaps`, `retainedBitmapBytes`), of which `pageSnapshotBytes` is the
+part `PageHost` transitions hold (`W5.6`, `DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`). It covers Label, Button and its
 derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once; a single-line cell drawn from its captured glyph runs keeps no layout and is counted in `retainedGlyphRunCells` instead, `DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), RichTextEditor
 images and the tooltip; RichTextEditor text layouts are not yet counted. In the same walk, which visits each control
 once, it sums every registered retained cache of the view, its controls and its tooltip (`retainedCacheEntries`, and
@@ -349,8 +365,10 @@ rebuild against current format identities before Paint. Trimming never occurs on
 change geometry or input-readiness state.
 
 The view's host retains a text layout for each string of plain text its last preparation drew
-([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)). A string new to that table is
-laid out in preparation, never in Composite, which creates no layout and makes no allocation. Releasing the surface
+([retained text layouts](../Core/Core_PerformanceAndResources.md#retained-text-layouts)), or, for a string drawn as
+plain glyph runs on one line, the glyph runs captured from it in place of the layout
+([retained text glyph runs](../Core/Core_PerformanceAndResources.md#retained-text-glyph-runs)). A string new to that
+table is laid out and captured in preparation, never in Composite, which creates no layout and makes no allocation. Releasing the surface
 (hidden, zero extent, device replacement, detach) releases the table too. Its entries and bytes are reported by
 `retainedCacheEntries` and `retainedCacheBytes` (registry row `ControlHost._textLayoutCache`), not by
 `retainedTextLayouts`, which counts what controls and the tooltip keep.

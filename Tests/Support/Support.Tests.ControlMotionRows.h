@@ -1,0 +1,623 @@
+#pragma once
+// W5.4 (performance and motion plan, "Motion in every control"): the control motion catalog's rows and the checks that do
+// not depend on the host, shared by the embedded catalog (Embedded.Tests.ControlMotionCatalog.h, which adds the pictures, the
+// transition brushes and the other embedded checks) and the window-host catalog (Controls.Tests.AnimatedAssignment.cpp).
+// Embedded and native run the same rows: each binary gives a Scene a CatalogPort over its host.
+// - the state change makes exactly one MotionValue start on the control per field it moves, under the row's token;
+// - G14: at every frame of FX11's 30, 60, 144 and 240 Hz the field is where its token puts it at that instant, so the motion
+//   does not depend on the frame rate;
+// - its frames allocate nothing once the row is warm (where the host's binary counts C++ allocations);
+// - once it lands, the control is ticked no more and releases its motion block;
+// - under reduced motion the change makes no start and one landing per field, and asks for no tick.
+#include "Controls/DxUi.ControlMotion.h"
+#include "Embedded.Tests.PerformanceFixtureCatalog.h" // FX11's rates and step clock (the fixtures as the catalog includes them)
+#include "Support/Motion.h"
+#include "Support/WorkCounters.h"
+
+#include <DxUi/DxUi.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+
+namespace ControlMotionCatalog
+{
+using DxUi::Detail::MotionToken;
+
+// The theme a row runs in (W5.4 review M3 and M6).
+enum class CatalogTheme : uint8_t
+{
+    Light,
+    Dark,
+    HighContrast,
+};
+
+[[nodiscard]] inline DxUi::ThemePalette MakeCatalogTheme(CatalogTheme theme, bool reducedMotion)
+{
+    DxUi::ThemePalette palette = DxUi::MakeDefaultThemePalette(theme == CatalogTheme::Dark);
+    palette.highContrast       = theme == CatalogTheme::HighContrast;
+    palette.reducedMotion      = reducedMotion;
+    return palette;
+}
+
+// What a row does to its host: its control tree, input, and one frame at a clock time. Each binary implements it over its
+// host (an EmbeddedHost view, a WindowHost on a non-activating test window).
+class CatalogPort
+{
+public:
+    CatalogPort()                              = default;
+    CatalogPort(const CatalogPort&)            = delete;
+    CatalogPort& operator=(const CatalogPort&) = delete;
+    CatalogPort(CatalogPort&&)                 = delete;
+    CatalogPort& operator=(CatalogPort&&)      = delete;
+    virtual ~CatalogPort()                     = default;
+
+    [[nodiscard]] virtual DxUi::ControlHost& Controls() noexcept  = 0;
+    virtual void DispatchPointer(const DxUi::PointerEvent& event) = 0;
+    virtual void DispatchKey(UINT virtualKey, bool down)          = 0;
+    // One frame at `clockMs`: the animation tick at that time, then the paint. The port reports a failure, named by `what`.
+    virtual void Frame(uint64_t clockMs, const char* what) = 0;
+    // C++ allocations counted between BeginCounting and EndCounting, where the binary counts them.
+    [[nodiscard]] virtual bool CountsAllocations() const noexcept
+    {
+        return false;
+    }
+    virtual void BeginCounting() noexcept
+    {
+    }
+    [[nodiscard]] virtual size_t EndCounting() noexcept
+    {
+        return 0u;
+    }
+};
+
+struct Scene final
+{
+    Scene()                        = default;
+    Scene(const Scene&)            = delete;
+    Scene& operator=(const Scene&) = delete;
+    Scene(Scene&&)                 = delete;
+    Scene& operator=(Scene&&)      = delete;
+    ~Scene()                       = default;
+
+    std::unique_ptr<CatalogPort> port;
+    DxUi::Control* control = nullptr;
+    D2D1_POINT_2F centre{};
+    uint64_t clockMs   = PerformanceFixtures::kClockOriginMs;
+    CatalogTheme theme = CatalogTheme::Light;
+};
+
+struct Row final
+{
+    const char* name;
+    MotionToken token;
+    DxUi::Control* (*make)(DxUi::Panel& parent);
+    void (*prepare)(Scene& scene); // the state before the change (settled before the row runs)
+    void (*apply)(Scene& scene, bool on);
+    // The starts the change makes: one per field whose target it changes (W5.4: a field's target is the final visual quantity
+    // it draws, so a change that moves two quantities, a Checkbox's fill and mark, starts two fields). 0: the change lands at
+    // once by rule (one landing, no tick), as focus does in High Contrast.
+    size_t starts      = 1u;
+    CatalogTheme theme = CatalogTheme::Light;
+    // Pixels the pictures frozen at 0 and 1 may differ from the pictures before and after the change by (FrozenPicturesFollow);
+    // 0 for every row whose in-flight drawing is its drawing at rest. A row that sets it says why.
+    size_t frozenEndSlack = 0u;
+};
+
+template <typename T> [[nodiscard]] T& As(Scene& scene) noexcept
+{
+    return static_cast<T&>(*scene.control);
+}
+
+inline void Pointer(Scene& scene, DxUi::PointerAction action)
+{
+    static_cast<void>(scene.port->DispatchPointer({action, scene.centre.x, scene.centre.y}));
+}
+
+inline void None(Scene&)
+{
+}
+
+inline void Hover(Scene& scene, bool on)
+{
+    Pointer(scene, on ? DxUi::PointerAction::Move : DxUi::PointerAction::Leave);
+}
+
+inline void Focus(Scene& scene, bool on)
+{
+    scene.port->Controls().SetFocusControl(on ? scene.control : nullptr, false);
+}
+
+// A press from a focused, hovered control: the press alone changes.
+inline void FocusAndHover(Scene& scene)
+{
+    Focus(scene, true);
+    Hover(scene, true);
+}
+
+// The view's input modality set to the keyboard (a key on the focused control, if any, that changes nothing), so focus shows
+// its chrome (W5.4 review M3: the focus rows paint the ring and tint they test).
+inline void KeyboardModality(Scene& scene)
+{
+    static_cast<void>(scene.port->DispatchKey(VK_SHIFT, true));
+    static_cast<void>(scene.port->DispatchKey(VK_SHIFT, false));
+}
+
+inline void Press(Scene& scene, bool on)
+{
+    Pointer(scene, on ? DxUi::PointerAction::Down : DxUi::PointerAction::Up);
+}
+
+template <typename T> DxUi::Control* Make(DxUi::Panel& parent)
+{
+    return parent.AddChild<T>(L"Motion");
+}
+
+template <DxUi::ButtonVariant Variant> DxUi::Control* MakeButton(DxUi::Panel& parent)
+{
+    auto* const button = parent.AddChild<DxUi::Button>(L"Motion");
+    button->SetVariant(Variant);
+    return button;
+}
+
+template <DxUi::ButtonAppearance Appearance> DxUi::Control* MakeAppearanceButton(DxUi::Panel& parent)
+{
+    auto* const button = parent.AddChild<DxUi::Button>(L"Motion");
+    button->SetAppearance(Appearance);
+    return button;
+}
+
+inline DxUi::Control* MakeToggledButton(DxUi::Panel& parent)
+{
+    auto* const button = parent.AddChild<DxUi::Button>(L"Motion");
+    button->SetToggleState(true);
+    return button;
+}
+
+// The small controls' rows (W5.4): a separator under the scene's centre, a stepper's step button, a focusable swatch.
+template <bool Subtle> DxUi::Control* MakeSplitter(DxUi::Panel& parent)
+{
+    auto* const splitter = parent.AddChild<DxUi::Splitter>();
+    splitter->SetPosition(77.0f);
+    splitter->SetSubtle(Subtle);
+    return splitter;
+}
+
+template <bool Increase> DxUi::Control* MakeStepperButton(DxUi::Panel& parent)
+{
+    auto* const stepper = parent.AddChild<DxUi::NumericStepper>();
+    stepper->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+    stepper->SetMinimum(0.0);
+    stepper->SetMaximum(0.0);
+    return Increase ? static_cast<DxUi::Control*>(&stepper->IncrementButton()) : static_cast<DxUi::Control*>(&stepper->DecrementButton());
+}
+
+inline DxUi::Control* MakeFocusableSwatch(DxUi::Panel& parent)
+{
+    auto* const swatch = parent.AddChild<DxUi::ColorSwatch>(0xFF3080C0u);
+    swatch->SetFocusable(true);
+    return swatch;
+}
+
+// W5.4 review L2: the Selector and Hyperlink variants move as the other variants do.
+constexpr std::array kVariantRows{
+    Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
+    Row{"Selector focus tint and ring", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, KeyboardModality, Focus},
+    Row{"Hyperlink underline on hover", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Hyperlink>, None, Hover},
+    // W5.4 review A, L-A6 and L-A7: a caption button paints its hover from the moving value, and a toggled, non-primary
+    // button's border fades with the hover value instead of showing whole at the first frame.
+    Row{"Caption button hover", MotionToken::SpringMicro, MakeAppearanceButton<DxUi::ButtonAppearance::Caption>, None, Hover},
+    Row{"Toggled button border on hover", MotionToken::SpringMicro, MakeToggledButton, None, Hover},
+};
+
+constexpr std::array kRows{
+    Row{"Button hover tint", MotionToken::SpringMicro, Make<DxUi::Button>, None, Hover},
+    Row{"Button focus tint and ring", MotionToken::SpringMicro, Make<DxUi::Button>, KeyboardModality, Focus},
+    Row{"Button press", MotionToken::SpringMicro, Make<DxUi::Button>, FocusAndHover, Press},
+    Row{"Button disclosure chevron",
+        MotionToken::SpringControl,
+        Make<DxUi::Button>,
+        [](Scene& scene) { As<DxUi::Button>(scene).SetDisclosureExpanded(false); },
+        [](Scene& scene, bool on) { As<DxUi::Button>(scene).SetDisclosureExpanded(on); }},
+    Row{"Toggle knob, track fill and border",
+        MotionToken::SpringControl,
+        Make<DxUi::Toggle>,
+        None,
+        [](Scene& scene, bool on) { As<DxUi::Toggle>(scene).SetChecked(on); }},
+    Row{"Toggle hover tint and knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, None, Hover},
+    Row{"Toggle press knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, FocusAndHover, Press},
+    Row{"Toggle focus ring", MotionToken::SpringMicro, Make<DxUi::Toggle>, KeyboardModality, Focus},
+    Row{"Checkbox mark and indicator fill",
+        MotionToken::SpringControl,
+        Make<DxUi::Checkbox>,
+        None,
+        [](Scene& scene, bool on) { As<DxUi::Checkbox>(scene).SetChecked(on); },
+        2u},
+    Row{"Checkbox indeterminate dash",
+        MotionToken::SpringControl,
+        Make<DxUi::Checkbox>,
+        None,
+        [](Scene& scene, bool on) { As<DxUi::Checkbox>(scene).SetIndeterminate(on); },
+        2u},
+    // W5.4 review M3: an indeterminate box checked (the dash leaves, the mark comes; the fill stays).
+    Row{"Checkbox indeterminate to checked",
+        MotionToken::SpringControl,
+        Make<DxUi::Checkbox>,
+        [](Scene& scene) { As<DxUi::Checkbox>(scene).SetIndeterminate(true); },
+        [](Scene& scene, bool on)
+{
+    // In this order the fill's target ("checked or indeterminate") never changes on the way.
+    auto& box = As<DxUi::Checkbox>(scene);
+    if (on)
+    {
+        box.SetChecked(true);
+        box.SetIndeterminate(false);
+    }
+    else
+    {
+        box.SetIndeterminate(true);
+        box.SetChecked(false);
+    }
+},
+        2u},
+    Row{"Checkbox hover tint", MotionToken::SpringMicro, Make<DxUi::Checkbox>, None, Hover},
+    Row{"Checkbox focus ring", MotionToken::SpringMicro, Make<DxUi::Checkbox>, KeyboardModality, Focus},
+    Row{"Checkbox press", MotionToken::SpringMicro, Make<DxUi::Checkbox>, FocusAndHover, Press},
+    Row{"RadioButton selected dot",
+        MotionToken::SpringControl,
+        Make<DxUi::RadioButton>,
+        None,
+        [](Scene& scene, bool on) { As<DxUi::RadioButton>(scene).SetChecked(on); }},
+    Row{"RadioButton hover tint", MotionToken::SpringMicro, Make<DxUi::RadioButton>, None, Hover},
+    Row{"RadioButton focus ring", MotionToken::SpringMicro, Make<DxUi::RadioButton>, KeyboardModality, Focus},
+    Row{"RadioButton press", MotionToken::SpringMicro, Make<DxUi::RadioButton>, FocusAndHover, Press},
+    kVariantRows[0],
+    kVariantRows[1],
+    kVariantRows[2],
+    // W5.4 review M6: in High Contrast the focus ring and tint do not fade; they show and leave at once.
+    Row{"Button focus ring and tint in High Contrast (no fade)",
+        MotionToken::SpringMicro,
+        Make<DxUi::Button>,
+        KeyboardModality,
+        Focus,
+        0u,
+        CatalogTheme::HighContrast},
+    // W5.4 rows of Slider, ProgressBar and ThroughputGraph (the indeterminate sweep never lands: TestProgressBarSweepLoop in
+    // Embedded.Tests.ControlMotionCatalog.h checks it). The slider's thumb is put under the pointer (at 50), so a press grabs it and changes
+    // no value; the keyboard row moves the value alone.
+    Row{"Slider thumb hover",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        [](Scene& scene) { As<DxUi::Slider>(scene).SetValue(50.0); },
+        Hover},
+    Row{"Slider thumb press",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        [](Scene& scene)
+{
+    As<DxUi::Slider>(scene).SetValue(50.0);
+    FocusAndHover(scene);
+},
+        Press},
+    Row{"Slider touch halo",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        [](Scene& scene)
+{
+    As<DxUi::Slider>(scene).SetValue(50.0);
+    FocusAndHover(scene);
+},
+        [](Scene& scene, bool on)
+{
+    DxUi::PointerEvent event{on ? DxUi::PointerAction::Down : DxUi::PointerAction::Up, scene.centre.x, scene.centre.y};
+    event.pointer.device = DxUi::PointerDevice::Touch;
+    event.pointer.id     = 7u;
+    static_cast<void>(scene.port->DispatchPointer(event));
+}},
+    Row{"Slider keyboard value",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        // Focused under keyboard modality before the change, so the key moves the value alone (not the focus chrome).
+        [](Scene& scene)
+{
+    Focus(scene, true);
+    KeyboardModality(scene);
+},
+        [](Scene& scene, bool on)
+{
+    static_cast<void>(scene.port->DispatchKey(on ? VK_END : VK_HOME, true));
+    static_cast<void>(scene.port->DispatchKey(on ? VK_END : VK_HOME, false));
+}},
+    Row{"ProgressBar determinate value",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ProgressBar>(); },
+        None,
+        [](Scene& scene, bool on) { As<DxUi::ProgressBar>(scene).SetValue(on ? 80.0 : 20.0); }},
+    Row{"ThroughputGraph newest value",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ThroughputGraph>(); },
+        // The low samples first, so the change moves the newest value alone (the older sample showing would not move).
+        [](Scene& scene)
+{
+    static const std::array<DxUi::ThroughputGraphSample, 2u> low{DxUi::ThroughputGraphSample{.value = 10.0}, DxUi::ThroughputGraphSample{.value = 20.0}};
+    As<DxUi::ThroughputGraph>(scene).SetSamples(low);
+},
+        [](Scene& scene, bool on)
+{
+    static const std::array<DxUi::ThroughputGraphSample, 2u> high{DxUi::ThroughputGraphSample{.value = 10.0}, DxUi::ThroughputGraphSample{.value = 80.0}};
+    static const std::array<DxUi::ThroughputGraphSample, 2u> low{DxUi::ThroughputGraphSample{.value = 10.0}, DxUi::ThroughputGraphSample{.value = 20.0}};
+    As<DxUi::ThroughputGraph>(scene).SetSamples(on ? high : low);
+}},
+    Row{"ThroughputGraph current-value marker",
+        MotionToken::SpringControl,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ThroughputGraph>(); },
+        // A shown marker over samples that fix the scale (their peak, 100, is above both marker values), so the change moves
+        // the marker alone: the marker appearing, or a scale set by the marker itself, would hide the move.
+        [](Scene& scene)
+{
+    static const std::array<DxUi::ThroughputGraphSample, 2u> samples{DxUi::ThroughputGraphSample{.value = 100.0}, DxUi::ThroughputGraphSample{.value = 10.0}};
+    As<DxUi::ThroughputGraph>(scene).SetSamples(samples);
+    As<DxUi::ThroughputGraph>(scene).SetCurrentValueMarker(20.0, std::wstring());
+},
+        [](Scene& scene, bool on) { As<DxUi::ThroughputGraph>(scene).SetCurrentValueMarker(on ? 80.0 : 20.0, std::wstring()); }},
+    // The selection position of PageIndicator and TabControl (item units; Embedded.Tests.SelectionMotion.h tests the rest).
+    Row{"PageIndicator selected dot",
+        MotionToken::SpringSpatial,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const indicator = parent.AddChild<DxUi::PageIndicator>();
+    indicator->SetPageCount(5u);
+    return indicator;
+},
+        None,
+        [](Scene& scene, bool on) { As<DxUi::PageIndicator>(scene).SetSelectedIndex(on ? 3u : 0u); }},
+    Row{"TabControl selected tab chrome",
+        MotionToken::SpringSpatial,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const tabs = parent.AddChild<DxUi::TabControl>();
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+    return tabs;
+},
+        None,
+        [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
+        1u},
+    // The focus ring's opacity (spring.micro) of Slider, PageIndicator and TabControl, under keyboard modality (the plan's row
+    // "Focus ring (PaintFocusRing)"). A PageIndicator is made focusable, as an application that lets it take focus does.
+    Row{"Slider focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+        [](Scene& scene)
+{
+    As<DxUi::Slider>(scene).SetValue(50.0);
+    KeyboardModality(scene);
+},
+        Focus},
+    Row{"PageIndicator focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const indicator = parent.AddChild<DxUi::PageIndicator>();
+    indicator->SetPageCount(5u);
+    indicator->SetFocusable(true);
+    return indicator;
+},
+        KeyboardModality,
+        Focus},
+    Row{"TabControl focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const tabs = parent.AddChild<DxUi::TabControl>();
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+    return tabs;
+},
+        KeyboardModality,
+        Focus},
+    // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
+    // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
+    // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)
+    Row{"Splitter hover", MotionToken::SpringMicro, MakeSplitter<false>, None, Hover},
+    Row{"Splitter press (drag grip)", MotionToken::SpringMicro, MakeSplitter<false>, FocusAndHover, Press},
+    Row{"Splitter focus ring", MotionToken::SpringMicro, MakeSplitter<false>, KeyboardModality, Focus},
+    // A subtle separator: its handle fades in over its idle line on hover (in High Contrast it is never subtle).
+    Row{"Splitter subtle handle on hover", MotionToken::SpringMicro, MakeSplitter<true>, None, Hover},
+    // A NumericStepper's step buttons are its own Buttons (icon only): each one's hover and press move on the Button family's
+    // fields. The row's control is the step button; the stepper's range is one value, so a click changes nothing else.
+    Row{"NumericStepper increase button hover", MotionToken::SpringMicro, MakeStepperButton<true>, None, Hover},
+    Row{"NumericStepper increase button press", MotionToken::SpringMicro, MakeStepperButton<true>, FocusAndHover, Press},
+    Row{"NumericStepper decrease button hover", MotionToken::SpringMicro, MakeStepperButton<false>, None, Hover},
+    Row{"NumericStepper decrease button press", MotionToken::SpringMicro, MakeStepperButton<false>, FocusAndHover, Press},
+    // A ColorSwatch has no selected state of its own (its selection is focus, which moves its border and shows the ring); the
+    // application makes it focusable.
+    Row{"ColorSwatch hover", MotionToken::SpringMicro, MakeFocusableSwatch, None, Hover},
+    Row{"ColorSwatch press", MotionToken::SpringMicro, MakeFocusableSwatch, FocusAndHover, Press},
+    Row{"ColorSwatch focus (selection) border and ring", MotionToken::SpringMicro, MakeFocusableSwatch, KeyboardModality, Focus},
+    // A ColorPicker paints no hover, press or selection of its own (its swatches are not interactive, its selection is the
+    // markers' position; its buttons and channel steppers are Buttons and NumericSteppers): its focus ring alone moves.
+    Row{"ColorPicker focus ring",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ColorPicker>(); },
+        KeyboardModality,
+        Focus},
+};
+
+constexpr uint32_t kWidth  = 200u;
+constexpr uint32_t kHeight = 60u;
+
+// The row as it runs in `theme` (W5.4 review M3); false if it does not run there. A row set to a theme of its own runs once, in
+// it; every other row runs in Light, Dark and High Contrast, where a focus change lands at once by rule (M6).
+[[nodiscard]] inline bool RowInTheme(const Row& row, CatalogTheme theme, Row& themed) noexcept
+{
+    themed = row;
+    if (row.theme != CatalogTheme::Light)
+        return theme == CatalogTheme::Light;
+    themed.theme = theme;
+    if (theme == CatalogTheme::HighContrast && row.apply == &Focus)
+        themed.starts = 0u;
+    return true;
+}
+
+// One frame of the host at `clockMs`: the animation tick and the paint.
+inline void Frame(Scene& scene, const char* what)
+{
+    scene.port->Frame(scene.clockMs, what);
+}
+
+// Frames at 60 Hz for `ms`: a settle with nothing counted.
+inline void Settle(Scene& scene, uint64_t ms)
+{
+    for (uint64_t elapsed = 0u; elapsed < ms; elapsed += 16u)
+    {
+        scene.clockMs += 16u;
+        Frame(scene, "W5.4 catalog settle frame");
+    }
+}
+
+inline void SetReducedMotion(Scene& scene, bool reduced)
+{
+    scene.port->Controls().SetTheme(MakeCatalogTheme(scene.theme, reduced));
+}
+
+// The row's control on the scene's port (attached, its first frame not yet rendered), in the row's theme, at the catalog's
+// bounds: rendered, prepared and settled.
+inline void BuildOnPort(Scene& scene, const Row& row)
+{
+    scene.theme = row.theme;
+    SetReducedMotion(scene, false);
+    auto root     = std::make_unique<DxUi::Panel>();
+    scene.control = row.make(*root);
+    scene.control->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+    scene.centre = D2D1::Point2F(90.0f, 28.0f);
+    scene.port->Controls().SetRoot(std::move(root));
+    Frame(scene, "W5.4 catalog first frame"); // its tick is the new root's discovery tick
+    row.prepare(scene);
+    Settle(scene, 1'000u);
+}
+
+// One row at every FX11 rate and under reduced motion; returns whether the row held.
+inline bool RunRow(const Row& row, Scene& scene)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+    const auto require                        = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  row \"" << row.name << "\": " << what << '\n';
+            held = false;
+        }
+    };
+
+    if (row.starts == 0u)
+    {
+        // A change that lands at once by rule (focus in High Contrast): one landing, no start and no tick, both ways.
+        for (const bool on : {true, false})
+        {
+            probe.Clear();
+            row.apply(scene, on);
+            require(probe.CountFor(*scene.control) == 0u, "lands at once by rule: no start");
+            require(probe.CountFor(*scene.control, true) == 1u, "lands at once by rule: one landing");
+            const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+            for (size_t step = 0u; step < 10u; ++step)
+            {
+                scene.clockMs += 16u;
+                Frame(scene, "W5.4 catalog landing frame");
+            }
+            require(DxUi::Detail::Work().frame.tickCalls == ticks, "lands at once by rule: 0 ticks");
+        }
+        std::cout << "  " << row.name << ": lands at once by rule\n";
+        DxUi::Detail::InstallMotionProbe(previous);
+        return held;
+    }
+
+    // Warm: the change and its return once, each left to land (the block, the keyed brushes of both ends).
+    row.apply(scene, true);
+    Settle(scene, 1'000u);
+    row.apply(scene, false);
+    Settle(scene, 1'000u);
+
+    size_t allocated = 0u;
+    for (const unsigned rate : Fx11::kRates)
+    {
+        probe.Clear();
+        row.apply(scene, true);
+        const size_t starts                                   = probe.CountFor(*scene.control);
+        const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*scene.control);
+        require(starts == row.starts, "the change makes exactly the row's starts on the control (one per field it moves)");
+        require(started && started->token == row.token, "under the row's token");
+        require(started && started->scalar, "of an animated scalar");
+        if (! started || ! started->scalar)
+            break;
+        // The reference: the token's motion from the same value at the same instant. It shares the spring code with the field,
+        // so this proves that the field is sampled from the host's clock (not integrated per tick), not the spring maths, which
+        // the motion core's own tests prove (W5.1).
+        DxUi::Detail::MotionValue reference(started->scalar->Sample(started->nowUs).value, row.token);
+        reference.Retarget(started->scalar->Target(), started->nowUs, DxUi::MotionPolicy{false});
+        // The field lives in the control's motion block, which the control releases once every field has landed (W5.4); the
+        // probe then forgets it (started->scalar becomes null), so the field is read only while it exists.
+        const auto moving = [&]() noexcept { return started->scalar && ! started->scalar->IsAtRest(); };
+
+        const uint64_t startMs = scene.clockMs;
+        float worst            = 0.0f;
+        size_t frames          = 0u;
+        for (size_t step = 1u; moving() && step < 4u * Fx11::WindowSteps(rate); ++step)
+        {
+            scene.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
+            scene.port->BeginCounting();
+            Frame(scene, "W5.4 catalog frame");
+            allocated += scene.port->EndCounting();
+            // The field is sampled on the host's animation clock (the view's, which need not equal the application's).
+            const uint64_t nowUs = DxUi::Detail::AnimationClockUs(scene.port->Controls().GetAnimationTickMs());
+            const float value    = started->scalar ? started->scalar->Sample(nowUs).value : reference.Target();
+            worst                = (std::max)(worst, std::fabs(value - reference.SampleAt(nowUs).value));
+            ++frames;
+        }
+        require(! moving() && (! started->scalar || started->scalar->Target() == reference.Target()), "the field lands on its target");
+        require(started->scalar == nullptr, "M4: the control releases its motion block once every field has landed");
+        require(probe.count <= DxUi::Detail::MotionProbe::kCapacity, "the probe kept every record (count <= capacity)");
+        require(frames >= 2u, "the motion spans frames");
+        require(worst <= 1e-5f, "G14: every frame is where the token puts it, whatever the rate");
+
+        // Settled: nothing ticks it any more.
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t step = 0u; step < 10u; ++step)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "W5.4 catalog rest frame");
+        }
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, "0 ticks once the motion has landed");
+        std::cout << "  " << row.name << " @" << rate << " Hz: " << frames << " frames, |field - token| <= " << worst << '\n';
+
+        row.apply(scene, false);
+        Settle(scene, 1'000u);
+    }
+    require(! scene.port->CountsAllocations() || allocated == 0u, "0 allocations over the row's frames");
+
+    // Reduced motion: the change lands at once, with no start and no tick.
+    SetReducedMotion(scene, true);
+    Settle(scene, 100u);
+    probe.Clear();
+    row.apply(scene, true);
+    require(probe.CountFor(*scene.control) == 0u, "reduced motion: no start");
+    require(probe.CountFor(*scene.control, true) == row.starts, "reduced motion: one landing per field the change moves");
+    const uint64_t reducedTicks = DxUi::Detail::Work().frame.tickCalls;
+    for (size_t step = 0u; step < 10u; ++step)
+    {
+        scene.clockMs += 16u;
+        Frame(scene, "W5.4 catalog reduced frame");
+    }
+    require(DxUi::Detail::Work().frame.tickCalls == reducedTicks, "reduced motion: 0 ticks");
+    row.apply(scene, false);
+
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+} // namespace ControlMotionCatalog

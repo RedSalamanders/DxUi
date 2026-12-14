@@ -1,7 +1,7 @@
 # W0.2 frame timing method: receipts
 
 Method: [Frame timing method](../../../Specs/Core/Core_PerformanceAndResources.md#frame-timing-method), run by
-`performance-timing.ps1`. Plan item: `W0.2` in `Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md`; an input to the
+`performance-timing.ps1`. Plan item: `W0.2` in `Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md`; an input to the
 D-P1 timing policy, not a replacement for it.
 
 ## Calibration: FX5 dirty (15 November 2026)

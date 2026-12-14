@@ -13,6 +13,7 @@ bool TestFontAvailabilityInvalidation();
 bool TestTsfFocusAssociationRestorationControls();
 bool TestCheckedControlFactory();
 bool TestControlAllocation();
+bool TestListExtents();
 
 namespace
 {
@@ -74,6 +75,7 @@ int main(int argc, char** argv)
     const auto failureHost = wil::scope_exit([] { static_cast<void>(DxUiFailureTests::UninstallFailureHost()); });
     Check(TestCheckedControlFactory(), "checked control construction and allocation policy");
     Check(TestControlAllocation(), "control object storage keeps a 16-byte prefix and exact accounting");
+    Check(TestListExtents(), "list extents: queries equal a per-item reference, exact boundaries, helpers, memory and cost (W10.1)");
     Check(TestPublicHelpers(), "public consumer helpers compile, link and retain their policies");
     Check(TestFontAvailabilityInvalidation(), "font availability invalidation refreshes one factory or all factories without stale negative answers");
     Check(TestTsfFocusAssociationRestorationControls(), "TSF association restoration preserves independent focus and respects newer owners");

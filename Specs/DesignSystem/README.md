@@ -25,9 +25,28 @@ DxUi is a Windows C++ retained-control library drawn with Direct2D and DirectWri
 
 - **Keyboard focus** draws two strokes: an outer 2 DIP stroke in `focusStrokeOuter`, 2 DIP outside the control, and an inner 1 DIP stroke in `focusStrokeInner`, 1 DIP outside it. The corner radius grows by the offset. Focus chrome appears only for keyboard-originated focus, and always in high contrast.
 - **Pressed** buttons shift their caption 1,1 DIP. **Disabled** controls use `buttonDisabledFill` and `disabledText` and drop the outline.
-- **Durations**: hover and focus 140 ms; disclosure 240 ms; page transition 250 ms; slider interaction 100 ms and value 167 ms; tree expander 240 ms and expansion 320 ms; indeterminate progress sweep 2 s; menu cascade delay 400 ms; tooltip delay 500 ms (display 5 s); caret blink at the user's blink time (530 ms by default) until the caret timeout, steady when read-only or under reduced motion.
+- **Durations**: the state changes of Button, Toggle, Checkbox, RadioButton, Slider, ProgressBar, ThroughputGraph, PageIndicator, TabControl, Splitter, NumericStepper, ColorSwatch and ColorPicker have no duration of their own: they move on the `spring.*` and `curve.*` tokens of the motion section below, and each control's guideline names its tokens. Page transition 250 ms (`curve.page`), its connected element flying on `spring.spatial` (the transition lasts until it lands); a wheel notch's scroll and the rubber band's return to the edge on `spring.spatial` (a fling decays exponentially) in `ScrollPanel`, `Grid`, `Tree` and the rich text editor; `StackPanel` layout glide (opt-in) on `spring.spatial`; render effects (`SetRenderTransform`, `SetOpacity`, `SetClip`) on the token the caller names (`PropertyMotion`); indeterminate progress sweep 2 s (`curve.loop`); tree expansion and collapse on `spring.spatial` (drawn without overshoot, landing at its first arrival, about 283 ms at any row count); controls that have not moved onto the tokens yet keep their own: tree expander 240 ms, grid sort glyph and scroll bar hot colour 140 ms, menu slider item 160 ms; menu cascade delay 400 ms; tooltip delay 500 ms (display 5 s); caret blink at the user's blink time (530 ms by default) until the caret timeout, steady when read-only or under reduced motion.
 - **Easing**: FastDecelerate `cubic-bezier(0, 0, 0, 1)` for entrances, PointToPoint `cubic-bezier(0.55, 0.55, 0, 1)` for moves. Pages enter +24 DIP and leave −12 DIP.
 - **Reduced motion** follows `SPI_GETCLIENTAREAANIMATION`. When it is on, every animation resolves immediately to its target, and the indeterminate progress segment rests centered.
+
+## Motion
+
+The `motion` group of the tokens names the shared motion system. Controls move onto it item by item (plan `W5.4`): the controls named under Durations above have moved; for the others (Grid, Tree, ComboBox, the menus, TextField, the tooltip, scroll bars, carets) the durations and easings above stay their contract until they do. Scrolling, the Tree's expansion, page transitions, the StackPanel glide and render effects already move on the tokens, as Durations says.
+
+- **Edge fades.** A `Grid` or `Tree` fades content scrolled past its top or bottom edge into its background over `scroll-edge-fade` (16 DIP, `ThemePalette::scrollEdgeFadeDip`): 8 solid bands from 0.85 opacity at the edge, growing with the distance scrolled past. High Contrast paints none.
+- **Loading rows.** A `Grid` row whose data has not arrived shows placeholder bars in the row's text colour over its fill (see the Grid guideline), never before 150 ms of waiting, so quick data shows no flash; the bars of a row still loading pulse slowly (`curve.loop`), a failed row's do not.
+
+- **Springs for anything that follows input or a value.** `spring.micro` (150 ms response, critically damped) for hover, press and focus washes; `spring.control` (300 ms, damping 0.86) for thumbs, knobs and indicators; `spring.spatial` (450 ms, damping 0.78) for panels and rows that travel. A spring that is redirected keeps its position and its speed, so a change of mind never jumps or restarts.
+- **Curves for fixed choreography.** `curve.page` (250 ms, FastDecelerate) for page entrances, `curve.fade` (140 ms, PointToPoint) for fades. A curve that is redirected mid-flight blends from its current speed to rest at the new target over its duration. The speed it carries is capped at what that blend can absorb (speed times duration at most three times the remaining distance), so a redirected curve never passes its new target, and when it was heading away it drifts back past where it was redirected by at most 28% of the remaining distance; below the cap the speed carries over unchanged. Springs carry their speed uncapped: their overshoot is the token's damping.
+- **Changing the token of a moving value** (or its spec) continues from its current position and speed under the new token; nothing jumps.
+- **Loops and blinks** take their phase from the clock: `curve.loop` (2 s, linear) never settles, `curve.blink` (530 ms off, 530 ms on) wakes only at each flip.
+- **Stagger** group members by `stagger` (30 ms) per index; **sequence** at most four steps, each starting the instant the previous one lands.
+- Motion looks the same at every refresh rate: a value is a function of time, never of the frames drawn. A value at rest, landed within `settleEpsilon` of its target, asks for no frame.
+- **Colors move premultiplied**, so a fade from or to transparency never darkens. A pair whose sRGB midpoint is visibly off its perceptual midpoint (more than `motion.color.perceptualThreshold`, deltaE_OK 0.02) moves in OKLab: a light neutral turning into the accent, for example, keeps its brightness and hue instead of dulling halfway.
+- **Reduced motion** lands every token on its target at once and asks for no frame.
+- **One motion per state change.** A control's state change starts one motion on one token; a second change before it lands retargets that motion from the value and speed it shows, it never starts another beside it. Nothing is held at rest: a control whose motions have all landed holds no motion state and asks for no tick.
+- **High Contrast** draws the system colours. The focus ring and focus tint do not fade there: they appear on the frame focus arrives and leave on the frame it goes.
+- **The first paint**: a control moves only once it has been painted through the library's paint walk; a state set before that, while the control is hidden by its own flag, or while it is disabled, lands at once.
 
 ## Typography
 
@@ -42,9 +61,14 @@ DxUi is a Windows C++ retained-control library drawn with Direct2D and DirectWri
 - Rows are `row-height` (28). Headers, tab strips and steppers are `header-height` (32), and the MenuBar is `menubar-height` (30). Compact density scales grid rows by 0.82. For touch, raise popup rows to `touch-row` (48). Never shrink a hit target for density.
 - Opt-in forms use `space-6` between text/editor parts and `space-12` between beside-label lanes, rows and columns. Their default editor preference is 180 by 32 DIP with at least 48 DIP width; beside-label columns retain at least 108 DIP. These geometry limits do not replace a product's hit-target or responsive policy. Descriptions and textual errors use `Small`; fixed actions stay outside the form body.
 - Corners: `radius-sm` (4) is the default for buttons, fields, menus, popups and tooltips. Tabs and tags use `radius-tab` (5), Selector buttons and Modern combos use `radius-md` (6), overlay cards and toggle rows use `radius-lg` (8), and the toggle track uses `radius-pill`.
-- Every outline is `stroke-hairline` (1 DIP).
+- Every outline is `stroke-hairline` (1 DIP). It is drawn in whole device pixels, at least one (`max(1, round(scale))`:
+  one pixel at 100% and 125%, two at 150% and 175%), on pixel centres inside the pixel-snapped outline, so it never
+  spreads over two pixels at partial alpha. The same holds for separators, slider ticks, button chrome and
+  the borders and rims of popups and menus. Focus rings, glyph strokes, carets, text underlines, hatch and
+  chart lines, and rich text and diagram content are exempt and keep their own widths.
 - Elevation is reserved for overlays. Menus use `shadow-menu` and ComboBox popups use `shadow-popup`, with acrylic variants for the Acrylic material. Panels and cards stay flat with a `borderDefault` hairline.
-- Overlay materials are Solid (default), Mica, MicaAlt and Acrylic, with backdrop blur 28, 34 and 40 respectively.
+- Overlay materials are Solid (default), Mica, MicaAlt and Acrylic, with backdrop blur 28, 34 and 40 respectively (tokens `material-*`: blur and backdrop opacity per theme).
+- A blurred overlay shows the content behind it as it is now: an in-window overlay (the ComboBox list) blurs the view's own surface in every frame, and a menu popup window takes DWM's transient backdrop, so DWM draws its border, corners and shadow and no rectangle of backdrop shows around it. Pick Solid when the content behind would compete with the overlay's text; High Contrast always draws Solid.
 
 ## Iconography
 

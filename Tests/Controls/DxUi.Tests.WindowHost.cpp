@@ -1,3 +1,4 @@
+#include "Controls.Tests.CompositionLayers.h"
 #include "Controls.Tests.DxUiFocusEventClient.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FramePacing.h"
@@ -7,6 +8,7 @@
 #include "Controls.Tests.NativeDevicePolicy.h"
 #include "Controls.Tests.PartialPresent.h"
 #include "Controls.Tests.PartialPresentSequences.h"
+#include "Controls.Tests.PointerContacts.h"
 #include "Controls.Tests.PointerPacing.h"
 #include "Controls.Tests.PopupShow.h"
 #include "Controls.Tests.PresentationModes.h"
@@ -344,8 +346,12 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
 {
     using namespace DxUi;
     AttachedHostWindow window;
-    auto root   = std::make_unique<Panel>();
-    auto* field = root->AddChild<TextField>(L"retained editor");
+    // W5.4 (review A, L-A6): a caption button's hover wash fades on spring.micro. The test's clock is stepped past it before
+    // each capture, so a capture shows the hover settled.
+    window.Host().DebugSetAnimationClockForTest(10'000u);
+    const auto releaseClock = wil::scope_exit([&window]() noexcept { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    auto root               = std::make_unique<Panel>();
+    auto* field             = root->AddChild<TextField>(L"retained editor");
     field->SetBounds(D2D1::RectF(0, 64, 220, 108));
     std::array<Button*, 3> buttons{};
     unsigned invoked{};
@@ -368,6 +374,7 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
         static_cast<void>(
             window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, static_cast<WPARAM>(MAKELONG(dpi, dpi)), reinterpret_cast<LPARAM>(&suggested), handled));
         WindowHostBitmapCapture idle;
+        window.Host().DebugSetAnimationClockForTest(window.Host().GetAnimationTickMs() + 1'000u); // the last leave settled
         Require(! window.Host().DebugCaptureBitmap(idle) && idle.bgraPixels.empty(), "ordinary capture still refuses an invisible native host");
         Require(window.Host().DebugCaptureBitmap(idle, true), "explicit hidden capture stages a completed frame without showing the host");
         const auto sample = [&](const WindowHostBitmapCapture& frame, std::size_t button)
@@ -386,6 +393,7 @@ void TestWindowHostNonclientCaptionHoverKeepsDefaultProcessing()
             handled                = true;
             static_cast<void>(window.Host().HandleMessage(window.Hwnd(), WM_NCMOUSEMOVE, hits[i], coordinates, handled));
             Require(! handled && buttons[i]->IsHovered(), "nonclient caption hover converts at each DPI and preserves default Snap processing");
+            window.Host().DebugSetAnimationClockForTest(window.Host().GetAnimationTickMs() + 1'000u); // the hover settled
             WindowHostBitmapCapture hovered, repeated;
             Require(window.Host().DebugCaptureBitmap(hovered, true) && window.Host().DebugCaptureBitmap(repeated, true),
                     "consecutive hidden captures stage the current hover frame before presentation");
@@ -1830,12 +1838,12 @@ void TestWindowHostBatchingStopsAfterCompactionAndTabReorder()
             const D2D1_POINT_2F finish = D2D1::Point2F(secondTab.right - 1.0f, (secondTab.top + secondTab.bottom) * 0.5f);
             Require(tabs->OnMouseDown(*host, start, false, 0u), "public tab mouse-down starts the first-tab drag");
             Require(tabs->OnMouseMove(*host, finish, MK_LBUTTON), "public tab mouse-move processes the drag");
+            // W5.9: a drag commits its reorder once, at the drop, so the release is what reorders the tabs during this paint.
+            static_cast<void>(tabs->OnMouseUp(*host, finish, false, 0u));
         };
         window.Host().DebugSimulateDeviceLoss();
         WindowHostBitmapCapture changedFrame;
         const bool completedMixedFrame = window.Host().DebugCaptureBitmap(changedFrame);
-        const D2D1_RECT_F reorderedTab = tabs->DebugGetTabRect(1u);
-        static_cast<void>(tabs->OnMouseUp(window.Host(), D2D1::Point2F(reorderedTab.right - 1.0f, (reorderedTab.top + reorderedTab.bottom) * 0.5f), false, 0u));
         Require(reorderCallbackCount == 1u && reorderedFrom == 0u && reorderedTo == 1u,
                 "the public drag path actually reorders tab zero to tab one during paint");
         Require(tabs->GetLogicalChild(0u) == secondPage && tabs->GetLogicalChild(1u) == firstPage, "the public drag path changes the logical page order");
@@ -6736,7 +6744,7 @@ void TestDxUiPrivateMessagesAreRegisteredDistinctAndNeverWmNull()
         std::string_view name;
         RegisteredMessage (*get)() noexcept = nullptr;
     };
-    const std::array<Accessor, 17> accessors = {{
+    const std::array<Accessor, 18> accessors = {{
         {"RedSalamanders.DxUi.WindowHost.FocusGainTurnEnd.v1", &DxUi::WndMsg::WindowHostFocusGainTurnEnd},
         {"RedSalamanders.DxUi.WindowHost.ProcessExitDetach.v1", &DxUi::WndMsg::WindowHostProcessExitDetach},
         {"RedSalamanders.DxUi.Accessibility.UiThreadAction.v1", &DxUi::WndMsg::AccessibilityUiThreadAction},
@@ -6753,6 +6761,7 @@ void TestDxUiPrivateMessagesAreRegisteredDistinctAndNeverWmNull()
         {"RedSalamanders.DxUi.MenuPopup.DebugGetItemRect.v1", &DxUi::WndMsg::MenuPopupDebugGetItemRect},
         {"RedSalamanders.DxUi.MenuPopup.DebugGetItemPaint.v1", &DxUi::WndMsg::MenuPopupDebugGetItemPaint},
         {"RedSalamanders.DxUi.MenuPopup.DebugGetItemLayout.v1", &DxUi::WndMsg::MenuPopupDebugGetItemLayout},
+        {"RedSalamanders.DxUi.MenuLoop.DebugReplay.v1", &DxUi::WndMsg::MenuLoopDebugReplay},
         {"RedSalamanders.DxUi.TextInputServices.DeferredLock.v1", &DxUi::WndMsg::TextInputServicesDeferredLock},
     }};
     std::vector<UINT> values;
@@ -7763,6 +7772,7 @@ void TestScrollPanelWheelAtTheBoundIsUnhandledAndChains()
     Require(host.DebugGetInvalidateCount() == invalidations && inner->GetScrollOffset() == innerBottom, "with 0 invalidations");
 
     Require(outer->OnMouseWheel(host, point, wheelDown, 0u), "the outer panel takes the wheel its child declined");
+    SettleScrollMotionForTest(host, *outer); // a notch animates (W5.7): land it as the following frames would
     Require(outer->GetScrollOffset() > 0.0f && inner->GetScrollOffset() == innerBottom, "and the outer ScrollPanel scrolls");
 }
 
@@ -8281,7 +8291,42 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentRandomCellSequencesMatchAModel);
     DXUI_RUN_TEST(TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameReasonsCountOnce);
+    DXUI_RUN_TEST(TestCompositionLayerPromotesAPopupChildOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayersNeverInHwndOrEmbeddedHosts);
+    DXUI_RUN_TEST(TestCompositionLayersReleasedOnEveryReleasePath);
+    DXUI_RUN_TEST(TestCompositionLayerComposedReadEqualsLayersOffOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPresentedImageEqualsCompositeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerFollowsTheTreeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerMatchesItsOwnerByLifetimeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerDemotedInItsOwnPaintOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPromotionAndDemotionNeverLeaveAHoleOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerFailureLeavesNoUndrawnSurfaceOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerOnlyTheHostsOwnFrameDivertsOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerHoldsItsSubtreesOverlayOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerReleasePathsKeepTheCardShownOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPromotionWaitsOnlyForAComposingCompositorOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPromotionDuringDemotionReturnsOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerWastesNoWorkOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerLeavesAPageInTransitionOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerUnderTheDeviceScaleStateOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerRefusesABackdropPaneOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerRefusesAnAncestorScaleOrRotationOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerFailedCommitConfirmsNothingOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerUnderAnAncestorClipOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerRefusesAPopupMaterialCardOnWarp);
+    DXUI_RUN_TEST(TestPopupMaterialShadowFollowsATranslatedWorldOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerAnotherWindowsCommitPublishesNoPendingTreeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerUnderAnAnimatedAncestorScaleOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerDemotionShowsNoStalePictureOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerPromotionConfirmationIsMeasured);
+    DXUI_RUN_TEST(TestCompositionLayerPopupMaterialOnALayerIsMeasured);
+    DXUI_RUN_TEST(TestCompositionLayerCostsAreMeasured);
     DXUI_RUN_TEST(TestPartialPresentManyClipDependentDrawingsKeepRegionFrames);
+    DXUI_RUN_TEST(TestPartialPresentGridHoverRegionFrames);
     DXUI_RUN_TEST(TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives);
     DXUI_RUN_TEST(TestPartialPresentTransparentContentInCompositionMode);
     DXUI_RUN_TEST(TestPartialPresentScatteredRectanglesWalkTheTreeOncePerRectangle);
@@ -8382,6 +8427,48 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPointerPacingReleasedChainFlushesByIdentity);
     DXUI_RUN_TEST(TestPointerPacingKeyboardIsNotCoalesced);
     DXUI_RUN_TEST(TestPointerPacingInputToPresentOnHardware);
+    DXUI_RUN_TEST(TestPointerContactsTouchDragMessagesAreAllHandled);
+    DXUI_RUN_TEST(TestPointerContactsFx9NativeTouchDragLeavesNoMessageToWindows);
+    DXUI_RUN_TEST(TestPointerContactsTwoContactsKeepSeparateCapture);
+    DXUI_RUN_TEST(TestPointerContactsPenPressureAndTiltReachTheControl);
+    DXUI_RUN_TEST(TestPointerContactsCanceledContactEndsAsCaptureLoss);
+    DXUI_RUN_TEST(TestPointerContactsTouchUnderAHoveringPenIsRejected);
+    DXUI_RUN_TEST(TestPointerContactsLongPressEndsAsASecondaryClickOnLift);
+    DXUI_RUN_TEST(TestPointerContactsOnlyTheHoverOwnersLeaveEndsHover);
+    DXUI_RUN_TEST(TestPointerContactsNestedLoopInASecondaryHandlerKeepsEachCapture);
+    DXUI_RUN_TEST(TestPointerContactsRoleIsDecidedAtEachPress);
+    DXUI_RUN_TEST(TestPointerContactsStaleAndReusedContactsEndProperly);
+    DXUI_RUN_TEST(TestPointerContactsRemovedControlIsToldAndNeverTouched);
+    DXUI_RUN_TEST(TestPointerContactsButtonIsDecidedAtThePress);
+    DXUI_RUN_TEST(TestPointerContactsMouseAndTouchAtOnce);
+    DXUI_RUN_TEST(TestPointerContactsControlsSeeContactCapturesOutsideAPointerEvent);
+    DXUI_RUN_TEST(TestPointerContactsOnANonActivatingWindow);
+    DXUI_RUN_TEST(TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents);
+    DXUI_RUN_TEST(TestPointerContactsPressThatLiftedInANestedLoopTakesNoCapture);
+    DXUI_RUN_TEST(TestPointerContactsSecondaryPenBarrelPressThroughAScrollPanel);
+    DXUI_RUN_TEST(TestPointerContactsHeldGestureRefusesTheLongPress);
+    DXUI_RUN_TEST(TestPointerContactsLongPressOnANonActivatingWindow);
+    DXUI_RUN_TEST(TestPointerContactsMouseOnAControlATouchHolds);
+    DXUI_RUN_TEST(TestPointerContactsScrollPanelUnderTwoPointers);
+    DXUI_RUN_TEST(TestPointerContactsEndedContactEndsItsHover);
+    DXUI_RUN_TEST(TestPointerContactsContactWithoutAPressReachesNoControl);
+    DXUI_RUN_TEST(TestPointerContactsMouseNeverDrivesAPrimaryContactsGesture);
+    DXUI_RUN_TEST(TestPointerContactsConsumedPressStaysConsumedUntilItEnds);
+    DXUI_RUN_TEST(TestPointerContactsSecondaryContactLiftedInANestedLoopHoldsNoSlot);
+    DXUI_RUN_TEST(TestPointerContactsHeldGesturesOfEveryKind);
+    DXUI_RUN_TEST(TestPointerContactsRefusedPenHoversAgainAfterItsLift);
+    DXUI_RUN_TEST(TestPointerContactsOpeningContactIsTheOneBeingDelivered);
+    DXUI_RUN_TEST(TestPointerContactsRefusedPenLiftedElsewhereHoversAgain);
+    DXUI_RUN_TEST(TestPointerContactsDeadPrimaryContactFreesTheMouse);
+    DXUI_RUN_TEST(TestPointerContactsContactDuringAHeldMousePressIsSecondary);
+    DXUI_RUN_TEST(TestPointerContactsUnhandledMousePressLeavesTheNextContactPrimary);
+    DXUI_RUN_TEST(TestPointerContactsDeactivationForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsOwnCaptureLossForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsMouseLeaveForgetsAHeldMousePress);
+    DXUI_RUN_TEST(TestPointerContactsPressHandlerThatLosesTheMouseHoldsNothing);
+    DXUI_RUN_TEST(TestPointerContactsUnhandledPressKeepsAnEarlierHeldButton);
+    DXUI_RUN_TEST(TestPointerContactsButtonlessMoveAfterAConsumedPressStaysConsumed);
+    DXUI_RUN_TEST(TestPointerContactsMouseAloneAllocatesNoContactTable);
     DXUI_RUN_TEST(TestWindowHostExplicitWarpPolicyRejectsConflictsAndSurvivesDeviceLoss);
     DXUI_RUN_TEST(TestDxUiTypographyMapsFontRolesToSegoeUiVariableFamilies);
     DXUI_RUN_TEST(TestWindowHostKeyboardInputMarksFocusVisible);

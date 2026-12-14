@@ -1,10 +1,16 @@
+#include "Controls.Tests.AnimatedAssignment.h"
 #include "Controls.Tests.AnimationClock.h"
 #include "Controls.Tests.CaretClock.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.FrameSchedule.h"
 #include "Controls.Tests.HostControlRegressions.h"
+#include "Controls.Tests.LayoutTransition.h"
+#include "Controls.Tests.MotionValue.h"
+#include "Controls.Tests.ScrollMotion.h"
 #include "Controls.Tests.UnseenMotion.h"
+#include "Controls/DxUi.AnimatedAssignment.h"
 #include "DxUi/FrameRuntime.h"
+#include "Support.Tests.ControlMotionRows.h"
 #include "Support.Tests.PerformanceCapture.h"
 #include "Support/AnimationDispatcher.h"
 
@@ -359,19 +365,30 @@ void TestButtonHoverAnimationRequestsTicksUntilSettled()
     WindowHost host;
 
     EnableMotionForTest(host);
-    ExposedButton button(L"Apply");
+    // A control's motion runs on its host's clock (W5.4, the motion core): the button is in the host's tree.
+    auto root             = std::make_unique<Panel>();
+    auto* attached        = root->AddChild<ExposedButton>(L"Apply");
+    ExposedButton& button = *attached;
+    button.SetBounds(D2D1::RectF(0.0f, 0.0f, 96.0f, 32.0f));
+    host.SetRoot(std::move(root));
+    MarkPaintedForTest(button); // W5.4: the windowless host paints nothing; the hover below is a change after a first paint
 
-    // The host's animation clock is held, so a transition stamps exactly the time the ticks below count from.
+    // The host's animation clock is held, so a transition stamps exactly the time the ticks below count from. The hover runs
+    // spring.micro (W5.4), which settles in under 600 ms.
     const uint64_t hoverStartTickMs = 1'000'000u;
     host.DebugSetAnimationClockForTest(hoverStartTickMs);
     button.OnHoverChanged(host, true);
     RequireFloatNear(button.DebugGetHoverAnimationProgress(), 0.0f, 0.0001f, "button hover animation starts from the idle progress");
     Require(button.Tick(host, hoverStartTickMs + 70u), "button hover animation advances on the first tick");
+    RequireFloatNear(button.DebugGetHoverAnimationProgress(),
+                     ReferenceMotionProgress(Detail::MotionToken::SpringMicro, 70u),
+                     0.0001f,
+                     "button hover animation is where spring.micro puts it");
     Require(button.DebugGetHoverAnimationProgress() > 0.0f && button.DebugGetHoverAnimationProgress() < 1.0f,
             "button hover animation reaches an in-flight progress value");
-    Require(button.Tick(host, hoverStartTickMs + 160u), "button hover animation requests one final repaint when the transition settles");
+    Require(! button.Tick(host, hoverStartTickMs + 600u), "button hover animation lands with its last repaint and asks for no further frame");
     RequireFloatNear(button.DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "button hover animation settles at fully hovered progress");
-    Require(! button.Tick(host, hoverStartTickMs + 220u), "settled button hover animation stops requesting ticks");
+    Require(! button.Tick(host, hoverStartTickMs + 660u), "settled button hover animation stops requesting ticks");
 
     const uint64_t fadeStartTickMs = hoverStartTickMs + 1'000u;
     host.DebugSetAnimationClockForTest(fadeStartTickMs);
@@ -379,9 +396,159 @@ void TestButtonHoverAnimationRequestsTicksUntilSettled()
     Require(button.Tick(host, fadeStartTickMs + 70u), "button hover fade-out advances on the first tick");
     Require(button.DebugGetHoverAnimationProgress() > 0.0f && button.DebugGetHoverAnimationProgress() < 1.0f,
             "button hover fade-out exposes an in-flight progress value");
-    Require(button.Tick(host, fadeStartTickMs + 160u), "button hover fade-out requests one final repaint when it reaches idle");
+    Require(! button.Tick(host, fadeStartTickMs + 600u), "button hover fade-out lands at idle with its last repaint and asks for no further frame");
     RequireFloatNear(button.DebugGetHoverAnimationProgress(), 0.0f, 0.0001f, "button hover fade-out settles back to idle progress");
-    Require(! button.Tick(host, fadeStartTickMs + 220u), "idle button hover animation stops requesting ticks after settling");
+    Require(! button.Tick(host, fadeStartTickMs + 660u), "idle button hover animation stops requesting ticks after settling");
+    host.DebugSetAnimationClockForTest(std::nullopt);
+}
+
+// W5.4 (review L3) on the window host: a state the application sets before the control's first paint on its host lands at
+// once (no start, one landing); once the window has rendered the control, the same change moves.
+void TestToggleStateBeforeFirstPaintLandsOnWindowHost()
+{
+    using namespace DxUi;
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    auto root    = std::make_unique<Panel>();
+    auto* toggle = root->AddChild<Toggle>(L"Bound");
+    toggle->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
+    window.Host().SetRoot(std::move(root));
+    Detail::MotionProbe probe;
+    Detail::MotionProbe* const previous = Detail::InstallMotionProbe(&probe);
+    toggle->SetChecked(true);
+    const size_t startsBefore   = probe.CountFor(*toggle);
+    const size_t landingsBefore = probe.CountFor(*toggle, true);
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages(20u);
+    WindowHostBitmapCapture capture;
+    const bool rendered = window.Host().DebugCaptureBitmap(capture, true);
+    probe.Clear();
+    toggle->SetChecked(false);
+    const size_t startsAfter = probe.CountFor(*toggle);
+    Detail::InstallMotionProbe(previous);
+    std::cout << "  window host first paint: before it " << startsBefore << " starts and " << landingsBefore << " landings, after it " << startsAfter
+              << " starts\n";
+    Require(startsBefore == 0u && landingsBefore == 1u, "a Toggle checked before its first paint on the window host lands (no start, one landing)");
+    Require(rendered, "the window renders the toggle");
+    Require(startsAfter == 1u, "after the window rendered it, the same change moves (one start)");
+}
+
+namespace
+{
+// The control motion catalog's port on a WindowHost of a non-activating WARP test window: the clock is the host's test clock,
+// input is the window's mouse and key messages (sent, positions in device pixels), and a frame ticks the host at the clock
+// time and paints what it invalidated, as the performance-fixture window runner does.
+class WindowCatalogPort final : public ControlMotionCatalog::CatalogPort
+{
+public:
+    WindowCatalogPort() : _window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true)
+    {
+        ShowWindow(_window.Hwnd(), SW_SHOWNOACTIVATE);
+        _window.PumpMessages(20u);
+    }
+    WindowCatalogPort(const WindowCatalogPort&)            = delete;
+    WindowCatalogPort& operator=(const WindowCatalogPort&) = delete;
+    WindowCatalogPort(WindowCatalogPort&&)                 = delete;
+    WindowCatalogPort& operator=(WindowCatalogPort&&)      = delete;
+    ~WindowCatalogPort() override
+    {
+        _window.Host().DebugSetAnimationClockForTest(std::nullopt);
+    }
+
+    [[nodiscard]] DxUi::ControlHost& Controls() noexcept override
+    {
+        return _window.Host();
+    }
+    void DispatchPointer(const DxUi::PointerEvent& event) override
+    {
+        // The catalog's positions are DIPs (its embedded view is at 96 DPI); the window's messages carry device pixels.
+        const auto x          = static_cast<short>(std::lround(_window.Host().DipsToPixels(event.xPixels)));
+        const auto y          = static_cast<short>(std::lround(_window.Host().DipsToPixels(event.yPixels)));
+        const LPARAM position = MAKELPARAM(x, y);
+        switch (event.action)
+        {
+            case DxUi::PointerAction::Move: SendMessageW(_window.Hwnd(), WM_MOUSEMOVE, 0u, position); break;
+            case DxUi::PointerAction::Down: SendMessageW(_window.Hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, position); break;
+            case DxUi::PointerAction::Up: SendMessageW(_window.Hwnd(), WM_LBUTTONUP, 0u, position); break;
+            case DxUi::PointerAction::Leave: SendMessageW(_window.Hwnd(), WM_MOUSELEAVE, 0u, 0); break;
+            case DxUi::PointerAction::MiddleDown:
+            case DxUi::PointerAction::MiddleUp:
+            case DxUi::PointerAction::Wheel:
+            case DxUi::PointerAction::Cancel: Require(false, "the window catalog port sends mouse moves, presses, releases and leaves only"); break;
+        }
+    }
+    void DispatchKey(UINT virtualKey, bool down) override
+    {
+        SendMessageW(_window.Hwnd(), down ? WM_KEYDOWN : WM_KEYUP, virtualKey, down ? 1 : static_cast<LPARAM>(0xC0000001u));
+    }
+    void Frame(uint64_t clockMs, const char* what) override
+    {
+        _window.Host().DebugSetAnimationClockForTest(clockMs);
+        static_cast<void>(_window.Host().DebugAnimationTickForTest(clockMs));
+        // The test window sits off every monitor, so the system posts WM_MOUSELEAVE as soon as the host tracks the mouse; only
+        // a row's own Leave reaches the host. Timers depend on the real clock and stay queued.
+        constexpr UINT kSystemTimer = 0x0118u;
+        MSG message{};
+        for (size_t count = 0u; count < 4096u; ++count)
+        {
+            if (! PeekMessageW(&message, nullptr, 0u, WM_TIMER - 1u, PM_REMOVE) && ! PeekMessageW(&message, nullptr, kSystemTimer + 1u, 0xFFFFu, PM_REMOVE))
+                break;
+            if (message.message != WM_MOUSELEAVE || message.hwnd != _window.Hwnd())
+                static_cast<void>(DispatchQueuedMessageForTest(message));
+        }
+        Require(AwaitFrameCreditForTest(_window.Host()), what);
+        static_cast<void>(UpdateWindow(_window.Hwnd()));
+    }
+
+private:
+    AttachedHostWindow _window;
+};
+} // namespace
+
+// W5.4 (review M3, the window host): the control motion catalog's rows on a WindowHost, with the checks that do not read the
+// embedded view (Support.Tests.ControlMotionRows.h): one start per field under the row's token, G14 at FX11's four rates, the
+// landing releasing the motion block, 0 ticks after it, and reduced motion. C++ allocations are counted by the Embedded suite
+// only. The pictures, transition brushes and first-paint checks run on the embedded view (Embedded.Tests.ControlMotionCatalog.h).
+// One test per theme, so each stays well inside the runner's per-test deadline (every frame is a window paint on WARP).
+void RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme theme, const char* themeName)
+{
+    using namespace ControlMotionCatalog;
+    size_t rows   = 0u;
+    size_t failed = 0u;
+    for (const Row& row : kRows)
+    {
+        // A touch contact on a window arrives as WM_POINTER messages about a contact Windows knows (Controls.Tests.PointerContacts
+        // injects one); the catalog's port sends mouse messages, so that row runs on the embedded view only.
+        if (std::string_view(row.name) == "Slider touch halo")
+        {
+            std::cout << "  " << row.name << ": embedded view only (a touch contact is not a mouse message)\n";
+            continue;
+        }
+        Row themed = row;
+        if (! RowInTheme(row, theme, themed))
+            continue;
+        Scene scene;
+        scene.port = std::make_unique<WindowCatalogPort>();
+        BuildOnPort(scene, themed);
+        ++rows;
+        failed += RunRow(themed, scene) ? 0u : 1u;
+    }
+    std::cout << "  W5.4 control motion catalog on the window host, " << themeName << ": " << rows << " runs, " << failed << " failed\n";
+    Require(failed == 0u, "W5.4: every catalog row holds on the window host");
+}
+
+void TestControlMotionCatalogOnWindowHostLight()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Light, "Light");
+}
+
+void TestControlMotionCatalogOnWindowHostDark()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Dark, "Dark");
+}
+
+void TestControlMotionCatalogOnWindowHostHighContrast()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast");
 }
 
 void TestButtonReducedMotionSnapsInteractionAnimation()
@@ -396,14 +563,30 @@ void TestButtonReducedMotionSnapsInteractionAnimation()
     EnableMotionForTest(host);
     host.SetTheme(theme);
 
-    ExposedButton button(L"Apply");
+    // Attached (W5.4 review M2): a button without a host lands every change anyway, so only an attached one proves that
+    // reduced motion lands it.
+    auto root             = std::make_unique<Panel>();
+    ExposedButton& button = *root->AddChild<ExposedButton>(L"Apply");
+    button.SetBounds(D2D1::RectF(0.0f, 0.0f, 96.0f, 32.0f));
+    host.SetRoot(std::move(root));
+    // W5.4: painted, so only reduced motion can land the hover (a state set before a first paint lands anyway).
+    MarkPaintedForTest(button);
+    host.DebugSetAnimationClockForTest(1'000'000u);
     button.OnHoverChanged(host, true);
     RequireFloatNear(button.DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "reduced-motion button hover snaps directly to the target progress");
-    Require(! button.Tick(host, 0u), "reduced-motion button hover does not request animation ticks");
+    Require(! button.Tick(host, 1'000'000u), "reduced-motion button hover does not request animation ticks");
 
     button.OnFocusChanged(host, true);
     RequireFloatNear(button.DebugGetFocusAnimationProgress(), 1.0f, 0.0001f, "reduced-motion button focus snaps directly to the target progress");
-    Require(! button.Tick(host, 80u), "reduced-motion button focus does not request animation ticks");
+    Require(! button.Tick(host, 1'000'080u), "reduced-motion button focus does not request animation ticks");
+
+    // The control: with motion allowed, the same attached button moves (it does not land at once).
+    theme.reducedMotion = false;
+    host.SetTheme(theme);
+    button.OnHoverChanged(host, false);
+    RequireFloatNear(button.DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "with motion the attached button's hover starts where it was");
+    Require(button.Tick(host, 1'000'070u), "with motion the attached button's hover asks for frames");
+    host.DebugSetAnimationClockForTest(std::nullopt);
 }
 
 void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
@@ -417,6 +600,8 @@ void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
     auto* slider = root->AddChild<Slider>();
     slider->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 48.0f));
     host.SetRoot(std::move(root));
+    // W5.4 (review L3): a windowless host paints nothing; marked painted so the changes below move.
+    MarkPaintedForTest(*slider);
 
     const float restThumbWidth = slider->DebugGetThumbRect().right - slider->DebugGetThumbRect().left;
     const float restHaloWidth  = slider->DebugGetHaloRect().right - slider->DebugGetHaloRect().left;
@@ -424,12 +609,22 @@ void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
     RequireFloatNear(restHaloWidth, 24.0f, 0.01f, "slider chrome disc is 24 DIP at rest");
     RequireFloatNear(slider->GetHitBounds().bottom - slider->GetHitBounds().top, 48.0f, 0.01f, "slider hit band stays 48 DIP at rest");
 
-    // The host's animation clock is held, so a transition stamps exactly the time the ticks below count from.
+    // The host's animation clock is held, so a transition stamps exactly the time the ticks below count from. Each tick moves
+    // the held clock first, as a host's frame does: the slider's fields are sampled on the host's clock (W5.4).
+    const auto tick = [&](uint64_t nowTickMs)
+    {
+        host.DebugSetAnimationClockForTest(nowTickMs);
+        return slider->Tick(host, nowTickMs);
+    };
     const uint64_t hoverStartTickMs = 1'000'000u;
     host.DebugSetAnimationClockForTest(hoverStartTickMs);
     slider->OnHoverChanged(host, true);
     RequireFloatNear(slider->DebugGetHoverAnimationProgress(), 0.0f, 0.0001f, "slider hover animation starts from the idle progress");
-    Require(slider->Tick(host, hoverStartTickMs + 40u), "slider hover animation advances on the first tick");
+    Require(tick(hoverStartTickMs + 40u), "slider hover animation advances on the first tick");
+    RequireFloatNear(slider->DebugGetHoverAnimationProgress(),
+                     ReferenceMotionProgress(Detail::MotionToken::SpringMicro, 40u),
+                     0.0001f,
+                     "slider hover animation is where spring.micro puts it (W5.4)");
     Require(slider->DebugGetHoverAnimationProgress() > 0.0f && slider->DebugGetHoverAnimationProgress() < 1.0f,
             "slider hover animation reaches an in-flight progress value");
     Require(slider->DebugGetThumbRect().right - slider->DebugGetThumbRect().left > restThumbWidth,
@@ -438,18 +633,19 @@ void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
                      restHaloWidth,
                      0.01f,
                      "slider chrome disc does not scale while the inner thumb grows");
-    Require(slider->Tick(host, hoverStartTickMs + 140u), "slider hover animation requests one final repaint when the transition settles");
+    // W5.4: spring.micro settles in under 600 ms; the landing tick repaints and asks for no further frame.
+    Require(! tick(hoverStartTickMs + 600u), "slider hover animation lands with its last repaint and asks for no further frame");
     RequireFloatNear(slider->DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "slider hover animation settles at fully hovered progress");
     RequireFloatNear(slider->DebugGetThumbRect().right - slider->DebugGetThumbRect().left, 20.0f, 0.01f, "slider inner thumb settles at 20 DIP when hovered");
     RequireFloatNear(slider->DebugGetHaloRect().right - slider->DebugGetHaloRect().left, 24.0f, 0.01f, "slider chrome disc stays 24 DIP when hovered");
     RequireFloatNear(slider->GetHitBounds().bottom - slider->GetHitBounds().top, 48.0f, 0.01f, "slider hit band does not grow with the painted thumb");
-    Require(! slider->Tick(host, hoverStartTickMs + 200u), "settled slider hover animation stops requesting ticks");
+    Require(! tick(hoverStartTickMs + 660u), "settled slider hover animation stops requesting ticks");
 
     const float hoverThumbWidth     = slider->DebugGetThumbRect().right - slider->DebugGetThumbRect().left;
     const uint64_t pressStartTickMs = hoverStartTickMs + 1'000u;
     host.DebugSetAnimationClockForTest(pressStartTickMs);
     Require(slider->OnMouseDown(host, D2D1::Point2F(110.0f, 24.0f), false, 0), "slider press starts a pointer gesture");
-    Require(slider->Tick(host, pressStartTickMs + 40u), "slider press animation advances on the first tick");
+    Require(tick(pressStartTickMs + 40u), "slider press animation advances on the first tick");
     Require(slider->DebugGetPressAnimationProgress() > 0.0f && slider->DebugGetPressAnimationProgress() < 1.0f,
             "slider press animation reaches an in-flight progress value");
     Require(slider->DebugGetThumbRect().right - slider->DebugGetThumbRect().left < hoverThumbWidth,
@@ -459,6 +655,7 @@ void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
                      0.01f,
                      "slider chrome disc stays 24 DIP while pressed so it does not read as the 48 DIP hit band");
     Require(slider->OnMouseUp(host, D2D1::Point2F(110.0f, 24.0f), false, 0), "slider press ends the pointer gesture");
+    host.DebugSetAnimationClockForTest(std::nullopt);
 }
 
 // A touch contact that drags the slider grows a translucent halo from the chrome disc to the 48 DIP grab area, around the
@@ -476,30 +673,40 @@ void TestSliderTouchDragShowsTouchHaloUntilItEnds()
     slider->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 48.0f));
     slider->SetValue(50.0);
     host.SetRoot(std::move(root));
+    // W5.4 (review L3): a windowless host paints nothing; marked painted so the changes below move.
+    MarkPaintedForTest(*slider);
     const auto width           = [](const D2D1_RECT_F& rect) { return rect.right - rect.left; };
     const D2D1_RECT_F thumb    = slider->DebugGetThumbRect();
     const D2D1_POINT_2F center = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
 
     host.DebugSetPointerDevice(PointerDevice::Mouse);
-    // The host's animation clock is held, so a transition stamps exactly the time the ticks below count from.
+    // The host's animation clock is held, so a transition stamps exactly the time the ticks below count from. Each tick moves
+    // the held clock first, as a host's frame does: the slider's fields are sampled on the host's clock (W5.4).
+    const auto tick = [&](uint64_t nowTickMs)
+    {
+        host.DebugSetAnimationClockForTest(nowTickMs);
+        return slider->Tick(host, nowTickMs);
+    };
     uint64_t startTickMs = 1'000'000u;
     host.DebugSetAnimationClockForTest(startTickMs);
     Require(slider->OnMouseDown(host, center, false, 0), "a mouse press starts a drag");
-    static_cast<void>(slider->Tick(host, startTickMs + 200u));
+    static_cast<void>(tick(startTickMs + 200u));
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 0.0f, 0.0001f, "a mouse drag shows no touch halo");
     RequireFloatNear(width(slider->DebugGetTouchHaloRect()), width(slider->DebugGetHaloRect()), 0.01f, "an idle touch halo is no larger than the chrome disc");
     Require(slider->OnMouseUp(host, center, false, 0), "the mouse drag ends");
-    static_cast<void>(slider->Tick(host, startTickMs + 400u));
+    static_cast<void>(tick(startTickMs + 600u));
 
+    // W5.4: the touch halo is the last stretch of the thumb's one spring.micro level (rest, hovered, pressed, touch-pressed),
+    // so it grows once the thumb has shrunk to pressed, and lands in under 600 ms.
     host.DebugSetPointerDevice(PointerDevice::Touch);
     startTickMs += 1'000u;
     host.DebugSetAnimationClockForTest(startTickMs);
     Require(slider->OnMouseDown(host, center, false, 0), "a touch press starts a drag");
-    Require(slider->Tick(host, startTickMs + 40u), "the touch halo animates on the first tick");
+    Require(tick(startTickMs + 100u), "the touch halo animates on the first tick");
     Require(slider->DebugGetTouchHaloProgress() > 0.0f && slider->DebugGetTouchHaloProgress() < 1.0f, "the touch halo grows in flight");
     Require(width(slider->DebugGetTouchHaloRect()) > width(slider->DebugGetHaloRect()) && width(slider->DebugGetTouchHaloRect()) < 48.0f,
             "between the chrome disc and the grab area");
-    static_cast<void>(slider->Tick(host, startTickMs + 200u));
+    static_cast<void>(tick(startTickMs + 600u));
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 1.0f, 0.0001f, "the touch halo settles while the contact drags");
     RequireFloatNear(width(slider->DebugGetTouchHaloRect()), 48.0f, 0.01f, "at the 48 DIP grab area");
     RequireFloatNear(width(slider->DebugGetHaloRect()), 24.0f, 0.01f, "the chrome disc does not grow with it");
@@ -515,16 +722,16 @@ void TestSliderTouchDragShowsTouchHaloUntilItEnds()
     startTickMs += 1'000u;
     host.DebugSetAnimationClockForTest(startTickMs);
     Require(slider->OnMouseUp(host, dragged, false, 0), "the touch drag ends");
-    Require(slider->Tick(host, startTickMs + 40u), "the touch halo animates out");
+    Require(tick(startTickMs + 40u), "the touch halo animates out");
     Require(slider->DebugGetTouchHaloProgress() < 1.0f, "the touch halo shrinks once the contact lifts");
-    static_cast<void>(slider->Tick(host, startTickMs + 200u));
+    static_cast<void>(tick(startTickMs + 200u));
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 0.0f, 0.0001f, "and is gone once the drag ended");
-    Require(! slider->Tick(host, startTickMs + 400u), "a settled touch halo requests no ticks");
+    Require(! tick(startTickMs + 600u), "a settled touch halo requests no ticks");
 
     startTickMs += 1'000u;
     host.DebugSetAnimationClockForTest(startTickMs);
     Require(slider->OnMouseDown(host, center, false, 0), "another touch press starts a drag");
-    static_cast<void>(slider->Tick(host, startTickMs + 200u));
+    static_cast<void>(tick(startTickMs + 600u));
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 1.0f, 0.0001f, "with its touch halo");
     slider->OnCaptureLost(host);
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 0.0f, 0.0001f, "a cancelled touch drag removes the halo at once");
@@ -533,10 +740,11 @@ void TestSliderTouchDragShowsTouchHaloUntilItEnds()
     startTickMs += 1'000u;
     host.DebugSetAnimationClockForTest(startTickMs);
     Require(slider->OnMouseDown(host, D2D1::Point2F(20.0f, 24.0f), false, 0), "a touch on the track seeks");
-    static_cast<void>(slider->Tick(host, startTickMs + 200u));
+    static_cast<void>(tick(startTickMs + 1'000u));
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 1.0f, 0.0001f, "and shows the halo around the thumb it moved");
     Require(slider->OnMouseUp(host, D2D1::Point2F(20.0f, 24.0f), false, 0), "the seek drag ends");
     host.DebugSetPointerDevice(PointerDevice::Mouse);
+    host.DebugSetAnimationClockForTest(std::nullopt);
 }
 
 void TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays()
@@ -624,9 +832,12 @@ void TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays()
     window.Host().DebugSetPointerDevice(PointerDevice::Touch);
     const D2D1_RECT_F thumb    = slider->DebugGetThumbRect();
     const D2D1_POINT_2F center = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
+    // The slider's fields are sampled on the host's clock (W5.4): the clock is held at the press, then moved to the tick.
     const uint64_t startTickMs = window.Host().GetAnimationTickMs();
+    window.Host().DebugSetAnimationClockForTest(startTickMs);
     Require(slider->OnMouseDown(window.Host(), center, false, 0u), "a touch press starts the slider drag");
-    static_cast<void>(slider->Tick(window.Host(), startTickMs + 200u));
+    window.Host().DebugSetAnimationClockForTest(startTickMs + 600u);
+    static_cast<void>(slider->Tick(window.Host(), startTickMs + 600u));
     RequireFloatNear(slider->DebugGetTouchHaloProgress(), 1.0f, 0.0001f, "the deterministic touch halo reaches its full 48 DIP size");
 
     prepareCapture(window);
@@ -644,6 +855,7 @@ void TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays()
 
     static_cast<void>(slider->OnMouseUp(window.Host(), center, false, 0u));
     window.Host().DebugSetPointerDevice(PointerDevice::Mouse);
+    window.Host().DebugSetAnimationClockForTest(std::nullopt);
 
     AttachedHostWindow scrolledWindow;
     auto scrolledRoot    = std::make_unique<Panel>();
@@ -662,8 +874,10 @@ void TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays()
     const D2D1_RECT_F scrolledThumb    = scrolledSlider->DebugGetThumbRect();
     const D2D1_POINT_2F scrolledCenter = D2D1::Point2F((scrolledThumb.left + scrolledThumb.right) * 0.5f, (scrolledThumb.top + scrolledThumb.bottom) * 0.5f);
     const uint64_t scrolledStartTickMs = scrolledWindow.Host().GetAnimationTickMs();
+    scrolledWindow.Host().DebugSetAnimationClockForTest(scrolledStartTickMs);
     Require(scrolledSlider->OnMouseDown(scrolledWindow.Host(), scrolledCenter, false, 0u), "the scrolled slider accepts a touch press");
-    static_cast<void>(scrolledSlider->Tick(scrolledWindow.Host(), scrolledStartTickMs + 200u));
+    scrolledWindow.Host().DebugSetAnimationClockForTest(scrolledStartTickMs + 600u);
+    static_cast<void>(scrolledSlider->Tick(scrolledWindow.Host(), scrolledStartTickMs + 600u));
     prepareCapture(scrolledWindow);
     WindowHostBitmapCapture scrolledDuring;
     Require(scrolledWindow.Host().DebugCaptureBitmap(scrolledDuring), "the scrolled touch feedback capture succeeds");
@@ -675,6 +889,7 @@ void TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays()
             "a touch halo beyond the scrolled viewport does not expand the slider's hit target");
     static_cast<void>(scrolledSlider->OnMouseUp(scrolledWindow.Host(), scrolledCenter, false, 0u));
     scrolledWindow.Host().DebugSetPointerDevice(PointerDevice::Mouse);
+    scrolledWindow.Host().DebugSetAnimationClockForTest(std::nullopt);
 }
 
 void TestSliderReducedMotionSnapsInteractionAndValueAnimation()
@@ -696,6 +911,8 @@ void TestSliderReducedMotionSnapsInteractionAndValueAnimation()
     slider->SetMaximum(10.0);
     slider->SetValue(4.0);
     host.SetRoot(std::move(root));
+    // W5.4 (review L3): a windowless host paints nothing; marked painted so the changes below move.
+    MarkPaintedForTest(*slider);
     host.SetFocusControl(slider);
 
     slider->OnHoverChanged(host, true);
@@ -732,6 +949,8 @@ void TestSliderKeyboardStepsAnimateDisplayedThumb()
     slider->SetMaximum(10.0);
     slider->SetValue(2.0);
     host.SetRoot(std::move(root));
+    // W5.4 (review L3): a windowless host paints nothing; marked painted so the changes below move.
+    MarkPaintedForTest(*slider);
     host.SetFocusControl(slider);
 
     // The host's animation clock is held, so the value animation stamps exactly the time the ticks below count from.
@@ -743,11 +962,23 @@ void TestSliderKeyboardStepsAnimateDisplayedThumb()
                      2.0f,
                      0.0001f,
                      "slider keyboard step keeps the painted thumb at the previous value until the first tick");
-    Require(slider->Tick(host, stepStartTickMs + 70u), "slider value animation advances on the first tick");
+    // Each tick moves the held clock first, as a host's frame does: the thumb is sampled on the host's clock (W5.4).
+    const auto tick = [&](uint64_t nowTickMs)
+    {
+        host.DebugSetAnimationClockForTest(nowTickMs);
+        return slider->Tick(host, nowTickMs);
+    };
+    Require(tick(stepStartTickMs + 70u), "slider value animation advances on the first tick");
     Require(slider->DebugGetDisplayedValue() > 2.0 && slider->DebugGetDisplayedValue() < 3.0, "slider value animation exposes an in-flight painted value");
-    Require(slider->Tick(host, stepStartTickMs + 200u), "slider value animation requests one final repaint when it settles");
+    RequireFloatNear(static_cast<float>(slider->DebugGetDisplayedValue()),
+                     2.0f + ReferenceMotionProgress(Detail::MotionToken::SpringControl, 70u),
+                     0.001f,
+                     "slider value animation is where spring.control puts it (W5.4)");
+    // W5.4: spring.control settles in under 1 s; the landing tick repaints and asks for no further frame.
+    Require(! tick(stepStartTickMs + 1'000u), "slider value animation lands with its last repaint and asks for no further frame");
     RequireFloatNear(static_cast<float>(slider->DebugGetDisplayedValue()), 3.0f, 0.0001f, "slider value animation settles on the committed value");
-    Require(! slider->Tick(host, stepStartTickMs + 260u), "settled slider value animation stops requesting ticks");
+    Require(! tick(stepStartTickMs + 1'060u), "settled slider value animation stops requesting ticks");
+    host.DebugSetAnimationClockForTest(std::nullopt);
 }
 
 void TestTextFieldTickTracksFocusedCaretAnimation()
@@ -1455,9 +1686,10 @@ void TestPageHostPageTransitionAnimatesAndSettles()
     Require(midState.incomingOffsetXDip > 0.0f, "page host transition keeps an in-flight entrance offset");
     Require(midState.outgoingOffsetXDip < 0.0f, "page host transition moves the outgoing page toward the trailing edge");
 
-    Require(pageHost->Tick(host, startState.startTickMs + 320u), "page host completion tick requests a final repaint");
+    // W5.6: the connected element flies on spring.spatial, which lands after the pages' curve.page: the transition ends with it.
+    Require(pageHost->Tick(host, startState.startTickMs + 1000u), "page host completion tick requests a final repaint");
     Require(! pageHost->HasActiveTransition(), "page host transition settles once the duration elapses");
-    const PageHostDebugState settledState = pageHost->DebugGetTransitionState(startState.startTickMs + 320u);
+    const PageHostDebugState settledState = pageHost->DebugGetTransitionState(startState.startTickMs + 1000u);
     Require(! settledState.active, "page host debug state clears the active flag after settling");
     RequireFloatNear(settledState.incomingOpacity, 1.0f, 0.0001f, "page host leaves the incoming page fully visible after settling");
     RequireFloatNear(settledState.outgoingOpacity, 0.0f, 0.0001f, "page host removes the outgoing page after settling");
@@ -1816,6 +2048,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestFrameScheduleTimerRearmsAfterTheFailureHostReturns);
     DXUI_RUN_TEST(TestFrameScheduleHostOutlivingItsThreadDispatcherDetachesSafely);
     DXUI_RUN_TEST(TestFrameScheduleHiddenAncestorTooltipYieldsAndRestores);
+    DXUI_RUN_TEST(TestFrameScheduleEffectHoverWakeSurvivesADestroyingCallback);
+    DXUI_RUN_TEST(TestFrameScheduleEffectHoverMarkOnHostsThatCannotTick);
     DXUI_RUN_TEST(TestAnimationDispatcherShutdownAndSaturationAtSupportedLimits);
     DXUI_RUN_TEST(TestUnseenMotionNativeLoopHoldsAndCatchesUpBeforePaint);
     DXUI_RUN_TEST(TestUnseenMotionNativeDisclosureDoesNotJumpOnAHitchWhileSeen);
@@ -1840,6 +2074,10 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestFrameRuntimeReducedMotionPolicy);
     DXUI_RUN_TEST(TestButtonHoverAnimationRequestsTicksUntilSettled);
     DXUI_RUN_TEST(TestButtonReducedMotionSnapsInteractionAnimation);
+    DXUI_RUN_TEST(TestToggleStateBeforeFirstPaintLandsOnWindowHost);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast);
     DXUI_RUN_TEST(TestSliderHoverAndPressAnimationRequestsTicksUntilSettled);
     DXUI_RUN_TEST(TestSliderTouchDragShowsTouchHaloUntilItEnds);
     DXUI_RUN_TEST(TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays);
@@ -1870,4 +2108,111 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestPageHostConnectedOverlayAnimationEmitsCompositionGateMetrics);
     DXUI_RUN_TEST(TestPageHostReducedMotionSnapsTransition);
     DXUI_RUN_TEST(TestPageHostTransitionBegunWhileHiddenResumesWhenPainted);
+    DXUI_RUN_TEST(TestMotionSpringRegimesFollowTheirClosedForms);
+    DXUI_RUN_TEST(TestMotionRetargetKeepsValueAndVelocityContinuous);
+    DXUI_RUN_TEST(TestMotionSamplesMatchAtEveryFrameRate);
+    DXUI_RUN_TEST(TestMotionSpringSettlesWithinItsBound);
+    DXUI_RUN_TEST(TestMotionTimedCurvesStepsRepeatAndReverse);
+    DXUI_RUN_TEST(TestMotionBezierSolverKeepsEasingCallers);
+    DXUI_RUN_TEST(TestMotionSequenceAndStagger);
+    DXUI_RUN_TEST(TestMotionValueAsksNoTickAfterSettle);
+    DXUI_RUN_TEST(TestMotionValueAsksNoTickUnderReducedMotion);
+    DXUI_RUN_TEST(TestMotionTimedRetargetLimitsCarriedVelocity);
+    DXUI_RUN_TEST(TestMotionTimedToSpringLimitsCarriedVelocity);
+    DXUI_RUN_TEST(TestMotionSpecChangeInFlightKeepsValueAndVelocity);
+    DXUI_RUN_TEST(TestMotionSpringSettleBoundIsTrueAndTight);
+    DXUI_RUN_TEST(TestMotionNonFiniteInputSnaps);
+    DXUI_RUN_TEST(TestMotionSameInstantRetargetsAndAlternatingTarget);
+    DXUI_RUN_TEST(TestMotionSameInstantChangesOfEveryKind);
+    DXUI_RUN_TEST(TestMotionRestartRetargetUnlandedAndSampleUnlanded);
+    DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
+    DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
+    DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);
+    DXUI_RUN_TEST(TestLayoutTransitionInsertedItemFadesAndScalesIn);
+    DXUI_RUN_TEST(TestLayoutTransitionRemovedItemBecomesAGhost);
+    DXUI_RUN_TEST(TestLayoutTransitionRetargetKeepsPlaceAndVelocity);
+    DXUI_RUN_TEST(TestLayoutTransitionStaggerDelaysLaterItems);
+    DXUI_RUN_TEST(TestLayoutTransitionReducedMotionLandsAtOnce);
+    DXUI_RUN_TEST(TestLayoutTransitionBuffersAreReused);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsMoveAndMergeContinuously);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsSettleWithinHalfAPixel);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsInsertAtTheEndOfARevealedRange);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsRemoveARunThatEndsAtAnEnclosingKey);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsReversalsAndInnerBandsStillMerge);
+    DXUI_RUN_TEST(TestLayoutTransitionBandsRevealFromBelowItsPlace);
+    DXUI_RUN_TEST(TestScrollWheelNotchesAccumulateAndRetargetWithContinuousVelocity);
+    DXUI_RUN_TEST(TestScrollFractionalWheelDeltasMoveByTheirSum);
+    DXUI_RUN_TEST(TestScrollReleaseVelocityIsTheLeastSquaresSlope);
+    DXUI_RUN_TEST(TestScrollFlingDecaysAndStops);
+    DXUI_RUN_TEST(TestScrollFlingStopsAtAnEdgeOrBounces);
+    DXUI_RUN_TEST(TestScrollRubberBandIsInvertibleAndReversalMovesAtOnce);
+    DXUI_RUN_TEST(TestScrollMotionUnderReducedMotion);
+    DXUI_RUN_TEST(TestScrollWheelDuringFlingContinuesFromItsMotion);
+    DXUI_RUN_TEST(TestScrollMotionAsksNothingAtRest);
+    DXUI_RUN_TEST(TestScrollWheelNotchesAccumulator);
+    DXUI_RUN_TEST(TestScrollWheelDuringABounceStartsWhereTheContentIsDrawn);
+    DXUI_RUN_TEST(TestScrollFlingOnAClockThatWentBackLandsWhereDrawn);
+    DXUI_RUN_TEST(TestScrollLongHeldWheelTargetsTheExactSum);
+    DXUI_RUN_TEST(TestScrollFeelFlingOnAClockThatWentBackLandsWhereDrawn);
+    DXUI_RUN_TEST(TestScrollFeelPressStopsARichTextEditorSpring);
+    DXUI_RUN_TEST(TestScrollFeelSubclassChainingToPanelTickStillScrolls);
+    DXUI_RUN_TEST(TestScrollFeelPanelPanCancelsTheChildPress);
+    DXUI_RUN_TEST(TestScrollFeelVerticalSliderKeepsItsDrag);
+    DXUI_RUN_TEST(TestScrollFeelPenPansAndNeitherABarrelPenNorTheMouseDoes);
+    DXUI_RUN_TEST(TestScrollFeelHostStampsTheContactTime);
+    DXUI_RUN_TEST(TestScrollFeelFlingSurvivesTheScrollerLeaving);
+    DXUI_RUN_TEST(TestScrollFeelEdgeFadeIsAThemeToken);
+    DXUI_RUN_TEST(TestScrollFeelPopupWheelLinesCarryTheirRemainder);
+    DXUI_RUN_TEST(TestScrollFeelPanelTakesNoCaptureAfterThePressLetGo);
+    DXUI_RUN_TEST(TestScrollFeelTapThatStopsAFlingReachesNoChild);
+    DXUI_RUN_TEST(TestScrollFeelSubclassesKeepTheirDrag);
+    DXUI_RUN_TEST(TestScrollFeelPanelLeavesAHorizontalTouchDragToAField);
+    DXUI_RUN_TEST(TestScrollFeelPanelReportsNoOverscroll);
+    DXUI_RUN_TEST(TestScrollFeelAnchorsFollowTheDrawnOffset);
+    DXUI_RUN_TEST(TestScrollFeelPanelDetachedInABounceRestsInItsRange);
+    DXUI_RUN_TEST(TestScrollFeelNativeTapSelectsAGridRow);
+    DXUI_RUN_TEST(TestScrollFeelPanelWheelSpringRunsOnTheHostsFrames);
+    DXUI_RUN_TEST(TestScrollFeelPanChainsToTheOuterPanelAtTheBound);
+    DXUI_RUN_TEST(TestScrollFeelPanAtTheBoundRubberBandsWhenNothingOuterMoves);
+    DXUI_RUN_TEST(TestScrollFeelScrollerLeavingMidPanEndsThePan);
+    DXUI_RUN_TEST(TestScrollFeelPanelHiddenInABounceRestsInItsRange);
+    DXUI_RUN_TEST(TestScrollFeelSetModelDropsThePendingTap);
+    DXUI_RUN_TEST(TestScrollFeelPanelReportsNoChangeThatChangedNothing);
+    DXUI_RUN_TEST(TestScrollFeelEveryMousePressStopsAMovingList);
+    DXUI_RUN_TEST(TestScrollFeelEveryKeyEndsAGridPan);
+    DXUI_RUN_TEST(TestScrollFeelUnhandledKeyLeavesAListSpringAlone);
+    DXUI_RUN_TEST(TestScrollFeelEndingAGestureAsksNoModel);
+    DXUI_RUN_TEST(TestScrollFeelWheelSpringStaysInsideARangeThatShrank);
+    DXUI_RUN_TEST(TestScrollFeelTextFieldSubclassKeepsAVerticalPenDrag);
+    DXUI_RUN_TEST(TestScrollFeelScrollerMovedToAnotherHostMidPanEndsThePan);
+    DXUI_RUN_TEST(TestScrollFeelPageSwitchMidPanEndsThePan);
+    DXUI_RUN_TEST(TestScrollFeelTouchPansAScrollerInAPageHost);
+    DXUI_RUN_TEST(TestScrollFeelPageSwitchStopsAFling);
+    DXUI_RUN_TEST(TestScrollFeelPageSwitchEndsATouchPanAtSetPage);
+    DXUI_RUN_TEST(TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold);
+    DXUI_RUN_TEST(TestAnimatedColorTransparentToOpaqueHasNoDarkFringe);
+    DXUI_RUN_TEST(TestAnimatedColorRetargetKeepsItsSpaceAndVelocity);
+    DXUI_RUN_TEST(TestAnimatedColorAtRestIgnoresItsOwnTarget);
+    DXUI_RUN_TEST(TestAnimatedColorLoopsAndStepsAsAWhole);
+    DXUI_RUN_TEST(TestAnimatedColorIgnoresNonFiniteTargets);
+    DXUI_RUN_TEST(TestAnimatedMotionStateFoldsTheFields);
+    DXUI_RUN_TEST(TestAnimatedAssignmentNoOpMakesNoInvalidation);
+    DXUI_RUN_TEST(TestAnimatedAssignmentRoutesPaintEachFrameNeverLayout);
+    DXUI_RUN_TEST(TestAnimatedAssignmentLandsAtOnceUnderReducedMotion);
+    DXUI_RUN_TEST(TestAnimatedAssignmentLandsWhenReducedMotionTurnsOn);
+    DXUI_RUN_TEST(TestAnimatedAssignmentNonFiniteTarget);
+    DXUI_RUN_TEST(TestAnimatedAssignmentStepsTokenWaitsForItsJumps);
+    DXUI_RUN_TEST(TestAnimatedAssignmentSurvivesLeavingItsHost);
+    DXUI_RUN_TEST(TestAnimatedColorSameInstantAndPastSettleChooseTheSpaceAgain);
+    DXUI_RUN_TEST(TestAnimatedColorOkLabHasNoDarkFringe);
+    DXUI_RUN_TEST(TestAnimatedFieldsSolveNoSettleBoundPerFrame);
+    DXUI_RUN_TEST(TestAnimatedAssignmentStatedClassTagsItsWakes);
+    DXUI_RUN_TEST(TestAnimatedBrushesInOnePaintAndTheirOverflow);
+    DXUI_RUN_TEST(TestTransitionBrushPoolShrinksAfterRegionFrames);
+    DXUI_RUN_TEST(TestTransitionBrushPoolShrinksOnTheLandingFrame);
+    DXUI_RUN_TEST(TestNotedColorsPastTheScopeLimit);
+    DXUI_RUN_TEST(TestAnimatedAssignmentMovesAcrossHostsAndInsideRouting);
+    DXUI_RUN_TEST(TestAnimatedFloatEntersLoopsAndStepsInFlight);
+    DXUI_RUN_TEST(TestAnimatedAssignmentTwoStepsFieldsKeepTheEarlierJump);
+    DXUI_RUN_TEST(TestAnimatedAssignmentMovedToAHostBehindAsksForAFrame);
 }

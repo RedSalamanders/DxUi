@@ -8,25 +8,34 @@
 
 // The allocations these models make themselves (formatting their text), counted only while a test sets the probe to read its
 // allocation counter: a gate subtracts them to keep what DxUi allocates (Embedded.Tests.PerformanceGridDataPaths.h). Dormant
-// otherwise, so receipts and every other count are unchanged.
+// otherwise. The embedded fixture runner sets the probe too (W10.1): a fixture that sets Definition::countsModelAllocations
+// reports these tallies per step (FX9's Grid model in g_gridModelAllocations, its Tree model in g_treeModelAllocations);
+// every other count is unchanged.
 inline thread_local size_t (*g_gridModelAllocationProbe)() noexcept = nullptr;
 inline thread_local size_t g_gridModelAllocations                   = 0u;
+inline thread_local size_t g_treeModelAllocations                   = 0u;
+// W10.1 slice E: how often FX9's models were asked (GetCellData, GetVisibleItem), whatever they allocate; always counted.
+inline thread_local size_t g_gridModelCellCalls = 0u;
+inline thread_local size_t g_treeModelItemCalls = 0u;
 
 class GridModelAllocationScope final
 {
 public:
-    GridModelAllocationScope() noexcept : _start(g_gridModelAllocationProbe ? g_gridModelAllocationProbe() : 0u)
+    explicit GridModelAllocationScope(size_t& tally = g_gridModelAllocations) noexcept
+        : _tally(tally),
+          _start(g_gridModelAllocationProbe ? g_gridModelAllocationProbe() : 0u)
     {
     }
     ~GridModelAllocationScope()
     {
         if (g_gridModelAllocationProbe)
-            g_gridModelAllocations += g_gridModelAllocationProbe() - _start;
+            _tally += g_gridModelAllocationProbe() - _start;
     }
     GridModelAllocationScope(const GridModelAllocationScope&)            = delete;
     GridModelAllocationScope& operator=(const GridModelAllocationScope&) = delete;
 
 private:
+    size_t& _tally;
     size_t _start = 0u;
 };
 

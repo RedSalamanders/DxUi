@@ -1,6 +1,6 @@
 # W3.2 Caret clock
 
-Plan item `W3.2` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W3.2` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contract: [window hosting, "Caret clock"](../../../Specs/Rendering/Rendering_Win32Host.md#caret-clock).
 
 Source: the `W3.2` commit on the integration branch (receipts regenerated from its working tree, so they record

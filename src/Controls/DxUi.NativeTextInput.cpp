@@ -2371,7 +2371,8 @@ bool ControlHost::TryGetNativeTextInputCaretRects(D2D1_RECT_F& outRectDip, RECT&
         return false;
     }
 
-    outRectDip      = caretRectDip.value();
+    // W5.3: the caret where it is shown (the IME composition and candidate windows read it too).
+    outRectDip      = RenderEffectsAccess::MapRectOut(*_nativeTextInputControl, caretRectDip.value());
     outClientRectPx = NormalizeCaretRectPx(RECT{static_cast<LONG>(std::lround(DipsToPixels(outRectDip.left))),
                                                 static_cast<LONG>(std::lround(DipsToPixels(outRectDip.top))),
                                                 static_cast<LONG>(std::lround(DipsToPixels(outRectDip.right))),

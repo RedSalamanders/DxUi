@@ -1,6 +1,6 @@
 # W7.1 block-shared Markdown and semantic storage: receipt
 
-Plan item `W7.1` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W7.1` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [block-incremental semantic projection](../../../Specs/UI/UI_ControlsAndLayout.md#block-incremental-semantic-projection),
 the incremental parse rules before it, and the rich-text counters of
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md).

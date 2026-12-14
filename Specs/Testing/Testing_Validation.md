@@ -105,8 +105,9 @@ entries count and a drop from the same row, or an exemption with its reason. A t
 exercise and requires 0 entries after the drop; `Tools/tests/Test-RetainedCacheRegistry.ps1` refuses an underscore member
 whose name contains `cache` or `cached` that the registry does not name, so a retained cache SHOULD carry such a name.
 Time is the host's frozen animation clock (`DebugSetAnimationClockForTest` natively, `AdvanceAnimation` embedded). Oracle
-scenes pin `OverlayMaterial::Solid`, because a blurred popup backdrop is a screen capture that two scenes cannot share; other
-effects run at the library's own optimization mode in both scenes. The negative control injects a stale `Label` layout
+scenes pin `OverlayMaterial::Solid` by default (`ParityTheme`); since W5.12 a blurred in-window popup blurs the view's own
+surface, which both scenes share; the `combo-popup-acrylic` script (the `ComboBox` list under `Acrylic` over content that
+changes behind it) runs in both hosts. Other effects run at the library's own optimization mode in both scenes. The negative control injects a stale `Label` layout
 through a private test seam (`src/Support/RetainedCaches.Tests.Hooks.h`, declared in no public header) and MUST yield a
 nonzero BGRA difference at that label.
 
@@ -909,8 +910,8 @@ For a multi-step submenu-retention assertion, establish and verify an opposite s
 hover before the first asserted sibling transition; align each later root, child and parent point before delivering
 its matching synthetic move. Preserve the existing hover and timer predicates and deadlines.
 Visual-baseline captures that require an unhovered menu MUST establish modal capture and visible geometry as
-separate predicates, then physically park the cursor in the popup shadow margin outside every item row under the
-popup DPI context. Deliver the matching move and verify hover cleared before requesting the bitmap. A synthetic
+separate predicates, then physically park the cursor in the popup outside every item row (since W5.12 the popup
+window has no shadow margin: its padding above the first row) under the popup DPI context. Deliver the matching move and verify hover cleared before requesting the bitmap. A synthetic
 move alone does not establish the physical pointer state. Pointer-driven coverage MUST also prove that moving the
 physical cursor onto an item produces hover before parking clears it; diagnostics report capture, geometry, hover,
 the final physical point and the bounded moves sent separately.
@@ -1611,7 +1612,7 @@ and sink callbacks releasing the final caller reference. The initial optional sa
 
 ## Performance fixtures
 
-Performance evidence for the [performance and motion plan](../Plans/WIP/PerformanceAndMotion_2026-11-13.md) runs on
+Performance evidence for the [performance and motion plan](../Plans/Done/PerformanceAndMotion_2026-11-13.md) runs on
 the fixtures `FX1`-`FX14`. Each fixture MUST be defined exactly once, in its own header
 `Tests/Embedded/Embedded.Tests.PerformanceFixtureFx<N>.h`, as a `Definition` (id, title, scenario, budgets it proves,
 hosts, size and DPI variants, named phases of steps, timed phase, scene sources) and a `Scenario` (build and step), and
@@ -1691,7 +1692,7 @@ fixture's scene, stays outside the determinism gate, and its receipt states that
 
 A fixture whose scene takes the foreground is declared `Definition::interactiveOnly`: only the interactive run executes
 it. `FX4` (menus) is one, by the developer's decision of 14 November 2026, because a menu session activates and focuses
-its popup, takes capture and blurs real screen pixels, and menu measurement needs real foreground interaction (see
+its popup, takes capture and shows DWM's backdrop of real screen pixels (W5.12), and menu measurement needs real foreground interaction (see
 [interactive tests](#interactive-tests)). Such a fixture has no `Scenario`; its own runner in `DxUi.ControlTests.exe`
 records the same per-step counters and receipt. Both determinism gates, both executables' ordinary receipt commands,
 `performance-fixtures.ps1` without `-Interactive` and the timing harness MUST skip it with `<id>: interactive, not run`,

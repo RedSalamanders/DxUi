@@ -21,17 +21,17 @@ namespace MemoryMetricsTests
 #if _ITERATOR_DEBUG_LEVEL != 0
 inline constexpr size_t kControlBytes     = 344;
 inline constexpr size_t kLabelBytes       = 504;
-inline constexpr size_t kButtonBytes      = 888;
-inline constexpr size_t kToggleBytes      = 992;
-inline constexpr size_t kCheckboxBytes    = 1000;
-inline constexpr size_t kRadioButtonBytes = 936;
+inline constexpr size_t kButtonBytes      = 808;
+inline constexpr size_t kToggleBytes      = 912;
+inline constexpr size_t kCheckboxBytes    = 920;
+inline constexpr size_t kRadioButtonBytes = 856;
 #else
 inline constexpr size_t kControlBytes     = 304;
 inline constexpr size_t kLabelBytes       = 456;
-inline constexpr size_t kButtonBytes      = 824;
-inline constexpr size_t kToggleBytes      = 912;
-inline constexpr size_t kCheckboxBytes    = 920;
-inline constexpr size_t kRadioButtonBytes = 872;
+inline constexpr size_t kButtonBytes      = 744;
+inline constexpr size_t kToggleBytes      = 832;
+inline constexpr size_t kCheckboxBytes    = 840;
+inline constexpr size_t kRadioButtonBytes = 792;
 #endif
 inline constexpr size_t kThroughputGraphSampleBytes = 408; // no container: equal in every configuration
 static_assert(sizeof(void*) == 8, "the size probes are measured for 64-bit targets");
@@ -44,12 +44,55 @@ static_assert(sizeof(DxUi::Button) <= kButtonBytes, "Button grew: lower memory f
 static_assert(sizeof(DxUi::Toggle) <= kToggleBytes, "Toggle grew: lower memory first, or re-measure with the reason");
 static_assert(sizeof(DxUi::Checkbox) <= kCheckboxBytes, "Checkbox grew: lower memory first, or re-measure with the reason");
 static_assert(sizeof(DxUi::RadioButton) <= kRadioButtonBytes, "RadioButton grew: lower memory first, or re-measure with the reason");
+// W5.4 (2026-12-07): Slider, ProgressBar and ThroughputGraph moved their timed transitions onto the motion core, a lazily held
+// block released at rest (a pointer each), measured x64 Debug and Release.
+#if _ITERATOR_DEBUG_LEVEL != 0
+inline constexpr size_t kSliderBytes          = 488;
+inline constexpr size_t kProgressBarBytes     = 424;
+inline constexpr size_t kThroughputGraphBytes = 640;
+#else
+inline constexpr size_t kSliderBytes          = 440;
+inline constexpr size_t kProgressBarBytes     = 384;
+inline constexpr size_t kThroughputGraphBytes = 560;
+#endif
+static_assert(sizeof(DxUi::Slider) <= kSliderBytes, "Slider grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(DxUi::ProgressBar) <= kProgressBarBytes, "ProgressBar grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(DxUi::ThroughputGraph) <= kThroughputGraphBytes, "ThroughputGraph grew: lower memory first, or re-measure with the reason");
+// W5.4 (2026-12-07): PageIndicator and TabControl moved their selection onto the motion core, a lazily held block released at
+// rest (a pointer each), measured x64 Debug and Release.
+#if _ITERATOR_DEBUG_LEVEL != 0
+inline constexpr size_t kPageIndicatorBytes = 384;
+inline constexpr size_t kTabControlBytes    = 864;
+#else
+inline constexpr size_t kPageIndicatorBytes = 344;
+inline constexpr size_t kTabControlBytes    = 792;
+#endif
+static_assert(sizeof(DxUi::PageIndicator) <= kPageIndicatorBytes, "PageIndicator grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(DxUi::TabControl) <= kTabControlBytes, "TabControl grew: lower memory first, or re-measure with the reason");
+// W5.4 (2026-12-07): Splitter, ColorSwatch and ColorPicker moved their hover, press and focus ring onto the motion core, a
+// lazily held block released at rest (a pointer each: 400/360, 376/336 and 1112/952 bytes before), measured x64 Debug and
+// Release.
+#if _ITERATOR_DEBUG_LEVEL != 0
+inline constexpr size_t kSplitterBytes    = 408;
+inline constexpr size_t kColorSwatchBytes = 384;
+inline constexpr size_t kColorPickerBytes = 1120;
+#else
+inline constexpr size_t kSplitterBytes    = 368;
+inline constexpr size_t kColorSwatchBytes = 344;
+inline constexpr size_t kColorPickerBytes = 960;
+#endif
+static_assert(sizeof(DxUi::Splitter) <= kSplitterBytes, "Splitter grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(DxUi::ColorSwatch) <= kColorSwatchBytes, "ColorSwatch grew: lower memory first, or re-measure with the reason");
+static_assert(sizeof(DxUi::ColorPicker) <= kColorPickerBytes, "ColorPicker grew: lower memory first, or re-measure with the reason");
 
 inline void PrintControlSizes()
 {
     std::cout << "Control sizes: Control " << sizeof(DxUi::Control) << ", Label " << sizeof(DxUi::Label) << ", Button " << sizeof(DxUi::Button) << ", Toggle "
               << sizeof(DxUi::Toggle) << ", Checkbox " << sizeof(DxUi::Checkbox) << ", RadioButton " << sizeof(DxUi::RadioButton) << ", ThroughputGraphSample "
-              << sizeof(DxUi::ThroughputGraphSample) << " bytes\n";
+              << sizeof(DxUi::ThroughputGraphSample) << ", Slider " << sizeof(DxUi::Slider) << ", ProgressBar " << sizeof(DxUi::ProgressBar)
+              << ", ThroughputGraph " << sizeof(DxUi::ThroughputGraph) << ", PageIndicator " << sizeof(DxUi::PageIndicator) << ", TabControl "
+              << sizeof(DxUi::TabControl) << ", Splitter " << sizeof(DxUi::Splitter) << ", ColorSwatch " << sizeof(DxUi::ColorSwatch) << ", ColorPicker "
+              << sizeof(DxUi::ColorPicker) << " bytes\n";
 }
 
 // Live objects the D3D11 debug layer reports for a device, its own ID3D11Device record excluded. Objects that only

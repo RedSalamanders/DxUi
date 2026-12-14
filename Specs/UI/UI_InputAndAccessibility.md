@@ -348,7 +348,11 @@ The native host resolves the I-beam cursor over enabled TextField text content
 and the RichTextEditor text viewport, including read-only text. TextField clear
 and password-reveal buttons and the editor's surrounding chrome keep their
 normal cursor. Embedded consumers can query the same cursor kind and supply the
-appropriate platform cursor.
+appropriate platform cursor. A `ScrollPanel` answers the cursor query (`ResolveCursorKind`) with what the child its
+pointer events go to answers (the captured child, else an overlay child, else the child under the pointer), asked at
+that child's own position, so a `TextField`, a `Splitter` divider or a `Grid` column edge inside it shows its own
+cursor, nested panels and transformed children included; its own scroll bar and empty content keep the default cursor
+(`TestNativeCursorInsideScrollPanel`).
 
 Three successive primary-button presses within the host's double-click time and
 distance on the same control dispatch a triple-click. A RichTextEditor selects
@@ -1020,7 +1024,14 @@ What a build reads per control is bounded by that control (performance plan `W8.
   content is overlay content: the overlay pass draws it with the offsets of the `ScrollPanel`s around it but through none of
   their viewports, so its scope translates by those offsets, clips by none and shows while the layer is drawn. An open
   `ComboBox`'s popup is not such a scope: it is part of the combo box's own rectangle, which the viewport around the box
-  clips with it, so the part of an open popup past that viewport is published clipped (open). A client's bounding rectangle,
+  clips with it, so the part of an open popup past that viewport is published clipped (open). A control with render
+  effects (W5.3, [UI_ControlsAndLayout.md](UI_ControlsAndLayout.md#render-effects)) is a scope too: its transform (its
+  matrix composed with the scope around it) and the box of its transformed clip cut by that scope's clip; a rectangle in a
+  scope with more than a translation resolves to the box of its transformed corners. A non-invertible transform or an
+  empty or inverted clip shows nothing (the clip is tested before it is transformed, whose box would make an inverted
+  rectangle a normal one); an opacity hides nothing. The effects are those of the frame on screen, as the paint samples
+  them. A frame of a moving transform or clip marks the control's geometry, so the next
+  publication rebuilds the rectangles. A client's bounding rectangle,
   hit test and offscreen state resolve the rectangle through its scope when they are read; a scope scrolled or clipped out of
   view resolves to none, exactly as the build left such a rectangle out before. A scroll marks its panel's scroll (see the
   table above): the next publication recomputes the scopes from the panels' current offsets and viewports and shares every
@@ -1085,7 +1096,11 @@ RemoveFromSelection of the selected one return `UIA_E_INVALIDOPERATION`; SetFocu
 control. A focused tab control's focus element is its selected tab, and each tab reports its place among the visible
 tabs as PositionInSet and SizeOfSet. A header scrolled out of the strip is offscreen,
 and a closed or hidden tab's element is gone. A change of tab raises ElementSelected and the IsSelected changes, and a
-tab added, closed, hidden, moved or renamed invalidates the structure. A page indicator with at least
+tab added, closed, hidden, moved or renamed invalidates the structure. A tab dragged to a new place (W5.9) moves once,
+at the drop: during the drag nothing is published (the order, the selection and the records are unchanged, and a
+query of a tab's rectangle reads where the strip shows it), except a geometry change when the strip auto-scrolls; the
+drop publishes the move through the tab control's layout. Escape cancels a drag while the tab control has the focus, and a
+touch or pen contact drags a tab through the same handlers as the mouse. A page indicator with at least
 two pages is a Slider element whose RangeValue is the page, from 1 to the page count; SetValue chooses the nearest
 whole page as an arrow key does and refuses a value outside the pages. Its name is the application's: it no longer
 replaces it with an English "Page 2 of 5".
@@ -1139,8 +1154,9 @@ never by changing the user's setting.
 EmbeddedHost dispatches pointer Down/Move/Up/Wheel/Leave/Cancel, keyboard down/up and character events to its retained
 tree, with stale-focus/capture pruning. A second Down on the same control within the system double-click interval and a
 16 DIP slop calls `OnMouseDoubleClick` (word selection, row activation) instead of `OnMouseDown`. Pointer Down/Move/Up/Wheel switch the host to pointer modality so keyboard-only
-focus chrome does not appear on a touch. They also record the event's `PointerEvent::device` (the mouse when the
-application names none), which `ControlHost::GetPointerDevice` reports to the control that handles it. A window host
+focus chrome does not appear on a touch. They also record the event's `PointerEvent::pointer` (the mouse when the
+application names none), which `ControlHost::GetPointerDetails` reports to the control that handles it (see
+[touch and pen contacts](#touch-and-pen-contacts)). A window host
 records the device of each mouse message it handles from the thread's extra message information: Windows marks a message
 it promoted from a touch or pen contact with 0xFF515700 in the upper 24 of its low 32 bits and sets 0x80 for touch
 (`PointerDeviceFromMessageExtraInfo`), and anything else is the mouse. Hit-testing stays valid while the cached surface is paint-dirty. A changed interaction revision makes a new hit
@@ -1192,18 +1208,303 @@ ComboBox/PopupLayer overlays or host-owned menu services.
 Slider::SetOnChange reports Preview while dragging and exactly one Commit on accepted release, including an
 unchanged final value. Capture loss, Escape, hiding or detach reports Cancel and restores the initial value. Keyboard
 steps report Commit. Hover and press ease painted chrome only: a 6 DIP track, inner thumb 14→20 DIP hover and 20→16 DIP
-pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact began (`ControlHost::GetPointerDevice` at the
-press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. The 48 DIP hit
+pressed, inside a fixed 24 DIP gray chrome disc. A drag that a touch contact began (`ControlHost::GetPointerDetails` at the
+press) also eases in a 48 DIP touch halo and eases it out after the release; Cancel removes it at once. Touch has no hover:
+a touch press and its release move the inner thumb between its rest and pressed looks directly, and a slider a touch left
+hovered shows the hover look only once a mouse or pen moves over it. The 48 DIP hit
 band and 24 DIP grab radius do not change with hover, press or the halo. Keyboard steps and
-RequestValue ease the painted thumb to the committed value, then stop requesting ticks. Pointer drags and SetValue snap
-the painted position so live acknowledgement cannot lag. Reduced motion snaps every visual and requests no slider ticks.
+RequestValue ease the painted thumb to the committed value, then stop requesting ticks; so does a press on the track that
+jumps the thumb. From the first pointer move of a drag, and on a SetValue that changes the value, the painted position snaps
+so neither the pointer nor live acknowledgement can lag. Reduced motion snaps every visual and requests no slider ticks.
 The halo's 48 DIP target is clipped to the Slider bounds and any active ancestor viewport and host clips; hit testing stays
 within the declared control bounds, and popup/menu overlay layers paint above it. Give the Slider 48 DIP of cross-axis room
 to show the full halo while keeping neighboring content outside its bounds.
-SetValue updates from externally acknowledged state without firing an input callback, including snapping a pending
-animation when the acknowledged value equals its accepted target. Existing
+SetValue updates from externally acknowledged state without firing an input callback; an acknowledged value equal to the
+accepted target changes nothing, so a pending animation toward it continues (two-way binding). Existing
 SetOnValueChanged remains the legacy live-value observer; AV uses SetOnChange and calls the OS setter only on Commit.
 Callback-driven root replacement is supported and covered by a regression test.
+
+### Touch and pen contacts
+
+A host tells a control which pointer it is handling through one shape in both hosts, `PointerDetails`
+(`ControlHost::GetPointerDetails`, plan item W5.8): the device (mouse, touch or pen), the contact's pointer id (0 for the
+mouse), the pen's pressure (0 to 1, the digitizer's 0..1024 divided by 1024, so exact) and tilt in degrees, whether
+Windows judged a touch contact intentional (`confident`), and the pen's barrel button and inverted (eraser) end. A control
+reads it during the callback of the event; `GetPointerDevice` is its `device`. An embedded application passes it in
+`PointerEvent::pointer` (API revision 6); a mouse event leaves it at its default.
+
+A window host handles `WM_POINTERDOWN`, `WM_POINTERUPDATE`, `WM_POINTERUP`, `WM_POINTERENTER`, `WM_POINTERLEAVE` and
+`WM_POINTERCAPTURECHANGED` for touch and pen pointers of its client area, and marks them handled, so `DefWindowProc` never
+sees them and Windows promotes none of them to mouse messages. The mouse stays on mouse messages (the host never calls
+`EnableMouseInPointer`), and so do a touchpad and any pointer Windows no longer knows; non-client pointer messages,
+`WM_POINTERWHEEL`, `WM_POINTERHWHEEL`, `WM_POINTERACTIVATE` and `WM_TOUCHHITTESTING` stay with `DefWindowProc`. Menu popup
+windows keep Windows' promoted mouse messages; `ComboBox` lists and tooltips are overlays in the host's window and follow
+these rules. A mouse message that Windows did promote (from another window's contact) still names its device as before.
+While a DxUi menu runs its modal loop, a touch or pen contact on any window of the thread but a menu popup goes through
+the menu's router as the mouse would and is eaten, never reaching the controls behind the open menu: its press as the
+button press (outside every popup it dismisses the menu), its moves in contact as moves, and its lift as the release of
+the button its press decided. Only the lift of the contact whose press opened the menu (the contact a host of the thread,
+native or embedded and whatever its window, was delivering when the menu opened; none when the menu opened at a
+contact's own end, as a long press or a release-opened menu does), or of a contact whose press the loop routed, is such a
+release and may be the ignored initial release; another contact that was already down when the menu opened only ends its
+own gesture at its lift. The contact whose press opened the menu is held as a mouse button would be: its lift is the
+initial release, recognised by its id, so the menu stays open at that lift (it invokes no row and dismisses nothing, even
+while another press that began in a popup is held), and that lift is not delivered to the application (no window
+procedure and no control receives it; the contact's host learns that it lifted, silently, or as a capture loss for a
+contact that already held a gesture), as the application never sees the release of a mouse press that opened a menu. It
+uses up the ignored initial release of the button its press decided, which the menu keeps from the loop's start, so a
+host that no longer knows the contact (a capture change or a cancel ended it) or a barrel released before the lift
+changes nothing. That contact's `WM_POINTERLEAVE` on a window no DxUi host serves is still delivered, so an embedding
+application sees its Leave without its Up. The opening contact is the one a host was delivering when the menu opened;
+code that runs inside a contact's handler outside any host's delivery (a timer procedure, a COM or UI Automation call, a
+message to a window no host serves) still counts as that contact, so a menu it opens names that contact as its opening
+contact. The
+lift of a contact the window's host tracks as pressed (a pen's barrel press whose handler opened the menu) is handed to
+that host silently, so the press takes no capture after the loop; a contact that
+already held a gesture ends it as a capture loss. A hovering pen's messages during the loop are eaten (no hover, no
+tooltip behind the menu). The rest of a contact whose press the loop ate reaches the host as a contact whose press it
+never saw. On a window of the thread that no DxUi host serves (an embedding application's window, a foreign child
+window), a contact's lift and leave still reach the window's procedure after the loop has used them, so a gesture that
+began there before the menu opened ends there too; a press there still dismisses the menu and is eaten.
+
+- **Contacts.** A host tracks each contact from its press (a pen also from its first hover move) until it lifts, leaves
+  or is canceled; at most 10 at once in either host. A contact the host does not track (one beyond the 10, one whose
+  press the host never saw, one a cancellation or reset ended while it is still down) is consumed: it reaches no control
+  and never acts as the mouse (an embedded host's `DispatchPointer` returns false for it; there a pen move carrying
+  pressure or a held button is in contact, so a pen whose `Down` never arrived never starts hovering). Pointer id 0 names no
+  contact (the mouse, or a pointer the application cannot name): it is never tracked and acts as the mouse. A press for
+  an id the host still
+  holds as pressed (an end that never reached the host, or an id Windows reused) first ends the old contact as a capture
+  loss and then starts a fresh one. Before a press's role depends on another contact, and before it consumes a mouse
+  message because a contact is pressed as primary, a window host asks Windows whether that contact still exists, and
+  ends one Windows no longer reports as a capture loss (the mouse message is then handled as usual).
+- **Roles, decided at each press.** A contact that presses while no other contact is pressed as primary, no mouse
+  press holds the host's capture and no mouse press a control handled is still held (a middle press takes no capture)
+  is the primary contact: its messages become the mouse messages promotion would have made (press, move, release at its
+  point), with its details, and use the host's own capture, hover, focus, overlay dismissal, click counting and the
+  mouse's control callbacks. Any other press is secondary, so a held mouse press's release still reaches its control. Only
+  a mouse press a control handled is held: one on empty space, a refused press and a consumed press hold nothing. The
+  press is marked held before its control's handler runs, so a clear inside the handler (a deactivation, the end of a
+  menu loop it ran) sticks; a press its control did not handle, whose control is gone, or (window host, left and right
+  press) that no longer owns the pointer after its handler puts back what was held before it, so an earlier held button
+  stays held. It is held until a mouse release leaves no button down (a window host: also a client `WM_MOUSEMOVE` with no
+  button down, except a move during tooltip inspection), a mouse `Cancel` (embedded) or a reset; a window host also
+  forgets it at its deactivation (`WM_ACTIVATE` inactive, `WM_ACTIVATEAPP`), at its own loss of capture
+  (`WM_CAPTURECHANGED` with no window gaining it) and at `WM_MOUSELEAVE` while it holds no capture, including the leave the
+  host sends itself at a non-client move. A DxUi menu loop that ends clears it in the host that was delivering when the
+  loop began (whatever it delivered), otherwise in the owner window's host, since the popup's capture took the release. The host keeps that state itself, so a host that never sees a contact allocates no contact table. A pen that lifts keeps
+  hovering, as any hovering pen, even when its press was refused; its next press is decided afresh. A hovering pen gives
+  the host's hover only while no primary contact is pressed and no capture is held. A contact does not move the cursor, so the host arms no mouse-leave tracking for it.
+- **Button and keys.** A contact's button is decided at its press: the pen's barrel button makes it the secondary
+  button, in both hosts and both roles, and the contact keeps that button for its moves and its release whatever the
+  barrel does meanwhile. The keys a control reads are the keyboard's modifier keys (a window host: Windows' key states;
+  an embedded host: `PointerEvent::modifiers`) with the contact's button while it is in contact, built the same way for
+  a primary and a secondary contact.
+- **Separate capture.** A secondary contact hit-tests its own target and holds that control as its own capture, which
+  the host revalidates through the control's lifetime token at each event. One control serves one pointer at a time: a
+  control the host's capture or a contact holds takes no second gesture. Another pointer's press on it (the mouse with
+  any button, the primary contact or a secondary contact) is consumed, and that pointer stays refused until it ends: a
+  contact's later moves, release and long press, and the mouse's moves and releases until all its buttons are up, reach
+  no control, even after the holder let go; another pointer's hover over it never drives its gesture. The mouse and the
+  primary contact share the host's capture, so while a contact is pressed as primary every mouse move, press (left,
+  right, middle, double click) and release is consumed in both hosts (the wheel is not), and the rest of a mouse press
+  consumed that way stays consumed after the contact lifts until its buttons are up; while the mouse holds the capture
+  a new contact is secondary. A consumed press forgets only its own pointer's pending double click. A `ScrollPanel` is
+  one control: while one pointer's gesture goes through it to a child, another pointer's press on any of its children is
+  consumed. A press whose contact lifted inside the press handler's own nested loop (a context menu) leaves no capture
+  and no slot, in both hosts, for a primary and for a secondary contact. While the
+  host calls a secondary contact's control (and only then), `GetCapturedControl`, `CaptureMouse` and
+  `ReleaseMouseCapture` act on that contact's capture slot, never on the primary gesture or the window's mouse capture;
+  a message dispatched re-entrantly inside that call (a nested message loop) resolves to its own contact or to the
+  host's capture. Outside a pointer event, controls ask the host whether any pointer (the host's capture or a contact)
+  holds them, and release their own slot (Escape, a hidden tab, a model change). A secondary contact does not take
+  focus, dismiss an open overlay, count double clicks or give the hover.
+- **Hover and leave.** The contact whose events last gave the host's hover (the primary contact, or a hovering pen)
+  owns it; only its `WM_POINTERLEAVE` (embedded: `Leave` with its id) becomes the mouse's leave. Another contact's leave
+  changes nothing for the others. Windows sends no `WM_POINTERLEAVE` while a contact is maintained, so a leave never
+  ends a pressed contact. A contact that owns the hover and ends without a leave (canceled, or its capture moved) ends
+  that hover with it.
+- **Ending.** A contact Windows cancels (`POINTER_FLAG_CANCELED`: a palm or a lost contact), or whose capture Windows
+  moves (`WM_POINTERCAPTURECHANGED`), or that Windows no longer knows, ends as a capture loss: its control receives
+  `OnCaptureLost`, never a release or click. A move a paced host still holds for the contact is delivered first. A
+  control a contact holds that leaves the tree (`Panel::TakeChild`, a removed tab page) is told it lost its capture
+  while still in the tree, and the contact never reaches it again; one that becomes disabled or hidden is canceled at
+  that contact's next event. Every capture ends, each control told once and none installed again, when another window
+  takes the window's mouse capture (`WM_CAPTURECHANGED` naming another window; the host's own `ReleaseCapture` ends only
+  the mouse and primary gesture), at `WM_CANCELMODE`, when the window is deactivated, and when the host's interaction
+  state is reset (detach, a new root).
+- **Palm rejection.** While a pen is in range, a new touch contact is a resting hand: the host consumes it and no
+  control sees it. Windows' `POINTER_FLAG_CONFIDENCE` is reported as `confident`.
+- **Long press.** Handling `WM_POINTER` ends Windows' press-and-hold right click, so a window host makes its own, decided
+  when the contact lifts, from the pointer samples' times (no timer): a primary touch contact that stayed within 8 DIP of
+  its press, lifts at least 800 ms after it, kept its capture, and saw no other press meanwhile first cancels its press
+  (`OnCaptureLost`), then presses the secondary button at the press point and releases it unless the right press's
+  handler ended the contact meanwhile (a capture change or a cancel inside its loop), so a context menu opens as for a
+  right click. The long press is
+  refused, and the lift is the press's ordinary release, when the pressed control (the one holding the capture, or the
+  child a `ScrollPanel` forwards the press to) declares its press a held gesture: a `Slider` set or dragged at the press
+  (track or thumb), a `Splitter` drag, a `ColorPicker` drag, a scrollbar thumb drag (`ScrollPanel`, `Grid`, `Tree`,
+  `RichTextEditor`, a `ComboBox` list), a `Grid` column resize or reorder drag, a started touch or pen pan of a
+  `ScrollPanel`, `Grid` or `Tree` ([scrolling feel](#scrolling-feel)), and a `TextField`'s password reveal
+  button held by a pointer (a key holding it refuses nothing). Text content (`TextField`, `RichTextEditor`), buttons and other presses keep the long press; an application's
+  own control cannot declare a held gesture, so it keeps it too. Nothing happens while the contact is held, so holding a
+  thumb still and then dragging is an ordinary drag.
+  The 800 ms and 8 DIP are DxUi's values (Windows documents neither its hold time nor its tolerance). A pen has no long
+  press: its barrel button is the secondary button. An embedded host has no long press: a touch held still and lifted is
+  an ordinary click there.
+- **Double tap.** A primary contact's taps count as the mouse's clicks, with the system's double-click time and
+  rectangle; Windows documents no separate tolerance for touch.
+
+An embedded host routes `PointerEvent`s whose `pointer.device` is touch or pen and whose `pointer.id` is not 0 by that
+id, with the same roles; it cannot ask Windows whether a contact still exists, so it trusts the application's events.
+`Cancel` or `Leave` with an id ends that contact only, and a touch while the application's pen is in range is not
+handled (`DispatchPointer` returns false). A `Cancel` that names no contact (the mouse's, or an application releasing
+its capture) is the mouse's: while a contact is pressed as primary it is consumed like the mouse's other input and the
+contact's gesture goes on; otherwise it ends the mouse's gesture. A live secondary contact's gesture goes on either way.
+Such a `Cancel`, and every reset of the host's contacts (detach, hiding, a surface or interaction change), also ends a
+mouse press that was consumed, whose release may never come: the mouse hovers and presses again. A mouse event the
+application dispatches inside a contact's handler names no contact: a press there that a control handles takes the
+host's capture, as in a window host. A DxUi menu opened inside a contact's `Down` handler has that contact as its
+opening contact, as in a window host: the menu stays open at its lift, and that lift is not delivered to the application
+(the menu loop takes it from the application's window); the host learns that the contact lifted (silently, or as a
+capture loss for a contact that already held a gesture, for example a menu opened from a `Move` handler), so it tracks
+no contact and holds no capture after the loop, and an `Up` for that id afterwards reaches no control. The contact's
+`Leave` on the application's window still reaches it during the loop, so the application sees a Leave without its Up.
+The application ends a contact's gesture with that contact's own `Cancel`. It must end every contact it routes with that
+contact's `Up` or `Cancel`: a contact whose end never arrives stays tracked, and pressed as primary it keeps the mouse
+consumed and makes every later press secondary. What recovers the host is a `Down` for the same id (the old contact ends
+as a capture loss and the press starts anew), that id's `Cancel`, `Detach`, and every reset of the host's
+pointer state (hiding the view, a new size, DPI or surface, a tree or interaction change that a preparation must
+acknowledge). A mouse `Down` (or `MiddleDown`) a control handled must likewise be ended by its `Up` (`MiddleUp`) or a
+`Cancel`: the embedded host sees no button state in a move, so until then a touch or pen pressed meanwhile is secondary.
+Counters: `promotedMouseMessages` counts mouse messages a window host handled that Windows promoted from a contact, and
+`pointerContactMessages` the pointer messages it handled as contacts.
+
+### Scrolling feel
+
+How a scroller moves under the wheel, a touchpad, a finger and a pen (plan item W5.7). One private helper
+(`src/Controls/DxUi.ScrollMotion.h`) holds it for `ScrollPanel`, `Grid`, `Tree` and the wheel of `RichTextEditor`; the
+scroller keeps its own content arithmetic and reads the helper's offset at each frame. Offsets are DIP in `double` inside
+the helper, `Grid` and `Tree` (content beyond 2^24 DIP keeps every pixel; only the on-screen difference between a row's
+offset and the scroll is narrowed to `float`); the public `float` accessors stay, and `GridVisibleWorkMetrics::verticalScrollOffsetDip`
+reports the `double` offset.
+
+- **Wheel notch.** A whole multiple of `WHEEL_DELTA` is a notch: it moves the scroller's target by the user's wheel lines
+  (`SPI_GETWHEELSCROLLLINES`, W1.2; one screen at a time scrolls the rows the viewport shows) times the line (a `Grid` or
+  `Tree` row, 1/3 of a `ScrollPanel`'s scroll step, 16 DIP in a `RichTextEditor`), and a `SpringSpatial` motion
+  (response 0.45 s, damping 0.78) carries the offset there. Notches in flight accumulate on the target; the spring keeps its
+  value and velocity continuous when retargeted, and the target is the exact sum of the notches however long the wheel is
+  held (each retarget re-anchors the spring at its current value; the target is kept in double), and a notch during a fling or a bounce continues from that motion's value
+  and velocity. The wheel never overscrolls: the target is clamped to `[0, maximum]`, and at an edge the wheel is not
+  handled, so an enclosing scroller may take it. A notch during a bounce starts its spring where the content is drawn,
+  overscroll included: the picture moves continuously from there to the target (no jump to the edge), never further
+  outside the range than where that spring started and never past the other bound. A notch whose target is already at the bound chains so even while the
+  spring still moves toward it.
+- **Fraction of a notch.** Any other delta (a precision touchpad, a high-resolution wheel) moves the offset at once by
+  exactly `-delta / WHEEL_DELTA * lines * line`, so a run of fractions sums to the distance of their total to within float
+  rounding; during a notch's spring it shifts the whole motion (drawn value and target) by that distance. A fraction that
+  arrives during a bounce and points into the range lands the content at the bound at once and applies its distance
+  from there; one that points outward (past the bound the content bounces back to) moves nothing: the bounce runs on and
+  the wheel goes to an enclosing scroller.
+- **Grid by pixel.** `Grid` scrolls by pixel under the wheel and a pan; an offset they placed is kept as it is through a
+  resize, a refresh or a fling. Keys, the scroll bar's track and the application still land on a row boundary, and a key
+  that moves the focus brings the focused row fully into view. A key or a thumb drag moves at once and stops any motion.
+- **Touch and pen pan.** A primary touch contact, or a pen without its barrel button and not inverted, pressed in a
+  scroller that can scroll is a pending pan. `ScrollPanel` dispatches the press to its child as before; `Grid` and `Tree`
+  defer the press of a contact on a row to its release (a tap replays it there, a double tap as a double-click), so a pan
+  selects nothing; the deferral covers a `Grid` group header and a `Tree` expander as well. A model replaced (`SetModel`)
+while such a press waits replays no tap at its release (the contact may still pan). Once the contact has moved more than 8 DIP (the long press's tolerance) along an axis the scroller can
+  scroll, the scroller takes the gesture: the child that was pressed is told it lost its capture (`OnCaptureLost`, no
+  click), the scroller captures the pointer (unless an enclosing scroller that forwards the gesture already holds it), and
+  the content follows the contact exactly from that point (no jump). `Grid` drops its hovered row and its tooltip then. A pan
+  keeps to the axis it started on. Once a pan has started there is no long press: the moved contact is never a hold, and
+  the scroller declares its started pan a held gesture besides. A pan still within its slop is not one. A
+  still contact on scrollable content with no held-gesture child still gets the long press. A second contact during a pan
+  is ignored (no pinch). The mouse never pans; a wheel during a pan moves the offset at once.
+- **A press on moving content.** A contact pressed while the content moves (a fling or a bounce) catches it where it is
+  drawn, overscroll included (no snap to the edge), and activates nothing: `Grid` and `Tree` replay no tap at its
+  release, and `ScrollPanel` does not dispatch the press to its child. A pan from there continues from that position. A
+  mouse press of any button (left, right or middle; each press of a double or triple click), and a press on a scroll bar
+  (its thumb included), stops the motion where it is and then acts as usual. In a `RichTextEditor` a press of any button
+  stops the wheel spring where the text is drawn before it hits that text, so the caret goes where the user pressed on
+  what was shown.
+- **A pan ends inside the range.** Any key delivered to a `Grid` or a `Tree` during its pan or pending pan (one the
+  control does not handle included) ends it: the content lands inside its range at once (no spring, no fling), and the
+  key then acts as usual. A wheel spring or a fling stops only for a key the control handles (one that moves the
+  selection or the view): the content then moves from where it is drawn. A modifier alone (Ctrl or Shift held, and
+  their repeats) or any other key the control does not handle leaves a spring or a fling running to its end. A
+  `ScrollPanel` receives no keys: a key does not end its pan. A pan whose pointer capture went away without a
+  capture-loss callback (another window or the application took it) is dropped at the scroller's next press, which the
+  scroller then handles as a fresh press: the content rests inside its range. A `Grid`, `Tree` or `ScrollPanel` that
+  leaves its host, is hidden or is disabled (itself or through an ancestor) while a pan is pending or started, or while
+  it is drawn overscrolled (a pan's or a bounce's rubber band), ends that pan at the change, at once and without
+  animation: its content lands inside its range, it asks for no frame, its pan is no held gesture, a later move of a
+  pointer with the same id pans nothing, and a later wheel notch runs the spring. A pending pan whose press no longer
+  owns the pointer when the press returns (a child's handler let the contact go) takes no capture.
+- **Vertical only.** A touch or pen pan moves the vertical axis only. A contact that leaves the slop sideways (more
+  horizontally than vertically) on a `Grid` or `Tree` row is neither a pan nor a tap: the deferred press is dropped and
+  nothing is selected. A `RichTextEditor` is not panned by touch; inside a `ScrollPanel`, a vertical touch drag on a text
+  control pans the panel.
+- **Tree rows are not reordered by touch.** A touch drag on a `Tree` pans and never reorders rows; reordering stays with
+  the mouse. A pen without its barrel button and not inverted pans the same way and never reorders; a pen with its barrel
+  button pressed, or inverted, takes the mouse's path, where a reorder drag can start. The reorder drop indicator follows
+  the rows a wheel spring moves under a still pointer at every frame.
+- **Children that keep their drag.** The scroller asks one private query (`Detail::ControlKeepsDragAlong`) before it takes
+  a gesture; a child that answers yes keeps the drag: a `Slider` along its own orientation, a `Splitter` along its axis
+  (a horizontal splitter drags vertically), a `Grid`, `Tree`, `ScrollPanel` or `RichTextEditor` that can scroll along that
+  axis itself, and for a pen any `TextField`, `RichTextEditor` or `ComboBox` (a pen drag selects text). Subclasses of
+  these classes answer as their base does. A scroll bar thumb drag in progress (`ScrollPanel`) is never taken.
+- **Chaining at the bound.** A pan chains as the wheel does. When the slop is crossed, a nested scroller that cannot move
+  in the drag's direction (it rests at that bound) does not keep the drag: the nearest enclosing scroller that can move
+  that way takes it. When none can, the nested scroller keeps it and rubber-bands.
+- **Fling.** At the contact's release the velocity is the least-squares slope of the pan's samples within the last 100 ms
+  (at most 8, the release instant included), on the pointer's own sample times (`PointerDetails::timeUs`). A contact held
+  still for 45 ms or more before it lifts does not fling. A release slower than 50 DIP/s does not fling; a faster one is limited to 8000 DIP/s and decays exponentially:
+  `x(t) = x0 + v0 * tau * (1 - e^(-t / tau))`, `tau = 0.325 s`, until the speed falls to 10 DIP/s
+  (`t_end = tau * ln(|v0| / 10)`). A fling that reaches an edge ends there; when the scroller shows a rubber band it bounces:
+  a `SpringSpatial` motion from the edge, launched with the speed the fling had there, back to the edge.
+- **Rubber band.** Only along an axis that can scroll, and only under a pan or a fling's bounce, the overscroll `o` past an
+  edge is drawn as `b(o) = o * c * D / (|o| * c + D)` with `c = 0.55` and `D` the viewport's dimension. It is invertible
+  (`o = b * D / (c * (D - |b|))`), so the pan keeps its raw position: a reversal moves the content at once with no dead
+  travel, and a pan that starts during a bounce continues from it. At the release an overscroll springs back to the edge
+  with `SpringSpatial`. An overscroll is a displacement of the picture only: what the application reads is always inside
+  the range (`ScrollPanel::GetScrollOffset` and its scroll-changed callback, which is called only when the offset it
+  reports changes: not while only the overscroll changes, nor when a content height or a viewport resize only clamps an
+  overscroll; `Grid::GetVisibleWorkMetrics`). Painting, hit testing, popup placement and accessibility bounds follow the
+  drawn content, and so does every anchor mapped out of a ScrollPanel (context menus, tooltips, caret, IME and
+  text-service rectangles: `RenderEffectsAccess::ToHost` reads the drawn offset).
+- **Reduced motion.** A notch moves at once, a release stops where it is (no fling), a pan never overscrolls, and any motion
+  in flight lands at its next frame.
+- **Frames.** Only a wheel spring, a fling or a bounce asks for frames; at rest a scroller asks for none. `Grid` and `Tree`
+  ask through their tagged motion (held while unseen, W3.4); `ScrollPanel` and `RichTextEditor` through
+  `RequestAnimation`. A `ScrollPanel`'s motion advances in `Panel::Tick`: a subclass that overrides `Tick` must call its
+  base class's `Tick` (`ScrollPanel::Tick` or `Panel::Tick`); one that calls neither stops the panel's scroll motion (a
+  notch, a fling or a bounce never moves the content and never lands). The same holds, as before W5.7, for `Grid` and
+  `Tree`, whose `Tick` runs their motion. A control removed, hidden or moved to another host mid-motion is not ticked there again; its motion
+  lands when it is next ticked or touched. A motion ticked on a clock behind its start (another host's) lands at once: a
+  wheel spring on its target, a bounce on its edge, a fling where it was last drawn (inside the range).
+- **Edge fades.** `Grid` and `Tree` (with its own background) paint a fade of `ThemePalette::scrollEdgeFadeDip` (16 DIP;
+  none in High Contrast, whatever the palette's value) at the viewport's top and bottom over content scrolled past them, in their background colour, in 8
+  solid bands from 0.85 opacity at the edge. A fade grows with the distance scrolled past its edge, full past its depth.
+  It is a wash toward the surface background painted over the content, not an alpha mask: content of another colour
+  behind a transparent scroller does not show through it.
+- **Popups.** `ComboBox` lists and menu popups keep their position models (a whole item; a menu's offset). A `ComboBox`
+  list's rows, hit test, pages, revealed row, scroll clamp and scroll bar thumb come from the private list extents (W10.1):
+  its position is an item boundary, and a paint, a hit test or a key reads only the rows it shows and finds a row's place
+  in the filtered list by a binary search, whatever the item count. A `ComboBox` list scrolls the user's wheel lines of items per notch, and a touchpad's fractions move an item as soon as they add up
+  to one item's share of a notch (`WHEEL_DELTA / lines`); a turn the other way starts over. A menu popup scrolls one item
+  per notch and a fraction of a notch its share of an item, at once. A menu popup's row rectangles, row at a point, scroll
+  range, clamp, first painted row and revealed row also come from the private list extents, over its rows of different
+  heights (separators, headers, sliders, described rows) with its padding at both ends; its offset is computed in double
+  and kept rounded once to a float. Its paint, hit test, reveal and clamp read a number of rows that does not grow with the
+  item count; building its rows once per open, measuring its rows and its accessibility children stay proportional to it.
+  `TextField`'s multiline wheel already accumulates notches with the user's lines.
+
+`PointerDetails::timeUs` is the event's sample time in microseconds on the pointer clock (`QueryPerformanceCounter`): a
+window host reads it from `POINTER_INFO::PerformanceCount`, else `dwTime`, and stamps a mouse message or an event without one
+at dispatch; an embedded application may pass its own (`0` lets the host stamp it). The embedded host stamps such an
+event from the application's clock (the time of its last `Tick`, in microseconds), never from `QueryPerformanceCounter`,
+so samples with equal stamps give no fling. Only the release velocity reads it.
 
 ### Pointer hit result
 
@@ -1846,6 +2147,20 @@ may materialize the current row. A remembered row that a later refresh deletes, 
 read, drops only that request: the rest of the window still publishes, and its retained cell providers report
 `UIA_E_ELEMENTNOTAVAILABLE`. No returned row mixes cell values from superseded and current captures. Native
 materialization flushes immediately on its owner, while ordinary mutations retain lazy publication and event coalescing.
+
+A Grid whose model is also an `IGridRowAvailability` (plan W10.3) asks the model whether a row's content is there before it
+reads it, once per run of rows that share a state; a model that is not one is read exactly as before. A row the model
+reports Pending or Failed is still a row to a screen reader: it keeps its index, its id, its place in the row count and its
+selection and focus. Its content is not read, for the rows in view, a selected row out of view, a row a client asks for
+through `GetItem`, or a cell's action. The Name of a Pending row is the Grid's pending-state text
+(`SetPendingStateText`, by default "Loading"); the Name of a Failed row is its failed-state text
+(`SetFailedStateText`, by default "Unavailable"). Each of its cells has an empty Name, its row's text as its
+ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its content.
+When rows in view change state (`NotifyRowStatesChanged`), the next publication reads them. If the focused row's name
+changed between two publications and the row was not Ready in at least one of them (it arrived, failed, or is pending
+again after a failure), its Name change is raised from the row's element; nothing else is raised: no event for the
+other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because the
+list scrolled raise nothing either.
 
 For a native HWND host, a foreign-thread `GetItem` that needs an uncached row dispatches a bounded request
 to the window thread, which must pump messages. In an embedded host, snapshot-backed requests for rows

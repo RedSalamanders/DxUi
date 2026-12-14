@@ -9,6 +9,7 @@
 #include "Controls.Tests.TextRenderingParams.h"
 #include "Controls.Tests.TraceProvider.h"
 #include "Controls.Tests.WorkCounters.h"
+#include "Controls/DxUi.RetainedCaches.h"
 
 #include <DxUi/FrameRuntime.h>
 #include <array>
@@ -120,10 +121,22 @@ public:
         RequestInvalidate();
     }
 
+    void SetBackdrop(DxUi::TransientSurfaceBackdrop backdrop) noexcept
+    {
+        _backdrop = std::move(backdrop);
+        RequestInvalidate();
+    }
+
+    void SetSurfaceRect(const D2D1_RECT_F& rect) noexcept
+    {
+        _surface = rect;
+        RequestInvalidate();
+    }
+
     void Paint(DxUi::WindowHost& host) const override
     {
         DxUi::PaintTransientSurface(host,
-                                    D2D1::RectF(80.0f, 50.0f, 560.0f, 150.0f),
+                                    _surface,
                                     DxUi::TransientSurfaceOptions{
                                         .cornerRadiusDip = 18.0f,
                                         .drawShadow      = true,
@@ -133,7 +146,8 @@ public:
     }
 
 private:
-    bool _pressed = false;
+    bool _pressed        = false;
+    D2D1_RECT_F _surface = D2D1::RectF(80.0f, 50.0f, 560.0f, 150.0f);
     mutable DxUi::TransientSurfaceBackdrop _backdrop;
 };
 #pragma warning(pop)
@@ -185,6 +199,66 @@ WindowHostBitmapCapture CaptureAttachedHostWindowBitmap(AttachedHostWindow& wind
     return capture;
 }
 
+// W5.7 re-review L-i: the edge fades are never painted in High Contrast, whatever the palette's scrollEdgeFadeDip: an
+// application's hand-built High Contrast palette that keeps the default 16 DIP paints exactly what it paints with 0. Outside
+// High Contrast the same fade shows (the comparison is not vacuous). A Grid and a Tree (W5.7 review of round four, L6).
+void TestScrollEdgeFadeIsNeverPaintedInHighContrast()
+{
+    using namespace DxUi;
+    for (const bool tree : {false, true})
+    {
+        AttachedHostWindow window(WindowHost::PresentationMode::CompositionSwapChain);
+        SetWindowPos(window.Hwnd(), nullptr, 0, 0, 400, 300, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        window.PumpMessages();
+        MultiRowGridModel gridModel{200u};
+        MutableTreeModel treeModel;
+        auto root = std::make_unique<Panel>();
+        if (tree)
+        {
+            std::vector<TreeItemData> items(200u);
+            for (size_t index = 0u; index < items.size(); ++index)
+            {
+                items[index].id   = index + 1u;
+                items[index].text = L"Item";
+            }
+            treeModel.SetVisibleItems(std::move(items));
+            auto* control = root->AddChild<Tree>();
+            control->SetBounds(D2D1::RectF(20.0f, 20.0f, 340.0f, 230.0f));
+            control->SetModel(&treeModel);
+            window.Host().SetRoot(std::move(root));
+            control->DebugSetVerticalScrollOffset(240.0); // content runs past both edges of the viewport
+        }
+        else
+        {
+            auto* control = root->AddChild<Grid>();
+            control->SetBounds(D2D1::RectF(20.0f, 20.0f, 340.0f, 230.0f));
+            control->SetRowHeightDip(24.0f);
+            control->SetHeaderHeightDip(32.0f);
+            control->SetModel(&gridModel);
+            window.Host().SetRoot(std::move(root));
+            control->DebugSetVerticalScrollOffset(240.0); // content runs past both edges of the body
+        }
+        const char* const name = tree ? "tree" : "grid";
+        const auto paintWith   = [&](bool highContrast, float fadeDip, const char* what)
+        {
+            auto theme              = MakeDefaultThemePalette(true);
+            theme.highContrast      = highContrast; // hand-built: not MakeThemePalette's High Contrast palette
+            theme.reducedMotion     = true;
+            theme.scrollEdgeFadeDip = fadeDip;
+            window.Host().SetTheme(theme);
+            return CaptureAttachedHostWindowBitmap(window, std::format("a scrolled {} {}", name, what).c_str());
+        };
+        const auto plainFaded = paintWith(false, 16.0f, "with fades");
+        const auto plainFlat  = paintWith(false, 0.0f, "without fades");
+        Require(plainFaded.bgraPixels != plainFlat.bgraPixels,
+                std::format("{}: outside High Contrast the fade shows: the comparison is not vacuous", name).c_str());
+        const auto contrastFaded = paintWith(true, 16.0f, "in High Contrast whose palette keeps 16 DIP of fade");
+        const auto contrastFlat  = paintWith(true, 0.0f, "in High Contrast whose palette has no fade");
+        Require(contrastFaded.bgraPixels == contrastFlat.bgraPixels,
+                std::format("W5.7 re-review L-i: {}: a hand-built High Contrast palette paints no edge fade, whatever its scrollEdgeFadeDip", name).c_str());
+    }
+}
+
 void TestGridMultilineClampPreservesCompleteModelText()
 {
     using namespace DxUi;
@@ -193,6 +267,9 @@ void TestGridMultilineClampPreservesCompleteModelText()
     window.PumpMessages();
     auto theme          = window.Host().GetTheme();
     theme.reducedMotion = true;
+    // The clipped cell below runs past the body's bottom edge, where the W5.7 edge fade would tint it; this test compares
+    // the cell's own layout, so it draws no fade.
+    theme.scrollEdgeFadeDip = 0.0f;
     window.Host().SetTheme(theme);
     GridCellData cell{};
     cell.text =
@@ -1270,6 +1347,185 @@ void TestSharedTransientSurfaceRendersOrdinaryPressedAndHighContrastPolicies()
             "ordinary shadow/rounding and High Contrast solid geometry produce distinct captures");
 }
 
+// W5.12 on the native window host (HwndSwapChain on WARP, hidden, never activated): an Acrylic transient surface without a
+// capture blurs the window's own surface.
+struct NativeBackdropWindow final
+{
+    NativeBackdropWindow(UINT dpi,
+                         D2D1_SIZE_F sizeDip,
+                         bool withLabel,
+                         bool darkTheme                    = true,
+                         DxUi::OverlayMaterial overlay     = DxUi::OverlayMaterial::Acrylic,
+                         const D2D1_RECT_F& labelDip       = D2D1::RectF(100.0f, 60.0f, 540.0f, 140.0f),
+                         const D2D1_RECT_F& surfaceDip     = D2D1::RectF(80.0f, 50.0f, 560.0f, 150.0f),
+                         const D2D1_SIZE_F& probeBoundsDip = D2D1::SizeF(640.0f, 240.0f))
+        : dark(darkTheme),
+          material(overlay)
+    {
+        Place(dpi, sizeDip);
+        auto root = std::make_unique<DxUi::Panel>();
+        if (withLabel)
+            root->AddChild<DxUi::Label>(L"Content under the transient surface, blurred by it")->SetBounds(labelDip);
+        probe = root->AddChild<TransientSurfaceProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, probeBoundsDip.width, probeBoundsDip.height));
+        probe->SetSurfaceRect(surfaceDip);
+        window.Host().SetRoot(std::move(root));
+    }
+    ~NativeBackdropWindow()                                      = default;
+    NativeBackdropWindow(const NativeBackdropWindow&)            = delete;
+    NativeBackdropWindow& operator=(const NativeBackdropWindow&) = delete;
+    NativeBackdropWindow(NativeBackdropWindow&&)                 = delete;
+    NativeBackdropWindow& operator=(NativeBackdropWindow&&)      = delete;
+    void Place(UINT dpi, D2D1_SIZE_F sizeDip)
+    {
+        DxUiTestMoved::ConfigureHostPlace(window, dpi, dark, DxUi::Density::Standard, sizeDip);
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(dark);
+        theme.reducedMotion      = true;
+        theme.overlayMaterial    = material;
+        window.Host().SetTheme(theme);
+    }
+    // Takes the DPI and size without pumping messages, so the next capture is the first frame painted at them (ConfigureHostPlace
+    // pumps and paints a frame of its own first).
+    void MoveWithoutPainting(UINT dpi, D2D1_SIZE_F sizeDip)
+    {
+        RECT outer{};
+        Require(GetWindowRect(window.Hwnd(), &outer) != FALSE, "the test host has an outer rectangle");
+        bool handled = false;
+        static_cast<void>(
+            window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, static_cast<WPARAM>(MAKELONG(dpi, dpi)), reinterpret_cast<LPARAM>(&outer), handled));
+        Require(handled && window.Host().GetDpi() == static_cast<float>(dpi), "the host takes the requested dpi");
+        RECT client{};
+        Require(GetWindowRect(window.Hwnd(), &outer) != FALSE && GetClientRect(window.Hwnd(), &client) != FALSE, "the test host reports its frame margins");
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        const SIZE requestedOuter{(outer.right - outer.left) - (client.right - client.left) + static_cast<LONG>(std::lround(sizeDip.width * scale)),
+                                  (outer.bottom - outer.top) - (client.bottom - client.top) + static_cast<LONG>(std::lround(sizeDip.height * scale))};
+        window.AllowOuterSizeBeyondDesktop(requestedOuter);
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, requestedOuter.cx, requestedOuter.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE,
+                "the test host accepted the requested outer size");
+        const D2D1_RECT_F clientDip = window.Host().GetClientBoundsDip();
+        Require(std::fabs(clientDip.right - sizeDip.width) < 0.01f && std::fabs(clientDip.bottom - sizeDip.height) < 0.01f, "the host took the requested size");
+    }
+    [[nodiscard]] DxUi::WindowHostBitmapCapture Capture(const char* context)
+    {
+        window.Host().Invalidate();
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture, true), context);
+        return capture;
+    }
+    [[nodiscard]] uint64_t BackdropBytes()
+    {
+        std::vector<DxUi::RetainedCacheCount> counts;
+        DxUi::RetainedCacheAccess::Count(window.Host(), counts);
+        for (const DxUi::RetainedCacheCount& count : counts)
+            if (count.name == "ControlHost._surfaceBackdropCache")
+                return count.residentBytes;
+        Require(false, "the registry has the surface backdrop row");
+        return 0u;
+    }
+    bool dark                      = true;
+    DxUi::OverlayMaterial material = DxUi::OverlayMaterial::Acrylic;
+    AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    TransientSurfaceProbe* probe = nullptr;
+};
+
+[[nodiscard]] size_t CountDifferingPixels(const DxUi::WindowHostBitmapCapture& a, const DxUi::WindowHostBitmapCapture& b) noexcept
+{
+    if (a.widthPx != b.widthPx || a.heightPx != b.heightPx || a.bgraPixels.size() != b.bgraPixels.size())
+        return SIZE_MAX;
+    size_t differing = 0u;
+    for (size_t index = 0u; index + 3u < a.bgraPixels.size(); index += 4u)
+        differing += std::memcmp(&a.bgraPixels[index], &b.bgraPixels[index], 4u) != 0 ? 1u : 0u;
+    return differing;
+}
+
+// Review L3: the region a level halves is padded at the view's right and bottom edges to a multiple of the factor. On a target
+// that ignores alpha (the native swap chain), transparent padding read as opaque black and darkened the blur there. The padding
+// replicates the edge pixels: over a uniform window, the surface's pixel next to its right edge, 13 DIP from the window's
+// edge, equals its pixel in the middle of the same row.
+void TestNativeSurfaceBackdropEdgePaddingReplicatesTheEdge()
+{
+    // A light theme: black padding would show plainly over its light window background.
+    NativeBackdropWindow host(96u, D2D1::SizeF(573.0f, 200.0f), false, false);
+    const DxUi::WindowHostBitmapCapture capture = host.Capture("edge padding capture");
+    Require(capture.widthPx % 8u != 0u, "the window's width is not a multiple of the blur factor");
+    const uint32_t middle = CaptureBgra(capture, 320u, 100u);
+    const uint32_t edge   = CaptureBgra(capture, 556u, 100u);
+    int largest           = 0;
+    for (int shift = 0; shift < 32; shift += 8)
+        largest = (std::max)(largest, std::abs(static_cast<int>((middle >> shift) & 0xFFu) - static_cast<int>((edge >> shift) & 0xFFu)));
+    std::printf("  native surface backdrop at the right edge: middle %08X, beside the edge %08X, up to %d level(s)\n", middle, edge, largest);
+    Require(largest <= 1, "L3: the blur beside the window's right edge shows no fringe from the padding");
+}
+
+// The native host, where the backdrop scratch outlives a resize and a DPI change: a window with an open blurred surface made
+// smaller, then larger, then moved to another DPI, paints the first frame at its new size and DPI, and the later ones, exactly
+// as a fresh window of that size and DPI does. Mica, a pane well inside the window: Mica's factor is 4 at 48 DPI and 8 from
+// 55 DPI on.
+void TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow()
+{
+    const D2D1_RECT_F surfaceDip = D2D1::RectF(304.0f, 200.0f, 600.0f, 320.0f);
+    const D2D1_RECT_F labelDip   = D2D1::RectF(290.0f, 190.0f, 640.0f, 330.0f);
+    const D2D1_SIZE_F probeDip   = D2D1::SizeF(960.0f, 520.0f);
+    const auto open              = [&](UINT dpi, D2D1_SIZE_F sizeDip)
+    { return std::make_unique<NativeBackdropWindow>(dpi, sizeDip, true, true, DxUi::OverlayMaterial::Mica, labelDip, surfaceDip, probeDip); };
+    const auto host = open(48u, D2D1::SizeF(900.0f, 500.0f));
+    static_cast<void>(host->Capture("first frame"));
+    static_cast<void>(host->Capture("second frame"));
+    struct Place
+    {
+        const char* name;
+        UINT dpi;
+        D2D1_SIZE_F sizeDip;
+    };
+    for (const Place place : {Place{"smaller at 48 DPI", 48u, D2D1::SizeF(800.0f, 420.0f)},
+                              Place{"at 96 DPI (factor 4 to 8)", 96u, D2D1::SizeF(800.0f, 420.0f)},
+                              Place{"larger", 96u, D2D1::SizeF(960.0f, 520.0f)},
+                              Place{"at 144 DPI", 144u, D2D1::SizeF(960.0f, 520.0f)},
+                              Place{"at 120 DPI, smaller", 120u, D2D1::SizeF(860.0f, 460.0f)},
+                              Place{"at 48 DPI again (factor 8 to 4)", 48u, D2D1::SizeF(900.0f, 500.0f)}})
+    {
+        host->MoveWithoutPainting(place.dpi, place.sizeDip);
+        const DxUi::WindowHostBitmapCapture moved = host->Capture("moved window frame");
+        static_cast<void>(host->Capture("moved window, second frame"));
+        const DxUi::WindowHostBitmapCapture steady    = host->Capture("moved window, third frame");
+        const auto fresh                              = open(place.dpi, place.sizeDip);
+        const DxUi::WindowHostBitmapCapture reference = fresh->Capture("fresh window frame");
+        const size_t first = CountDifferingPixels(reference, moved), later = CountDifferingPixels(reference, steady);
+        std::printf("  native surface backdrop %s: %zu pixel(s) differ from a fresh window in the first frame, %zu in the third\n", place.name, first, later);
+        Require(first == 0u && later == 0u, "W5.12: after a resize or DPI change the blurred surface paints as in a fresh window");
+    }
+}
+
+// CaptureTransientSurfaceBackdrop captures nothing (developer's decision): on the native host too, a surface painted with its
+// result equals one painted with a backdrop that never had a capture.
+void TestNativeCaptureTransientSurfaceBackdropPaintsAsNoCapture()
+{
+    NativeBackdropWindow without(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    const DxUi::WindowHostBitmapCapture reference = without.Capture("surface without a capture");
+    NativeBackdropWindow with(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    DxUi::TransientSurfaceBackdrop captured;
+    Require(DxUi::CaptureTransientSurfaceBackdrop(RECT{0, 0, 480, 100}, captured, L"W5.12 native test") && ! captured.HasCapture(),
+            "CaptureTransientSurfaceBackdrop returns a backdrop without a capture");
+    with.probe->SetBackdrop(std::move(captured));
+    const size_t differing = CountDifferingPixels(reference, with.Capture("surface with CaptureTransientSurfaceBackdrop's result"));
+    std::printf("  native transient surface with CaptureTransientSurfaceBackdrop's result: %zu pixel(s) differ\n", differing);
+    Require(differing == 0u, "W5.12: the native surface painted with CaptureTransientSurfaceBackdrop's result equals one without a capture");
+}
+
+// Review L1: a hidden native host paints nothing, so it keeps no backdrop scratch.
+void TestNativeSurfaceBackdropReleasedWhenHidden()
+{
+    NativeBackdropWindow host(96u, D2D1::SizeF(640.0f, 240.0f), true);
+    static_cast<void>(host.Capture("frame with a blurred surface"));
+    const uint64_t before = host.BackdropBytes();
+    Require(SUCCEEDED(host.window.Host().SetNativePresentationVisible(false)), "the host is hidden");
+    const uint64_t hidden = host.BackdropBytes();
+    std::printf(
+        "  native surface backdrop scratch: %llu bytes shown, %llu hidden\n", static_cast<unsigned long long>(before), static_cast<unsigned long long>(hidden));
+    Require(before != 0u && hidden == 0u, "L1: a hidden host releases the backdrop scratch");
+    Require(SUCCEEDED(host.window.Host().SetNativePresentationVisible(true)), "the host is shown again");
+}
+
 void TestThroughputGraphBandsStayBelowHistoryLine()
 {
     using namespace DxUi;
@@ -2123,6 +2379,7 @@ void TestAttachedLargeGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount == 5u, "attached large grid keeps visible row count bounded after scrolling");
@@ -2157,8 +2414,13 @@ void TestAttachedLargeGridPaintReusesCellDataStringStorage()
     grid->SetModel(&model);
     window.Host().SetRoot(std::move(root));
 
+    model.ResetProbe();
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
     window.PumpMessages();
+    // W10.1 review L3: the positive control. The first paint hands the model a cell with no storage yet, and the probe sees it
+    // grow: a probe that saw nothing would pass the reuse check below as well.
+    Require(model.CellDataReadCount() > 1u, "attached large grid first paint reads multiple visible cells");
+    Require(model.FreshTextStorageCount() > 0u, "attached large grid first paint grows GridCellData text storage (the probe sees growth)");
 
 #ifdef _DEBUG
     const uint64_t initialRenderCount = window.Host().DebugGetRenderCount();
@@ -2170,14 +2432,149 @@ void TestAttachedLargeGridPaintReusesCellDataStringStorage()
     const uint64_t cellDataReads = model.CellDataReadCount();
     const uint64_t freshStorage  = model.FreshTextStorageCount();
     Require(cellDataReads > 1u, "attached large grid paint storage probe reads multiple visible cells");
-    Require(freshStorage > 0u, "attached large grid paint storage probe observes initial text storage growth");
-    Require(freshStorage < cellDataReads, "attached large grid paint reuses GridCellData text storage across visible cells");
+    // W10.1: the Grid lends the model the same cell across paints, so a repaint of cells it painted before grows no storage.
+    Require(freshStorage == 0u, "attached large grid repaint reuses GridCellData text storage across visible cells and paints");
 
 #ifdef _DEBUG
     const uint64_t renderCountDelta = window.Host().DebugGetRenderCount() - initialRenderCount;
     Require(renderCountDelta > 0u, "attached large grid paint storage probe repaints");
     Require(freshStorage <= renderCountDelta, "attached large grid paint grows cell-data text storage at most once per repaint");
 #endif
+}
+
+// W10.1 review L4: between paints and pointer moves the Grid keeps no cell data of the model's: after a paint and after a
+// move over a cell, the reused cell holds no text, and the icon bitmap the model handed it is released (its reference count
+// is back to the test's own reference).
+void TestGridKeepsNoCellDataAfterPaintAndMove()
+{
+    using namespace DxUi;
+
+    class IconCellModel final : public IGridModel
+    {
+    public:
+        wil::com_ptr<ID2D1Bitmap1> icon;
+        mutable uint64_t reads = 0u;
+        [[nodiscard]] size_t GetRowCount() const noexcept override
+        {
+            return 20u;
+        }
+        [[nodiscard]] size_t GetColumnCount() const noexcept override
+        {
+            return 2u;
+        }
+        [[nodiscard]] GridColumnDesc GetColumn(size_t column) const override
+        {
+            return GridColumnDesc{.id = std::to_wstring(column), .title = L"Value", .widthDip = 140.0f};
+        }
+        void GetCellData(size_t row, size_t, GridCellData& outCell) const override
+        {
+            ++reads;
+            outCell.kind        = GridCellKind::IconText;
+            outCell.text        = L"cell " + std::to_wstring(row);
+            outCell.iconText    = L"*";
+            outCell.iconBitmap  = icon;
+            outCell.badgeText   = L"new";
+            outCell.tooltipText = L"a tooltip of the cell";
+        }
+        [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+        {
+            return rowId < 20u ? std::optional<size_t>{static_cast<size_t>(rowId)} : std::nullopt;
+        }
+    } model;
+
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Grid>();
+    auto* grid = root.get();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    window.Host().SetRoot(std::move(root));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    ID2D1DeviceContext* const dc = window.Host().GetDeviceContext();
+    Require(dc != nullptr, "the attached host has a device context");
+    const D2D1_BITMAP_PROPERTIES1 properties =
+        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    Require(SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(4u, 4u), nullptr, 0u, &properties, model.icon.put())), "the icon bitmap is created");
+    const auto references = [&]
+    {
+        model.icon->AddRef();
+        return model.icon->Release();
+    };
+    Require(references() == 1u, "the test holds the only reference to the icon");
+
+    grid->SetModel(&model);
+    RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    window.PumpMessages();
+    Require(model.reads > 1u, "the paint asks the model for its cells");
+    Require(! grid->DebugHoldsCellData(), "after a paint the Grid keeps no cell text and no icon");
+    Require(references() == 1u, "after a paint the icon's reference count is back");
+
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(2u, 0u);
+    Require(cell.has_value(), "the hovered cell is visible");
+    const uint64_t readsBefore = model.reads;
+    static_cast<void>(grid->OnMouseMove(window.Host(), D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f), 0u));
+    Require(model.reads > readsBefore, "the pointer move asks the model for the hovered cell");
+    Require(! grid->DebugHoldsCellData(), "after a pointer move the Grid keeps no cell text and no icon");
+    Require(references() == 1u, "after a pointer move the icon's reference count is back");
+    grid->SetModel(nullptr);
+}
+
+// W10.1 re-review finding 8: "hiding the Grid releases the cell buffers" also holds when the hide happens inside the model's own
+// GetCellData, during a pointer move that has lent those buffers to the cell: the use gives nothing back to a hidden Grid.
+void TestGridKeepsNoBuffersWhenAModelCallbackHidesIt()
+{
+    using namespace DxUi;
+
+    class HidingModel final : public IGridModel
+    {
+    public:
+        Grid* grid = nullptr;
+        mutable bool hideNext{};
+        [[nodiscard]] size_t GetRowCount() const noexcept override
+        {
+            return 20u;
+        }
+        [[nodiscard]] size_t GetColumnCount() const noexcept override
+        {
+            return 1u;
+        }
+        [[nodiscard]] GridColumnDesc GetColumn(size_t) const override
+        {
+            return GridColumnDesc{.id = L"value", .title = L"Value", .widthDip = 200.0f};
+        }
+        void GetCellData(size_t, size_t, GridCellData& outCell) const override
+        {
+            outCell.iconText.assign(2000u, L'x'); // grows a buffer that no tooltip takes away
+            if (hideNext)
+            {
+                hideNext = false;
+                grid->SetVisible(false);
+            }
+        }
+        [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+        {
+            return rowId < 20u ? std::optional<size_t>{static_cast<size_t>(rowId)} : std::nullopt;
+        }
+    } model;
+
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Grid>();
+    auto* grid = root.get();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    window.Host().SetRoot(std::move(root));
+    model.grid = grid;
+    grid->SetModel(&model);
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(2u, 0u);
+    Require(cell.has_value(), "the hovered cell is visible");
+    const D2D1_POINT_2F point = D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f);
+    static_cast<void>(grid->OnMouseMove(window.Host(), point, 0u));
+    Require(grid->DebugCellDataCapacity() >= 2000u, "the control: a pointer move gives the buffers it grew back to a Grid that stays shown");
+    model.hideNext = true;
+    static_cast<void>(grid->OnMouseMove(window.Host(), point, 0u));
+    Require(! model.hideNext, "the model's callback hid the Grid");
+    Require(grid->DebugCellDataCapacity() < 2000u, "a Grid hidden by a model callback during a pointer move keeps none of the buffers the move grew");
+    grid->SetModel(nullptr);
 }
 
 void TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll()
@@ -2202,6 +2599,7 @@ void TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large icon/badge grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount == 5u, "attached large icon/badge grid keeps visible row count bounded after scrolling");
@@ -2247,6 +2645,7 @@ void TestAttachedGridBottomScrollKeepsFirstVisibleRowFlushWithHeader()
         reachedScrollEdge = ! grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0);
     }
     Require(reachedScrollEdge, "attached grid bottom-alignment test reaches the bottom scroll edge");
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const std::optional<D2D1_RECT_F> headerRect = grid->GetVisibleColumnHeaderRect(0u);
     Require(headerRect.has_value(), "attached grid bottom-alignment test exposes the visible header rect");
@@ -2297,6 +2696,7 @@ void TestAttachedLargeGridLongRunScrollingStaysBoundedWithoutResizeChurn()
             Require(grid->OnMouseWheel(window.Host(), wheelPoint, -static_cast<float>(WHEEL_DELTA), 0),
                     "attached large grid handles sustained repeated wheel scrolling");
         }
+        SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount == 5u, "attached large grid long-run scrolling keeps visible row count bounded");
@@ -2353,6 +2753,7 @@ void TestAttachedLargeGroupedGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large grouped grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount > 0u && metrics.visibleRowCount <= 7u, "attached large grouped grid keeps visible row count bounded after scrolling");
@@ -2397,6 +2798,7 @@ void TestAttachedLargeCheckboxGridVisibleWorkStaysBoundedAfterScroll()
         Require(grid->OnMouseWheel(window.Host(), D2D1::Point2F(24.0f, 48.0f), -static_cast<float>(WHEEL_DELTA), 0),
                 "attached large checkbox grid handles wheel scrolling");
     }
+    SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
     const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
     Require(metrics.visibleRowCount == 5u, "attached large checkbox grid keeps visible row count bounded after scrolling");
@@ -2459,6 +2861,7 @@ void TestAttachedLargeGroupedGridLongRunScrollingStaysBoundedWithoutResizeChurn(
             Require(grid->OnMouseWheel(window.Host(), wheelPoint, -static_cast<float>(WHEEL_DELTA), 0),
                     "attached large grouped grid handles sustained repeated wheel scrolling");
         }
+        SettleScrollMotionForTest(window.Host(), *grid); // the notches animate (W5.7): land them as the following frames would
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount > 0u && metrics.visibleRowCount <= 7u,
@@ -2513,6 +2916,7 @@ void TestAttachedLargeCheckboxGridLongRunScrollingStaysBoundedWithoutResizeChurn
             Require(grid->OnMouseWheel(window.Host(), wheelPoint, -static_cast<float>(WHEEL_DELTA), 0),
                     "attached large checkbox grid handles sustained repeated wheel scrolling");
         }
+        SettleScrollMotionForTest(window.Host(), *grid); // the notches' spring lands on a whole row (W5.7)
 
         const GridVisibleWorkMetrics metrics = grid->GetVisibleWorkMetrics();
         Require(metrics.visibleRowCount == 5u, "attached large checkbox grid long-run scrolling keeps visible row count bounded");
@@ -2559,6 +2963,9 @@ void TestAttachedComboBoxPopupScrollingStaysStable()
     const float openWidthDip     = openBounds.right - openBounds.left;
     Require(openBounds.bottom > combo->GetBounds().bottom, "attached combo popup is open before repeated wheel scrolling");
 
+    // One line per notch, so 24 notches name item 24 (W5.7: the popup scrolls the user's wheel lines, 3 by default).
+    ApplyWheelScrollLinesForTest(window.Host(), 1u);
+    const auto restoreLines                   = wil::scope_exit([&] { ApplyWheelScrollLinesForTest(window.Host(), std::nullopt); });
     const D2D1_POINT_2F firstVisibleItemPoint = D2D1::Point2F(16.0f, 42.0f);
     for (int i = 0; i < 24; ++i)
     {
@@ -3303,6 +3710,9 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestTextRenderingWindowHostRebindsOnDpiMonitorAndSettingChanges);
     DXUI_RUN_TEST(TestTextRenderingRetainedLayoutsKeepComplexUiPixels);
     DXUI_RUN_TEST(TestRetainedTextLayoutsDrawWhatDrawTextDraws);
+    DXUI_RUN_TEST(TestRetainedTextGlyphRunsDrawWhatDrawTextLayoutDraws);
+    DXUI_RUN_TEST(TestRetainedTextGlyphRunsKeepDrawingAcrossDrawStates);
+    DXUI_RUN_TEST(TestRetainedTextGlyphRunsDrawFarFromTheOrigin);
     DXUI_RUN_TEST(TestRetainedTextLayoutsKeyBoundAndLifetime);
     DXUI_RUN_TEST(TestRetainedTextLayoutsReleasedWhenAChildHostCannotPaint);
     DXUI_RUN_TEST(TestRetainedTextLayoutsRegionPaintReleasesWhatLeftItsRegion);
@@ -3340,6 +3750,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestRetainedTextLayoutsFailedRegionFrameReleasesNothing);
     DXUI_RUN_TEST(TestRetainedTextLayoutsStringAtTwoPlacesLeavesByRegionsOfEach);
     DXUI_RUN_TEST(TestEmbeddedGraphicsRetirementPreservesApplicationBindings);
+    DXUI_RUN_TEST(TestScrollEdgeFadeIsNeverPaintedInHighContrast);
     DXUI_RUN_TEST(TestGridMultilineClampPreservesCompleteModelText);
     DXUI_RUN_TEST(TestGridMultilineShortRowsPaintClippedFirstLine);
     DXUI_RUN_TEST(TestGridMultilineTrailingSeparatorsMatchTrimmedTwin);
@@ -3365,6 +3776,10 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestMultilineButtonPaintUsesMultipleTextRows);
 
     DXUI_RUN_TEST(TestSharedTransientSurfaceRendersOrdinaryPressedAndHighContrastPolicies);
+    DXUI_RUN_TEST(TestNativeSurfaceBackdropEdgePaddingReplicatesTheEdge);
+    DXUI_RUN_TEST(TestNativeSurfaceBackdropAfterResizeAndDpiEqualsAFreshWindow);
+    DXUI_RUN_TEST(TestNativeCaptureTransientSurfaceBackdropPaintsAsNoCapture);
+    DXUI_RUN_TEST(TestNativeSurfaceBackdropReleasedWhenHidden);
     DXUI_RUN_TEST(TestThroughputGraphBandsStayBelowHistoryLine);
     DXUI_RUN_TEST(TestThroughputGraphHueChurnPerformanceScenario);
     DXUI_RUN_TEST(TestDxUiCoreControlsDarkVisualBaseline);
@@ -3380,6 +3795,8 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestGridIncludesBottomClippedTrailingRow);
     DXUI_RUN_TEST(TestAttachedLargeGridVisibleWorkStaysBoundedAfterScroll);
     DXUI_RUN_TEST(TestAttachedLargeGridPaintReusesCellDataStringStorage);
+    DXUI_RUN_TEST(TestGridKeepsNoCellDataAfterPaintAndMove);
+    DXUI_RUN_TEST(TestGridKeepsNoBuffersWhenAModelCallbackHidesIt);
     DXUI_RUN_TEST(TestAttachedLargeIconBadgeGridVisibleWorkStaysBoundedAfterScroll);
     DXUI_RUN_TEST(TestAttachedGridBottomScrollKeepsFirstVisibleRowFlushWithHeader);
     DXUI_RUN_TEST(TestAttachedLargeGridLongRunScrollingStaysBoundedWithoutResizeChurn);

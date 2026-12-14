@@ -2,6 +2,7 @@
 
 #include "DxUi.RichImage.h"
 #include "DxUi.RichImagePaths.h"
+#include "Support/WorkCounters.h"
 #include <DxUi/RichImage.h>
 #include <algorithm>
 #include <array>
@@ -388,6 +389,7 @@ HRESULT RichImage::CreateSvg(unsigned width,
 try
 {
     Failure::Scope failureScope;
+    ++::DxUi::Detail::Work().rich.imageDecodes;
     if (! Detail::DimensionsAllowed(width, height) || encoded.empty() || encoded.size() > MaximumSvgBytes)
         return E_INVALIDARG;
     if (Detail::Cancelled(cancellation))
@@ -511,6 +513,7 @@ HRESULT RichImage::CreatePbgra(
 try
 {
     Failure::Scope failureScope;
+    ++::DxUi::Detail::Work().rich.imageDecodes;
     if (! Detail::DimensionsAllowed(width, height) || pixels.size() != static_cast<std::size_t>(width) * height * 4u)
         return E_INVALIDARG;
     for (std::size_t at = 0u; at < pixels.size(); at += 4u)
@@ -533,6 +536,7 @@ HRESULT RichImage::Decode(IWICImagingFactory* factory,
 try
 {
     Failure::Scope failureScope;
+    ++::DxUi::Detail::Work().rich.imageDecodes;
     return Detail::RichImageDecoder::Decode(factory, encoded, output, cancellation);
 }
 catch (const std::bad_alloc&)
@@ -546,6 +550,7 @@ HRESULT RichImage::LoadFile(IWICImagingFactory* factory,
 try
 {
     Failure::Scope failureScope;
+    ++::DxUi::Detail::Work().rich.imageDecodes;
     if (! factory)
         return E_INVALIDARG;
     if (Detail::Cancelled(cancellation))

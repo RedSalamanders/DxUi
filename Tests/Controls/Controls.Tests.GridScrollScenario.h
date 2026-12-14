@@ -52,13 +52,15 @@ public:
         return *_grid;
     }
 
-    // One wheel notch over the grid's centre; negative scrolls toward the end.
+    // One wheel notch over the grid's centre; negative scrolls toward the end. A notch animates (W5.7): its motion lands at
+    // once, as the frames that follow it would, so the next Paint shows where the notch leads.
     void Wheel(int notches = -1)
     {
         POINT screen = _pointClientPx;
         Require(ClientToScreen(_window.Hwnd(), &screen) != FALSE, "the wheel point maps to the screen");
         static_cast<void>(
             SendMessageW(_window.Hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0u, static_cast<WORD>(notches * WHEEL_DELTA)), MAKELPARAM(screen.x, screen.y)));
+        SettleScrollMotionForTest(_window.Host(), *_grid);
     }
 
     // One pointer move inside the grid, offset from its centre.

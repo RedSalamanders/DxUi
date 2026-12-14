@@ -730,15 +730,29 @@ void TestFormatBrushCacheGatesOnWindowFixtures()
             const size_t phase = Fx11::PhaseIndex(rate, transition);
             const auto& steps  = motion.phases[phase].steps;
             uint64_t reuses    = 0u;
+            // W5.5: an expand's rows stay under their parent at the toggle and come into view as they slide out, so its fade is
+            // first drawn a step or two after the state change: the first step after it that takes a brush (made or reused)
+            // may make the fade's brushes, no later one does (the rows of a frame share their fade colors' brushes, so a row
+            // coming into view takes none). A collapse makes none after the state change.
+            size_t firstDraw = 0u;
             for (size_t step = 0u; step < steps.size(); ++step)
             {
-                reuses += StepCounter(steps[step], "frame.brushColorReuses");
+                const uint64_t reused  = StepCounter(steps[step], "frame.brushColorReuses");
                 const uint64_t created = StepCounter(steps[step], "resources.brush.created");
-                if (step > 0u && created != 0u)
+                reuses += reused;
+                if (transition == Fx11::Transition::TreeExpand && firstDraw == 0u && step > 0u && (reused != 0u || created != 0u))
+                    firstDraw = step;
+                if (step != 0u && step != firstDraw && created != 0u)
                     std::cerr << "FX11 (window) " << Fx11::kPhases[phase].name << " step " << step << ": " << created << " brushes created\n";
-                Require(step == 0u || created == 0u, "W2.8: an FX11 color transition creates no brush after its first frame on the window host");
+                Require(step == 0u || step == firstDraw || created == 0u,
+                        "W2.8: an FX11 color transition creates no brush after the first frame that draws it on the window host");
             }
-            Require(reuses > 0u, "W2.8: an FX11 Tree fade draws its colors through the window host's transition brushes");
+            // W5.5: a collapse fades one picture of its removed rows (an opacity, no color), so only an expand draws a fade's
+            // colors, through the window host's transition brushes; a collapse asks for none.
+            if (transition == Fx11::Transition::TreeExpand)
+                Require(reuses > 0u, "W2.8: an FX11 Tree fade draws its colors through the window host's transition brushes");
+            else
+                Require(reuses == 0u, "W5.5: an FX11 Tree collapse fades its picture and asks for no transition brush on the window host");
         }
 }
 

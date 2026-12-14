@@ -1,6 +1,6 @@
 # W0.7 hardware attribution receipt
 
-Plan item `W0.7` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W0.7` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 method: "Hardware attribution method" in [the performance contract](../../../Specs/Core/Core_PerformanceAndResources.md).
 The receipt is [attribution.json](attribution.json).
 

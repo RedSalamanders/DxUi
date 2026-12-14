@@ -1,6 +1,6 @@
 # W9.4 Grid cell footprint
 
-Plan item `W9.4` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W9.4` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 The contract is [Grid cell glyph runs](../../../Specs/Core/Core_PerformanceAndResources.md#grid-cell-glyph-runs), and
 the cell line of [G13](../../../Specs/Core/Core_PerformanceAndResources.md#g13-budget-lines).
 

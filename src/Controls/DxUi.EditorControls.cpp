@@ -1,5 +1,6 @@
 #include <DxUi/Failure.h>
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 
 #include <algorithm>
@@ -309,10 +310,130 @@ std::wstring FormatHexColor(uint32_t argb)
 
 // ── Splitter ─────────────────────────────────────────────────────────────
 
+namespace
+{
+// The Splitter's bar as it paints in one state (W5.4): the 1 DIP idle line of a subtle separator, the bar's fill and the
+// grip's dots. A part that is not drawn in that state is its color made transparent, so a motion fades it in or out.
+struct SplitterLook final
+{
+    D2D1_COLOR_F line{};
+    D2D1_COLOR_F fill{};
+    D2D1_COLOR_F grip{};
+};
+
+[[nodiscard]] SplitterLook MixSplitterLook(
+    const SplitterLook& from, const SplitterLook& to, float t, const SplitterLook& restFrom, const SplitterLook& restTo) noexcept
+{
+    return SplitterLook{Detail::MixMotionColor(from.line, to.line, t, restFrom.line, restTo.line),
+                        Detail::MixMotionColor(from.fill, to.fill, t, restFrom.fill, restTo.fill),
+                        Detail::MixMotionColor(from.grip, to.grip, t, restFrom.grip, restTo.grip)};
+}
+} // namespace
+
+// The Splitter's motion (W5.4): one spring.micro progress per Splitter::MotionField (hover, drag, focus ring).
+struct Splitter::Motion final
+{
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u, "Apply passes three fields");
+};
+
+void Splitter::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
 Splitter::Splitter()
 {
     ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Splitter);
     SetFocusable(true);
+}
+
+float Splitter::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float Splitter::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    if (_motion)
+        return _motion->fields[static_cast<size_t>(field)].Value(host);
+    return MotionRestProgress(field);
+}
+
+void Splitter::MoveMotion(MotionField field, bool on) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const auto index                    = static_cast<size_t>(field);
+    const auto bit                      = static_cast<uint8_t>(1u << index);
+    const bool wasOn                    = (_motionRest & bit) != 0u;
+    ControlHost* const host             = GetHost();
+    // Focus lands in High Contrast, where the ring does not fade (Paint draws it at its target there).
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
+        // each other field at rest on its target and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool Splitter::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    if (! _motion)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released: _motionRest holds each field's target.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
+
+void Splitter::OnFocusChanged(ControlHost& host, bool focused)
+{
+    Control::OnFocusChanged(host, focused);
+    MoveMotion(MotionField::Focus, focused);
+}
+
+void Splitter::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Control::OnHoverChanged(host, hovered);
+    MoveMotion(MotionField::Hover, hovered);
+}
+
+void Splitter::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps ticking on a disabled separator: its fields land on their targets.
+    if (! enabled)
+    {
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    }
 }
 
 void Splitter::SetOrientation(SplitterOrientation orientation) noexcept
@@ -539,41 +660,74 @@ void Splitter::Paint(ControlHost& host) const
     {
         return;
     }
-    if (_subtle && ! theme.highContrast && ! IsHovered() && ! _dragging && ! (HasFocus() && host.IsKeyboardFocusVisible()))
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
+    const bool keyboardFocus = host.IsKeyboardFocusVisible();
+    const bool subtle        = _subtle && ! theme.highContrast;
+    // The bar in one state: hovered, dragged, focused. A subtle separator shows only its idle line until it is hovered,
+    // dragged or keyboard-focused.
+    const auto resolve = [&](bool hovered, bool dragging, bool focused) noexcept
+    {
+        SplitterLook look{};
+        look.fill = theme.border;
+        if (! IsEnabled())
+            look.fill = BlendColor(theme.windowBackground, theme.border, theme.dark ? 0.6f : 0.5f);
+        else if (dragging)
+            look.fill = theme.accent;
+        else if (hovered)
+            look.fill = BlendColor(theme.border, theme.accent, 0.5f);
+        look.grip              = dragging ? theme.selectionText : (IsEnabled() ? theme.subduedText : theme.disabledText);
+        const bool handleShown = ! subtle || hovered || dragging || (focused && keyboardFocus);
+        look.line              = Detail::ShownColor(theme.border, subtle && ! handleShown);
+        look.fill              = Detail::ShownColor(look.fill, handleShown);
+        look.grip              = Detail::ShownColor(look.grip, handleShown);
+        return look;
+    };
+    // Each field's progress mixes the bar resolved at its two ends, each color in the space of its ends at rest (W5.4).
+    // In High Contrast the focus ring does not fade: it is drawn at its target.
+    const float hover     = MotionProgress(host, MotionField::Hover);
+    const float press     = MotionProgress(host, MotionField::Press);
+    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
+    const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
+    const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
+    const auto atFocusEnd = [&](bool focused)
+    {
+        return Detail::ResolveMixed(
+            [&](bool hovered, bool dragging) noexcept { return resolve(hovered, dragging, focused); }, [&](bool hovered, bool dragging) noexcept {
+            return resolve(hovered, dragging, focusRest);
+        }, MixSplitterLook, hover, MotionRestProgress(MotionField::Hover), press);
+    };
+    const SplitterLook look =
+        focus <= 0.0f ? atFocusEnd(false)
+        : focus >= 1.0f
+            ? atFocusEnd(true)
+            : MixSplitterLook(atFocusEnd(false), atFocusEnd(true), focus, resolve(hoverRest, pressRest, false), resolve(hoverRest, pressRest, true));
+    if (look.line.a > 0.0f)
     {
         if (_orientation == SplitterOrientation::Horizontal)
-            FillRect(host, D2D1::RectF(separator.left, separator.top, separator.right, separator.top + 1.f), theme.border);
+            FillRect(host, D2D1::RectF(separator.left, separator.top, separator.right, separator.top + 1.f), look.line);
         else
-            FillRect(host, D2D1::RectF(separator.left, separator.top, separator.left + 1.f, separator.bottom), theme.border);
-        return;
+            FillRect(host, D2D1::RectF(separator.left, separator.top, separator.left + 1.f, separator.bottom), look.line);
     }
-    D2D1_COLOR_F fill = theme.border;
-    if (! IsEnabled())
+    if (look.fill.a > 0.0f)
+        FillRect(host, separator, look.fill);
+    if (look.grip.a > 0.0f)
     {
-        fill = BlendColor(theme.windowBackground, theme.border, theme.dark ? 0.6f : 0.5f);
+        const D2D1_POINT_2F center = D2D1::Point2F((separator.left + separator.right) * 0.5f, (separator.top + separator.bottom) * 0.5f);
+        const bool horizontalGrip  = _orientation == SplitterOrientation::Horizontal;
+        for (int index = -1; index <= 1; ++index)
+        {
+            const float offset       = static_cast<float>(index) * kGripDotSpacingDip;
+            const D2D1_POINT_2F spot = horizontalGrip ? D2D1::Point2F(center.x + offset, center.y) : D2D1::Point2F(center.x, center.y + offset);
+            FillCircle(host, spot, kGripDotRadiusDip, look.grip);
+        }
     }
-    else if (_dragging)
+    // The ring fades in and out with the focus progress (W5.4: spring.micro opacity), while the keyboard cue shows.
+    if ((HasFocus() || focus > 0.0f) && keyboardFocus)
     {
-        fill = theme.accent;
-    }
-    else if (IsHovered())
-    {
-        fill = BlendColor(theme.border, theme.accent, 0.5f);
-    }
-    FillRect(host, separator, fill);
-
-    const D2D1_COLOR_F grip    = _dragging ? theme.selectionText : (IsEnabled() ? theme.subduedText : theme.disabledText);
-    const D2D1_POINT_2F center = D2D1::Point2F((separator.left + separator.right) * 0.5f, (separator.top + separator.bottom) * 0.5f);
-    const bool horizontalGrip  = _orientation == SplitterOrientation::Horizontal;
-    for (int index = -1; index <= 1; ++index)
-    {
-        const float offset       = static_cast<float>(index) * kGripDotSpacingDip;
-        const D2D1_POINT_2F spot = horizontalGrip ? D2D1::Point2F(center.x + offset, center.y) : D2D1::Point2F(center.x, center.y + offset);
-        FillCircle(host, spot, kGripDotRadiusDip, grip);
-    }
-    if (HasFocus() && host.IsKeyboardFocusVisible())
-    {
-        PaintFocusRing(host, separator, 2.0f);
+        PaintFocusRing(host, separator, 2.0f, focus);
     }
 }
 
@@ -590,6 +744,7 @@ bool Splitter::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     _dragging             = true;
     _dragStartPositionDip = _positionDip;
     _dragPointerOffsetDip = PointerAxis(point) - _positionDip;
+    MoveMotion(MotionField::Press, true);
     host.CaptureMouse(this);
     Invalidate(host);
     return true;
@@ -624,6 +779,7 @@ bool Splitter::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButto
         return true;
     }
     _dragging = false;
+    MoveMotion(MotionField::Press, false);
     host.ReleaseMouseCapture();
     Invalidate(host);
     NotifyChange(SplitterChangePhase::Commit);
@@ -702,6 +858,7 @@ void Splitter::OnCaptureLost(ControlHost& host)
     }
     _dragging    = false;
     _positionDip = ClampPosition(_dragStartPositionDip);
+    MoveMotion(MotionField::Press, false);
     Invalidate(host);
     NotifyChange(SplitterChangePhase::Cancel);
 }
@@ -1879,6 +2036,21 @@ void ColorPicker::EnsureBrushes(ControlHost& host) const noexcept
     _brushDevice     = (_saturationBrush && _valueBrush && _hueBrush) ? std::move(device) : nullptr;
 }
 
+// The ColorPicker's motion (W5.4): the focus ring's opacity (spring.micro).
+struct ColorPicker::Motion final
+{
+    Detail::AnimatedFloat focus;
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(focus);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(focus);
+    }
+};
+
 void ColorPicker::Paint(ControlHost& host) const
 {
     const ThemePalette& theme = host.GetTheme();
@@ -1907,8 +2079,11 @@ void ColorPicker::Paint(ControlHost& host) const
         _hueBrush->SetTransform(toRect(strip));
         dc->FillRectangle(strip, _hueBrush.get());
     }
-    StrokeRect(host, field, theme.border, 1.0f);
-    StrokeRect(host, strip, theme.border, 1.0f);
+    // W5.13: hairline borders inside the snapped edges.
+    const HairlineBorder fieldBorder = ResolveHairlineBorder(host, field, 0.0f);
+    const HairlineBorder stripBorder = ResolveHairlineBorder(host, strip, 0.0f);
+    StrokeRect(host, fieldBorder.stroke.rect, theme.border, fieldBorder.widthDip);
+    StrokeRect(host, stripBorder.stroke.rect, theme.border, stripBorder.widthDip);
 
     // Markers: a two-ring circle in the field, a two-line bar on the strip, both visible on any color. Saturation
     // grows away from the leading edge, mirrored in right-to-left flow like the keys that step it.
@@ -1940,11 +2115,68 @@ void ColorPicker::Paint(ControlHost& host) const
                          false,
                          GetFlowDirection());
     }
-    if (HasFocus() && host.IsKeyboardFocusVisible())
+    // The ring fades in and out with the focus progress (W5.4: spring.micro opacity), while the keyboard cue shows.
+    if (const float focus = FocusRingProgress(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
-        PaintFocusRing(host, _drag == Drag::Hue ? strip : field, 2.0f);
+        const TransitionBrushScope transition(host, _motion && ! _motion->focus.IsAtRest(), TransitionBrushScope::NotedColors{});
+        PaintFocusRing(host, _drag == Drag::Hue ? strip : field, 2.0f, focus);
     }
     Panel::Paint(host);
+}
+
+void ColorPicker::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+float ColorPicker::FocusRingProgress(const ControlHost& host) const noexcept
+{
+    // In High Contrast the ring does not fade: drawn at its target.
+    if (! _motion || host.GetTheme().highContrast)
+        return _focusShown ? 1.0f : 0.0f;
+    return Detail::ClampProgress(_motion->focus.Value(host));
+}
+
+void ColorPicker::OnFocusChanged(ControlHost& host, bool focused)
+{
+    Panel::OnFocusChanged(host, focused);
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const bool wasShown                 = _focusShown;
+    _focusShown                         = focused;
+    if (wasShown == focused)
+        return;
+    // Lands at once without a host, before the first paint on it, when hidden or disabled, under reduced motion, and in High
+    // Contrast, where the ring does not fade.
+    ControlHost* const current = GetHost();
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    if (! _motion)
+    {
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        _motion->focus = Detail::AnimatedFloat(wasShown ? 1.0f : 0.0f, token);
+    }
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, token, land, Affects::Paint));
+}
+
+bool ColorPicker::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    // The ring's field, then the panel's own walk of its children (which a frame-schedule tick skips).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    bool more                         = false;
+    if (_motion)
+    {
+        more = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+        if (lifetime.expired())
+            return false;
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    }
+    const bool children = Panel::Tick(host, nowTickMs);
+    return more || children;
 }
 
 bool ColorPicker::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
@@ -2088,6 +2320,13 @@ void ColorPicker::OnFlowDirectionChanged() noexcept
 void ColorPicker::OnEnabledChanged(bool enabled) noexcept
 {
     Panel::OnEnabledChanged(enabled);
+    // Nothing keeps ticking on a disabled picker (W5.4): the ring lands on its target.
+    if (! enabled)
+    {
+        if (_motion)
+            _motion->focus.Land();
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    }
     for (Control* child : {static_cast<Control*>(_red),
                            static_cast<Control*>(_green),
                            static_cast<Control*>(_blue),

@@ -1,6 +1,6 @@
 # W6.2: measure cache in `Control::Measure`
 
-Plan item `W6.2` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md);
+Plan item `W6.2` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md);
 contract: [measure cache](../../../Specs/UI/UI_ControlsAndLayout.md#measure-cache). The counter receipts this item
 regenerated are under [FX10](../FX10/README.md) and [FX12](../FX12/README.md); this page explains what moved.
 

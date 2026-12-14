@@ -6,6 +6,7 @@
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichEditorAccessibilityAccess.h"
 #include "DxUi.RichSemanticGeometry.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.TextWindow.h"
 #include "Support/Diagnostics.h"
 #include "Support/LiveResourceCount.h"
@@ -188,6 +189,26 @@ struct EmbeddedAccessibilityAccess
             return false;
         text = host.MaterializeNativeTextInputCacheText();
         return true;
+    }
+
+    // W10.3: the Grid's model as a row availability, or null for a model that is not one (the one test the readers of rows
+    // make), and the texts that stand for a row whose content is not there: the pending-state text for a Pending row, the
+    // failed-state text for a Failed one.
+    [[nodiscard]] static IGridRowAvailability* GridRowAvailability(const Grid& grid) noexcept
+    {
+        return grid.RowAvailability();
+    }
+    [[nodiscard]] static std::wstring_view GridPendingStateText(const Grid& grid) noexcept
+    {
+        if (grid._rowState && ! grid._rowState->pendingStateText.empty())
+            return grid._rowState->pendingStateText;
+        return L"Loading";
+    }
+    [[nodiscard]] static std::wstring_view GridFailedStateText(const Grid& grid) noexcept
+    {
+        if (grid._rowState && ! grid._rowState->failedStateText.empty())
+            return grid._rowState->failedStateText;
+        return L"Unavailable";
     }
 };
 
@@ -815,9 +836,11 @@ struct AccessibilityPointHitSnapshot
     uint32_t gate           = 0u; // a ScrollPanel's own rectangle: its content's scope, which must be on screen too (0: none)
 };
 
+// `transformDip` takes a scope's rectangles to window coordinates: a translation (the scroll offsets around it) until a render
+// transform (W5.3) joins it, whose rectangles then resolve to the boxes of their transformed corners.
 struct AccessibilityPointHitBuildContext
 {
-    D2D1_POINT_2F translationDip = D2D1::Point2F();
+    D2D1_MATRIX_3X2_F transformDip = D2D1::Matrix3x2F::Identity();
     std::optional<D2D1_RECT_F> clipRectDip;
 };
 
@@ -832,6 +855,7 @@ struct AccessibilityScrollScope
     uint32_t parent = 0u;
     bool shown      = true;
     bool overlay    = false;
+    bool effects    = false; // a control's render effects (W5.3): its transform and clip, about its own subtree
     AccessibilityPointHitBuildContext context{};
 };
 
@@ -896,6 +920,8 @@ struct AccessibilityGridRowSnapshotRecord
     size_t rowIndex = 0u;
     uint64_t rowId  = 0u;
     std::wstring gridRowAccessibleName;
+    bool gridRowPending = false; // W10.3: the model reported the row Pending or Failed; its name is the pending-state text
+    bool gridRowFailed  = false; // W10.3: of those, Failed; its name is the failed-state text instead
 };
 
 struct AccessibilityGridCellStateSnapshotRecord
@@ -911,7 +937,44 @@ struct AccessibilityGridCellStateSnapshotRecord
     bool gridCellSupportsToggle     = false;
     bool gridCellSupportsValue      = false;
     bool gridCellSupportsRangeValue = false;
+    bool gridCellPending            = false; // W10.3: not read; no Name, no pattern, the pending-state text as ItemStatus
+    bool gridCellFailed             = false; // W10.3: of those, a Failed row's: the failed-state text as ItemStatus instead
     double gridCellRangeValue       = 0.0;
+};
+
+// W10.3: a cell of a row the model reports Pending or Failed, read from nothing: no Name, no Toggle, Value or RangeValue
+// pattern (what its column would offer is unknown without its content), and the pending-state text as its ItemStatus, or
+// the failed-state text for a Failed row.
+[[nodiscard]] AccessibilityGridCellStateSnapshotRecord MakePendingGridCellRecord(size_t rowIndex, uint64_t rowId, size_t columnIndex, bool failed) noexcept
+{
+    return AccessibilityGridCellStateSnapshotRecord{
+        .rowIndex = rowIndex, .rowId = rowId, .columnIndex = columnIndex, .gridCellEnabled = true, .gridCellPending = true, .gridCellFailed = failed};
+}
+
+// W10.3: the states of rows asked in increasing order, one GetRowRun per run of rows that share a state.
+struct GridRowStateCursor
+{
+    const IGridRowAvailability* availability = nullptr;
+    size_t first                             = 0u;
+    size_t end                               = 0u;
+    ModelRowState state                      = ModelRowState::Ready;
+
+    // Whether the row's content is not there (Pending or Failed); `maxCount` bounds the run asked for. False, with no call,
+    // without an availability.
+    [[nodiscard]] bool IsPending(size_t row, size_t maxCount) noexcept
+    {
+        if (! availability)
+            return false;
+        if (row < first || row >= end)
+        {
+            const ModelRowRun run = availability->GetRowRun(row, (std::max)(maxCount, size_t{1u}));
+            const size_t count    = (std::max)(run.count, size_t{1u});
+            first                 = row;
+            end                   = count > SIZE_MAX - row ? SIZE_MAX : row + count;
+            state                 = run.state;
+        }
+        return state != ModelRowState::Ready;
+    }
 };
 
 struct TextRangeSpan
@@ -1088,6 +1151,9 @@ struct AccessibilityGridRecord
     std::vector<size_t> gridVisibleRows;
     std::vector<uint64_t> gridVisibleRowIds;
     std::vector<uint64_t> selectedGridRowIds;
+    // W10.3: what a pending or failed row and its cells answer; empty for a model that is not an IGridRowAvailability.
+    std::wstring gridPendingStateText;
+    std::wstring gridFailedStateText; // W10.3: what a failed row and its cells answer instead
 };
 struct AccessibilityTreeRecord
 {
@@ -1835,6 +1901,12 @@ struct AccessibilitySnapshotBuild;
                                                                                     const Control& control,
                                                                                     std::wstring_view text,
                                                                                     const TextRangeSpan& range);
+// W5.3: a TextPattern range's rectangles, resolved in the control's own coordinates, placed where the control is shown.
+void MapTextRangeRectsOut(const Control& control, std::vector<D2D1_RECT_F>& rects) noexcept
+{
+    for (D2D1_RECT_F& rect : rects)
+        rect = RenderEffectsAccess::MapRectOut(control, rect);
+}
 [[nodiscard]] std::wstring BuildGridCellAccessibleText(const GridCellData& cellData);
 [[nodiscard]] std::wstring_view GetGridHeaderAccessibleName(const GridColumnDesc& columnDesc) noexcept;
 [[nodiscard]] CONTROLTYPEID GetGridCellControlTypeId(const GridCellData& cellData) noexcept;
@@ -1866,6 +1938,10 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
                                                                     const ScrollPanel& panel,
                                                                     const ControlPath& path) noexcept;
 [[nodiscard]] AccessibilityScrollScope MakeAccessibilityOverlayScope(const AccessibilityScrollScope& outer, uint32_t parent, const ControlPath& path) noexcept;
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityEffectsScope(const AccessibilityScrollScope& outer,
+                                                                     uint32_t parent,
+                                                                     const Control& control,
+                                                                     const ControlPath& path) noexcept;
 [[nodiscard]] size_t CountAccessibilitySnapshotNavigation(
     const Control* current, const ControlPath& basePath, uint32_t depth, AccessibilityLabelIndexBuild& labels, uint64_t& sequence);
 [[nodiscard]] bool AppendAccessibilitySnapshotNavigation(ControlHost& host,
@@ -1889,6 +1965,8 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
                                                                     size_t treeVisibleIndex,
                                                                     uint64_t gridRowId,
                                                                     size_t gridColumnIndex) noexcept;
+[[nodiscard]] const AccessibilityScrollScope* FindSnapshotControlScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept;
+[[nodiscard]] std::optional<D2D1_RECT_F> ResolveInControlScope(const AccessibilityScrollScope* scope, const D2D1_RECT_F& rect) noexcept;
 [[nodiscard]] std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(const AccessibilitySnapshot& snapshot,
                                                                                            AccessibilityFragmentKind kind,
                                                                                            const ControlPath& path,
@@ -2561,7 +2639,8 @@ struct WindowHostSnapshotChanges
             bytes += AccessibilitySharedObjectBytes(sizeof(AccessibilityGridRecord)) + AccessibilityVectorBytes(part.gridHeaders) +
                      AccessibilityVectorBytes(part.gridRows) + AccessibilityVectorBytes(part.gridCells) + AccessibilityVectorBytes(part.gridVisibleColumns) +
                      AccessibilityVectorBytes(part.gridColumnDisplayOrder) + AccessibilityVectorBytes(part.gridVisibleRows) +
-                     AccessibilityVectorBytes(part.gridVisibleRowIds) + AccessibilityVectorBytes(part.selectedGridRowIds);
+                     AccessibilityVectorBytes(part.gridVisibleRowIds) + AccessibilityVectorBytes(part.selectedGridRowIds) +
+                     AccessibilityStringBytes(part.gridPendingStateText) + AccessibilityStringBytes(part.gridFailedStateText);
             for (const auto& header : part.gridHeaders)
                 bytes += AccessibilityStringBytes(header.gridHeaderName);
             for (const auto& row : part.gridRows)
@@ -2822,7 +2901,7 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
 [[nodiscard]] bool FindAccessibilityScrollScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
 {
     for (size_t index = 1u; index < snapshot.scrollScopes.size(); ++index)
-        if (AreControlPathsEqual(snapshot.scrollScopes[index].path, path))
+        if (! snapshot.scrollScopes[index].effects && AreControlPathsEqual(snapshot.scrollScopes[index].path, path))
             return true;
     return false;
 }
@@ -2849,6 +2928,14 @@ std::optional<uint32_t> FindControlRecordOrdinalByAddress(const AccessibilitySna
             if (! layer || PaintExtentAccess::Kind(*layer) != PaintKind::PopupLayer)
                 return false;
             scopes.push_back(MakeAccessibilityOverlayScope(scopes[was.parent], was.parent, was.path));
+            continue;
+        }
+        if (was.effects)
+        {
+            const Control* const control = ResolveControlAtPath(root, was.path);
+            if (! control || ! RenderEffectsAccess::Has(*control))
+                return false;
+            scopes.push_back(MakeAccessibilityEffectsScope(scopes[was.parent], was.parent, *control, was.path));
             continue;
         }
         const auto* panel = AccessibilityAs<ScrollPanel>(ResolveControlAtPath(root, was.path));
@@ -3183,6 +3270,12 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
            sameFloat(first.bottom, second.bottom);
 }
 
+[[nodiscard]] bool SameAccessibilityTransform(const D2D1_MATRIX_3X2_F& first, const D2D1_MATRIX_3X2_F& second) noexcept
+{
+    return first._11 == second._11 && first._12 == second._12 && first._21 == second._21 && first._22 == second._22 && first._31 == second._31 &&
+           first._32 == second._32;
+}
+
 [[nodiscard]] bool SameAccessibilityRects(std::span<const D2D1_RECT_F> first, std::span<const D2D1_RECT_F> second) noexcept
 {
     return std::ranges::equal(first, second, SameAccessibilityRect);
@@ -3319,8 +3412,12 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         return x.columnIndex == y.columnIndex && x.gridHeaderName == y.gridHeaderName;
     }))
         return "gridHeaders";
-    if (! std::ranges::equal(a.Grid().gridRows, b.Grid().gridRows, [](const auto& x, const auto& y) {
-        return x.rowIndex == y.rowIndex && x.rowId == y.rowId && x.gridRowAccessibleName == y.gridRowAccessibleName;
+    if (! std::ranges::equal(a.Grid().gridRows,
+                             b.Grid().gridRows,
+                             [](const auto& x, const auto& y)
+    {
+        return x.rowIndex == y.rowIndex && x.rowId == y.rowId && x.gridRowAccessibleName == y.gridRowAccessibleName && x.gridRowPending == y.gridRowPending &&
+               x.gridRowFailed == y.gridRowFailed;
     }))
         return "gridRows";
     if (! std::ranges::equal(a.Grid().gridCells,
@@ -3331,9 +3428,11 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
                x.gridCellAccessibleText == y.gridCellAccessibleText && x.gridCellHelpText == y.gridCellHelpText && x.gridCellEnabled == y.gridCellEnabled &&
                x.gridCellChecked == y.gridCellChecked && x.gridCellSupportsToggle == y.gridCellSupportsToggle &&
                x.gridCellSupportsValue == y.gridCellSupportsValue && x.gridCellSupportsRangeValue == y.gridCellSupportsRangeValue &&
-               x.gridCellRangeValue == y.gridCellRangeValue;
+               x.gridCellPending == y.gridCellPending && x.gridCellFailed == y.gridCellFailed && x.gridCellRangeValue == y.gridCellRangeValue;
     }))
         return "gridCells";
+    DXUI_SAME_PART_FIELD(Grid, gridPendingStateText)
+    DXUI_SAME_PART_FIELD(Grid, gridFailedStateText)
     DXUI_SAME_PART_FIELD(Grid, gridVisibleColumns)
     DXUI_SAME_PART_FIELD(Grid, gridColumnDisplayOrder)
     DXUI_SAME_PART_FIELD(Grid, gridVisibleRows)
@@ -3371,11 +3470,14 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
         return L"pointHitRecords (bounding rectangles)";
     const auto sameContext = [](const AccessibilityPointHitBuildContext& x, const AccessibilityPointHitBuildContext& y) noexcept
     {
-        return x.translationDip.x == y.translationDip.x && x.translationDip.y == y.translationDip.y && x.clipRectDip.has_value() == y.clipRectDip.has_value() &&
+        return SameAccessibilityTransform(x.transformDip, y.transformDip) && x.clipRectDip.has_value() == y.clipRectDip.has_value() &&
                (! x.clipRectDip || SameAccessibilityRect(*x.clipRectDip, *y.clipRectDip));
     };
-    if (! std::ranges::equal(successor.scrollScopes, whole.scrollScopes, [&](const AccessibilityScrollScope& x, const AccessibilityScrollScope& y) {
-        return AreControlPathsEqual(x.path, y.path) && x.parent == y.parent && x.shown == y.shown && x.overlay == y.overlay &&
+    if (! std::ranges::equal(successor.scrollScopes,
+                             whole.scrollScopes,
+                             [&](const AccessibilityScrollScope& x, const AccessibilityScrollScope& y)
+    {
+        return AreControlPathsEqual(x.path, y.path) && x.parent == y.parent && x.shown == y.shown && x.overlay == y.overlay && x.effects == y.effects &&
                sameContext(x.context, y.context);
     }))
         return L"scrollScopes";
@@ -3817,11 +3919,6 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-[[nodiscard]] D2D1_RECT_F TranslateAccessibilityRect(const D2D1_RECT_F& rect, D2D1_POINT_2F translationDip) noexcept
-{
-    return D2D1::RectF(rect.left + translationDip.x, rect.top + translationDip.y, rect.right + translationDip.x, rect.bottom + translationDip.y);
-}
-
 [[nodiscard]] std::optional<D2D1_RECT_F> IntersectAccessibilityRects(const D2D1_RECT_F& left, const D2D1_RECT_F& right) noexcept
 {
     const D2D1_RECT_F intersection = D2D1::RectF(
@@ -3835,7 +3932,8 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
 
 [[nodiscard]] std::optional<D2D1_RECT_F> ApplyAccessibilityPointHitContext(const D2D1_RECT_F& rect, const AccessibilityPointHitBuildContext& context) noexcept
 {
-    const D2D1_RECT_F translated = TranslateAccessibilityRect(rect, context.translationDip);
+    // Translated exactly while the scope is a translation (every scope without render effects), else the box (W5.3).
+    const D2D1_RECT_F translated = RenderEffectsAccess::BoxOf(rect, context.transformDip);
     if (! IsNonEmptyAccessibilityRect(translated))
     {
         return std::nullopt;
@@ -3893,8 +3991,11 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
                                                                     const ControlPath& path) noexcept
 {
     AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = false};
-    scope.context.translationDip = outer.context.translationDip;
-    scope.context.translationDip.y -= panel.GetScrollOffset();
+    // The content offset by the scroll, then taken through the outer transform: a translation stays exactly the old sum.
+    const float offset         = Detail::ScrollFeelAccess::DrawnScrollOffset(panel);
+    scope.context.transformDip = outer.context.transformDip;
+    scope.context.transformDip._31 -= offset * outer.context.transformDip._21;
+    scope.context.transformDip._32 -= offset * outer.context.transformDip._22;
     if (! outer.shown)
         return scope;
     const std::optional<D2D1_RECT_F> viewport = ApplyAccessibilityPointHitContext(panel.GetViewportRect(), outer.context);
@@ -3910,7 +4011,47 @@ std::optional<D2D1_RECT_F> ResolveAccessibilityHitRect(const AccessibilitySnapsh
 [[nodiscard]] AccessibilityScrollScope MakeAccessibilityOverlayScope(const AccessibilityScrollScope& outer, uint32_t parent, const ControlPath& path) noexcept
 {
     AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = true, .overlay = true};
-    scope.context.translationDip = outer.context.translationDip;
+    scope.context.transformDip = outer.context.transformDip;
+    return scope;
+}
+
+// The context of a control's subtree under its render effects inside `outer` (W5.3), as its paint draws it: its transform
+// (about the centre of its bounds) composed before the outer one, and its clip, as the box of the transformed clip, cutting
+// the outer clip. Opacity does not hide it: a transparent control is hit as an opaque one (UI_ControlsAndLayout.md, "Render
+// effects"). A non-invertible transform shows nothing.
+[[nodiscard]] AccessibilityScrollScope MakeAccessibilityEffectsScope(const AccessibilityScrollScope& outer,
+                                                                     uint32_t parent,
+                                                                     const Control& control,
+                                                                     const ControlPath& path) noexcept
+{
+    AccessibilityScrollScope scope{.path = path, .parent = parent, .shown = false, .effects = true};
+    const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(control);
+    const D2D1_MATRIX_3X2_F& e               = sample.matrix;
+    const D2D1_MATRIX_3X2_F& o               = outer.context.transformDip;
+    scope.context.transformDip               = D2D1::Matrix3x2F(e._11 * o._11 + e._12 * o._21,
+                                                                e._11 * o._12 + e._12 * o._22,
+                                                                e._21 * o._11 + e._22 * o._21,
+                                                                e._21 * o._12 + e._22 * o._22,
+                                                                e._31 * o._11 + e._32 * o._21 + o._31,
+                                                                e._31 * o._12 + e._32 * o._22 + o._32);
+    scope.context.clipRectDip                = outer.context.clipRectDip;
+    if (! outer.shown || ! sample.invertible)
+        return scope;
+    if (sample.clip)
+    {
+        // An empty or inverted clip shows nothing, as its paint skips it: checked before the transform, whose box of an inverted
+        // rectangle would be a normal one.
+        if (! IsNonEmptyAccessibilityRect(sample.clipRect.rect))
+            return scope;
+        // The clip is in the control's own coordinates, under its transform as its paint pushes it.
+        const D2D1_RECT_F clip = RenderEffectsAccess::BoxOf(sample.clipRect.rect, scope.context.transformDip);
+        const std::optional<D2D1_RECT_F> cut =
+            outer.context.clipRectDip ? IntersectAccessibilityRects(clip, outer.context.clipRectDip.value()) : std::optional<D2D1_RECT_F>(clip);
+        if (! cut || ! IsNonEmptyAccessibilityRect(clip))
+            return scope;
+        scope.context.clipRectDip = cut;
+    }
+    scope.shown = true;
     return scope;
 }
 [[nodiscard]] bool AppendTreeAccessibilityPointHits(
@@ -4060,6 +4201,15 @@ bool AppendAccessibilitySnapshotPointHits(ControlHost& host,
     // A ScrollPanel's content is a scroll scope of its own (W8.3): its rectangles stay in content coordinates, and the scope
     // holds the scroll offset and the viewport clip, so a scroll moves the scope alone. A scope scrolled or clipped out of
     // view still holds its rectangles, which then resolve to none, as the build left them out before.
+    // A control with render effects (W5.3) puts its own rectangles and its subtree in a scope of its own, under its transform
+    // and clip; a ScrollPanel's content scope then lies inside it.
+    if (RenderEffectsAccess::Has(*current))
+    {
+        std::vector<AccessibilityScrollScope>& scopes = snapshot.scrollScopes.Building();
+        const AccessibilityScrollScope effects        = MakeAccessibilityEffectsScope(scopes[scope], scope, *current, basePath);
+        scope                                         = static_cast<uint32_t>(scopes.size());
+        scopes.push_back(effects);
+    }
     uint32_t childScope = scope;
     if (const auto* scrollPanel = AccessibilityAs<ScrollPanel>(current))
     {
@@ -4301,6 +4451,20 @@ std::optional<D2D1_RECT_F> FindSnapshotFragmentBounds(const AccessibilitySnapsho
 {
     const AccessibilityPointHitSnapshot* const hit = FindSnapshotPointHitRecord(snapshot, kind, path, treeVisibleIndex, gridRowId, gridColumnIndex);
     return hit ? ResolveAccessibilityHitRect(snapshot, *hit) : std::nullopt;
+}
+
+// W5.3: the scope a control's own fragment lies in (its render effects, the scrolls around it): what takes a rectangle in the
+// control's own coordinates to the window as shown. None when the control has no fragment or its scope is not shown.
+const AccessibilityScrollScope* FindSnapshotControlScope(const AccessibilitySnapshot& snapshot, const ControlPath& path) noexcept
+{
+    const AccessibilityPointHitSnapshot* const hit = FindSnapshotPointHitRecord(snapshot, AccessibilityFragmentKind::Control, path, 0u, 0u, 0u);
+    const auto& scopes                             = snapshot.scrollScopes;
+    return hit && hit->scope < scopes.size() && scopes[hit->scope].shown ? &scopes[hit->scope] : nullptr;
+}
+
+std::optional<D2D1_RECT_F> ResolveInControlScope(const AccessibilityScrollScope* scope, const D2D1_RECT_F& rect) noexcept
+{
+    return scope ? ApplyAccessibilityPointHitContext(rect, scope->context) : std::nullopt;
 }
 
 // A control's identity in runtime ids: a process-wide serial kept in its lifetime token (whose value is otherwise
@@ -4767,6 +4931,7 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                 {
                     record.BuildingText().controlTextSelectionBoundsDip.push_back(ResolveTextPatternViewportRect(current));
                 }
+                MapTextRangeRectsOut(*current, record.BuildingText().controlTextSelectionBoundsDip);
             }
         }
         if (const auto* toggle = AccessibilityAs<Toggle>(current))
@@ -4989,11 +5154,36 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                 }
 
                 record.BuildingGrid().gridCells.reserve(record.BuildingGrid().gridVisibleRows.size() * record.BuildingGrid().gridColumnCount);
+                // W10.3: a row the model reports Pending or Failed is listed with its index and id, and none of its content is
+                // read. A model that is not an availability costs this one test per row.
+                const IGridRowAvailability* const rowAvailability = EmbeddedAccessibilityAccess::GridRowAvailability(*grid);
+                if (rowAvailability)
+                {
+                    record.BuildingGrid().gridPendingStateText = std::wstring(EmbeddedAccessibilityAccess::GridPendingStateText(*grid));
+                    record.BuildingGrid().gridFailedStateText  = std::wstring(EmbeddedAccessibilityAccess::GridFailedStateText(*grid));
+                }
+                GridRowStateCursor rowStates{.availability = rowAvailability};
                 for (size_t rowOrdinal = 0u; rowOrdinal < record.BuildingGrid().gridVisibleRows.size(); ++rowOrdinal)
                 {
                     const size_t rowIndex      = record.BuildingGrid().gridVisibleRows[rowOrdinal];
                     const uint64_t rowId       = record.BuildingGrid().gridVisibleRowIds[rowOrdinal];
                     const size_t rowCellsBegin = record.BuildingGrid().gridCells.size();
+                    if (rowAvailability && rowStates.IsPending(rowIndex, record.BuildingGrid().gridVisibleRows.size() - rowOrdinal))
+                    {
+                        if (! isCurrent())
+                            return false;
+                        const bool failed = rowStates.state == ModelRowState::Failed;
+                        for (size_t columnIndex = 0u; columnIndex < record.BuildingGrid().gridColumnCount; ++columnIndex)
+                            record.BuildingGrid().gridCells.push_back(MakePendingGridCellRecord(rowIndex, rowId, columnIndex, failed));
+                        if (rowOrdinal < record.BuildingGrid().gridRows.size())
+                        {
+                            record.BuildingGrid().gridRows[rowOrdinal].gridRowAccessibleName =
+                                failed ? record.BuildingGrid().gridFailedStateText : record.BuildingGrid().gridPendingStateText;
+                            record.BuildingGrid().gridRows[rowOrdinal].gridRowPending = true;
+                            record.BuildingGrid().gridRows[rowOrdinal].gridRowFailed  = failed;
+                        }
+                        continue;
+                    }
                     for (size_t columnIndex = 0u; columnIndex < record.BuildingGrid().gridColumnCount; ++columnIndex)
                     {
                         GridCellData cellData{};
@@ -5051,6 +5241,19 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                         {
                             ++materializedOffscreenRowCount;
                             AccessibilityGridRowSnapshotRecord rowRecord{.rowIndex = selectedRowIndex.value(), .rowId = rowId};
+                            if (rowAvailability && rowStates.IsPending(selectedRowIndex.value(), 1u))
+                            {
+                                // W10.3: listed by its id and named by the pending-state text (the failed-state text for a
+                                // Failed row); none of its cells is read.
+                                if (! isCurrent())
+                                    return false;
+                                rowRecord.gridRowFailed = rowStates.state == ModelRowState::Failed;
+                                rowRecord.gridRowAccessibleName =
+                                    rowRecord.gridRowFailed ? record.BuildingGrid().gridFailedStateText : record.BuildingGrid().gridPendingStateText;
+                                rowRecord.gridRowPending = true;
+                                record.BuildingGrid().gridRows.push_back(std::move(rowRecord));
+                                continue;
+                            }
                             std::vector<std::wstring> cellTexts;
                             cellTexts.reserve(record.BuildingGrid().gridColumnCount);
                             for (size_t columnIndex = 0u; columnIndex < record.BuildingGrid().gridColumnCount; ++columnIndex)
@@ -5391,6 +5594,32 @@ bool AppendRequestedGridRows(ControlHost& host, WindowHostAccessibilityTarget& t
         // These rows are absent from the ordinary visible/selected snapshot. Avoid geometry helpers here: they may
         // query the model again and add no useful data to this bounded single-row request.
         AccessibilityGridRowSnapshotRecord rowRecord{.rowIndex = rowIndex.value(), .rowId = request.rowId};
+        if (const IGridRowAvailability* const availability = EmbeddedAccessibilityAccess::GridRowAvailability(*grid))
+        {
+            // W10.3: a requested row the model reports Pending or Failed answers as one in view does; none of it is read.
+            const ModelRowState rowState = availability->GetRowRun(rowIndex.value(), 1u).state;
+            const bool pending           = rowState != ModelRowState::Ready;
+            const bool failed            = rowState == ModelRowState::Failed;
+            grid                         = resolveLiveGrid();
+            if (! grid)
+            {
+                RemoveRequestedGridRow(target, requestIndex);
+                return false;
+            }
+            if (pending)
+            {
+                record->BuildingGrid().gridCells.reserve(record->BuildingGrid().gridCells.size() + currentColumnCount);
+                for (size_t columnIndex = 0u; columnIndex < currentColumnCount; ++columnIndex)
+                    record->BuildingGrid().gridCells.push_back(MakePendingGridCellRecord(rowIndex.value(), request.rowId, columnIndex, failed));
+                rowRecord.gridRowAccessibleName =
+                    std::wstring(failed ? EmbeddedAccessibilityAccess::GridFailedStateText(*grid) : EmbeddedAccessibilityAccess::GridPendingStateText(*grid));
+                rowRecord.gridRowPending = true;
+                rowRecord.gridRowFailed  = failed;
+                record->BuildingGrid().gridRows.push_back(std::move(rowRecord));
+                ++requestIndex;
+                continue;
+            }
+        }
         std::vector<AccessibilityGridCellStateSnapshotRecord> requestedCells;
         bool rowReadSucceeded = true;
         bool rowReadFailed    = false;
@@ -9467,6 +9696,7 @@ try
         boundsDip.swap(resolved.value());
     else
         boundsDip.push_back(ResolveTextPatternViewportRect(control));
+    MapTextRangeRectsOut(*control, boundsDip);
     const float dipToPixelScale = static_cast<float>(host->GetDpi()) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
     const HRESULT hr            = SetScreenRectDoubleArray(outRectangles, _target, _hwnd, boundsDip, dipToPixelScale);
     Debug::Perf::Emit(L"dxui.uia.text_range_us", L"bounding-rectangles", Debug::Perf::ElapsedUs(startedAt), boundsDip.size(), range.end - range.start, hr);
@@ -10191,6 +10421,7 @@ HRESULT AccessibilityTextRangeProvider::ExecuteResolveBoundsOnWindowThread(size_
             return S_OK; // Output was cleared; never fabricate pending geometry.
     }
     outBoundsDip = resolved.value_or(std::vector<D2D1_RECT_F>{ResolveTextPatternViewportRect(control)});
+    MapTextRangeRectsOut(*control, outBoundsDip);
     return S_OK;
 }
 
@@ -11359,6 +11590,13 @@ HRESULT AccessibilityProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* 
         {
             case UIA_ControlTypePropertyId: *outValue = VariantFromInt(cellRecord->gridCellControlTypeId); return S_OK;
             case UIA_NamePropertyId: return SetVariantFromString(outValue, cellRecord->gridCellAccessibleText);
+            case UIA_ItemStatusPropertyId:
+                // W10.3: a cell of a pending or failed row says so, each by its own text; a ready cell reports no status.
+                if (cellRecord->gridCellPending && cell->controlRecord)
+                    return SetVariantFromString(outValue,
+                                                cellRecord->gridCellFailed ? cell->controlRecord->Grid().gridFailedStateText
+                                                                           : cell->controlRecord->Grid().gridPendingStateText);
+                return S_OK;
             case UIA_HelpTextPropertyId:
                 if (! cellRecord->gridCellHelpText.empty())
                 {
@@ -11960,15 +12198,24 @@ HRESULT AccessibilityProvider::ElementProviderFromPoint(double x, double y, IRaw
                                                          ? RootIdentityForSnapshot(*snapshot)
                                                          : (hitRecord ? CaptureControlIdentity(*hitRecord) : AccessibilityControlIdentity{});
     if (hitRecord && hitRecord->HasCurrentRichSemantic())
+    {
+        // W5.3: the elements' rectangles are in the editor's own coordinates; the point is as shown.
+        const AccessibilityScrollScope* const editorScope = FindSnapshotControlScope(*snapshot, hitRecord->path);
+        const auto isIn                                   = [&](const std::optional<D2D1_RECT_F>& rect) noexcept
+        {
+            const std::optional<D2D1_RECT_F> shown = rect ? ResolveInControlScope(editorScope, *rect) : std::nullopt;
+            return shown && PointInRect(*shown, pointDip);
+        };
         for (size_t index = hitRecord->Text().controlRichText->bounds.size(); index > 1u; --index)
-            if (const auto& bounds = hitRecord->Text().controlRichText->bounds[index - 1u]; bounds && PointInRect(*bounds, pointDip))
+            if (isIn(hitRecord->Text().controlRichText->bounds[index - 1u]))
             {
                 const auto element = index - 1u;
-                const bool copy    = element < hitRecord->Text().controlRichText->copyBounds.size() && hitRecord->Text().controlRichText->copyBounds[element] &&
-                                     PointInRect(*hitRecord->Text().controlRichText->copyBounds[element], pointDip);
-                auto peer          = RichSemanticElementProvider::Create(_target, _hwnd, *hitRecord, element, copy);
+                const bool copy =
+                    element < hitRecord->Text().controlRichText->copyBounds.size() && isIn(hitRecord->Text().controlRichText->copyBounds[element]);
+                auto peer = RichSemanticElementProvider::Create(_target, _hwnd, *hitRecord, element, copy);
                 return peer ? peer.query_to(outProvider) : S_OK;
             }
+    }
 
     switch (hit->kind)
     {
@@ -12299,7 +12546,8 @@ HRESULT AccessibilityProvider::ExecuteResolveTextRangeFromPointOnWindowThread(Ui
         return E_INVALIDARG;
     }
 
-    const D2D1_POINT_2F hitPoint = D2D1::Point2F(pointDip->x, pointDip->y);
+    // W5.3: the point as shown, in the control's own coordinates (every hit test below reads them).
+    const D2D1_POINT_2F hitPoint = RenderEffectsAccess::MapPointIn(*control, D2D1::Point2F(pointDip->x, pointDip->y));
     size_t caretIndex            = 0u;
     if (const std::optional<size_t> hitIndex = control->TryHitTestTextInputPoint(*host, hitPoint); hitIndex.has_value())
     {
@@ -13876,6 +14124,12 @@ try
 
     outColumnIndex = _gridColumnIndex;
     outCellData    = {};
+    if (const IGridRowAvailability* const availability = EmbeddedAccessibilityAccess::GridRowAvailability(*grid))
+    {
+        // W10.3: a cell of a pending or failed row is not read. It answers as the snapshot does: empty, so no Toggle.
+        if (availability->GetRowRun(outRowIndex, 1u).state != ModelRowState::Ready)
+            return isCurrent();
+    }
     model->GetCellData(outRowIndex, outColumnIndex, outCellData);
     return isCurrent();
 }
@@ -15851,6 +16105,66 @@ template <typename Connected>
     return connected();
 }
 
+// W10.3: rows whose content arrived, failed, or is asked again after a failure changed their names and their cells. Only the
+// focused row says so, by its Name, when its name changed between two publications and it was not ready in at least one of
+// them, so a screen reader hears the row it is on and nothing for the others: no structure change (the rows existed), no
+// focus or selection change. Any other change of a Grid's rows and cells raises nothing here.
+template <typename Connected>
+[[nodiscard]] bool RaiseGridFocusedRowArrival(WindowHostAccessibilityTarget& target,
+                                              const AccessibilitySnapshot& current,
+                                              const AccessibilityControlNavigationSnapshot& before,
+                                              const AccessibilityControlNavigationSnapshot& record,
+                                              const Connected& connected) noexcept
+{
+    const Failure::Scope failureScope;
+    if (! record.controlHasFocus || ! current.focusedFragment || current.focusedFragment->kind != AccessibilityFragmentKind::GridRow ||
+        ! AreControlPathsEqual(current.focusedFragment->path, record.path) ||
+        before.Grid().gridModelAssignmentGeneration != record.Grid().gridModelAssignmentGeneration || record.Grid().gridModelAssignmentGeneration == 0u)
+        return true;
+    const uint64_t rowId                                     = current.focusedFragment->gridRowId;
+    const AccessibilityGridRowSnapshotRecord* const previous = FindSnapshotGridRowRecord(before, rowId);
+    const AccessibilityGridRowSnapshotRecord* const arrived  = FindSnapshotGridRowRecord(record, rowId);
+    if (! previous || ! arrived || (! previous->gridRowPending && ! arrived->gridRowPending) ||
+        previous->gridRowAccessibleName == arrived->gridRowAccessibleName)
+        return true;
+    if (! connected())
+        return false;
+    if (record.controlLifetime.expired())
+        return true;
+    static_cast<void>(target.AddRef());
+    AccessibilityProvider* const raw = new (std::nothrow)
+        AccessibilityProvider(&target, target.hwnd, record.path, rowId, AccessibilityFragmentKind::GridRow, record.Grid().gridModelAssignmentGeneration);
+    if (! raw)
+    {
+        static_cast<void>(target.Release());
+        return true;
+    }
+    wil::com_ptr_nothrow<IRawElementProviderSimple> provider;
+    provider.attach(static_cast<IRawElementProviderSimple*>(raw));
+    const std::wstring& oldName = previous->gridRowAccessibleName;
+    const std::wstring& newName = arrived->gridRowAccessibleName;
+    wil::unique_bstr oldText(SysAllocStringLen(oldName.data(), static_cast<UINT>(oldName.size())));
+    wil::unique_bstr newText(SysAllocStringLen(newName.data(), static_cast<UINT>(newName.size())));
+    if ((! oldText && ! oldName.empty()) || (! newText && ! newName.empty()))
+        return true;
+    VARIANT oldValue{}, newValue{};
+    oldValue.vt = newValue.vt = VT_BSTR;
+    oldValue.bstrVal          = oldText.get();
+    newValue.bstrVal          = newText.get();
+    if (connected() && ! record.controlLifetime.expired())
+    {
+        if (target.embedded)
+            QueueEmbeddedPropertyChange(
+                target, record, provider.get(), UIA_NamePropertyId, oldValue, newValue, std::nullopt, std::nullopt, AccessibilityFragmentKind::GridRow);
+        else
+            static_cast<void>(InvokeNativeUia(UiaRaiseAutomationPropertyChangedEvent, provider.get(), UIA_NamePropertyId, oldValue, newValue));
+        NotifyPropertyEventRaisedForTest(UIA_NamePropertyId);
+        RecordAccessibilityEventForTest(
+            AccessibilityRaisedEventKindForTest::Property, UIA_NamePropertyId, &record.path, record.controlIdentity, &oldValue, &newValue);
+    }
+    return connected();
+}
+
 // The same changes for a tree whose rows come from a prepared source, which is never traversed: the items an expansion
 // acts on, the focused one before and after the change (a key, a click on its expander and the focused row's
 // ExpandCollapse act on it), say whether they expanded or collapsed, read through the sources' bounded FindItem. A
@@ -17475,9 +17789,9 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
     };
     const auto sameScrollScope = [](const AccessibilityScrollScope& a, const AccessibilityScrollScope& b) noexcept
     {
-        if (a.parent != b.parent || a.shown != b.shown || a.overlay != b.overlay || ! AreControlPathsEqual(a.path, b.path))
+        if (a.parent != b.parent || a.shown != b.shown || a.overlay != b.overlay || a.effects != b.effects || ! AreControlPathsEqual(a.path, b.path))
             return false;
-        if (a.context.translationDip.x != b.context.translationDip.x || a.context.translationDip.y != b.context.translationDip.y)
+        if (! SameAccessibilityTransform(a.context.transformDip, b.context.transformDip))
             return false;
         if (a.context.clipRectDip.has_value() != b.context.clipRectDip.has_value())
             return false;
@@ -17547,6 +17861,8 @@ void RaiseAccessibilitySnapshotChanges(WindowHostAccessibilityTarget& target,
             if (! RaiseTreeItemStatusChanges(target, *before, record, structureChanged, connected))
                 return;
         }
+        if (record.isGrid && before->isGrid && ! RaiseGridFocusedRowArrival(target, *current, *before, record, connected))
+            return;
         if (before->RichSemantic() != record.RichSemantic() || before->RichSemanticRevision() != record.RichSemanticRevision())
             structureChanged = true;
         const AccessibilityPointHitSnapshot* const prevControlHit =

@@ -2715,6 +2715,109 @@ void TestAccessibilityTextFieldMultilineRangeFromPointUsesNativeHitTest()
             "multiline RangeFromPoint maps the second-line point to the native logical ACP");
 }
 
+// W5.3 part F (point 3): a translated TextField's TextPattern geometry is where the field is shown. A range's rectangles (the
+// selection's from the snapshot, the document's on the window thread and dispatched from another thread) are mapped out of
+// the field's own coordinates, and RangeFromPoint maps the screen point into them (Specs/UI/UI_ControlsAndLayout.md, "Render
+// effects", positions and anchors).
+void TestAccessibilityTextFieldRangeGeometryFollowsRenderTransform()
+{
+    using namespace DxUi;
+
+    AttachedHostWindow window;
+    window.Host().SetTextInputBackend(TextInputBackend::Native);
+
+    constexpr float kDx = 30.0f;
+    constexpr float kDy = 50.0f;
+    auto root           = std::make_unique<Panel>();
+    auto* field         = root->AddChild<TextField>(L"one\ntwo three\nfour");
+    field->SetMultiline(true);
+    field->SetBounds(D2D1::RectF(20.0f, 18.0f, 280.0f, 112.0f));
+    field->SetSelectionRange(4u, 7u);
+    window.Host().SetRoot(std::move(root));
+    field->SetRenderTransform(D2D1::Matrix3x2F::Translation(kDx, kDy), PropertyMotion::Immediate);
+    const auto shown = [&](D2D1_RECT_F rect) noexcept { return D2D1::RectF(rect.left + kDx, rect.top + kDy, rect.right + kDx, rect.bottom + kDy); };
+
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "translated text geometry test creates a root provider");
+    wil::com_ptr_nothrow<IRawElementProviderFragment> fieldProvider = GetProviderAtDipPoint(
+        window.Hwnd(), window.Host(), *rootProvider.get(), 70.0f, 100.0f, "translated text field provider is resolved by point where shown");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> fieldSimple;
+    RequireSucceeded(fieldProvider.query_to(fieldSimple.put()), "translated text field provider exposes simple provider");
+    wil::com_ptr_nothrow<IUnknown> textPatternUnknown;
+    RequireSucceeded(fieldSimple->GetPatternProvider(UIA_TextPatternId, textPatternUnknown.put()), "translated text field TextPattern lookup succeeds");
+    wil::com_ptr_nothrow<ITextProvider> textPattern;
+    RequireSucceeded(textPatternUnknown.query_to(textPattern.put()), "translated text field TextPattern supports ITextProvider");
+
+    const auto requireFirstRectangle = [](SAFEARRAY* rectangles, const RECT& expected, const char* context)
+    {
+        const std::vector<double> values = ReadDoubleArray(rectangles, context);
+        Require(values.size() >= 4u, context);
+        std::cout << "  W5.3 F3a " << context << ": (" << values[0] << ", " << values[1] << ") expected (" << expected.left << ", " << expected.top << ")\n";
+        RequireFloatNear(static_cast<float>(values[0]), static_cast<float>(expected.left), 1.0f, context);
+        RequireFloatNear(static_cast<float>(values[1]), static_cast<float>(expected.top), 1.0f, context);
+    };
+
+    // The selection's rectangle (the snapshot's).
+    D2D1_RECT_F startRectDip{};
+    D2D1_RECT_F endRectDip{};
+    Require(field->DebugGetCaretRect(window.Host(), 4u, startRectDip) && field->DebugGetCaretRect(window.Host(), 7u, endRectDip),
+            "translated selected range measures its carets");
+    SAFEARRAY* selectionRanges = nullptr;
+    RequireSucceeded(textPattern->GetSelection(&selectionRanges), "translated text field selection lookup succeeds");
+    const auto destroySelectionRanges                      = wil::scope_exit([&] { SafeArrayDestroy(selectionRanges); });
+    wil::com_ptr_nothrow<ITextRangeProvider> selectedRange = GetSingleTextRangeFromArray(selectionRanges, "translated text field exposes one selected range");
+    SAFEARRAY* selectedRectangles                          = nullptr;
+    RequireSucceeded(selectedRange->GetBoundingRectangles(&selectedRectangles), "translated selected range rectangles lookup succeeds");
+    const auto destroySelectedRectangles = wil::scope_exit([&] { SafeArrayDestroy(selectedRectangles); });
+    requireFirstRectangle(
+        selectedRectangles, DipRectToScreenRect(window, shown(UnionRects(startRectDip, endRectDip))), "the selected range's rectangle is where it is shown");
+
+    // The document's first rectangle, on the window thread.
+    D2D1_RECT_F firstCaretDip{};
+    Require(field->DebugGetCaretRect(window.Host(), 0u, firstCaretDip), "translated document range measures its first caret");
+    const RECT expectedFirst = DipRectToScreenRect(window, shown(firstCaretDip));
+    wil::com_ptr_nothrow<ITextRangeProvider> documentRange;
+    RequireSucceeded(textPattern->get_DocumentRange(documentRange.put()), "translated text field exposes a document range");
+    SAFEARRAY* documentRectangles = nullptr;
+    RequireSucceeded(documentRange->GetBoundingRectangles(&documentRectangles), "translated document range rectangles lookup succeeds");
+    const auto destroyDocumentRectangles = wil::scope_exit([&] { SafeArrayDestroy(documentRectangles); });
+    requireFirstRectangle(documentRectangles, expectedFirst, "the document range's first rectangle is where it is shown");
+
+    // The same, asked from another thread (dispatched to the window thread).
+    std::atomic<HRESULT> workerResult{E_PENDING};
+    SAFEARRAY* workerRectangles = nullptr;
+    std::thread worker([&] { workerResult.store(documentRange->GetBoundingRectangles(&workerRectangles), std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (workerResult.load(std::memory_order_acquire) == E_PENDING && std::chrono::steady_clock::now() < deadline)
+    {
+        window.PumpMessages();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    worker.join();
+    const auto destroyWorkerRectangles = wil::scope_exit([&]
+    {
+        if (workerRectangles)
+            SafeArrayDestroy(workerRectangles);
+    });
+    RequireSucceeded(workerResult.load(std::memory_order_acquire), "translated document range rectangles from another thread succeed");
+    requireFirstRectangle(workerRectangles, expectedFirst, "the dispatched document range's first rectangle is where it is shown");
+
+    // RangeFromPoint at the shown caret before "three".
+    D2D1_RECT_F caretRectDip{};
+    Require(field->DebugGetCaretRect(window.Host(), 8u, caretRectDip), "translated RangeFromPoint test measures the target caret");
+    const D2D1_RECT_F shownCaret = shown(caretRectDip);
+    const POINT queryPoint       = window.Host().DipPointToScreenPoint(D2D1::Point2F(shownCaret.left, (shownCaret.top + shownCaret.bottom) * 0.5f));
+    wil::com_ptr_nothrow<ITextRangeProvider> pointRange;
+    RequireSucceeded(textPattern->RangeFromPoint(UiaPoint{static_cast<double>(queryPoint.x), static_cast<double>(queryPoint.y)}, pointRange.put()),
+                     "translated text field RangeFromPoint succeeds");
+    int moved = 0;
+    RequireSucceeded(pointRange->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 1, &moved), "translated RangeFromPoint range expands");
+    const std::wstring hit = ReadTextRangeText(*pointRange.get(), -1, "translated RangeFromPoint range exposes text");
+    std::wcout << L"  W5.3 F3b UIA RangeFromPoint at the shown caret 8 reads \"" << hit << L"\"\n";
+    Require(hit == L"t", "RangeFromPoint maps the shown point into the field's own coordinates");
+}
+
 void ExerciseAccessibilityTextRangeFromPointWindowThread(bool withholdReadiness)
 {
     using namespace DxUi;
@@ -7441,6 +7544,7 @@ void TestAccessibilityPointHitsFollowAWheelScroll()
 
     const POINT wheelPoint = window.Host().DipPointToScreenPoint(D2D1::Point2F(100.0f, 60.0f));
     static_cast<void>(SendMessageW(window.Hwnd(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-2 * WHEEL_DELTA)), MAKELPARAM(wheelPoint.x, wheelPoint.y)));
+    SettleScrollMotionForTest(window.Host(), *scroll); // a notch animates (W5.7): land it as the following frames would
     const float offset = scroll->GetScrollOffset();
     Require(offset >= 60.0f, "the wheel scrolls the panel far enough to bring the lower button up");
     Require(nameAt(24.0f, 130.0f - offset) == L"Lower", "after the scroll the point finds the button that moved under it");
@@ -10183,6 +10287,7 @@ void TestTreeBadgeStatusUpdatesReachSubscribedClientWithoutStructureChange()
     Require(test.tree->GetSelectedItemId() == 2u && test.tree->GetFocusedItemId() == 2u, "the test starts with a stable selected and focused row");
     Require(test.tree->OnMouseWheel(test.window.Host(), D2D1::Point2F(40.0f, 40.0f), -static_cast<float>(WHEEL_DELTA), 0u),
             "the test scrolls the Tree before changing a badge");
+    SettleScrollMotionForTest(test.window.Host(), *test.tree); // a notch animates (W5.7): land it as the following frames would
     const size_t firstVisibleBefore = test.tree->GetFirstVisibleItemIndex();
     Require(firstVisibleBefore > 0u, "the test starts with a nonzero Tree viewport offset");
 
@@ -11988,6 +12093,602 @@ void TestAccessibilityUnnamedFieldsKeepTheirContentOutOfTheirName()
     Require(client.Describe(fieldElement).name.empty(), "the typed field's Name stays empty");
 }
 
+// --- W10.3 slice 3: UI Automation reads no content of a row the model reports Pending or Failed. The row keeps its index, its
+// id and the row count; its Name, and each of its cells' ItemStatus, is the pending-state text; its cells have no Name and no
+// Toggle, Value or RangeValue pattern. Only the focused row says that its content arrived.
+
+// Three columns (text, text, checkbox). Row r has the id 1000 + r and the cells "Row r c". Every row starts pending; a model of
+// this class alone is no IGridRowAvailability, so the Grid reads every row of it as ready.
+class PendingAccessibilityGridModel : public DxUi::IGridModel
+{
+public:
+    explicit PendingAccessibilityGridModel(size_t rows) : _states(rows, DxUi::ModelRowState::Pending)
+    {
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return _states.size();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 3u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        DxUi::GridColumnDesc desc;
+        desc.id       = std::to_wstring(column);
+        desc.title    = L"C" + desc.id;
+        desc.widthDip = column == 2u ? 60.0f : 110.0f;
+        desc.kind     = column == 2u ? DxUi::GridColumnKind::Checkbox : DxUi::GridColumnKind::Text;
+        return desc;
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        ++cellReads;
+        if (_states.at(row) != DxUi::ModelRowState::Ready)
+            ++pendingCellReads;
+        if (column == 2u)
+        {
+            cell.kind    = DxUi::GridCellKind::Checkbox;
+            cell.checked = row % 2u == 0u;
+        }
+        else
+            cell.text = std::format(L"Row {} {}", row, column);
+    }
+    [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
+    {
+        ++styleReads;
+        if (_states.at(row) != DxUi::ModelRowState::Ready)
+            ++pendingStyleReads;
+        return {};
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return 1000u + row;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return id >= 1000u && id - 1000u < _states.size() ? std::optional<size_t>(static_cast<size_t>(id - 1000u)) : std::nullopt;
+    }
+    void SetState(size_t first, size_t count, DxUi::ModelRowState state)
+    {
+        for (size_t row = first; row < first + count && row < _states.size(); ++row)
+            _states[row] = state;
+    }
+    void ResetCounts() noexcept
+    {
+        cellReads = pendingCellReads = styleReads = pendingStyleReads = runCalls = 0u;
+    }
+    mutable uint64_t cellReads         = 0u;
+    mutable uint64_t pendingCellReads  = 0u;
+    mutable uint64_t styleReads        = 0u;
+    mutable uint64_t pendingStyleReads = 0u;
+    mutable uint64_t runCalls          = 0u;
+
+protected:
+    std::vector<DxUi::ModelRowState> _states;
+};
+
+class PendingAccessibilityGridAvailability final : public PendingAccessibilityGridModel, public DxUi::IGridRowAvailability
+{
+public:
+    explicit PendingAccessibilityGridAvailability(size_t rows) : PendingAccessibilityGridModel(rows)
+    {
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        ++runCalls;
+        if (maxCount == 0u || first >= _states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        size_t count = 1u;
+        while (count < maxCount && first + count < _states.size() && _states[first + count] == _states[first])
+            ++count;
+        return {_states[first], count};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
+// A Grid of 300 x 168 DIP at the window's origin (a 24 DIP header and six 24 DIP rows) above a button that can hold the focus.
+class PendingAccessibilityGridWindow final
+{
+public:
+    explicit PendingAccessibilityGridWindow(PendingAccessibilityGridModel& model, bool keepDesktopClientsOut = false)
+    {
+        if (keepDesktopClientsOut)
+            window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+        SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        auto root = std::make_unique<DxUi::Panel>();
+        grid      = root->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 168.0f));
+        grid->SetRowHeightDip(24.0f);
+        grid->SetHeaderHeightDip(24.0f);
+        grid->SetModel(&model);
+        button = root->AddChild<DxUi::Button>(L"Elsewhere");
+        button->SetBounds(D2D1::RectF(0.0f, 180.0f, 100.0f, 204.0f));
+        window.Host().SetRoot(std::move(root));
+        window.PumpMessages(200u);
+    }
+    PendingAccessibilityGridWindow(const PendingAccessibilityGridWindow&)            = delete;
+    PendingAccessibilityGridWindow& operator=(const PendingAccessibilityGridWindow&) = delete;
+    PendingAccessibilityGridWindow(PendingAccessibilityGridWindow&&)                 = delete;
+    PendingAccessibilityGridWindow& operator=(PendingAccessibilityGridWindow&&)      = delete;
+    ~PendingAccessibilityGridWindow()                                                = default;
+    void Attach()
+    {
+        rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+        Require(rootProvider != nullptr, "the pending Grid's window has a provider");
+    }
+    // Attaches, then makes the next query build the snapshot again with the model's counts at zero: what is read from here to
+    // that query is the snapshot's own reading.
+    void AttachAndRebuild(PendingAccessibilityGridModel& model)
+    {
+        Attach();
+        static_cast<void>(Row(0u));
+        model.ResetCounts();
+        grid->NotifyDataChanged();
+    }
+    [[nodiscard]] wil::com_ptr_nothrow<IRawElementProviderSimple> Cell(size_t row, size_t column)
+    {
+        const std::optional<D2D1_RECT_F> rect = grid->GetVisibleCellRect(row, column);
+        Require(rect.has_value(), "the cell is in view");
+        const auto fragment = GetProviderAtDipPoint(window.Hwnd(),
+                                                    window.Host(),
+                                                    *rootProvider.get(),
+                                                    (rect->left + rect->right) * 0.5f,
+                                                    (rect->top + rect->bottom) * 0.5f,
+                                                    "the cell's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the cell has a simple provider");
+        return simple;
+    }
+    [[nodiscard]] static wil::com_ptr_nothrow<IRawElementProviderSimple> Parent(IRawElementProviderSimple& child)
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+        RequireSucceeded(child.QueryInterface(IID_PPV_ARGS(fragment.put())), "the element is a fragment");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> parent;
+        RequireSucceeded(fragment->Navigate(NavigateDirection_Parent, parent.put()), "the element has a parent");
+        Require(parent != nullptr, "the parent exists");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(parent.query_to(simple.put()), "the parent has a simple provider");
+        return simple;
+    }
+    [[nodiscard]] wil::com_ptr_nothrow<IRawElementProviderSimple> Row(size_t row)
+    {
+        return Parent(*Cell(row, 0u).get());
+    }
+    template <typename Pattern> [[nodiscard]] wil::com_ptr_nothrow<Pattern> GridPattern(PATTERNID id)
+    {
+        const auto gridElement = Parent(*Row(0u).get());
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(gridElement->GetPatternProvider(id, unknown.put()), "the Grid answers its pattern");
+        Require(unknown != nullptr, "the Grid has the pattern");
+        wil::com_ptr_nothrow<Pattern> pattern;
+        RequireSucceeded(unknown.query_to(pattern.put()), "the pattern has its interface");
+        return pattern;
+    }
+
+    AttachedHostWindow window;
+    DxUi::Grid* grid     = nullptr;
+    DxUi::Button* button = nullptr;
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+};
+
+[[nodiscard]] bool PendingCellHasPattern(IRawElementProviderSimple& element, PATTERNID id)
+{
+    wil::com_ptr_nothrow<IUnknown> unknown;
+    RequireSucceeded(element.GetPatternProvider(id, unknown.put()), "the pattern query succeeds");
+    return unknown != nullptr;
+}
+
+// A string property, or nothing when the element reports none.
+[[nodiscard]] std::optional<std::wstring> ReadPendingStringProperty(IRawElementProviderSimple& element, PROPERTYID id)
+{
+    VARIANT value{};
+    VariantInit(&value);
+    const auto clearValue = wil::scope_exit([&] { VariantClear(&value); });
+    RequireSucceeded(element.GetPropertyValue(id, &value), "the property query succeeds");
+    if (value.vt != VT_BSTR)
+        return std::nullopt;
+    return value.bstrVal ? std::wstring(value.bstrVal, SysStringLen(value.bstrVal)) : std::wstring{};
+}
+
+void TestAccessibilityPendingGridRowsReadNoContent()
+{
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(2u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.AttachAndRebuild(model);
+    const auto row = fixture.Row(1u);
+    Require(
+        model.pendingCellReads == 0u && model.pendingStyleReads == 0u,
+        std::format("the snapshot reads no cell and no style of a pending row ({} cells, {} styles)", model.pendingCellReads, model.pendingStyleReads).c_str());
+    // The rows in view are three runs: pending rows 0 and 1, failed row 2, pending rows 3 and on.
+    Require(model.runCalls <= 3u, std::format("one GetRowRun per run of rows ({} calls)", model.runCalls).c_str());
+    Require(ReadPendingStringProperty(*row.get(), UIA_NamePropertyId) == L"Loading", "a pending row's Name is the pending-state text");
+    Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Unavailable", "a failed row's Name is the failed-state text");
+    const auto text  = fixture.Cell(1u, 0u);
+    const auto check = fixture.Cell(1u, 2u);
+    Require(ReadPendingStringProperty(*text.get(), UIA_NamePropertyId).value_or(L"?").empty(), "a pending cell has no Name");
+    Require(ReadPendingStringProperty(*text.get(), UIA_ItemStatusPropertyId) == L"Loading", "a pending cell's ItemStatus is the pending-state text");
+    Require(ReadPendingStringProperty(*check.get(), UIA_ItemStatusPropertyId) == L"Loading", "so is a pending checkbox cell's");
+    Require(ReadPendingStringProperty(*fixture.Cell(2u, 1u).get(), UIA_ItemStatusPropertyId) == L"Unavailable", "a failed cell's is the failed-state text");
+    Require(! PendingCellHasPattern(*check.get(), UIA_TogglePatternId), "a pending checkbox cell has no Toggle pattern");
+    Require(! PendingCellHasPattern(*text.get(), UIA_ValuePatternId), "a pending text cell has no Value pattern");
+    Require(! PendingCellHasPattern(*text.get(), UIA_RangeValuePatternId), "a pending cell has no RangeValue pattern");
+    const auto gridPattern = fixture.GridPattern<IGridProvider>(UIA_GridPatternId);
+    int rowCount           = 0;
+    RequireSucceeded(gridPattern->get_RowCount(&rowCount), "the Grid reports its row count");
+    Require(rowCount == 100, "the row count counts the pending rows");
+    wil::com_ptr_nothrow<IGridItemProvider> item;
+    RequireSucceeded(text.query_to(item.put()), "a pending cell is a grid item");
+    int itemRow = -1;
+    RequireSucceeded(item->get_Row(&itemRow), "the pending cell reports its row");
+    Require(itemRow == 1, "a pending cell keeps its row index");
+    Require(model.pendingCellReads == 0u && model.pendingStyleReads == 0u, "no query reads a pending row's content");
+}
+
+// The rows of a model that is no availability are read as before: every cell of every row in view, once, and no style.
+void TestAccessibilityReadyGridRowsAreReadAsBefore()
+{
+    PendingAccessibilityGridModel plain(100u);
+    PendingAccessibilityGridWindow plainFixture(plain);
+    plainFixture.AttachAndRebuild(plain);
+    const std::optional<std::wstring> plainName = ReadPendingStringProperty(*plainFixture.Row(0u).get(), UIA_NamePropertyId);
+    const size_t visibleRows                    = plainFixture.grid->GetVisibleRowCount();
+    Require(plain.cellReads == visibleRows * 3u && plain.styleReads == 0u,
+            std::format("a model that is no availability is read as before ({} cells for {} rows, {} styles)", plain.cellReads, visibleRows, plain.styleReads)
+                .c_str());
+    Require(plainName.has_value() && plainName->find(L"Row 0 0") != std::wstring::npos, "a ready row is named by its cells");
+
+    // Ready rows 0 to 2 above pending rows: the ready rows alone are read, exactly as above.
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 3u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.AttachAndRebuild(model);
+    const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(0u).get(), UIA_NamePropertyId);
+    Require(model.pendingCellReads == 0u && model.cellReads == 9u && model.styleReads == 0u,
+            std::format("the ready rows of a mixed view are read once each ({} cells, {} of pending rows)", model.cellReads, model.pendingCellReads).c_str());
+    Require(readyName == plainName, "a ready row above pending rows has the name it has in an all-ready grid");
+    Require(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId) == L"Loading", "the first pending row below them is pending");
+}
+
+// A selected pending row out of view is listed by its id, named by the pending-state text, and none of its cells is read.
+void TestAccessibilityOffscreenSelectedPendingGridRowReadsNoCell()
+{
+    using namespace DxUi;
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.grid->SetPendingStateText(L"Fetching");
+    fixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    Require(fixture.grid->OnSelectAll(fixture.window.Host()), "select all is handled");
+    fixture.AttachAndRebuild(model);
+    const auto selection = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    unique_safearray selected;
+    RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+    Require(selected != nullptr, "the selection is an array");
+    LONG last = -1;
+    RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+    Require(last == 99, "every selected pending row is listed");
+    wil::com_ptr_nothrow<IUnknown> lastUnknown;
+    RequireSucceeded(SafeArrayGetElement(selected.get(), &last, lastUnknown.put()), "the last selected row is read");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> lastRow;
+    RequireSucceeded(lastUnknown.query_to(lastRow.put()), "the last selected row has a simple provider");
+    Require(ReadPendingStringProperty(*lastRow.get(), UIA_NamePropertyId) == L"Fetching", "an off-screen selected pending row is named by the text");
+    Require(model.pendingCellReads == 0u && model.pendingStyleReads == 0u,
+            std::format("no cell of a selected pending row is read ({} cells)", model.pendingCellReads).c_str());
+}
+
+// The on-demand reads of a pending cell: a client's GetItem of a row out of view, and a cell's SetFocus.
+void TestAccessibilityOnDemandPendingGridCellReadsNothing()
+{
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.Attach();
+    const auto gridPattern = fixture.GridPattern<IGridProvider>(UIA_GridPatternId);
+    model.ResetCounts();
+    wil::com_ptr_nothrow<IRawElementProviderSimple> offscreen;
+    RequireSucceeded(gridPattern->GetItem(60, 2, offscreen.put()), "GetItem answers a pending row out of view");
+    Require(offscreen != nullptr, "GetItem gives the pending cell");
+    Require(ReadPendingStringProperty(*offscreen.get(), UIA_NamePropertyId).value_or(L"?").empty(), "the requested pending cell has no Name");
+    Require(ReadPendingStringProperty(*offscreen.get(), UIA_ItemStatusPropertyId) == L"Loading", "and the pending-state text as ItemStatus");
+    Require(! PendingCellHasPattern(*offscreen.get(), UIA_TogglePatternId), "and no Toggle pattern");
+    Require(ReadPendingStringProperty(*PendingAccessibilityGridWindow::Parent(*offscreen.get()).get(), UIA_NamePropertyId) == L"Loading",
+            "its row is named by the pending-state text");
+    Require(model.pendingCellReads == 0u, std::format("GetItem reads no cell of a pending row ({} cells)", model.pendingCellReads).c_str());
+
+    const auto cell = fixture.Cell(2u, 2u);
+    model.ResetCounts();
+    wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+    RequireSucceeded(cell.query_to(fragment.put()), "the pending cell is a fragment");
+    RequireSucceeded(fragment->SetFocus(), "SetFocus on a pending cell succeeds");
+    Require(fixture.grid->GetFocusedRowId() == 1002u, "SetFocus focuses the pending cell's row");
+    Require(model.pendingCellReads == 0u, std::format("the cell's on-demand read reads nothing of a pending row ({} cells)", model.pendingCellReads).c_str());
+    Require(ReadPendingStringProperty(*cell.get(), UIA_ItemStatusPropertyId) == L"Loading", "and gives the snapshot's answer");
+}
+
+// A failed row has its own text, "Unavailable" by default or SetFailedStateText's, in view, selected out of view and through
+// GetItem; a pending row keeps the pending-state text; none of either is read.
+void TestAccessibilityFailedGridRowsSayTheFailedStateText()
+{
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 2u, DxUi::ModelRowState::Ready);
+    model.SetState(3u, 1u, DxUi::ModelRowState::Failed);
+    model.SetState(60u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.AttachAndRebuild(model);
+    const auto requireNames = [&](const std::wstring& failedText, const char* when)
+    {
+        Require(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId) == failedText,
+                std::format("the failed row is named by the failed-state text ({})", when).c_str());
+        for (size_t column = 0u; column < 3u; ++column)
+        {
+            const auto cell = fixture.Cell(3u, column);
+            Require(ReadPendingStringProperty(*cell.get(), UIA_NamePropertyId).value_or(L"?").empty(),
+                    std::format("a failed cell has no Name ({})", when).c_str());
+            Require(ReadPendingStringProperty(*cell.get(), UIA_ItemStatusPropertyId) == failedText,
+                    std::format("a failed cell's ItemStatus is the failed-state text ({})", when).c_str());
+        }
+        Require(! PendingCellHasPattern(*fixture.Cell(3u, 2u).get(), UIA_TogglePatternId), "a failed checkbox cell has no Toggle pattern");
+        Require(! PendingCellHasPattern(*fixture.Cell(3u, 0u).get(), UIA_ValuePatternId), "a failed text cell has no Value pattern");
+        Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Loading", "a pending row keeps the pending-state text");
+        Require(ReadPendingStringProperty(*fixture.Cell(2u, 0u).get(), UIA_ItemStatusPropertyId) == L"Loading", "and so do its cells");
+        const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+        Require(readyName.has_value() && readyName->find(L"Row 1 0") != std::wstring::npos, "a ready row is named by its cells");
+        Require(
+            model.pendingCellReads == 0u && model.pendingStyleReads == 0u,
+            std::format("no cell or style of a pending or failed row is read ({}: {} cells, {} styles)", when, model.pendingCellReads, model.pendingStyleReads)
+                .c_str());
+    };
+    requireNames(L"Unavailable", "default");
+
+    // Through GetItem, a failed row out of view answers the same.
+    const auto gridPattern = fixture.GridPattern<IGridProvider>(UIA_GridPatternId);
+    wil::com_ptr_nothrow<IRawElementProviderSimple> offscreen;
+    RequireSucceeded(gridPattern->GetItem(60, 1, offscreen.put()), "GetItem answers a failed row out of view");
+    Require(offscreen != nullptr, "GetItem gives the failed cell");
+    Require(ReadPendingStringProperty(*offscreen.get(), UIA_ItemStatusPropertyId) == L"Unavailable", "the requested failed cell's ItemStatus");
+    Require(ReadPendingStringProperty(*PendingAccessibilityGridWindow::Parent(*offscreen.get()).get(), UIA_NamePropertyId) == L"Unavailable",
+            "the requested failed row is named by the failed-state text");
+    Require(model.pendingCellReads == 0u, "GetItem reads no cell of a failed row");
+
+    fixture.grid->SetFailedStateText(L"Could not load");
+    model.ResetCounts();
+    fixture.grid->NotifyDataChanged();
+    requireNames(L"Could not load", "translated");
+
+    fixture.grid->SetFailedStateText(L"");
+    model.ResetCounts();
+    fixture.grid->NotifyDataChanged();
+    requireNames(L"Unavailable", "empty restores the default");
+
+    // A selected failed row out of view is listed by its id and named by the failed-state text.
+    PendingAccessibilityGridAvailability selectedModel(100u);
+    selectedModel.SetState(99u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow selectedFixture(selectedModel);
+    selectedFixture.grid->SetFailedStateText(L"Could not load");
+    selectedFixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    Require(selectedFixture.grid->OnSelectAll(selectedFixture.window.Host()), "select all is handled");
+    selectedFixture.AttachAndRebuild(selectedModel);
+    const auto selection = selectedFixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    DxUi::unique_safearray selected;
+    RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+    Require(selected != nullptr, "the selection is an array");
+    LONG last = -1;
+    RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+    Require(last == 99, "every selected row is listed");
+    const auto selectedName = [&](LONG index)
+    {
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(SafeArrayGetElement(selected.get(), &index, unknown.put()), "a selected row is read");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> row;
+        RequireSucceeded(unknown.query_to(row.put()), "a selected row has a simple provider");
+        return ReadPendingStringProperty(*row.get(), UIA_NamePropertyId);
+    };
+    Require(selectedName(99) == L"Could not load", "an off-screen selected failed row is named by the failed-state text");
+    Require(selectedName(98) == L"Loading", "an off-screen selected pending row keeps the pending-state text");
+    Require(selectedModel.pendingCellReads == 0u && selectedModel.pendingStyleReads == 0u, "no cell of a selected failed row is read");
+}
+
+struct PendingGridRecordedEvents final
+{
+    std::vector<DxUi::AccessibilityRaisedEventForTest> events;
+    static void Record(const DxUi::AccessibilityRaisedEventForTest& event, void* context) noexcept
+    {
+        try
+        {
+            static_cast<PendingGridRecordedEvents*>(context)->events.push_back(event);
+        }
+        catch (...)
+        {
+        }
+    }
+    [[nodiscard]] std::string Describe() const
+    {
+        std::string text;
+        for (const auto& event : events)
+            text += std::format(" [{} {}]", static_cast<int>(event.kind), event.id);
+        return text;
+    }
+};
+
+// An arrival raises the focused row's Name change and nothing else; with the focus elsewhere it raises nothing. Never a structure
+// change: the rows existed.
+void TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused");
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "the focused row is pending");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    model.SetState(0u, 3u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 3u, fixture.grid->GetRowRequestGeneration()), "rows 0 to 2 arrive");
+    fixture.window.PumpMessages(200u);
+    const std::optional<std::wstring> arrivedName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+    Require(arrivedName.has_value() && arrivedName->find(L"Row 1 0") != std::wstring::npos, "the focused row is named by its cells once it arrived");
+    Require(recorded.events.size() == 1u && recorded.events[0].kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
+                recorded.events[0].id == UIA_NamePropertyId && recorded.events[0].oldValue == L"Loading" && recorded.events[0].newValue == *arrivedName,
+            std::format("the arrival raises the focused row's Name change alone (events:{})", recorded.Describe()).c_str());
+
+    fixture.window.Host().SetFocusControl(fixture.button, false);
+    fixture.window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(4u).get(), UIA_NamePropertyId));
+    recorded.events.clear();
+    model.SetState(3u, 3u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(3u, 3u, fixture.grid->GetRowRequestGeneration()), "rows 3 to 5 arrive");
+    fixture.window.PumpMessages(200u);
+    const std::optional<std::wstring> otherName = ReadPendingStringProperty(*fixture.Row(4u).get(), UIA_NamePropertyId);
+    Require(otherName.has_value() && otherName->find(L"Row 4 0") != std::wstring::npos, "an arrived row is named by its cells");
+    Require(recorded.events.empty(), std::format("with the focus elsewhere an arrival raises nothing (events:{})", recorded.Describe()).c_str());
+}
+
+// A failed-state text set on a Grid whose model is no availability is kept through a model change, as the pending-state text
+// is, and names the failed rows of the availability assigned later.
+void TestAccessibilityFailedStateTextOutlivesAPlainModel()
+{
+    PendingAccessibilityGridModel plain(100u);
+    PendingAccessibilityGridModel otherPlain(100u);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(3u, 1u, DxUi::ModelRowState::Failed);
+    PendingAccessibilityGridWindow fixture(plain);
+    fixture.grid->SetFailedStateText(L"Could not load");
+    fixture.grid->SetModel(&otherPlain);
+    fixture.grid->SetModel(&model);
+    fixture.AttachAndRebuild(model);
+    Require(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId) == L"Could not load",
+            "a failed-state text set before an availability names its failed rows");
+    Require(ReadPendingStringProperty(*fixture.Row(2u).get(), UIA_NamePropertyId) == L"Loading", "the pending rows keep the default text");
+}
+
+// The focused row raises its Name change when it goes from pending to failed, from failed to pending (a retry) and from failed
+// to ready; a row that is not focused, or any row with the focus on another control, raises nothing.
+void TestAccessibilityFailedGridRowNamesTheFocusedRowOnly()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused");
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "the focused row is pending");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto change        = [&](size_t row, DxUi::ModelRowState state)
+    {
+        recorded.events.clear();
+        model.SetState(row, 1u, state);
+        Require(fixture.grid->NotifyRowStatesChanged(row, 1u, fixture.grid->GetRowRequestGeneration()), "the row changes state");
+        fixture.window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*fixture.Row(row).get(), UIA_NamePropertyId));
+    };
+    const auto requireOneNameChange = [&](const std::wstring& oldName, const std::wstring& newName, const char* what)
+    {
+        Require(recorded.events.size() == 1u && recorded.events[0].kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
+                    recorded.events[0].id == UIA_NamePropertyId && recorded.events[0].oldValue == oldName && recorded.events[0].newValue == newName,
+                std::format("{} raises the focused row's Name change alone (events:{})", what, recorded.Describe()).c_str());
+    };
+
+    change(1u, DxUi::ModelRowState::Failed);
+    requireOneNameChange(L"Loading", L"Unavailable", "pending to failed");
+    change(1u, DxUi::ModelRowState::Pending);
+    requireOneNameChange(L"Unavailable", L"Loading", "failed to pending");
+    change(1u, DxUi::ModelRowState::Failed);
+    requireOneNameChange(L"Loading", L"Unavailable", "pending to failed again");
+    change(2u, DxUi::ModelRowState::Failed);
+    Require(recorded.events.empty(), std::format("a row that is not focused raises nothing (events:{})", recorded.Describe()).c_str());
+    change(1u, DxUi::ModelRowState::Ready);
+    const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+    Require(readyName.has_value() && readyName->find(L"Row 1 0") != std::wstring::npos, "the ready row is named by its cells");
+    requireOneNameChange(L"Unavailable", *readyName, "failed to ready");
+
+    fixture.window.Host().SetFocusControl(fixture.button, false);
+    fixture.window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(3u).get(), UIA_NamePropertyId));
+    change(3u, DxUi::ModelRowState::Failed);
+    Require(recorded.events.empty(), std::format("with the focus elsewhere a failure raises nothing (events:{})", recorded.Describe()).c_str());
+    change(3u, DxUi::ModelRowState::Pending);
+    Require(recorded.events.empty(), std::format("with the focus elsewhere a retry raises nothing (events:{})", recorded.Describe()).c_str());
+}
+
+// Scrolling pending rows into view raises no Name, ItemStatus or structure change for them.
+void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 6u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u), "row 1 is focused");
+    fixture.Attach();
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+    fixture.window.PumpMessages(200u);
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    model.ResetCounts();
+    uint64_t clockMs        = 1000u;
+    const auto releaseClock = wil::scope_exit([&] { fixture.window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+    // A client scrolls row 40 into view through its cell's ScrollItem pattern.
+    {
+        const auto gridPattern = fixture.GridPattern<IGridProvider>(UIA_GridPatternId);
+        wil::com_ptr_nothrow<IRawElementProviderSimple> cell;
+        RequireSucceeded(gridPattern->GetItem(40, 0, cell.put()), "GetItem gives row 40's cell");
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(cell->GetPatternProvider(UIA_ScrollItemPatternId, unknown.put()), "the cell answers ScrollItem");
+        wil::com_ptr_nothrow<IScrollItemProvider> scrollItem;
+        RequireSucceeded(unknown.query_to(scrollItem.put()), "the cell has a ScrollItem pattern");
+        RequireSucceeded(scrollItem->ScrollIntoView(), "ScrollIntoView scrolls row 40 into view");
+    }
+    // Advance the host's clock until the element at the place of the last row in view is that row, a pending one.
+    const auto lastRowInView  = [&] { return fixture.grid->GetVisibleRowAt(fixture.grid->GetVisibleRowCount() - 1u).value_or(0u); };
+    const auto publishedRowAt = [&](size_t row)
+    {
+        wil::com_ptr_nothrow<IGridItemProvider> item;
+        int published = -1;
+        if (SUCCEEDED(fixture.Cell(row, 0u).query_to(item.put())) && item)
+            static_cast<void>(item->get_Row(&published));
+        return published;
+    };
+    for (int attempt = 0; attempt < 50 && ! (lastRowInView() >= 6u && publishedRowAt(lastRowInView()) == static_cast<int>(lastRowInView())); ++attempt)
+    {
+        clockMs += 200u;
+        fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+        fixture.window.PumpMessages(50u);
+    }
+    const size_t scrolledRow = lastRowInView();
+    const int publishedRow   = publishedRowAt(scrolledRow);
+    Require(scrolledRow >= 6u && publishedRow == static_cast<int>(scrolledRow),
+            std::format("the scroll brings pending rows into view and is published (row {} in view, {} published there)", scrolledRow, publishedRow).c_str());
+    const std::optional<std::wstring> scrolledName = ReadPendingStringProperty(*fixture.Row(scrolledRow).get(), UIA_NamePropertyId);
+    Require(scrolledName == L"Loading", "a row scrolled into view is pending");
+    Require(model.pendingCellReads == 0u, "scrolling reads no pending row");
+    Require(std::ranges::none_of(recorded.events,
+                                 [](const DxUi::AccessibilityRaisedEventForTest& event)
+    {
+        return event.kind == DxUi::AccessibilityRaisedEventKindForTest::Structure ||
+               (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && (event.id == UIA_NamePropertyId || event.id == UIA_ItemStatusPropertyId));
+    }),
+            std::format("pending rows scrolled into view raise no Name, ItemStatus or structure change (events:{})", recorded.Describe()).c_str());
+}
+
 } // namespace
 
 #include "Controls.Tests.PreparedTreeAccessibilityEvents.h"
@@ -12008,6 +12709,15 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestPreparedTreeInvalidCountFallsBackToCurrentModel);
     DXUI_RUN_TEST(TestPreparedTreeCaptureCanRetireItsControl);
     DXUI_RUN_TEST(TestAccessibilityGridFocusNamesOnlyTheRangeEndpoint);
+    DXUI_RUN_TEST(TestAccessibilityPendingGridRowsReadNoContent);
+    DXUI_RUN_TEST(TestAccessibilityReadyGridRowsAreReadAsBefore);
+    DXUI_RUN_TEST(TestAccessibilityOffscreenSelectedPendingGridRowReadsNoCell);
+    DXUI_RUN_TEST(TestAccessibilityOnDemandPendingGridCellReadsNothing);
+    DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
+    DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
+    DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
+    DXUI_RUN_TEST(TestAccessibilityFailedStateTextOutlivesAPlainModel);
+    DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);
     DXUI_RUN_TEST(TestAccessibilityActionsReportControlsDestroyedByCallbacks);
     DXUI_RUN_TEST(TestAccessibilityActionsContainAThrowingCallback);
@@ -12098,6 +12808,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityProviderExposesTextPatternForTextField);
     DXUI_RUN_TEST(TestAccessibilityTextFieldSimpleRangeBoundingRectanglesUseCaretGeometry);
     DXUI_RUN_TEST(TestAccessibilityTextFieldMultilineRangeFromPointUsesNativeHitTest);
+    DXUI_RUN_TEST(TestAccessibilityTextFieldRangeGeometryFollowsRenderTransform);
     DXUI_RUN_TEST(TestAccessibilityTextRangeFromPointDispatchesToWindowThread);
     DXUI_RUN_TEST(TestAccessibilityTextRangeFromPointReadinessRefusalRetiresWorker);
     DXUI_RUN_TEST(TestAccessibilityTextFieldMultilineSameLineRangeBoundingRectanglesUseCaretGeometry);
@@ -12144,6 +12855,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityClientGateHeldElementQueryReadsCurrentState);
     DXUI_RUN_TEST(TestAccessibilityClientGateResubscribedClientMissesNothing);
     DXUI_RUN_TEST(TestAccessibilityClientGateFx6EmbeddedEveryFrameBuildsNothing);
+    DXUI_RUN_TEST(MeasureAccessibilityCostUnderAMovingEffect);
     DXUI_RUN_TEST(TestAccessibilityClientGateQueriedStateIsTheBaselineOfLaterEvents);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedQueriedStateIsTheBaselineOfLaterEvents);
     DXUI_RUN_TEST(TestAccessibilityClientGateEmbeddedQueryBeforePrepareReadsCurrentValue);

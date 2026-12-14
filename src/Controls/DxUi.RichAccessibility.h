@@ -17,8 +17,10 @@ void CompleteRichSemanticStateChange(WindowHostAccessibilityTarget&, uint64_t, b
                                                                 const AccessibilityControlNavigationSnapshot& record,
                                                                 size_t element) noexcept
 {
-    auto bounds     = record.Text().controlRichText->bounds[element];
-    const auto clip = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
+    // W5.3: stored in the editor's own coordinates, resolved to where they are shown (the editor's render effects and scrolls).
+    const auto& stored = record.Text().controlRichText->bounds[element];
+    auto bounds        = stored ? ResolveInControlScope(FindSnapshotControlScope(snapshot, record.path), *stored) : std::nullopt;
+    const auto clip    = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
     if (! bounds || ! clip)
         return std::nullopt;
     bounds->left   = std::max(bounds->left, clip->left);
@@ -883,9 +885,13 @@ private:
     {
         if (_element >= record.Text().controlRichText->copyBounds.size())
             return std::nullopt;
-        auto bounds      = record.Text().controlRichText->copyBounds[_element];
-        const auto clip  = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
-        const auto frame = record.Text().controlRichText->bounds[_element];
+        // W5.3: both rectangles are stored in the editor's own coordinates; resolved to where they are shown.
+        const AccessibilityScrollScope* const scope = FindSnapshotControlScope(snapshot, record.path);
+        const auto& storedCopy                      = record.Text().controlRichText->copyBounds[_element];
+        const auto& storedFrame                     = record.Text().controlRichText->bounds[_element];
+        auto bounds                                 = storedCopy ? ResolveInControlScope(scope, *storedCopy) : std::nullopt;
+        const auto clip                             = FindSnapshotFragmentBounds(snapshot, AccessibilityFragmentKind::Control, record.path, 0u, 0u, 0u);
+        const auto frame                            = storedFrame ? ResolveInControlScope(scope, *storedFrame) : std::nullopt;
         if (! bounds || ! clip || ! frame)
             return std::nullopt;
         bounds->left   = std::max({bounds->left, clip->left, frame->left});

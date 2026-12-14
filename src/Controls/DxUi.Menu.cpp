@@ -1,8 +1,10 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "DxUi.PointerContacts.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,6 +22,7 @@
 #include <windowsx.h>
 
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 #include "Support/LiveResourceCount.h"
 #include "Support/Trace.h"
 #include "Support/Utilities.h"
@@ -49,16 +52,17 @@ namespace
 // Menu layout constants (WinUI spec §3.2)
 // ---------------------------------------------------------------------------
 
-constexpr float kMenuCornerRadiusDip          = kPopupRoundSmallCornerRadiusDip;
-constexpr float kMenuBorderDip                = 1.0f;
-constexpr float kMenuPaddingTopDip            = 4.0f;
-constexpr float kMenuPaddingBottomDip         = 4.0f;
-constexpr float kMenuMinWidthDip              = 128.0f;
-constexpr float kMenuMaxWidthDip              = 456.0f;
-constexpr float kMenuShadowLeftDip            = 10.0f;
-constexpr float kMenuShadowTopDip             = 8.0f;
-constexpr float kMenuShadowRightDip           = 10.0f;
-constexpr float kMenuShadowBottomDip          = 14.0f;
+constexpr float kMenuCornerRadiusDip  = kPopupRoundSmallCornerRadiusDip;
+constexpr float kMenuBorderDip        = 1.0f;
+constexpr float kMenuPaddingTopDip    = 4.0f;
+constexpr float kMenuPaddingBottomDip = 4.0f;
+constexpr float kMenuMinWidthDip      = 128.0f;
+constexpr float kMenuMaxWidthDip      = 456.0f;
+// W5.12: the popup window is the surface's tight bounds; DWM draws the shadow outside it (ApplyPopupWindowSystemBackdrop).
+constexpr float kMenuShadowLeftDip            = 0.0f;
+constexpr float kMenuShadowTopDip             = 0.0f;
+constexpr float kMenuShadowRightDip           = 0.0f;
+constexpr float kMenuShadowBottomDip          = 0.0f;
 constexpr float kIconAreaWidthDip             = 28.0f;
 constexpr float kTextLeftPaddingDip           = 36.0f;
 constexpr float kTextToAccelGapDip            = 16.0f;
@@ -581,7 +585,10 @@ struct MenuBackdropSnapshot
     };
 }
 
-[[nodiscard]] MenuSurfaceMaterialStyle ResolveMenuSurfaceMaterialStyle(const ThemePalette& theme, const MenuItemVisualStyle& itemStyle) noexcept
+// `forceSolid`: the Solid material whatever the theme names (W5.12: a popup window whose DWM backdrop was refused).
+[[nodiscard]] MenuSurfaceMaterialStyle ResolveMenuSurfaceMaterialStyle(const ThemePalette& theme,
+                                                                       const MenuItemVisualStyle& itemStyle,
+                                                                       bool forceSolid = false) noexcept
 {
     const D2D1_COLOR_F highlightBase = ChooseContrastingTextColor(theme.overlayBackground);
     MenuSurfaceMaterialStyle material{
@@ -599,9 +606,12 @@ struct MenuBackdropSnapshot
         .shadowInnerOpacity = theme.dark ? 0.12f : 0.07f,
         .backdropOpacity    = 0.0f,
         .backdropBlurDip    = 0.0f,
+        // W5.12: the popup window is its surface's tight bounds and DWM draws its shadow.
+        .drawShadow = false,
     };
 
-    switch (theme.overlayMaterial)
+    // W5.12: High Contrast draws the solid themed fill, whatever material the theme names.
+    switch (theme.highContrast || forceSolid ? OverlayMaterial::Solid : theme.overlayMaterial)
     {
         case OverlayMaterial::Mica:
             material.baseFill = WithAlpha(BlendColor(theme.overlayBackground, theme.surfaceBackground, theme.dark ? 0.18f : 0.10f), theme.dark ? 0.58f : 0.62f);
@@ -649,6 +659,17 @@ struct MenuBackdropSnapshot
     }
 
     return material;
+}
+
+// The material a menu popup window paints. Its translucent fills lie over DWM's backdrop: when DWM refused it, they would lie
+// over the raw desktop (review M6).
+[[nodiscard]] MenuSurfaceMaterialStyle ResolveMenuPopupWindowMaterial(const ThemePalette& theme,
+                                                                      const MenuItemVisualStyle& itemStyle,
+                                                                      bool systemBackdrop,
+                                                                      bool appBackdropBlur) noexcept
+{
+    // A test-installed capture (DebugSetContextMenuPopupBackdropCapture) is a backdrop of its own.
+    return ResolveMenuSurfaceMaterialStyle(theme, itemStyle, ! systemBackdrop && ! appBackdropBlur);
 }
 
 [[nodiscard]] IWICImagingFactory* GetMenuIconWicFactory() noexcept
@@ -904,6 +925,14 @@ struct MenuDescriptionLayout
     return (std::max)(1, RoundToIntSaturated(scaled));
 }
 
+// A margin around the surface, which may be zero (W5.12: the popup window is the surface's tight bounds). DipExtentToPixels
+// keeps one pixel of a zero extent, which made every popup window a pixel larger than its surface on each side.
+[[nodiscard]] int DipMarginToPixels(float marginDip, UINT dpi) noexcept
+{
+    const double scaled = static_cast<double>(marginDip) * static_cast<double>(dpi) / 96.0;
+    return (std::max)(0, RoundToIntSaturated(scaled));
+}
+
 // ---------------------------------------------------------------------------
 // Menu popup window class
 // ---------------------------------------------------------------------------
@@ -963,7 +992,7 @@ struct MenuPopup
         Thumb,
     };
 
-    MenuPopup() : ownedItems(0u), itemOffsetsDip(0u), descriptionLayouts(0u)
+    MenuPopup() : ownedItems(0u), descriptionLayouts(0u)
     {
     }
     MenuPopup(const MenuPopup&)            = delete;
@@ -974,7 +1003,10 @@ struct MenuPopup
     HWND hwnd = nullptr;
     ControlHost host;
     std::vector<MenuFlyoutItem> ownedItems;
-    std::vector<float> itemOffsetsDip;
+    // The rows' extents (W10.1, the private list extents): row i spans [kMenuPaddingTopDip + rows.TopOf(i), that +
+    // rows.ExtentOf(i)) in content coordinates. A standard row has the default extent, so a menu of commands holds no
+    // exception. Built by RebuildRows when the popup opens, on a DPI relayout, and again once its described rows are measured.
+    Detail::ListExtents rows;
     std::vector<MenuDescriptionLayout> descriptionLayouts;
     // What DebugGetContextMenuResources reports for this popup while it lives: itself and the layouts its rows hold.
     Detail::LiveResourceCount livePopup{Detail::LiveResource::MenuPopup, 1u};
@@ -1085,17 +1117,25 @@ struct MenuPopup
         return D2D1::RectF(shadowMargins.leftDip, shadowMargins.topDip, shadowMargins.leftDip + menuWidthDip, shadowMargins.topDip + menuHeightDip);
     }
 
-    [[nodiscard]] float GetScrollExtent() const noexcept
+    // The scroll range over the rows and the padding at both ends, in double.
+    [[nodiscard]] double ScrollableExtentDip() const noexcept
     {
         // A described popup never turns whole-pixel rounding slack into a scroll range.
         if (! descriptionLayouts.empty() && ! NeedsScrollbar())
-            return 0.0f;
-        return (std::max)(0.0f, contentHeightDip - menuHeightDip);
+            return 0.0;
+        return Detail::ListScrollableExtent(rows, menuHeightDip, kMenuPaddingTopDip, kMenuPaddingBottomDip);
     }
 
+    [[nodiscard]] float GetScrollExtent() const noexcept
+    {
+        return static_cast<float>(ScrollableExtentDip());
+    }
+
+    // The offset is kept in float (paint, the hit test and the accessibility bounds subtract it from float rectangles): an
+    // offset computed in double (here, and in EnsureItemVisible) is rounded to float once, when it is stored.
     void ClampScrollOffset() noexcept
     {
-        scrollOffsetDip = (std::clamp)(scrollOffsetDip, 0.0f, GetScrollExtent());
+        scrollOffsetDip = static_cast<float>(Detail::ClampListOffset(scrollOffsetDip, ScrollableExtentDip()));
     }
 
     [[nodiscard]] D2D1_RECT_F GetViewportRect() const noexcept
@@ -1121,41 +1161,64 @@ struct MenuPopup
         return NeedsScrollbar() ? menuWidthDip - kScrollbarThicknessDip : menuWidthDip;
     }
 
-    void RebuildItemOffsets()
+    // One pass over the items, O(n) once per build: every row that is not a standard row of the theme's height (a separator,
+    // a header, a slider, a described row measured late) is set in index order, which appends (O(1) amortised) and
+    // allocates only for those rows. Rows measured late take one more build rather than a SetExtent each (O(E) each).
+    void RebuildRows()
     {
         const ThemePalette& theme   = host.GetTheme();
         const float itemHeightDip   = ResolveMenuItemHeightDip(theme);
         const float headerHeightDip = ResolveMenuHeaderHeightDip(theme);
 
-        itemOffsetsDip.clear();
-        itemOffsetsDip.reserve(itemCount + 1u);
-        float offset = kMenuPaddingTopDip;
-        itemOffsetsDip.push_back(offset);
+        rows = Detail::ListExtents(itemCount, itemHeightDip);
         for (size_t i = 0; i < itemCount; ++i)
         {
+            float extent = itemHeightDip;
             switch (items[i].kind)
             {
-                case MenuItemKind::Separator: offset += kSeparatorHeightDip; break;
-                case MenuItemKind::Header: offset += headerHeightDip; break;
-                case MenuItemKind::Slider: offset += kSliderItemHeightDip; break;
+                case MenuItemKind::Separator: extent = kSeparatorHeightDip; break;
+                case MenuItemKind::Header: extent = headerHeightDip; break;
+                case MenuItemKind::Slider: extent = kSliderItemHeightDip; break;
                 case MenuItemKind::Standard:
                 case MenuItemKind::Toggle:
                 case MenuItemKind::Radio:
                 case MenuItemKind::Info:
-                    offset += ! descriptionLayouts.empty() && descriptionLayouts[i].heightDip > 0.0f ? descriptionLayouts[i].heightDip : itemHeightDip;
+                    extent = ! descriptionLayouts.empty() && descriptionLayouts[i].heightDip > 0.0f ? descriptionLayouts[i].heightDip : itemHeightDip;
                     break;
             }
-            itemOffsetsDip.push_back(offset);
+            if (extent != itemHeightDip)
+                rows.SetExtent(i, extent);
         }
+    }
+
+    [[nodiscard]] bool HasRows() const noexcept
+    {
+        return rows.Count() == itemCount;
+    }
+
+    // The content height the rows give: the rows and the padding at both ends.
+    [[nodiscard]] float RowsContentHeightDip() const noexcept
+    {
+        return static_cast<float>(kMenuPaddingTopDip + rows.Total() + kMenuPaddingBottomDip);
     }
 
     [[nodiscard]] D2D1_RECT_F GetItemRect(size_t index, float widthDip) const noexcept
     {
-        if (index >= itemCount || itemOffsetsDip.size() != itemCount + 1u)
+        if (index >= itemCount || ! HasRows())
         {
             return D2D1::RectF();
         }
-        return D2D1::RectF(kMenuBorderDip, itemOffsetsDip[index], widthDip - kMenuBorderDip, itemOffsetsDip[index + 1u]);
+        const double top = kMenuPaddingTopDip + rows.TopOf(index);
+        return D2D1::RectF(kMenuBorderDip, static_cast<float>(top), widthDip - kMenuBorderDip, static_cast<float>(top + rows.ExtentOf(index)));
+    }
+
+    // The first row the paint reads at the current offset: the row whose span holds the offset (0 above the first row,
+    // itemCount past the last).
+    [[nodiscard]] size_t FindFirstPaintedItem() const noexcept
+    {
+        if (! HasRows())
+            return 0u;
+        return static_cast<size_t>(rows.ItemsIn(static_cast<double>(scrollOffsetDip) - kMenuPaddingTopDip, menuHeightDip).first);
     }
 
     [[nodiscard]] RECT GetInteractiveScreenRect() const noexcept
@@ -1187,30 +1250,26 @@ struct MenuPopup
 
     void EnsureItemVisible(size_t index) noexcept
     {
-        const D2D1_RECT_F itemRect = GetItemRect(index, GetContentWidthDip());
-        if (itemRect.bottom <= itemRect.top || ! NeedsScrollbar())
+        if (index >= itemCount || ! HasRows() || ! NeedsScrollbar())
+        {
+            return;
+        }
+        const double rowExtent = rows.ExtentOf(index);
+        if (! (rowExtent > 0.0))
         {
             return;
         }
 
         // Before the first navigable row and after the last there is only padding, headers and separators, so reaching
-        // either row (Home, End or a wrapping arrow) brings that edge of the menu into view with it when both fit.
-        float revealTop    = FindFirstNavigableItem() == index ? 0.0f : itemRect.top;
-        float revealBottom = FindLastNavigableItem() == index ? (std::max)(itemRect.bottom, contentHeightDip) : itemRect.bottom;
-        if (revealBottom - revealTop > menuHeightDip)
-        {
-            revealTop    = itemRect.top;
-            revealBottom = itemRect.bottom;
-        }
-        if (revealBottom - revealTop > menuHeightDip || revealTop < scrollOffsetDip)
-        {
-            scrollOffsetDip = revealTop;
-        }
-        else if (revealBottom > (scrollOffsetDip + menuHeightDip))
-        {
-            scrollOffsetDip = revealBottom - menuHeightDip;
-        }
-        ClampScrollOffset();
+        // either row (Home, End or a wrapping arrow) brings that edge of the menu into view with it when both fit. The list
+        // has no padding: its offset is the popup's less the top padding, and the edges are margins around the row.
+        const double rowTop    = rows.TopOf(index);
+        const double rowBottom = rowTop + rowExtent;
+        const double before    = FindFirstNavigableItem() == index ? kMenuPaddingTopDip + rowTop : 0.0;
+        const double after     = FindLastNavigableItem() == index ? (rows.Total() - rowBottom) + kMenuPaddingBottomDip : 0.0;
+        const double revealed =
+            Detail::ListOffsetToRevealWithMargins(rows, index, static_cast<double>(scrollOffsetDip) - kMenuPaddingTopDip, menuHeightDip, before, after);
+        scrollOffsetDip = static_cast<float>(Detail::ClampListOffset(revealed + kMenuPaddingTopDip, ScrollableExtentDip()));
     }
 
     [[nodiscard]] std::optional<size_t> FindNextNavigableItem(size_t from, bool forward) const noexcept
@@ -1365,7 +1424,15 @@ struct MenuController
     bool ignoreInitialRightButtonUp = false;
     bool leftButtonDownInPopup      = false;
     bool rightButtonDownInPopup     = false;
-    bool cursorChosen               = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
+    // W5.8: the touch or pen contact whose press opened the menu (its lift is the initial release: it uses up that ignored
+    // release and does nothing else, W5.8 review 6), and the latest one the loop routed a press for (its lift is routed as a
+    // button release). Any other contact's lift only ends its own gesture.
+    uint32_t openingContactId = 0u;
+    uint32_t loopContactId    = 0u;
+    // Whether the opening contact presses the secondary button, as its host decided at its press (W5.8 review 6): its lift
+    // keeps that button when the host no longer knows it, whatever the barrel state at the lift.
+    bool openingSecondButton = false;
+    bool cursorChosen        = false; // The menu set or forwarded a cursor; closing lets the window re-choose.
     std::optional<POINT> cursorForwardPoint;
     std::optional<POINT> lastPointerScreenPoint;
     std::optional<POINT> lastRootSwitchPointerScreenPoint;
@@ -1459,6 +1526,38 @@ struct MenuController
 #if DXUI_ENABLE_DIAGNOSTICS
 std::atomic<ContextMenuModalLoopPeekHook> g_menuModalLoopPeekHook{nullptr};
 std::atomic<void*> g_menuModalLoopPeekHookContext{nullptr};
+
+// DebugPostMenuLoopMessageForTest's messages, oldest first: a fixed ring, so neither side allocates.
+struct MenuLoopReplayQueue
+{
+    MenuLoopReplayQueue()                                      = default;
+    MenuLoopReplayQueue(const MenuLoopReplayQueue&)            = delete;
+    MenuLoopReplayQueue(MenuLoopReplayQueue&&)                 = delete;
+    MenuLoopReplayQueue& operator=(const MenuLoopReplayQueue&) = delete;
+    MenuLoopReplayQueue& operator=(MenuLoopReplayQueue&&)      = delete;
+    ~MenuLoopReplayQueue()                                     = default;
+
+    std::mutex lock;
+    std::array<MSG, 8u> messages{};
+    size_t first = 0u;
+    size_t count = 0u;
+};
+MenuLoopReplayQueue g_menuLoopReplay;
+
+// The loop retrieved a replay message: `msg` becomes the oldest queued message. False when none is queued.
+[[nodiscard]] bool TakeMenuLoopReplayMessage(MSG& msg) noexcept
+{
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    if (g_menuLoopReplay.count == 0u)
+        return false;
+    MSG queued             = g_menuLoopReplay.messages[g_menuLoopReplay.first];
+    g_menuLoopReplay.first = (g_menuLoopReplay.first + 1u) % g_menuLoopReplay.messages.size();
+    --g_menuLoopReplay.count;
+    if (queued.time == 0u)
+        queued.time = msg.time;
+    msg = queued;
+    return true;
+}
 #endif
 
 // Removes the first `message` queued for a popup of the chain, root first. PeekMessageW first runs the handlers of messages
@@ -2707,7 +2806,7 @@ struct MenuDescriptionPreparation
     const bool hasDescriptions = std::any_of(popup.items, popup.items + popup.itemCount, HasMenuDescription);
     if (! hasDescriptions)
     {
-        popup.RebuildItemOffsets();
+        popup.RebuildRows();
         return true;
     }
     try
@@ -2771,8 +2870,8 @@ struct MenuDescriptionPreparation
         }
         popup.descriptionLayouts = std::move(prepared);
         popup.liveRowLayouts     = Detail::LiveResourceCount(Detail::LiveResource::MenuRowLayout, layoutCount);
-        popup.RebuildItemOffsets();
-        popup.contentHeightDip = popup.itemOffsetsDip.back() + kMenuPaddingBottomDip;
+        popup.RebuildRows();
+        popup.contentHeightDip = popup.RowsContentHeightDip();
         ++popup.descriptionPreparationCount;
         return true;
     }
@@ -2819,8 +2918,8 @@ struct MenuDescriptionPreparation
         {
             Failure::FailAllocation();
         }
-        popup.RebuildItemOffsets();
-        popup.contentHeightDip = popup.itemOffsetsDip.back() + kMenuPaddingBottomDip;
+        popup.RebuildRows();
+        popup.contentHeightDip = popup.RowsContentHeightDip();
         ++popup.descriptionPreparationCount;
     }
     sizeDip.height = popup.contentHeightDip;
@@ -2963,18 +3062,18 @@ struct MenuDescriptionPreparation
     }
 
     const float contentY = pointDip.y + popup.scrollOffsetDip - popup.shadowMargins.topDip;
-    if (pointDip.x < popup.shadowMargins.leftDip || pointDip.x >= popup.shadowMargins.leftDip + popup.GetContentWidthDip() ||
-        popup.itemOffsetsDip.size() != popup.itemCount + 1u)
+    if (pointDip.x < popup.shadowMargins.leftDip || pointDip.x >= popup.shadowMargins.leftDip + popup.GetContentWidthDip() || ! popup.HasRows())
     {
         return std::nullopt;
     }
 
-    const auto upper = std::upper_bound(popup.itemOffsetsDip.begin(), popup.itemOffsetsDip.end(), contentY);
-    if (upper == popup.itemOffsetsDip.begin() || upper == popup.itemOffsetsDip.end())
+    // The padding above the first row and below the last holds no row.
+    const double rowsY = static_cast<double>(contentY) - kMenuPaddingTopDip;
+    if (! (rowsY >= 0.0 && rowsY < popup.rows.Total()))
     {
         return std::nullopt;
     }
-    const size_t index = static_cast<size_t>(std::distance(popup.itemOffsetsDip.begin(), upper) - 1);
+    const size_t index = static_cast<size_t>(popup.rows.ItemAt(rowsY).index);
     return popup.IsNavigableItem(index) ? std::optional<size_t>{index} : std::nullopt;
 }
 
@@ -3085,7 +3184,7 @@ public:
         const float surfaceTop        = surfaceRect.top;
 
         // Background
-        const MenuSurfaceMaterialStyle material = ResolveMenuSurfaceMaterialStyle(theme, style);
+        const MenuSurfaceMaterialStyle material = ResolveMenuPopupWindowMaterial(theme, style, popup->usesSystemBackdrop, popup->usesAppBackdropBlur);
         ID2D1Bitmap1* const backdrop            = popup->usesAppBackdropBlur && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f
                                                       ? EnsureMenuBackdropBitmap(host, popup->backdropSnapshot)
                                                       : nullptr;
@@ -3100,25 +3199,15 @@ public:
         dc->PushAxisAlignedClip(viewportRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
         // Items
-        size_t firstVisibleItem = 0u;
-        if (popup->itemOffsetsDip.size() == popup->itemCount + 1u)
-        {
-            const auto upper = std::upper_bound(popup->itemOffsetsDip.begin(), popup->itemOffsetsDip.end(), popup->scrollOffsetDip);
-            if (upper != popup->itemOffsetsDip.begin())
-            {
-                firstVisibleItem = static_cast<size_t>(std::distance(popup->itemOffsetsDip.begin(), upper) - 1);
-                firstVisibleItem = (std::min)(firstVisibleItem, popup->itemCount);
-            }
-        }
+        const size_t firstVisibleItem = popup->FindFirstPaintedItem();
 
         size_t paintedItemCount = 0u;
         for (size_t i = firstVisibleItem; i < popup->itemCount; ++i)
         {
-            const auto& item       = popup->items[i];
-            const float y          = popup->itemOffsetsDip.size() == popup->itemCount + 1u ? popup->itemOffsetsDip[i] : kMenuPaddingTopDip;
-            const float itemHeight = popup->itemOffsetsDip.size() == popup->itemCount + 1u ? popup->itemOffsetsDip[i + 1u] - y : itemHeightDip;
-
-            const D2D1_RECT_F itemRect        = D2D1::RectF(kMenuBorderDip, y, contentWidth - kMenuBorderDip, y + itemHeight);
+            const auto& item = popup->items[i];
+            const D2D1_RECT_F itemRect =
+                popup->HasRows() ? popup->GetItemRect(i, contentWidth)
+                                 : D2D1::RectF(kMenuBorderDip, kMenuPaddingTopDip, contentWidth - kMenuBorderDip, kMenuPaddingTopDip + itemHeightDip);
             const D2D1_RECT_F visibleItemRect = D2D1::RectF(surfaceLeft + itemRect.left,
                                                             surfaceTop + itemRect.top - popup->scrollOffsetDip,
                                                             surfaceLeft + itemRect.right,
@@ -3143,7 +3232,10 @@ public:
                 auto* brush           = host.GetSolidBrush(style.separatorColor);
                 if (brush)
                 {
-                    dc->DrawLine(D2D1::Point2F(lineLeft, lineY), D2D1::Point2F(lineRight, lineY), brush, 1.0f);
+                    dc->DrawLine(D2D1::Point2F(lineLeft, HairlineCenterDip(host, lineY)),
+                                 D2D1::Point2F(lineRight, HairlineCenterDip(host, lineY)),
+                                 brush,
+                                 HairlineWidthDip(host));
                 }
                 continue;
             }
@@ -3271,7 +3363,9 @@ public:
                     dc->FillRoundedRectangle(thumbRect, activeBrush);
                     if (auto* thumbBorderBrush = host.GetSolidBrush(textColor))
                     {
-                        dc->DrawRoundedRectangle(thumbRect, thumbBorderBrush, 1.0f);
+                        // W5.13: a hairline inside the thumb's snapped edges.
+                        const HairlineBorder thumbBorder = ResolveHairlineBorder(host, thumbRect.rect, kSliderStopCornerRadiusDip);
+                        dc->DrawRoundedRectangle(thumbBorder.stroke, thumbBorderBrush, thumbBorder.widthDip);
                     }
                 }
 
@@ -3694,111 +3788,12 @@ void SynchronizeMenuAccessibility(MenuPopup& popup) noexcept
 
 [[nodiscard]] RECT ComputePopupWindowRect(const RECT& surfaceRectPx, const MenuPopupShadowMargins& shadowMargins, UINT dpi) noexcept
 {
-    const int shadowLeftPx   = DipExtentToPixels(shadowMargins.leftDip, dpi);
-    const int shadowTopPx    = DipExtentToPixels(shadowMargins.topDip, dpi);
-    const int shadowRightPx  = DipExtentToPixels(shadowMargins.rightDip, dpi);
-    const int shadowBottomPx = DipExtentToPixels(shadowMargins.bottomDip, dpi);
+    const int shadowLeftPx   = DipMarginToPixels(shadowMargins.leftDip, dpi);
+    const int shadowTopPx    = DipMarginToPixels(shadowMargins.topDip, dpi);
+    const int shadowRightPx  = DipMarginToPixels(shadowMargins.rightDip, dpi);
+    const int shadowBottomPx = DipMarginToPixels(shadowMargins.bottomDip, dpi);
 
     return RECT{surfaceRectPx.left - shadowLeftPx, surfaceRectPx.top - shadowTopPx, surfaceRectPx.right + shadowRightPx, surfaceRectPx.bottom + shadowBottomPx};
-}
-
-[[nodiscard]] wil::unique_hrgn CreateMenuPopupWindowRegion(const MenuPopupShadowMargins& shadowMargins, UINT dpi, int widthPx, int heightPx) noexcept
-{
-    if (widthPx <= 0 || heightPx <= 0)
-    {
-        return nullptr;
-    }
-
-    const int menuCornerRadiusPx = DipExtentToPixels(kMenuCornerRadiusDip, dpi);
-    const int shadowLeftPx       = DipExtentToPixels(shadowMargins.leftDip, dpi);
-    const int shadowTopPx        = DipExtentToPixels(shadowMargins.topDip, dpi);
-    const int shadowRightPx      = DipExtentToPixels(shadowMargins.rightDip, dpi);
-    const int shadowBottomPx     = DipExtentToPixels(shadowMargins.bottomDip, dpi);
-
-    const int topLeftRadiusXPx     = (std::clamp)(menuCornerRadiusPx + shadowLeftPx, 1, widthPx);
-    const int topLeftRadiusYPx     = (std::clamp)(menuCornerRadiusPx + shadowTopPx, 1, heightPx);
-    const int topRightRadiusXPx    = (std::clamp)(menuCornerRadiusPx + shadowRightPx, 1, widthPx);
-    const int topRightRadiusYPx    = (std::clamp)(menuCornerRadiusPx + shadowTopPx, 1, heightPx);
-    const int bottomLeftRadiusXPx  = (std::clamp)(menuCornerRadiusPx + shadowLeftPx, 1, widthPx);
-    const int bottomLeftRadiusYPx  = (std::clamp)(menuCornerRadiusPx + shadowBottomPx, 1, heightPx);
-    const int bottomRightRadiusXPx = (std::clamp)(menuCornerRadiusPx + shadowRightPx, 1, widthPx);
-    const int bottomRightRadiusYPx = (std::clamp)(menuCornerRadiusPx + shadowBottomPx, 1, heightPx);
-
-    wil::unique_hrgn region(CreateRectRgn(0, 0, widthPx, heightPx));
-    if (! region)
-    {
-        return nullptr;
-    }
-
-    const auto subtractCornerCutout =
-        [&](int boxLeft, int boxTop, int boxRight, int boxBottom, int ellipseLeft, int ellipseTop, int ellipseRight, int ellipseBottom) noexcept
-    {
-        if (boxRight <= boxLeft || boxBottom <= boxTop)
-        {
-            return true;
-        }
-
-        wil::unique_hrgn cornerBox(CreateRectRgn(boxLeft, boxTop, boxRight, boxBottom));
-        wil::unique_hrgn ellipse(CreateEllipticRgn(ellipseLeft, ellipseTop, ellipseRight, ellipseBottom));
-        wil::unique_hrgn quarter(CreateRectRgn(0, 0, 0, 0));
-        wil::unique_hrgn cutout(CreateRectRgn(0, 0, 0, 0));
-        if (! cornerBox || ! ellipse || ! quarter || ! cutout)
-        {
-            return false;
-        }
-
-        if (CombineRgn(quarter.get(), cornerBox.get(), ellipse.get(), RGN_AND) == ERROR)
-        {
-            return false;
-        }
-
-        if (CombineRgn(cutout.get(), cornerBox.get(), quarter.get(), RGN_DIFF) == ERROR)
-        {
-            return false;
-        }
-
-        return CombineRgn(region.get(), region.get(), cutout.get(), RGN_DIFF) != ERROR;
-    };
-
-    if (! subtractCornerCutout(0, 0, topLeftRadiusXPx, topLeftRadiusYPx, 0, 0, topLeftRadiusXPx * 2, topLeftRadiusYPx * 2) ||
-        ! subtractCornerCutout(
-            widthPx - topRightRadiusXPx, 0, widthPx, topRightRadiusYPx, widthPx - (topRightRadiusXPx * 2), 0, widthPx, topRightRadiusYPx * 2) ||
-        ! subtractCornerCutout(
-            0, heightPx - bottomLeftRadiusYPx, bottomLeftRadiusXPx, heightPx, 0, heightPx - (bottomLeftRadiusYPx * 2), bottomLeftRadiusXPx * 2, heightPx) ||
-        ! subtractCornerCutout(widthPx - bottomRightRadiusXPx,
-                               heightPx - bottomRightRadiusYPx,
-                               widthPx,
-                               heightPx,
-                               widthPx - (bottomRightRadiusXPx * 2),
-                               heightPx - (bottomRightRadiusYPx * 2),
-                               widthPx,
-                               heightPx))
-    {
-        return nullptr;
-    }
-
-    return region;
-}
-
-void ApplyMenuPopupWindowRegion(HWND hwnd, const MenuPopupShadowMargins& shadowMargins, UINT dpi, int widthPx, int heightPx) noexcept
-{
-    if (! hwnd || widthPx <= 0 || heightPx <= 0)
-    {
-        return;
-    }
-
-    wil::unique_hrgn region = CreateMenuPopupWindowRegion(shadowMargins, dpi, widthPx, heightPx);
-    if (! region)
-    {
-        return;
-    }
-
-    if (SetWindowRgn(hwnd, region.get(), FALSE) == 0)
-    {
-        Debug::Warning(L"DxUi::ContextMenu: SetWindowRgn failed for popup host");
-        return;
-    }
-    static_cast<void>(region.release());
 }
 
 [[nodiscard]] UINT ResolveMenuPopupMessageDpi(HWND hwnd, UINT msg, WPARAM wp) noexcept
@@ -3834,28 +3829,6 @@ void ApplyMenuPopupWindowRegion(HWND hwnd, const MenuPopupShadowMargins& shadowM
     return ConstrainPopupSurfaceRectToWorkArea(topLeft, widthPx, heightPx, mi.rcWork);
 }
 
-void RefreshMenuPopupBackdrop(MenuPopup& popup, const RECT& surfaceRectPx) noexcept
-{
-    popup.backdropSnapshot    = {};
-    popup.usesAppBackdropBlur = false;
-
-    const MenuItemVisualStyle itemStyle     = ResolveMenuVisualStyle(popup.host.GetTheme());
-    const MenuSurfaceMaterialStyle material = ResolveMenuSurfaceMaterialStyle(popup.host.GetTheme(), itemStyle);
-    if (material.backdropOpacity <= 0.0f || material.backdropBlurDip <= 0.0f)
-    {
-        return;
-    }
-
-    const auto backdropStartedAt = std::chrono::steady_clock::now();
-    popup.usesAppBackdropBlur    = CaptureBackdropScreenRegion(surfaceRectPx, popup.backdropSnapshot.capture, L"Menu");
-    Debug::Perf::Emit(L"dxui.menu.backdrop_capture_us",
-                      popup.isSubmenu ? L"submenu_dpi" : L"root_dpi",
-                      Debug::Perf::ElapsedUs(backdropStartedAt),
-                      static_cast<uint64_t>(surfaceRectPx.right - surfaceRectPx.left),
-                      static_cast<uint64_t>(surfaceRectPx.bottom - surfaceRectPx.top),
-                      popup.usesAppBackdropBlur ? S_OK : E_FAIL);
-}
-
 void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWindowRect) noexcept
 {
     if (! popup.hwnd || IsWindow(popup.hwnd) == FALSE || dpi == 0u)
@@ -3868,13 +3841,13 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
 
     bool hostDpiHandled = false;
     static_cast<void>(popup.host.HandleMessage(popup.hwnd, WM_DPICHANGED, MAKEWPARAM(static_cast<WORD>(dpi), static_cast<WORD>(dpi)), 0, hostDpiHandled));
-    popup.RebuildItemOffsets();
+    popup.RebuildRows();
 
     POINT surfaceTopLeft{popup.surfaceRectPx.left, popup.surfaceRectPx.top};
     if (suggestedWindowRect)
     {
-        surfaceTopLeft.x = suggestedWindowRect->left + DipExtentToPixels(popup.shadowMargins.leftDip, dpi);
-        surfaceTopLeft.y = suggestedWindowRect->top + DipExtentToPixels(popup.shadowMargins.topDip, dpi);
+        surfaceTopLeft.x = suggestedWindowRect->left + DipMarginToPixels(popup.shadowMargins.leftDip, dpi);
+        surfaceTopLeft.y = suggestedWindowRect->top + DipMarginToPixels(popup.shadowMargins.topDip, dpi);
     }
 
     D2D1_SIZE_F sizeDip                  = ComputeMenuSize(popup.items, popup.itemCount, popup.host, &popup.acceleratorColumnWidthDip, &popup.hasSubmenuItems);
@@ -3919,12 +3892,10 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
         popup.EnsureItemVisible(*popup.keyboardIndex);
 
     SetWindowPos(popup.hwnd, HWND_TOP, windowRect.left, windowRect.top, windowWidthPx, windowHeightPx, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    ApplyMenuPopupWindowRegion(popup.hwnd, popup.shadowMargins, dpi, windowWidthPx, windowHeightPx);
     if (Control* const root = popup.host.GetRoot())
     {
         root->SetBounds(D2D1::RectF(0.0f, 0.0f, popup.windowWidthDip, popup.windowHeightDip));
     }
-    RefreshMenuPopupBackdrop(popup, surfaceRectPx);
     SynchronizeMenuAccessibility(popup);
     popup.host.Invalidate();
 
@@ -4046,11 +4017,10 @@ bool CreateMenuPopupWindow(MenuController& controller,
             DestroyMenuPopupWindow(*popup);
     });
     popup->host.SetTheme(controller.theme);
-    popup->RebuildItemOffsets();
-    // Popup menus stay fully app-rendered even on the transparent composition host.
-    // Applying a DWM system backdrop here pulls in OS palette colors that do not match
-    // custom consumer themes, so the popup HWND intentionally stays backdrop-free.
-    popup->usesSystemBackdrop = false;
+    popup->RebuildRows();
+    // W5.12 (A12): the popup window takes the DWM transient backdrop and DWM's corners, border and shadow around its tight
+    // bounds; nothing of the screen is captured. Its own surface draws the theme's fill over the backdrop.
+    popup->usesSystemBackdrop = ApplyPopupWindowSystemBackdrop(hwnd, controller.theme.dark);
 
     // Compute menu size
     D2D1_SIZE_F sizeDip                  = ComputeMenuSize(items, itemCount, popup->host, &popup->acceleratorColumnWidthDip, &popup->hasSubmenuItems);
@@ -4094,20 +4064,6 @@ bool CreateMenuPopupWindow(MenuController& controller,
     popup->contentHeightDip      = sizeDip.height;
     popup->ClampScrollOffset();
 
-    const MenuItemVisualStyle popupItemStyle     = ResolveMenuVisualStyle(controller.theme);
-    const MenuSurfaceMaterialStyle popupMaterial = ResolveMenuSurfaceMaterialStyle(controller.theme, popupItemStyle);
-    if (popupMaterial.backdropOpacity > 0.0f && popupMaterial.backdropBlurDip > 0.0f)
-    {
-        const auto backdropStartedAt = std::chrono::steady_clock::now();
-        popup->usesAppBackdropBlur   = CaptureBackdropScreenRegion(surfaceRectPx, popup->backdropSnapshot.capture, L"Menu");
-        Debug::Perf::Emit(L"dxui.menu.backdrop_capture_us",
-                          isSubmenu ? L"submenu" : L"root",
-                          Debug::Perf::ElapsedUs(backdropStartedAt),
-                          static_cast<uint64_t>(surfaceRectPx.right - surfaceRectPx.left),
-                          static_cast<uint64_t>(surfaceRectPx.bottom - surfaceRectPx.top),
-                          popup->usesAppBackdropBlur ? S_OK : E_FAIL);
-    }
-
     // Create the content control
     auto content   = std::make_unique<MenuContentControl>();
     content->popup = popup.get();
@@ -4131,7 +4087,6 @@ bool CreateMenuPopupWindow(MenuController& controller,
         // deferred async finalization or the unpublished controller's destructor tears it down.
         return false;
     }
-    ApplyMenuPopupWindowRegion(hwnd, registeredPopup->shadowMargins, registeredPopup->dpi, widthPx, heightPx);
     if (! registeredPopup->keyboardIndex.has_value())
     {
         POINT cursorScreen{};
@@ -5193,6 +5148,9 @@ void TraceMenuPointerRoute(MenuController& controller,
     {
         if (targetPopup && targetPopup->NeedsScrollbar())
         {
+            // A notch scrolls one item and a fraction of a notch its share of one, at once (a precision touchpad keeps every
+            // pixel). The step stays one standard row whatever rows it crosses (the menu's own rule); the clamp is the rows'
+            // extents' (W10.1).
             const float previousScrollOffsetDip = targetPopup->scrollOffsetDip;
             const short wheelDelta              = GET_WHEEL_DELTA_WPARAM(event.wParam);
             const float steps                   = static_cast<float>(wheelDelta) / static_cast<float>(WHEEL_DELTA);
@@ -5969,6 +5927,13 @@ void RunMenuModalLoop(MenuController& controller)
     controller.ignoreInitialRightButtonUp = controller.sessionCallbacks.ignoreInitialRightButtonUp || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
     controller.leftButtonDownInPopup      = false;
     controller.rightButtonDownInPopup     = false;
+    // W5.8 review 5 M-a: the contact whose press opened the menu is still down, as a mouse button would be: its lift is the
+    // initial release, ignored (the menu stays open), and reaches no window.
+    controller.openingSecondButton = false;
+    controller.openingContactId    = MenuLoopOpeningContact(controller.ownerHwnd, &controller.openingSecondButton);
+    controller.loopContactId       = 0u;
+    if (controller.openingContactId != 0u)
+        (controller.openingSecondButton ? controller.ignoreInitialRightButtonUp : controller.ignoreInitialLeftButtonUp) = true;
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup loop-initial-up-filter left={} right={} asyncLeft={} asyncRight={}",
                     controller.ignoreInitialLeftButtonUp ? L"true" : L"false",
                     controller.ignoreInitialRightButtonUp ? L"true" : L"false",
@@ -6095,6 +6060,11 @@ void RunMenuModalLoop(MenuController& controller)
             continue;
         }
 
+#if DXUI_ENABLE_DIAGNOSTICS
+        // Tests only: the oldest message a test queued stands in for the replay message that announced it.
+        if (WndMsg::MenuLoopDebugReplay().Matches(msg.message) && ! TakeMenuLoopReplayMessage(msg))
+            continue;
+#endif
         if (msg.message == WM_QUIT)
         {
             flushRepeatedMessageTrace();
@@ -6189,6 +6159,90 @@ void RunMenuModalLoop(MenuController& controller)
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             continue;
+        }
+
+        // W5.8: a window host handles touch and pen itself, so Windows no longer promotes a contact on a window of this thread
+        // to the mouse messages this loop routes. While the loop runs, a touch or pen contact on any window but a popup goes
+        // through the router as the mouse would (a press outside every popup dismisses the menu) and is eaten, never reaching
+        // the controls behind the menu: its press as the button press, its moves in contact as moves, and its lift as the
+        // button release, after which the window's host learns silently that the contact lifted (a press handler that ran
+        // this loop then takes no capture for it). A hovering pen's messages are eaten: no hover and no tooltip behind the
+        // menu. The rest of a contact whose press the loop ate reaches the host untracked and is consumed there.
+        if ((msg.message == WM_POINTERDOWN || msg.message == WM_POINTERUPDATE || msg.message == WM_POINTERUP || msg.message == WM_POINTERENTER ||
+             msg.message == WM_POINTERLEAVE) &&
+            msg.hwnd != nullptr)
+        {
+            const UINT32 pointerId = GET_POINTERID_WPARAM(msg.wParam);
+            Detail::PointerSample sample;
+            if (Detail::ReadPointerSample(pointerId, sample) && (sample.type == PT_TOUCH || sample.type == PT_PEN))
+            {
+                const bool inContact = (sample.info.pointerFlags & POINTER_FLAG_INCONTACT) != 0u;
+                // W5.8 review 4: a window no DxUi host serves (an embedding application's, a foreign child) still receives
+                // the end of a contact (its lift, its leave) after the loop has used it, so a gesture that began there before
+                // the menu opened is not left half open. A press there keeps dismissing the menu and is eaten.
+                const bool foreignWindow = ! IsThreadWindowHost(msg.hwnd);
+                if (msg.message == WM_POINTERENTER || msg.message == WM_POINTERLEAVE || (msg.message == WM_POINTERUPDATE && ! inContact))
+                {
+                    if (msg.message == WM_POINTERLEAVE && foreignWindow)
+                        DispatchMessageW(&msg);
+                    continue;
+                }
+                // W5.8 review 4: only the lift of the contact whose press opened the menu, or of one whose press this loop
+                // routed, is a button release here (it may use up the ignored initial release). Another contact that was down
+                // before the menu opened ends its own gesture at its lift and is not routed.
+                // W5.8 review 5 M-a: the opening contact's lift is the initial release, told to its host silently (whichever
+                // host delivered its press) and reaches no window: the application never sees the release of the press that
+                // opened the menu, as with the mouse. W5.8 review 6: it is recognised by its id and does nothing else in the
+                // menu (no row invoked, nothing dismissed), even while another press began in a popup; it uses up the ignored
+                // release of its button, which keeps the button taken at the loop's start when its host no longer knows it (a
+                // capture change or a cancel ended it there), not the barrel state at the lift (L3).
+                if (msg.message == WM_POINTERUP && pointerId != 0u && pointerId == controller.openingContactId)
+                {
+                    const bool openingSecond = TakeMenuLoopOpeningContactLift(controller.ownerHwnd, pointerId).value_or(controller.openingSecondButton);
+                    (openingSecond ? controller.ignoreInitialRightButtonUp : controller.ignoreInitialLeftButtonUp) = false;
+                    controller.openingContactId                                                                    = 0u;
+                    continue;
+                }
+                if (msg.message == WM_POINTERUP && pointerId != controller.loopContactId)
+                {
+                    static_cast<void>(TakeMenuLoopContactLift(msg.hwnd, pointerId));
+                    if (foreignWindow && IsWindow(msg.hwnd) != FALSE)
+                        DispatchMessageW(&msg);
+                    continue;
+                }
+                if (msg.message == WM_POINTERDOWN)
+                    controller.loopContactId = pointerId;
+                bool secondButton = sample.type == PT_PEN && (sample.pen.penFlags & PEN_FLAG_BARREL) != 0u;
+                if (msg.message == WM_POINTERUP)
+                    secondButton = TakeMenuLoopContactLift(msg.hwnd, pointerId).value_or(secondButton);
+                const MenuPointerKind kind = msg.message == WM_POINTERDOWN ? (secondButton ? MenuPointerKind::RightDown : MenuPointerKind::LeftDown)
+                                             : msg.message == WM_POINTERUP ? (secondButton ? MenuPointerKind::RightUp : MenuPointerKind::LeftUp)
+                                                                           : MenuPointerKind::Move;
+                const UINT buttons         = msg.message == WM_POINTERUP ? 0u : (secondButton ? static_cast<UINT>(MK_RBUTTON) : static_cast<UINT>(MK_LBUTTON));
+                POINT client               = sample.info.ptPixelLocation;
+                static_cast<void>(ScreenToClient(msg.hwnd, &client)); // as a mouse message's lParam
+                const MenuPointerEvent event{
+                    .source               = MenuInputSource::ModalMessage,
+                    .kind                 = kind,
+                    .hwnd                 = msg.hwnd,
+                    .screenPoint          = sample.info.ptPixelLocation,
+                    .messageTime          = msg.time,
+                    .wParam               = static_cast<WPARAM>(buttons),
+                    .lParam               = MAKELPARAM(static_cast<short>(client.x), static_cast<short>(client.y)),
+                    .mayInvoke            = true,
+                    .mayDismiss           = true,
+                    .maySwitchRoot        = false,
+                    .mayTakeKeyboardFocus = true,
+                };
+                const MenuInputDisposition disposition = RouteMenuPointerEvent(controller, event);
+                if (msg.message == WM_POINTERUP && foreignWindow && IsWindow(msg.hwnd) != FALSE)
+                    DispatchMessageW(&msg);
+                if (disposition == MenuInputDisposition::Dismissed || disposition == MenuInputDisposition::Invoked)
+                {
+                    break;
+                }
+                continue;
+            }
         }
 
         // Route non-popup mouse messages through the shared menu input router.
@@ -6293,6 +6347,7 @@ void RunMenuModalLoop(MenuController& controller)
             L"menu.loop-release-capture", L"captured={:#x} owner={:#x}", TraceHwndValue(captured), TraceHwndValue(controller.ownerHwnd));
         ReleaseCapture();
     }
+    EndMenuLoopMouseHold(controller.ownerHwnd); // W5.8 review 6: the popup's capture took a held mouse press's release
     DXUI_MENU_TRACE(L"DxUi::MenuTrace Popup loop-end owner={:#x} result={} capture={:#x}",
                     reinterpret_cast<uintptr_t>(controller.ownerHwnd),
                     controller.result.value_or(-1),
@@ -6315,6 +6370,113 @@ void RunMenuModalLoop(MenuController& controller)
 }
 
 } // anonymous namespace
+
+namespace Detail
+{
+// W5.2's animated color registry (DxUi.AnimatedAssignment.h): the row highlight through the menu's own resolvers.
+D2D1_COLOR_F ResolveMenuRowHighlightColor(const ThemePalette& theme) noexcept
+{
+    MenuFlyoutItem item;
+    item.enabled = true;
+    return ResolveMenuItemPaintStyle(theme, ResolveMenuVisualStyle(theme), item, std::wstring_view{}, true).fill;
+}
+
+struct MenuPopupRowsForTest::Popup
+{
+    Popup()                        = default;
+    Popup(const Popup&)            = delete;
+    Popup& operator=(const Popup&) = delete;
+    Popup(Popup&&)                 = delete;
+    Popup& operator=(Popup&&)      = delete;
+    ~Popup()                       = default;
+
+    std::vector<MenuFlyoutItem> items;
+    MenuPopup popup;
+};
+
+MenuPopupRowsForTest::MenuPopupRowsForTest(std::span<const MenuFlyoutItem> items,
+                                           const ThemePalette& theme,
+                                           std::span<const float> lateRowHeightsDip,
+                                           float menuWidthDip,
+                                           float menuHeightDip,
+                                           UINT dpi)
+    : _popup(std::make_unique<Popup>())
+{
+    _popup->items.assign(items.begin(), items.end());
+    MenuPopup& popup = _popup->popup;
+    popup.items      = _popup->items.data();
+    popup.itemCount  = _popup->items.size();
+    popup.dpi        = dpi;
+    popup.host.SetTheme(theme);
+    popup.RebuildRows();
+    if (! lateRowHeightsDip.empty())
+    {
+        popup.descriptionLayouts.resize(popup.itemCount);
+        for (size_t i = 0; i < popup.itemCount && i < lateRowHeightsDip.size(); ++i)
+            popup.descriptionLayouts[i].heightDip = lateRowHeightsDip[i];
+        popup.RebuildRows();
+    }
+    popup.contentHeightDip = popup.RowsContentHeightDip();
+    popup.menuWidthDip     = menuWidthDip;
+    popup.menuHeightDip    = menuHeightDip;
+    popup.ClampScrollOffset();
+}
+
+MenuPopupRowsForTest::~MenuPopupRowsForTest() = default;
+
+float MenuPopupRowsForTest::ContentHeightDip() const noexcept
+{
+    return _popup->popup.contentHeightDip;
+}
+
+bool MenuPopupRowsForTest::NeedsScrollbar() const noexcept
+{
+    return _popup->popup.NeedsScrollbar();
+}
+
+float MenuPopupRowsForTest::ScrollExtentDip() const noexcept
+{
+    return _popup->popup.GetScrollExtent();
+}
+
+float MenuPopupRowsForTest::ScrollOffsetDip() const noexcept
+{
+    return _popup->popup.scrollOffsetDip;
+}
+
+float MenuPopupRowsForTest::SetScrollOffsetDip(float offsetDip) noexcept
+{
+    _popup->popup.scrollOffsetDip = offsetDip;
+    _popup->popup.ClampScrollOffset();
+    return _popup->popup.scrollOffsetDip;
+}
+
+D2D1_RECT_F MenuPopupRowsForTest::ItemRectDip(size_t index) const noexcept
+{
+    return _popup->popup.GetItemRect(index, _popup->popup.GetContentWidthDip());
+}
+
+D2D1_RECT_F MenuPopupRowsForTest::VisibleItemRectDip(size_t index) const noexcept
+{
+    return GetVisibleItemRect(_popup->popup, index);
+}
+
+std::optional<size_t> MenuPopupRowsForTest::HitTest(D2D1_POINT_2F pointDip) const noexcept
+{
+    return HitTestMenuItem(_popup->popup, pointDip);
+}
+
+size_t MenuPopupRowsForTest::FirstPaintedItem() const noexcept
+{
+    return _popup->popup.FindFirstPaintedItem();
+}
+
+float MenuPopupRowsForTest::RevealItem(size_t index) noexcept
+{
+    _popup->popup.EnsureItemVisible(index);
+    return _popup->popup.scrollOffsetDip;
+}
+} // namespace Detail
 
 void DismissAsyncMenusForProcessExit() noexcept
 {
@@ -6663,6 +6825,32 @@ void DebugFailContextMenuDescriptionPreparationForTest(size_t rowIndexPlusOne) n
     g_menuDescriptionPreparationFailureRowPlusOne.store(rowIndexPlusOne, std::memory_order_release);
 }
 
+bool DebugPostMenuLoopMessageForTest(const MSG& message) noexcept
+{
+    const WndMsg::RegisteredMessage replay = WndMsg::MenuLoopDebugReplay();
+    if (! replay || ! message.hwnd)
+        return false;
+    // W5.8 review 5 L-f: one lock across the enqueue, the post (PostMessageW never waits for the receiver) and the rollback,
+    // so a failed post takes back its own message: no other thread enqueued or took one meanwhile.
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    if (g_menuLoopReplay.count == g_menuLoopReplay.messages.size())
+        return false;
+    g_menuLoopReplay.messages[(g_menuLoopReplay.first + g_menuLoopReplay.count) % g_menuLoopReplay.messages.size()] = message;
+    ++g_menuLoopReplay.count;
+    // Posting a registered message is never refused for being a pointer message; a failed post takes back its message.
+    if (PostMessageW(message.hwnd, replay.value, 0u, 0) != FALSE)
+        return true;
+    --g_menuLoopReplay.count;
+    return false;
+}
+
+void DebugClearMenuLoopMessagesForTest() noexcept
+{
+    const std::scoped_lock lock(g_menuLoopReplay.lock);
+    g_menuLoopReplay.first = 0u;
+    g_menuLoopReplay.count = 0u;
+}
+
 void DebugSetContextMenuModalLoopPeekHookForTest(ContextMenuModalLoopPeekHook hook, void* context) noexcept
 {
     // The context first, so the loop never calls a new hook with the previous context.
@@ -6947,7 +7135,16 @@ PopupSurfaceCache* FindMenuPopupSurfaceCache(const Control& control) noexcept
 
 PopupMaterialStyle ResolveMenuPopupMaterialForTest(const ThemePalette& theme) noexcept
 {
-    return ResolveMenuSurfaceMaterialStyle(theme, ResolveMenuVisualStyle(theme));
+    // The menu's material with its shadow: what the shared surface draws for it over content. A menu popup window draws no
+    // shadow of its own since W5.12 (DWM draws it), so the surface tests of W2.4 and W4.9 keep their shadow passes here.
+    PopupMaterialStyle material = ResolveMenuSurfaceMaterialStyle(theme, ResolveMenuVisualStyle(theme));
+    material.drawShadow         = true;
+    return material;
+}
+
+PopupMaterialStyle ResolveMenuPopupWindowMaterialForTest(const ThemePalette& theme, bool systemBackdrop, bool appBackdropBlur) noexcept
+{
+    return ResolveMenuPopupWindowMaterial(theme, ResolveMenuVisualStyle(theme), systemBackdrop, appBackdropBlur);
 }
 
 } // namespace DxUi

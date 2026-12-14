@@ -1,6 +1,6 @@
 # W4.0 retained command list spike: no-go
 
-Plan item `W4.0` of [the performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md): record
+Plan item `W4.0` of [the performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md): record
 `Label`, `Button` and `CardPanel` `Paint` into an `ID2D1CommandList` during preparation, replay it, and judge four go
 criteria. **Decision (the developer's, 23 November 2026): no-go; "proceed with W4.10".** Criterion 3 is not met: on
 hardware, replaying a retained control costs 0.85 to 1.07 of painting it, against at most 0.5. `W4.1` to `W4.9` are not

@@ -286,4 +286,47 @@ template <typename Scene> [[nodiscard]] IncrementalParity::ParityScript<Scene> C
 {
     return {"combo-popup", kComboPopupSeeds, 40u, &BuildComboPopupScene<Scene>, &StepComboPopup<Scene>};
 }
+
+// W5.12: the same script under the Acrylic material, over a label that changes behind the open list. The list blurs the
+// view's own surface while it paints (no screen capture), so both scenes see the same backdrop, and the incremental scene's
+// region frames must equal the fresh scene's whole frames.
+inline constexpr size_t kComboBackdropLabel = kComboSlotCount;
+inline constexpr std::array<uint64_t, 2u> kComboBlurSeeds{0x5EED0251u, 0x5EED0252u};
+
+template <typename Scene> void BuildComboBlurScene(Scene& scene)
+{
+    static_assert(kComboBackdropLabel < IncrementalParity::kParitySlots);
+    DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+    theme.overlayMaterial    = DxUi::OverlayMaterial::Acrylic;
+    scene.Host().SetTheme(theme);
+    auto root               = std::make_unique<DxUi::Panel>();
+    scene.slots[kComboRoot] = root.get();
+    auto* label             = root->AddChild<DxUi::Label>(L"Content behind the list: 0");
+    label->SetBounds(D2D1::RectF(48.0f, 70.0f, 300.0f, 200.0f));
+    scene.slots[kComboBackdropLabel] = label;
+    auto* combo                      = root->AddChild<DxUi::ComboBox>();
+    combo->SetEditable(true);
+    combo->SetAutoOpenOnTextInput(true);
+    combo->SetItems(MakeItems(ItemSet::Mixed, 0x5EED0201u));
+    combo->SetBounds(D2D1::RectF(40.0f, 24.0f, 260.0f, 56.0f));
+    scene.slots[kCombo] = combo;
+    scene.SetRoot(std::move(root));
+    scene.Host().SetFocusControl(combo, false);
+}
+
+template <typename Scene> void StepComboBlur(Scene& scene, Rng& rng, size_t step)
+{
+    if (rng.Below(4u) == 0u)
+    {
+        IncrementalParity::NoteStep("change the content behind the list");
+        static_cast<DxUi::Label*>(scene.slots[kComboBackdropLabel])->SetText(std::format(L"Content behind the list: {} {}", step, rng.Below(1000u)));
+        return;
+    }
+    StepComboPopup(scene, rng, step);
+}
+
+template <typename Scene> [[nodiscard]] IncrementalParity::ParityScript<Scene> ComboBlurScript() noexcept
+{
+    return {"combo-popup-acrylic", kComboBlurSeeds, 40u, &BuildComboBlurScene<Scene>, &StepComboBlur<Scene>};
+}
 } // namespace ComboBoxPopupLayoutTests

@@ -1,5 +1,10 @@
+#include "DxUi.CompositionLayers.h"
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
+#include "DxUi.PageTransition.h"
+#include "DxUi.PanelLayoutGlide.h"
 #include "DxUi.RetainedCaches.h"
+#include "DxUi.ScrollMotion.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +20,7 @@
 #include "Support/Diagnostics.h"
 #include "Support/LayoutScopes.Tests.Hooks.h"
 #include "Support/MeasureCache.Tests.Hooks.h"
+#include "Support/Motion.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
 namespace DxUi
@@ -282,8 +288,17 @@ bool DrawShadowEffectPass(ControlHost& host, const D2D1_RECT_F& targetRect, floa
     }
 
     {
+        // W5.9 round 2d: the mask is recorded in the shape's own space (identity): a command list keeps the world it was recorded
+        // under, and DrawImage below applies the world again (a translated world, as a layer's, put the shadow off by it twice).
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
         dc->SetTarget(mask.get());
-        const auto restoreTarget = wil::scope_exit([&]() noexcept { dc->SetTarget(previousTarget.get()); });
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        const auto restoreTarget = wil::scope_exit([&]() noexcept
+        {
+            dc->SetTarget(previousTarget.get());
+            dc->SetTransform(world);
+        });
 
         dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         if (auto* const maskBrush = host.GetSolidBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))
@@ -378,49 +393,10 @@ constexpr float kSliderTouchHaloRingWidthDip = 2.0f;
     return (std::clamp)(value, 0.0f, 1.0f);
 }
 
-[[nodiscard]] float Lerp(float from, float to, float t) noexcept
-{
-    return from + ((to - from) * ClampUnit(t));
-}
-
-[[nodiscard]] D2D1_RECT_F LerpRect(const D2D1_RECT_F& from, const D2D1_RECT_F& to, float t) noexcept
-{
-    const float clamped = ClampUnit(t);
-    return D2D1::RectF(
-        Lerp(from.left, to.left, clamped), Lerp(from.top, to.top, clamped), Lerp(from.right, to.right, clamped), Lerp(from.bottom, to.bottom, clamped));
-}
-
-[[nodiscard]] float EvaluateCubicBezier1D(float p1, float p2, float t) noexcept
-{
-    const float invT = 1.0f - t;
-    return (3.0f * invT * invT * t * p1) + (3.0f * invT * t * t * p2) + (t * t * t);
-}
-
+// The motion core's solver (W5.1): Newton with a bisection fallback, to within 1e-9 of the input progress.
 [[nodiscard]] float EvaluateCubicBezier(float x1, float y1, float x2, float y2, float t) noexcept
 {
-    const float clamped = ClampUnit(t);
-    if (clamped <= 0.0f || clamped >= 1.0f)
-    {
-        return clamped;
-    }
-
-    float low  = 0.0f;
-    float high = 1.0f;
-    float u    = clamped;
-    for (int iteration = 0; iteration < 14; ++iteration)
-    {
-        u = (low + high) * 0.5f;
-        if (EvaluateCubicBezier1D(x1, x2, u) < clamped)
-        {
-            low = u;
-        }
-        else
-        {
-            high = u;
-        }
-    }
-
-    return EvaluateCubicBezier1D(y1, y2, u);
+    return Detail::SolveCubicBezier(x1, y1, x2, y2, t);
 }
 
 [[nodiscard]] const Control* FindConnectedAnimationControl(const Control* root, std::wstring_view key) noexcept
@@ -447,13 +423,6 @@ constexpr float kSliderTouchHaloRingWidthDip = 2.0f;
     }
 
     return nullptr;
-}
-
-[[nodiscard]] float ResolveConnectedOverlayCornerRadius(const D2D1_RECT_F& rect) noexcept
-{
-    const float widthDip  = (std::max)(0.0f, rect.right - rect.left);
-    const float heightDip = (std::max)(0.0f, rect.bottom - rect.top);
-    return (std::clamp)((std::min)(widthDip, heightDip) * 0.18f, 4.0f, 10.0f);
 }
 
 [[nodiscard]] wil::com_ptr<IDWriteTextLayout> CreateTooltipTextLayout(
@@ -574,14 +543,89 @@ D2D1_RECT_F InflateRect(const D2D1_RECT_F& rect, float amountX, float amountY) n
     return D2D1::RectF(rect.left - amountX, rect.top - amountY, rect.right + amountX, rect.bottom + amountY);
 }
 
+// W5.13: the snapping helpers, the hairline width and the translation snap (RenderEffectsAccess::SampleAt) read one scale,
+// PaintExtentAccess::PixelScale: the DPI the surface is painted at (an embedded view's float DPI, which GetDpi() truncates), the
+// host's DPI otherwise. One non-virtual call reading two host fields, as GetDpi() was.
+namespace
+{
+// The helpers below at a given scale (device pixels per DIP), for a caller that has a host (PaintExtentAccess::PixelScale) or
+// only a render target (DrawButtonChrome without a host: the target's DPI).
+[[nodiscard]] float SnapDipAt(float scale, float dip) noexcept
+{
+    return std::round(dip * scale) / scale;
+}
+
+[[nodiscard]] float BorderWidthPxAt(float scale, float borderDip) noexcept
+{
+    return (std::max)(1.0f, std::round(borderDip * scale));
+}
+
+[[nodiscard]] HairlineBorder ResolveBorderAt(float scale, const D2D1_RECT_F& rect, float radiusDip, float borderDip) noexcept
+{
+    HairlineBorder border;
+    border.outer       = D2D1::RectF(SnapDipAt(scale, rect.left), SnapDipAt(scale, rect.top), SnapDipAt(scale, rect.right), SnapDipAt(scale, rect.bottom));
+    border.widthDip    = BorderWidthPxAt(scale, borderDip) / scale;
+    const float half   = border.widthDip * 0.5f;
+    D2D1_RECT_F centre = D2D1::RectF(border.outer.left + half, border.outer.top + half, border.outer.right - half, border.outer.bottom - half);
+    // A rectangle narrower than the stroke keeps its centre line on its own centre.
+    if (centre.right < centre.left)
+        centre.left = centre.right = (border.outer.left + border.outer.right) * 0.5f;
+    if (centre.bottom < centre.top)
+        centre.top = centre.bottom = (border.outer.top + border.outer.bottom) * 0.5f;
+    const float radius = (std::max)(0.0f, radiusDip - half);
+    border.stroke      = D2D1::RoundedRect(centre, radius, radius);
+    // Thinner or lower than two widths (a small tolerance for float error): a stroke would spill outside the rectangle.
+    const float twoWidths = 2.0f * border.widthDip - 0.01f / scale;
+    border.solid          = border.outer.right - border.outer.left < twoWidths || border.outer.bottom - border.outer.top < twoWidths;
+    return border;
+}
+
+// The centre line of a line `widthPx` device pixels wide drawn as close as whole device pixels allow to `centerDip`.
+[[nodiscard]] float LineCenterDipAt(float scale, float centerDip, float widthPx) noexcept
+{
+    const float startPx = std::round(centerDip * scale - widthPx * 0.5f);
+    return (startPx + widthPx * 0.5f) / scale;
+}
+
+[[nodiscard]] float HairlineWidthPx(const ControlHost& host) noexcept
+{
+    return BorderWidthPxAt(PaintExtentAccess::PixelScale(host), 1.0f);
+}
+} // namespace
+
 float SnapDipToPixel(const ControlHost& host, float dip) noexcept
 {
-    return host.PixelsToDip(std::round(host.DipsToPixels(dip)));
+    return SnapDipAt(PaintExtentAccess::PixelScale(host), dip);
 }
 
 D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept
 {
     return D2D1::RectF(SnapDipToPixel(host, rect.left), SnapDipToPixel(host, rect.top), SnapDipToPixel(host, rect.right), SnapDipToPixel(host, rect.bottom));
+}
+
+float HairlineWidthDip(const ControlHost& host) noexcept
+{
+    return HairlineWidthPx(host) / PaintExtentAccess::PixelScale(host);
+}
+
+HairlineBorder ResolveBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip, float borderDip) noexcept
+{
+    return ResolveBorderAt(PaintExtentAccess::PixelScale(host), rect, radiusDip, borderDip);
+}
+
+HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept
+{
+    return ResolveBorder(host, rect, radiusDip, 1.0f);
+}
+
+float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward) noexcept
+{
+    return SnapDipToPixel(host, edgeDip) + (inward < 0.0f ? -0.5f : 0.5f) * HairlineWidthDip(host);
+}
+
+float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept
+{
+    return LineCenterDipAt(PaintExtentAccess::PixelScale(host), centerDip, HairlineWidthPx(host));
 }
 
 void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounded, const D2D1_COLOR_F& color) noexcept
@@ -670,13 +714,30 @@ void DrawEllipseWithColor(ControlHost& host, const D2D1_ELLIPSE& ellipse, const 
 
 void DrawRoundedRect(ControlHost& host, const D2D1_RECT_F& rect, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& stroke, float radiusDip)
 {
-    const D2D1_RECT_F snappedRect = SnapRectToPixel(host, rect);
-    const D2D1_ROUNDED_RECT rounded{snappedRect, radiusDip, radiusDip};
-    FillRoundedRectWithColor(host, rounded, fill);
-    if (stroke.a > 0.0f)
+    // W5.13: the border is a hairline inside the snapped rectangle (whole device pixels at full coverage). An opaque fill under
+    // an opaque border stops at the stroke's centre line, so it cannot show through the border's anti-aliased outer corner
+    // pixels; a translucent fill or border keeps the whole rectangle, so the border reads as one blend over the fill everywhere.
+    // A border in the fill's own color is the fill alone.
+    const HairlineBorder border = ResolveHairlineBorder(host, rect, radiusDip);
+    const D2D1_ROUNDED_RECT rounded{border.outer, radiusDip, radiusDip};
+    const bool sameColor = stroke.r == fill.r && stroke.g == fill.g && stroke.b == fill.b && stroke.a == fill.a;
+    if (stroke.a <= 0.0f || sameColor)
     {
-        DrawRoundedRectWithColor(host, rounded, stroke, 1.0f);
+        FillRoundedRectWithColor(host, rounded, fill);
+        return;
     }
+    const bool opaque = fill.a >= 1.0f && stroke.a >= 1.0f;
+    if (border.solid)
+    {
+        // Thinner or lower than two border widths: the border covers it all, drawn as a fill so that nothing spills outside.
+        if (fill.a > 0.0f && ! opaque)
+            FillRoundedRectWithColor(host, rounded, fill);
+        FillRoundedRectWithColor(host, rounded, stroke);
+        return;
+    }
+    if (fill.a > 0.0f)
+        FillRoundedRectWithColor(host, opaque ? border.stroke : rounded, fill);
+    DrawRoundedRectWithColor(host, border.stroke, stroke, border.widthDip);
 }
 
 template <typename Geometry>
@@ -762,14 +823,18 @@ void PrepareTopRoundedAttachedRect(ControlHost& host,
     }
 
     const float strokeBottom = std::clamp(SnapDipToPixel(host, rect.bottom - (std::max)(0.0f, strokeBottomInsetDip)), strokeRect.top + radius, fillRect.bottom);
-    strokeSink->BeginFigure(D2D1::Point2F(strokeRect.left, strokeBottom), D2D1_FIGURE_BEGIN_HOLLOW);
-    strokeSink->AddLine(D2D1::Point2F(strokeRect.left, strokeRect.top + radius));
+    // W5.13: the hairline's centre line, half its width inside the snapped edges (whole device pixels).
+    const HairlineBorder hairline = ResolveHairlineBorder(host, rect, radius);
+    const D2D1_RECT_F line        = hairline.stroke.rect;
+    const float lineRadius        = hairline.stroke.radiusX;
+    strokeSink->BeginFigure(D2D1::Point2F(line.left, strokeBottom), D2D1_FIGURE_BEGIN_HOLLOW);
+    strokeSink->AddLine(D2D1::Point2F(line.left, line.top + lineRadius));
     strokeSink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(strokeRect.left + radius, strokeRect.top), D2D1::SizeF(radius, radius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-    strokeSink->AddLine(D2D1::Point2F(strokeRect.right - radius, strokeRect.top));
+        D2D1::Point2F(line.left + lineRadius, line.top), D2D1::SizeF(lineRadius, lineRadius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    strokeSink->AddLine(D2D1::Point2F(line.right - lineRadius, line.top));
     strokeSink->AddArc(D2D1::ArcSegment(
-        D2D1::Point2F(strokeRect.right, strokeRect.top + radius), D2D1::SizeF(radius, radius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-    strokeSink->AddLine(D2D1::Point2F(strokeRect.right, strokeBottom));
+        D2D1::Point2F(line.right, line.top + lineRadius), D2D1::SizeF(lineRadius, lineRadius), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    strokeSink->AddLine(D2D1::Point2F(line.right, strokeBottom));
     strokeSink->EndFigure(D2D1_FIGURE_END_OPEN);
     if (FAILED(strokeSink->Close()))
     {
@@ -794,11 +859,22 @@ void DrawPreparedTopRoundedAttachedRect(ControlHost& host, const Geometry& geome
         FillRectangleWithColor(host, geometry.fillRect, fill);
     if (geometry.stroke && stroke.a > 0.f)
         if (auto* brush = host.GetSolidBrush(stroke))
-            dc->DrawGeometry(geometry.stroke.get(), brush, 1.0f);
+            dc->DrawGeometry(geometry.stroke.get(), brush, HairlineWidthDip(host));
 }
-void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip) noexcept
+void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip, float opacity) noexcept
 {
     const auto& palette = host.GetTheme();
+    const float alpha   = Detail::ClampProgress(opacity);
+    if (alpha <= 0.0f)
+        return;
+    // A ring fading in or out (W5.4) draws its faded colors through the paint's transition brushes.
+    const auto faded = [alpha](const D2D1_COLOR_F& color) noexcept
+    {
+        const D2D1_COLOR_F shown{color.r, color.g, color.b, color.a * alpha};
+        if (alpha < 1.0f)
+            TransitionBrushScope::Note(shown);
+        return shown;
+    };
 
     // Outer ring: 2 DIP outside control bounds, 2 DIP stroke width
     constexpr float outerOffset   = 2.0f;
@@ -806,7 +882,7 @@ void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float c
     const float outerRadius       = controlCornerRadiusDip + outerOffset;
     const D2D1_RECT_F outerRect   = InflateRect(controlBounds, outerOffset, outerOffset);
     const D2D1_ROUNDED_RECT outer = D2D1::RoundedRect(outerRect, outerRadius, outerRadius);
-    DrawRoundedRectWithColor(host, outer, palette.focusStrokeOuter, outerStroke);
+    DrawRoundedRectWithColor(host, outer, faded(palette.focusStrokeOuter), outerStroke);
 
     // Inner ring: 1 DIP outside control bounds, 1 DIP stroke width
     constexpr float innerOffset   = 1.0f;
@@ -814,7 +890,7 @@ void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float c
     const float innerRadius       = controlCornerRadiusDip + innerOffset;
     const D2D1_RECT_F innerRect   = InflateRect(controlBounds, innerOffset, innerOffset);
     const D2D1_ROUNDED_RECT inner = D2D1::RoundedRect(innerRect, innerRadius, innerRadius);
-    DrawRoundedRectWithColor(host, inner, palette.focusStrokeInner, innerStroke);
+    DrawRoundedRectWithColor(host, inner, faded(palette.focusStrokeInner), innerStroke);
 }
 
 void DrawDropShadow(
@@ -849,7 +925,13 @@ namespace
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-void DrawRawFocusRing(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, const ThemePalette& theme, const D2D1_RECT_F& bounds, float cornerRadius) noexcept
+// The Standard two-stroke focus ring in the given stroke colors (the palette's focus strokes, faded with a ring in flight).
+void DrawRawFocusRingStrokes(ID2D1RenderTarget* target,
+                             ID2D1SolidColorBrush* brush,
+                             const D2D1_COLOR_F& outerColor,
+                             const D2D1_COLOR_F& innerColor,
+                             const D2D1_RECT_F& bounds,
+                             float cornerRadius) noexcept
 {
     if (! target || ! brush || ! HasPaintableArea(bounds))
     {
@@ -862,14 +944,14 @@ void DrawRawFocusRing(ID2D1RenderTarget* target, ID2D1SolidColorBrush* brush, co
     const float outerStroke     = 2.0f * scale;
     const D2D1_RECT_F outerRect = D2D1::RectF(bounds.left - outerOffset, bounds.top - outerOffset, bounds.right + outerOffset, bounds.bottom + outerOffset);
     const float outerRadius     = cornerRadius + outerOffset;
-    brush->SetColor(theme.focusStrokeOuter);
+    brush->SetColor(outerColor);
     target->DrawRoundedRectangle(D2D1::RoundedRect(outerRect, outerRadius, outerRadius), brush, outerStroke);
 
     const float innerOffset     = 1.0f * scale;
     const float innerStroke     = 1.0f * scale;
     const D2D1_RECT_F innerRect = D2D1::RectF(bounds.left - innerOffset, bounds.top - innerOffset, bounds.right + innerOffset, bounds.bottom + innerOffset);
     const float innerRadius     = cornerRadius + innerOffset;
-    brush->SetColor(theme.focusStrokeInner);
+    brush->SetColor(innerColor);
     target->DrawRoundedRectangle(D2D1::RoundedRect(innerRect, innerRadius, innerRadius), brush, innerStroke);
 }
 
@@ -1043,6 +1125,19 @@ void DrawButtonChrome(ID2D1RenderTarget* target,
 
 namespace
 {
+// DrawButtonChrome with its style already resolved (`style`) and its focus ring drawn at `focusOpacity` (W5.4: a Selector's
+// focus ring fading in or out); with a host, its text draws through the host's retained layouts. Every color goes through
+// `brush`, whose color it sets before each draw.
+void DrawResolvedButtonChrome(ControlHost* host,
+                              ID2D1RenderTarget* target,
+                              ID2D1SolidColorBrush* brush,
+                              IDWriteTextFormat* textFormat,
+                              IDWriteTextFormat* iconFormat,
+                              const ThemePalette& theme,
+                              const ButtonChromeDrawSpec& spec,
+                              const ButtonChromeResolvedStyle& style,
+                              float focusOpacity) noexcept;
+
 // DrawButtonChrome; with a host, its text draws through the host's retained layouts.
 void DrawButtonChromeText(ControlHost* host,
                           ID2D1RenderTarget* target,
@@ -1056,30 +1151,68 @@ void DrawButtonChromeText(ControlHost* host,
     {
         return;
     }
+    DrawResolvedButtonChrome(host, target, brush, textFormat, iconFormat, theme, spec, ResolveButtonChromeResolvedStyle(theme, spec), 1.0f);
+}
 
-    const float scale                     = ResolveButtonChromeScale(spec.scale);
-    const ButtonChromeResolvedStyle style = ResolveButtonChromeResolvedStyle(theme, spec);
-    const float cornerRadius              = style.cornerRadiusDip * scale;
-    const D2D1_ROUNDED_RECT roundedButton = D2D1::RoundedRect(spec.bounds, cornerRadius, cornerRadius);
-    const ButtonChromeLayout layout       = ComputeButtonChromeLayout(spec.bounds, spec.variant, scale);
-    const float offsetX                   = style.textOffsetXDip * scale;
-    const float offsetY                   = style.textOffsetYDip * scale;
-    const float borderStroke              = style.borderStrokeDip * scale;
-    const bool drawBorder                 = style.showBorder && borderStroke > 0.0f && style.border.a > 0.0f;
+void DrawResolvedButtonChrome(ControlHost* host,
+                              ID2D1RenderTarget* target,
+                              ID2D1SolidColorBrush* brush,
+                              IDWriteTextFormat* textFormat,
+                              IDWriteTextFormat* iconFormat,
+                              const ThemePalette& theme,
+                              const ButtonChromeDrawSpec& spec,
+                              const ButtonChromeResolvedStyle& style,
+                              float focusOpacity) noexcept
+{
+    if (! target || ! brush || ! HasPaintableArea(spec.bounds))
+    {
+        return;
+    }
 
-    if (style.showFill && style.fill.a > 0.0f)
+    const float scale               = ResolveButtonChromeScale(spec.scale);
+    const float cornerRadius        = style.cornerRadiusDip * scale;
+    const ButtonChromeLayout layout = ComputeButtonChromeLayout(spec.bounds, spec.variant, scale);
+    const float offsetX             = style.textOffsetXDip * scale;
+    const float offsetY             = style.textOffsetYDip * scale;
+    const float borderStroke        = style.borderStrokeDip * scale;
+    const bool drawBorder           = style.showBorder && borderStroke > 0.0f && style.border.a > 0.0f;
+    // W5.13: the border is whole device pixels inside the snapped bounds (DrawRoundedRect's rule): the surface's scale with a
+    // host, the target's DPI without one, unless the target is a host's context painted at device scale (96 DPI with the pixel
+    // scale in the world: round 4a), whose surface's scale it takes.
+    float pixelScale = 1.0f;
+    if (host)
+        pixelScale = PaintExtentAccess::PixelScale(*host);
+    else if (const float kept = PaintExtentAccess::TargetPixelScale(*target); kept > 0.0f)
+        pixelScale = kept;
+    else
+    {
+        float dpiX = 0.0f;
+        float dpiY = 0.0f;
+        target->GetDpi(&dpiX, &dpiY);
+        pixelScale = dpiX > 0.0f ? dpiX / 96.0f : 1.0f;
+    }
+    const HairlineBorder border = ResolveBorderAt(pixelScale, spec.bounds, cornerRadius, drawBorder ? borderStroke : 1.0f);
+    const D2D1_ROUNDED_RECT snappedButton{border.outer, cornerRadius, cornerRadius};
+    const bool fillShown = style.showFill && style.fill.a > 0.0f;
+    const bool opaque    = style.fill.a >= 1.0f && style.border.a >= 1.0f;
+
+    if (fillShown && ! (drawBorder && border.solid && opaque))
     {
         brush->SetColor(style.fill);
-        target->FillRoundedRectangle(roundedButton, brush);
+        target->FillRoundedRectangle(drawBorder && opaque && ! border.solid ? border.stroke : snappedButton, brush);
     }
 
     if (drawBorder)
     {
         brush->SetColor(style.border);
-        target->DrawRoundedRectangle(roundedButton, brush, borderStroke);
+        if (border.solid)
+            target->FillRoundedRectangle(snappedButton, brush);
+        else
+            target->DrawRoundedRectangle(border.stroke, brush, border.widthDip);
     }
 
-    if (style.showFocus)
+    const float ringOpacity = Detail::ClampProgress(focusOpacity);
+    if (style.showFocus && ringOpacity > 0.0f)
     {
         if (style.focusRing == ButtonChromeFocusRing::Standard)
         {
@@ -1090,7 +1223,9 @@ void DrawButtonChromeText(ControlHost* host,
             {
                 Debug::Error(L"DrawButtonChrome: a Standard focus ring requires a palette with visible focus strokes.");
             }
-            DrawRawFocusRing(target, brush, theme, spec.bounds, cornerRadius);
+            // A ring fading in or out: the palette's strokes at the ring's opacity.
+            const auto faded = [ringOpacity](const D2D1_COLOR_F& color) noexcept { return D2D1_COLOR_F{color.r, color.g, color.b, color.a * ringOpacity}; };
+            DrawRawFocusRingStrokes(target, brush, faded(theme.focusStrokeOuter), faded(theme.focusStrokeInner), spec.bounds, cornerRadius);
         }
         else
         {
@@ -1109,8 +1244,11 @@ void DrawButtonChromeText(ControlHost* host,
     {
         brush->SetColor(style.border);
         const float lineInset = 6.0f * scale;
+        // W5.13: a 1 DIP (times the chrome's scale) line on whole device pixels.
+        const float dividerPx = BorderWidthPxAt(pixelScale, 1.0f * scale);
+        const float dividerX  = LineCenterDipAt(pixelScale, layout.dividerX, dividerPx);
         target->DrawLine(
-            D2D1::Point2F(layout.dividerX, spec.bounds.top + lineInset), D2D1::Point2F(layout.dividerX, spec.bounds.bottom - lineInset), brush, 1.0f * scale);
+            D2D1::Point2F(dividerX, spec.bounds.top + lineInset), D2D1::Point2F(dividerX, spec.bounds.bottom - lineInset), brush, dividerPx / pixelScale);
     }
 
     const D2D1_RECT_F textRect = OffsetButtonChromeRect(layout.textRect, offsetX, offsetY);
@@ -1481,15 +1619,20 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
         if (Control* focused = host->GetFocusControl(); host->_focusRequestRevision != focusBeforeObservers && focused && IsControlInTree(requested, focused))
             return {};
         const uint64_t focusBeforeCancellation = host->_focusRequestRevision;
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(requested, captured))
+        // The host's own capture (the mouse, the primary contact), whatever capture scope a pointer callback opened, and every
+        // touch or pen contact's capture slot inside the subtree (W5.8).
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
             host->CancelCapturedControlInteraction();
+        if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
+            return {};
+        ControlCaptureAccess::CancelContactCapturesIn(*host, *requested);
         if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
             return {};
         // Cancellation can choose newer focus (including reaffirming it) or start another gesture.
         if (Control* focused = host->GetFocusControl();
             host->_focusRequestRevision != focusBeforeCancellation && focused && IsControlInTree(requested, focused))
             return {};
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(requested, captured))
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
             return {};
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(requested, focused))
             host->SetFocusControl(nullptr);
@@ -1498,7 +1641,7 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
         // Preserve focus/capture restored by the callback instead of detaching its live target.
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(requested, focused))
             return {};
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(requested, captured))
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
             return {};
     }
 
@@ -1611,6 +1754,8 @@ const Control* Panel::GetLogicalChild(size_t index) const noexcept
 void Panel::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (_sideState && _sideState->layoutGlide && host != GetHost()) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: leaving or changing host lands and releases the glide
     Control::PropagateHost(host);
     if (ownerLifetime.expired())
     {
@@ -1652,6 +1797,8 @@ void Panel::OnDensityChanged() noexcept
 void Panel::OnHidden() noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: a hidden panel's glide lands and its block is released
     Control::OnHidden();
     if (ownerLifetime.expired())
     {
@@ -1663,6 +1810,8 @@ void Panel::OnHidden() noexcept
 void Panel::OnHostDpiChanged(ControlHost& host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlide(*this, false); // W5.5: the glide lands at a DPI change
     Control::OnHostDpiChanged(host);
     if (ownerLifetime.expired())
     {
@@ -1682,22 +1831,35 @@ void Panel::Paint(ControlHost& host) const
         if (auto* dc = host.GetDeviceContext())
             dc->GetTransform(&transform);
     }
-    const auto paintChild = [&host, cull, &transform](const Control& child)
+    // W5.5: a panel whose children glide draws each moving child where the glide puts it (one test per paint without it).
+    const Control::SideState::LayoutGlide* const glide = _sideState ? PaintExtentAccess::PaintedLayoutGlide(host, *this) : nullptr;
+    const auto paintChild                              = [&host, cull, &transform, glide](const Control& child)
     {
         ++Detail::Work().frame.treeVisitsPaint;
-        if (child.IsVisible())
+        if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
+            if (CompositionLayersAccess::Divert(host, child)) [[unlikely]]
+                return; // W5.9: the child is painted into its compositor layer, not into this surface
+            RenderEffectsAccess::Sample drawn{};
+            const bool glides = glide && glide->Visual(host, child, glide->shownUs, drawn);
             D2D1_RECT_F extent{};
-            if (cull && PaintExtentAccess::Extent(host, child, extent) && PaintExtentAccess::MissesClip(host, transform, extent))
+            if (cull && PaintExtentAccess::Extent(host, child, extent))
             {
-                ++Detail::Work().frame.paintCulled;
-                return;
+                if (glides) [[unlikely]]
+                    extent = RenderEffectsAccess::BoxOf(extent, drawn.matrix);
+                if (PaintExtentAccess::MissesClip(host, transform, extent))
+                {
+                    ++Detail::Work().frame.paintCulled;
+                    return;
+                }
             }
+            const PaintExtentAccess::PaintingScope painting(host, child, glides ? &drawn : nullptr);
+            if (painting.SkipsPaint())
+                return; // W5.3: opacity 0 or a non-invertible transform
             ++Detail::Work().frame.paintExecutions;
             void* observerContext = nullptr;
             if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
                 observer(child, observerContext);
-            const PaintExtentAccess::PaintingScope painting(host, child);
             child.Paint(host);
         }
     };
@@ -1721,14 +1883,20 @@ void Panel::Paint(ControlHost& host) const
 
 void Panel::PaintOverlay(ControlHost& host) const
 {
+    const Control::SideState::LayoutGlide* const glide = _sideState ? PaintExtentAccess::PaintedLayoutGlide(host, *this) : nullptr;
     ForEachPanelChildCallback(*this,
                               GetLifetimeToken(),
-                              [&host](const Control& child)
+                              [&host, glide](const Control& child)
     {
-        if (child.IsVisible())
+        if (child.IsVisible() && ! Detail::IsExcludedByPageTransition(child)) // W5.6: a connected element a PageHost draws itself
         {
+            if (CompositionLayersAccess::DivertOverlay(host, child)) [[unlikely]]
+                return; // W5.9: the child's layer holds its overlay pass
+            // W5.5: a gliding child's overlay content moves with it.
+            RenderEffectsAccess::Sample drawn{};
+            const bool glides = glide && glide->Visual(host, child, glide->shownUs, drawn);
             // W4.10: below an undeclared control the overlay pass culls nothing either (it may draw its overlay anywhere).
-            const PaintExtentAccess::OverlayScope overlay(host, child);
+            const PaintExtentAccess::OverlayScope overlay(host, child, glides ? &drawn : nullptr);
             child.PaintOverlay(host);
         }
     },
@@ -1738,10 +1906,21 @@ void Panel::PaintOverlay(ControlHost& host) const
 
 bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
 {
+    // W5.7: a ScrollPanel's scroll motion advances here, whichever Tick override of a subclass chains to this one.
+    bool keepTicking = false;
+    if (ControlModelQueryAccess::AccessibilityKind(*this) == Detail::AccessibilityControlKind::ScrollPanel)
+    {
+        const auto lifetime = GetLifetimeToken();
+        keepTicking         = Detail::ScrollFeelAccess::AdvanceScrollPanel(static_cast<ScrollPanel&>(*this), host, nowTickMs);
+        if (lifetime.expired())
+            return false;
+    }
+    // W5.5: the children's layout glide advances here, whichever panel class adopted it.
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        keepTicking = PaintExtentAccess::TickLayoutGlide(*this, host, nowTickMs) || keepTicking;
     // The host's frame schedule ticks each requesting child itself; only a direct call walks the children.
     if (host._tickWakeFrame)
-        return false;
-    bool keepTicking         = false;
+        return keepTicking;
     const auto ownerLifetime = GetLifetimeToken();
     ForEachPanelChildCallback(*this,
                               ownerLifetime,
@@ -1750,7 +1929,7 @@ bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
         ++Detail::Work().frame.treeVisitsTick;
         if (child.IsVisible())
         {
-            keepTicking = child.Tick(host, nowTickMs) || keepTicking;
+            keepTicking = RenderEffectsAccess::Tick(child, host, nowTickMs) || keepTicking;
         }
     });
     return ! ownerLifetime.expired() && keepTicking;
@@ -1758,7 +1937,9 @@ bool Panel::Tick(ControlHost& host, uint64_t nowTickMs)
 
 Control* Panel::HitTest(D2D1_POINT_2F point)
 {
-    if (! Control::HitTest(point))
+    // W5.3: a child its render effects draw outside the panel is hit there (a tree without effects keeps the pre-test alone).
+    const bool inside = Control::HitTest(point) != nullptr;
+    if (! inside && ! PaintExtentAccess::ChildrenMayHitOutside(*this, point))
     {
         return nullptr;
     }
@@ -1769,10 +1950,10 @@ Control* Panel::HitTest(D2D1_POINT_2F point)
                                                [point](Control& child)
     {
         ++Detail::Work().frame.treeVisitsHitTest;
-        return child.HitTest(point);
+        return RenderEffectsAccess::HitTest(child, point);
     }))
         return hit;
-    return ownerLifetime.expired() ? nullptr : this;
+    return ownerLifetime.expired() || ! inside ? nullptr : this;
 }
 
 const Control* Panel::HitTest(D2D1_POINT_2F point) const
@@ -1787,7 +1968,7 @@ Control* Panel::HitTestOverlay(D2D1_POINT_2F point)
         return nullptr;
     }
 
-    return FindPanelChildHit(*this, GetLifetimeToken(), [point](Control& child) { return child.HitTestOverlay(point); });
+    return FindPanelChildHit(*this, GetLifetimeToken(), [point](Control& child) { return RenderEffectsAccess::HitTestOverlay(child, point); });
 }
 
 const Control* Panel::HitTestOverlay(D2D1_POINT_2F point) const
@@ -1797,13 +1978,13 @@ const Control* Panel::HitTestOverlay(D2D1_POINT_2F point) const
 
 void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnimationKey)
 {
-    const auto invalidateGeometry                    = ControlModelQueryAccess::InvalidateGeometry(*this);
-    const std::weak_ptr<int> ownerLifetime           = GetLifetimeToken();
-    Control* const expectedCurrent                   = _currentPage.get();
-    Control* expectedOutgoing                        = _outgoingPage.get();
-    const std::weak_ptr<int> expectedCurrentLifetime = expectedCurrent ? GetControlLifetimeToken(*expectedCurrent) : std::weak_ptr<int>{};
-    std::weak_ptr<int> expectedOutgoingLifetime      = expectedOutgoing ? GetControlLifetimeToken(*expectedOutgoing) : std::weak_ptr<int>{};
-    const auto rolesUnchanged = [this, expectedCurrent, &expectedOutgoing, &expectedCurrentLifetime, &expectedOutgoingLifetime]() noexcept
+    const auto invalidateGeometry               = ControlModelQueryAccess::InvalidateGeometry(*this);
+    const std::weak_ptr<int> ownerLifetime      = GetLifetimeToken();
+    Control* expectedCurrent                    = _currentPage.get();
+    Control* expectedOutgoing                   = _outgoingPage.get();
+    std::weak_ptr<int> expectedCurrentLifetime  = expectedCurrent ? GetControlLifetimeToken(*expectedCurrent) : std::weak_ptr<int>{};
+    std::weak_ptr<int> expectedOutgoingLifetime = expectedOutgoing ? GetControlLifetimeToken(*expectedOutgoing) : std::weak_ptr<int>{};
+    const auto rolesUnchanged                   = [this, &expectedCurrent, &expectedOutgoing, &expectedCurrentLifetime, &expectedOutgoingLifetime]() noexcept
     {
         return _currentPage.get() == expectedCurrent && _outgoingPage.get() == expectedOutgoing &&
                (expectedCurrent == nullptr || ! expectedCurrentLifetime.expired()) && (expectedOutgoing == nullptr || ! expectedOutgoingLifetime.expired());
@@ -1854,7 +2035,8 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
 
     ControlHost* const host = GetHost();
-    const bool animate      = host && _currentPage && page && ! host->GetTheme().reducedMotion;
+    // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h).
+    const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove;
     if (! animate)
     {
         if (_outgoingPage)
@@ -1899,7 +2081,39 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         return;
     }
 
-    if (_outgoingPage)
+    // W5.6: a SetPage during a transition that has painted starts from what it shows (the next paint renders it into the
+    // outgoing snapshot); one before any of it was painted replaces only the incoming page, which was never shown.
+    const bool interrupted     = _transition.active && _outgoingPage;
+    const bool retarget        = interrupted && TransitionPainted();
+    const bool replaceIncoming = interrupted && ! retarget;
+    if (replaceIncoming)
+    {
+        Control* const current = _currentPage.get();
+        current->PropagateHost(nullptr);
+        if (ownerLifetime.expired())
+        {
+            return;
+        }
+        if (_currentPage.get() != current || ! rolesUnchanged())
+        {
+            return;
+        }
+        _currentPage.reset();
+        expectedCurrent = nullptr;
+        expectedCurrentLifetime.reset();
+    }
+    else if (retarget && ! PageTransitionAccess::OutgoingFromSnapshot(*this))
+    {
+        // W5.6: the outgoing page shown live goes into the composite of the next paint: kept until then (rule 6).
+        if (_retiredPage && (! ReleaseRetiredPage() || ! rolesUnchanged()))
+        {
+            return;
+        }
+        _retiredPage     = std::move(_outgoingPage);
+        expectedOutgoing = nullptr;
+        expectedOutgoingLifetime.reset();
+    }
+    else if (_outgoingPage)
     {
         Control* const outgoing = _outgoingPage.get();
         outgoing->PropagateHost(nullptr);
@@ -1916,37 +2130,88 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         expectedOutgoingLifetime.reset();
     }
 
-    if (ownerLifetime.expired() || ! rolesUnchanged())
+    // Review 3, finding 3: the callbacks above (PropagateHost, ReleaseRetiredPage) may have detached the PageHost and destroyed
+    // `host`, which the block below reads.
+    if (ownerLifetime.expired() || GetHost() != host || ! rolesUnchanged())
     {
         return;
     }
 
+    // Review 4: the page that goes out ends its input now, before anything is snapshotted, as a page taken out of a Panel
+    // does (Panel::TakeChild): the capture or a touch or pen contact held inside it is cancelled and a focus inside it is
+    // cleared (a ComboBox closes its list when it loses the focus). Only its pixels stay until landing. A focus the
+    // application moves into the incoming page after SetPage is left alone.
+    if (Control* const leaving = replaceIncoming ? nullptr : _currentPage.get())
+    {
+        const auto unchanged = [&]() noexcept { return ! ownerLifetime.expired() && GetHost() == host && rolesUnchanged(); };
+        if (Control* const captured = host->_capturedControl; captured && IsControlInTree(leaving, captured))
+            host->CancelCapturedControlInteraction();
+        if (! unchanged())
+            return;
+        ControlCaptureAccess::CancelContactCapturesIn(*host, *leaving);
+        if (! unchanged())
+            return;
+        if (Control* const focused = host->GetFocusControl(); focused && IsControlInTree(leaving, focused))
+            host->SetFocusControl(nullptr);
+        if (! unchanged())
+            return;
+        // Review 3, finding 2: a callback above may have put the focus or the capture back inside the page (a focus-lost
+        // handler that focuses its control again). SetPage cannot refuse as Panel::TakeChild does: it ends them once more,
+        // with their notifications (the control was told it had them again). What a callback restores after that is
+        // dropped by the next message's prune, the page being no logical child by then.
+        if (Control* const captured = host->_capturedControl; captured && IsControlInTree(leaving, captured))
+            host->CancelCapturedControlInteraction();
+        if (! unchanged())
+            return;
+        if (Control* const focused = host->GetFocusControl(); focused && IsControlInTree(leaving, focused))
+            host->SetFocusControl(nullptr);
+        if (! unchanged())
+            return;
+        // Review 3, finding 4: the page stays hosted until landing, so what ends when a control leaves its host
+        // (Control::PropagateHost) is ended here: its scrollers' pans, flings and wheel springs stop where they are drawn, and
+        // a tooltip shown or pending for one of its controls is resolved again at the next frame (the PageHost in transition
+        // hits nothing, so it ends).
+        Detail::ScrollFeelAccess::EndGesturesIn(*leaving, *host, Detail::ScrollFeelAccess::EndScope::EveryMotion);
+        if (! unchanged())
+            return;
+        if (host->MarkTooltipTargetStale())
+        {
+            host->OnTooltipScheduleChanged();
+            if (! unchanged())
+                return;
+        }
+    }
+
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing
-    _outgoingPage                     = std::move(_currentPage);
+    // W5.6: what the page at rest drew (its reach included) is repainted; from now on the PageHost draws inside its bounds
+    // alone, so every cached extent of the host is stale.
+    if (! _transition.active)
+        RequestInvalidate();
+    if (ownerLifetime.expired() || ! rolesUnchanged())
+    {
+        return;
+    }
+    ++host->_paintTopologyRevision;
+    if (! replaceIncoming)
+        _outgoingPage = std::move(_currentPage);
     _currentPage                      = std::move(page);
     _transition.active                = true;
     _transition.startTickMs           = host->GetAnimationTickMs();
     _transition.linearProgress        = 0.0f;
     _transition.hasConnectedAnimation = false;
-    _transition.sourceRectDip         = D2D1::RectF();
-    _transition.targetRectDip         = D2D1::RectF();
 #if DXUI_ENABLE_DIAGNOSTICS
     _transition.debugFrozen         = false;
     _transition.debugFrozenProgress = 1.0f;
 #endif
 
+    const Control* source = nullptr;
+    const Control* target = nullptr;
     if (! connectedAnimationKey.empty() && _outgoingPage && _currentPage)
     {
-        if (const Control* const source = FindConnectedAnimationControl(_outgoingPage.get(), connectedAnimationKey))
-        {
-            if (const Control* const target = FindConnectedAnimationControl(_currentPage.get(), connectedAnimationKey))
-            {
-                _transition.sourceRectDip         = source->GetBounds();
-                _transition.targetRectDip         = target->GetBounds();
-                _transition.hasConnectedAnimation = true;
-            }
-        }
+        source = FindConnectedAnimationControl(_outgoingPage.get(), connectedAnimationKey);
+        target = source ? FindConnectedAnimationControl(_currentPage.get(), connectedAnimationKey) : nullptr;
     }
+    StartTransitionMotion(*host, source, target, retarget, replaceIncoming);
 
     host->RequestAnimation(*this);
     if (! ownerLifetime.expired() && GetHost() == host)
@@ -1968,83 +2233,25 @@ bool PageHost::HasActiveTransition() const noexcept
     return _transition.active;
 }
 
-void PageHost::PaintPage(ControlHost& host, const Control* page, float opacity, float offsetXDip) const
-{
-    auto* dc = host.GetDeviceContext();
-    if (! dc || ! page || ! page->IsVisible())
-    {
-        return;
-    }
-
-    D2D1_MATRIX_3X2_F previousTransform{};
-    dc->GetTransform(&previousTransform);
-    auto restoreTransform = wil::scope_exit([dc, previousTransform] { dc->SetTransform(previousTransform); });
-    wil::com_ptr<ID2D1Layer> layer;
-    if (FAILED(CountedCreateLayer(dc, layer.addressof())) || ! layer)
-    {
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-        Detail::NotePaintDispatch();
-        const PaintExtentAccess::PaintingScope painting(host, *page);
-        page->Paint(host);
-        return;
-    }
-
-    const D2D1_RECT_F clipRect                   = GetBounds();
-    const D2D1_LAYER_PARAMETERS1 layerParameters = D2D1::LayerParameters1(
-        clipRect, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), ClampUnit(opacity), nullptr, D2D1_LAYER_OPTIONS1_NONE);
-    dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-    dc->PushLayer(layerParameters, layer.get());
-    auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
-    Detail::NotePaintDispatch();
-    const PaintExtentAccess::PaintingScope painting(host, *page);
-    page->Paint(host);
-}
-
-PageHostDebugState PageHost::ResolveDebugState(const ThemePalette& theme, uint64_t /*nowTickMs*/) const noexcept
-{
-    PageHostDebugState state{};
-    state.active                 = _transition.active;
-    state.hasConnectedAnimation  = _transition.hasConnectedAnimation;
-    state.startTickMs            = _transition.startTickMs;
-    float resolvedLinearProgress = _transition.active && ! theme.reducedMotion ? ClampUnit(_transition.linearProgress) : 1.0f;
-#if DXUI_ENABLE_DIAGNOSTICS
-    if (_transition.active && _transition.debugFrozen)
-    {
-        resolvedLinearProgress = ClampUnit(_transition.debugFrozenProgress);
-    }
-#endif
-    state.linearProgress         = resolvedLinearProgress;
-    state.easedPageProgress      = theme.reducedMotion ? 1.0f : EvaluateEasing(EasingCurve::FastDecelerate, state.linearProgress);
-    state.easedConnectedProgress = theme.reducedMotion ? 1.0f : EvaluateEasing(EasingCurve::PointToPoint, state.linearProgress);
-    state.incomingOpacity        = _transition.active ? state.easedPageProgress : 1.0f;
-    state.outgoingOpacity        = _transition.active ? (1.0f - state.easedPageProgress) : 0.0f;
-    state.incomingOffsetXDip     = _transition.active ? Lerp(kIncomingOffsetXDip, 0.0f, state.easedPageProgress) : 0.0f;
-    state.outgoingOffsetXDip     = _transition.active ? Lerp(0.0f, kOutgoingOffsetXDip, state.easedPageProgress) : 0.0f;
-    state.currentConnectedRectDip =
-        _transition.hasConnectedAnimation ? LerpRect(_transition.sourceRectDip, _transition.targetRectDip, state.easedConnectedProgress) : D2D1::RectF();
-
-    return state;
-}
-
 void PageHost::Paint(ControlHost& host) const
 {
-    const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
-    Control* const current                    = _currentPage.get();
-    Control* const outgoing                   = _outgoingPage.get();
-    const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
-    const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    Control* const current = _currentPage.get();
     if (! current)
     {
         return;
     }
 
-    const auto state = ResolveDebugState(host.GetTheme(), 0u);
-    if (! state.active)
+    if (! _transition.active)
     {
+        // W5.12: a hidden page paints nothing, as a panel's hidden child. Hidden, it is not arranged at the page host's
+        // bounds either, so what it would draw stands where it was, outside this control's extent.
+        if (! current->IsVisible())
+            return;
         Detail::NotePaintDispatch();
         // W4.10: a page paints under its own painting scope, as a panel's child does: below an undeclared page nothing is culled.
         const PaintExtentAccess::PaintingScope painting(host, *current);
-        current->Paint(host);
+        if (! painting.SkipsPaint())
+            current->Paint(host);
         return;
     }
     // A transition that began or lapsed while the page host was hidden received no ticks (a panel ticks only visible
@@ -2058,116 +2265,30 @@ void PageHost::Paint(ControlHost& host) const
     }
 
     Debug::Perf::Scope transitionPaintPerf(L"dxui.animation.page_transition.paint");
-    transitionPaintPerf.SetValue0(static_cast<uint64_t>(state.linearProgress * 1000.0f));
+    transitionPaintPerf.SetValue0(static_cast<uint64_t>(_transition.linearProgress * 1000.0f));
     transitionPaintPerf.SetValue1(_transition.hasConnectedAnimation ? 1u : 0u);
-
-    if (outgoing)
-    {
-        PaintPage(host, outgoing, state.outgoingOpacity, state.outgoingOffsetXDip);
-        if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host) || currentLifetime.expired() || _currentPage.get() != current ||
-            outgoingLifetime.expired() || _outgoingPage.get() != outgoing || ! _transition.active)
-        {
-            return;
-        }
-    }
-    if (! ownerLifetime.expired() && PaintTreeAccess::IsCurrent(host) && ! currentLifetime.expired() && _currentPage.get() == current)
-    {
-        PaintPage(host, current, state.incomingOpacity, state.incomingOffsetXDip);
-    }
+    // W5.6: the outgoing page from its snapshot, the incoming page live, the connected element at its moving rectangle.
+    PaintTransition(host);
 }
 
 void PageHost::PaintOverlay(ControlHost& host) const
 {
-    const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
-    Control* const current                    = _currentPage.get();
-    Control* const outgoing                   = _outgoingPage.get();
-    const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
-    const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    Control* const current = _currentPage.get();
     if (! current)
     {
         return;
     }
 
-    const auto state = ResolveDebugState(host.GetTheme(), 0u);
-    auto* dc         = host.GetDeviceContext();
-    if (! state.active)
+    if (! _transition.active)
     {
+        if (! current->IsVisible()) // W5.12: as Paint
+            return;
         const PaintExtentAccess::OverlayScope overlay(host, *current);
         current->PaintOverlay(host);
         return;
     }
-
-    bool pagesStillCurrent   = true;
-    const auto validatePages = [&]() noexcept
-    {
-        pagesStillCurrent = ! ownerLifetime.expired() && PaintTreeAccess::IsCurrent(host) && ! currentLifetime.expired() && _currentPage.get() == current;
-        if (outgoing)
-        {
-            pagesStillCurrent = pagesStillCurrent && ! outgoingLifetime.expired() && _outgoingPage.get() == outgoing && _transition.active;
-        }
-        return pagesStillCurrent;
-    };
-
-    const auto paintOverlayLayer = [&](const Control* page, float opacity, float offsetXDip)
-    {
-        if (! dc || ! page || ! page->IsVisible())
-        {
-            return;
-        }
-
-        if (! validatePages())
-            return;
-        D2D1_MATRIX_3X2_F previousTransform{};
-        dc->GetTransform(&previousTransform);
-        auto restoreTransform = wil::scope_exit([dc, previousTransform] { dc->SetTransform(previousTransform); });
-        wil::com_ptr<ID2D1Layer> layer;
-        if (FAILED(CountedCreateLayer(dc, layer.addressof())) || ! layer)
-        {
-            dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-            const PaintExtentAccess::OverlayScope overlay(host, *page);
-            page->PaintOverlay(host);
-            static_cast<void>(validatePages());
-            return;
-        }
-
-        const D2D1_LAYER_PARAMETERS1 layerParameters =
-            D2D1::LayerParameters1(GetBounds(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), ClampUnit(opacity));
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(offsetXDip, 0.0f) * previousTransform);
-        dc->PushLayer(layerParameters, layer.get());
-        auto restoreLayer = wil::scope_exit([dc] { dc->PopLayer(); });
-        const PaintExtentAccess::OverlayScope overlay(host, *page);
-        page->PaintOverlay(host);
-        static_cast<void>(validatePages());
-    };
-
-    if (outgoing)
-    {
-        paintOverlayLayer(outgoing, state.outgoingOpacity, state.outgoingOffsetXDip);
-        if (! validatePages())
-            return;
-    }
-    paintOverlayLayer(current, state.incomingOpacity, state.incomingOffsetXDip);
-    if (! validatePages())
-        return;
-
-    if (! dc || ! _transition.hasConnectedAnimation)
-    {
-        return;
-    }
-
-    const D2D1_RECT_F animatedRect = state.currentConnectedRectDip;
-    if (animatedRect.right <= animatedRect.left || animatedRect.bottom <= animatedRect.top)
-    {
-        return;
-    }
-
-    Debug::Perf::Scope connectedPaintPerf(L"dxui.animation.connected_overlay.paint");
-    connectedPaintPerf.SetValue0(static_cast<uint64_t>(state.easedConnectedProgress * 1000.0f));
-
-    const ThemePalette& theme = host.GetTheme();
-    const D2D1_COLOR_F fill   = D2D1::ColorF(theme.accent.r, theme.accent.g, theme.accent.b, theme.highContrast ? 0.20f : 0.12f);
-    const D2D1_COLOR_F stroke = D2D1::ColorF(theme.accent.r, theme.accent.g, theme.accent.b, theme.highContrast ? 0.90f : 0.65f);
-    DrawRoundedRect(host, animatedRect, fill, stroke, ResolveConnectedOverlayCornerRadius(animatedRect));
+    // W5.6: the overlay content of the pages painted live, at their offsets and opacities (a snapshot holds its page's).
+    PaintTransitionOverlay(host);
 }
 
 bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -2183,17 +2304,19 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     if (walkPages && current && ! currentLifetime.expired() && current->IsVisible())
     {
         ++Detail::Work().frame.treeVisitsTick;
-        keepTicking = current->Tick(host, nowTickMs) || keepTicking;
+        keepTicking = RenderEffectsAccess::Tick(*current, host, nowTickMs) || keepTicking;
         if (ownerLifetime.expired())
         {
             return false;
         }
     }
+    // W5.6: an outgoing page drawn from its snapshot is not walked (a control in it that requested frames is still ticked
+    // through the host's schedule until the page is detached at landing).
     if (walkPages && outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing) &&
-        outgoing->IsVisible())
+        outgoing->IsVisible() && ! PageTransitionAccess::OutgoingFromSnapshot(*this))
     {
         ++Detail::Work().frame.treeVisitsTick;
-        keepTicking = outgoing->Tick(host, nowTickMs) || keepTicking;
+        keepTicking = RenderEffectsAccess::Tick(*outgoing, host, nowTickMs) || keepTicking;
         if (ownerLifetime.expired())
         {
             return false;
@@ -2204,7 +2327,12 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    if (host.GetTheme().reducedMotion)
+    // W5.6: the page a retarget kept is detached once its composite exists (outside paint, its callbacks run once).
+    if (RetiredPageReleasable() && ! ReleaseRetiredPage())
+    {
+        return false;
+    }
+    if (Detail::ResolvePageTransitionMode(host) == Detail::PageTransitionMode::Remove)
     {
         if (_transition.active)
         {
@@ -2236,9 +2364,9 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     }
 #endif
 
-    const uint64_t elapsedMs   = ElapsedTickMs(_transition.startTickMs, nowTickMs);
-    _transition.linearProgress = ClampUnit(static_cast<float>(elapsedMs) / static_cast<float>(kPageTransitionDurationMs));
-    if (_transition.linearProgress >= 1.0f)
+    // W5.6: the transition ends when its last motion lands (curve.page for the pages, spring.spatial and curve.fade for the
+    // connected element), or at once when its snapshots no longer match (size, DPI, device).
+    if (! AdvanceTransitionMotion(host, nowTickMs))
     {
         if (! FinishTransition())
         {
@@ -2298,9 +2426,11 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
         return nullptr;
     }
 
+    // Point 8: in transition a pointer inside the PageHost reaches nothing: the PageHost itself is the hit result, and it
+    // ignores the input (nothing beneath receives it either).
     if (_transition.active)
     {
-        return nullptr;
+        return this;
     }
 
     Control* const page = _currentPage.get();
@@ -2308,12 +2438,12 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
     {
         const std::weak_ptr<int> pageLifetime = GetControlLifetimeToken(*page);
         ++Detail::Work().frame.treeVisitsHitTest;
-        Control* const hit = page->HitTest(point);
+        Control* const hit = RenderEffectsAccess::HitTest(*page, point);
         if (ownerLifetime.expired())
             return nullptr;
         if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
         {
-            return _transition.active ? nullptr : this;
+            return this;
         }
         if (hit && IsControlInTree(page, hit) && IsControlEffectivelyInteractive(page, hit))
         {
@@ -2334,7 +2464,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
 
     if (_transition.active)
     {
-        return nullptr;
+        return this; // point 8: the PageHost itself, which ignores the input
     }
 
     const Control* const page = _currentPage.get();
@@ -2342,12 +2472,12 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
     {
         const std::weak_ptr<int> pageLifetime = GetControlLifetimeToken(*page);
         ++Detail::Work().frame.treeVisitsHitTest;
-        const Control* const hit = page->HitTest(point);
+        const Control* const hit = RenderEffectsAccess::HitTest(const_cast<Control&>(*page), point);
         if (ownerLifetime.expired())
             return nullptr;
         if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
         {
-            return _transition.active ? nullptr : this;
+            return this;
         }
         if (hit && IsControlInTree(page, hit) && IsControlEffectivelyInteractive(page, hit))
         {
@@ -2368,7 +2498,7 @@ Control* PageHost::HitTestOverlay(D2D1_POINT_2F point)
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Control* const page                    = _currentPage.get();
     const std::weak_ptr<int> pageLifetime  = GetControlLifetimeToken(*page);
-    Control* const hit                     = page->HitTestOverlay(point);
+    Control* const hit                     = RenderEffectsAccess::HitTestOverlay(*page, point);
     if (ownerLifetime.expired() || pageLifetime.expired() || _currentPage.get() != page || ! hit || ! IsControlInTree(page, hit) ||
         ! IsControlEffectivelyInteractive(page, hit))
     {
@@ -2387,7 +2517,7 @@ const Control* PageHost::HitTestOverlay(D2D1_POINT_2F point) const
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     const Control* const page              = _currentPage.get();
     const std::weak_ptr<int> pageLifetime  = GetControlLifetimeToken(*page);
-    const Control* const hit               = page->HitTestOverlay(point);
+    const Control* const hit               = RenderEffectsAccess::HitTestOverlay(const_cast<Control&>(*page), point);
     if (ownerLifetime.expired() || pageLifetime.expired() || _currentPage.get() != page || ! hit || ! IsControlInTree(page, hit) ||
         ! IsControlEffectivelyInteractive(page, hit))
     {
@@ -2426,11 +2556,28 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
     if (outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
     {
         outgoing->PropagateHost(host);
+        if (ownerLifetime.expired())
+        {
+            return;
+        }
+    }
+    // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device).
+    if (! host)
+    {
+        if (_transition.active && ! FinishTransition())
+        {
+            return;
+        }
+        _transitionState.reset();
     }
 }
 
 void PageHost::OnBoundsChanged() noexcept
 {
+    // W5.6: a size change makes the snapshots wrong: the transition lands at once. A move does too (review J): the snapshots'
+    // rectangles, the connected rectangles and the pictures' sub-pixel phase are in the coordinates the PageHost is drawn in
+    // (its parent's), not relative to the PageHost, so they would be drawn at its old place.
+    RequestTransitionLanding();
     SyncChildBounds();
 }
 
@@ -2441,6 +2588,7 @@ void PageHost::OnFlowDirectionChanged() noexcept
     Control* const outgoing                   = _outgoingPage.get();
     const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
     const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    RequestTransitionLanding(); // F7: snapshots (and a pending composite's retired page) laid out in the old direction
     Control::OnFlowDirectionChanged();
     if (ownerLifetime.expired())
     {
@@ -2489,6 +2637,10 @@ void PageHost::OnDensityChanged() noexcept
 
 void PageHost::OnHidden() noexcept
 {
+    // F6: a hidden PageHost is not ticked; its transition lands now and releases its snapshots, its context and its outgoing
+    // page, so nothing of it is held while hidden. Shown again, it shows its page at rest.
+    if (_transition.active && ! FinishTransition())
+        return;
     const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
     Control* const current                    = _currentPage.get();
     Control* const outgoing                   = _outgoingPage.get();
@@ -2520,6 +2672,7 @@ void PageHost::OnHostDpiChanged(ControlHost& host) noexcept
     Control* const outgoing                   = _outgoingPage.get();
     const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
     const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    RequestTransitionLanding(); // W5.6: snapshots made at the old DPI no longer match
     Control::OnHostDpiChanged(host);
     if (ownerLifetime.expired())
     {
@@ -2590,7 +2743,9 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     _contentPreparationFailure   = S_OK;
     // W6.3: queued measure invalidations reach the ancestors they concern, or stop where a size held, before the pass.
     LayoutScopeAccess::Resolve(*this);
-    if (! _pendingStages.page && ! _pendingStages.intrinsic && ! _pendingStages.content && ! prepareAllContent && ! _pendingStages.visual && ! prepareAllVisual)
+    // W10.2: a waiting control keeps the pass unprepared; the walk below finds whether one still waits.
+    if (! _pendingStages.page && ! _pendingStages.intrinsic && ! _pendingStages.content && ! prepareAllContent && ! _pendingStages.visual &&
+        ! prepareAllVisual && ! _contentPreparationWaiting)
         return true;
     _pendingStages.page      = false;
     _pendingStages.intrinsic = false;
@@ -2601,6 +2756,7 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     if (prepareAllVisual)
         ++Detail::Work().frame.fullVisualPreparations;
     bool contentPending     = false;
+    bool contentWaiting     = false;
     bool contentFailed      = false;
     bool visualPending      = false;
     bool intrinsicPending   = false;
@@ -2678,8 +2834,14 @@ bool ControlHost::PreparePendingPageLayout() noexcept
                 complete = false;
                 return;
             }
-            if (content == S_FALSE)
+            // W10.2: a work item holds the preparation; a reentrant explicit request (Pending) is newer work and stays. The
+            // private waiting code is honoured only while a scheduler is lent, whose item's completion wakes the control: from
+            // any other PrepareContent (an override returning it without one) it means pending, so the view never stalls.
+            const bool waiting = content == Detail::kContentPreparationWaiting && _workScheduler;
+            if (content == S_FALSE || (content == Detail::kContentPreparationWaiting && ! waiting))
                 control._contentPreparationState = Control::ContentPreparationState::Pending;
+            else if (waiting && control._contentPreparationState == Control::ContentPreparationState::Ready)
+                control._contentPreparationState = Control::ContentPreparationState::Waiting;
             if (FAILED(content))
             {
                 if (SUCCEEDED(_contentPreparationFailure))
@@ -2789,6 +2951,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         intrinsicPending = intrinsicPending || (visible && control._intrinsicLayoutEnabled && control._intrinsicLayoutPending);
         contentPending =
             contentPending || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Pending);
+        contentWaiting =
+            contentWaiting || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Waiting);
         contentFailed =
             contentFailed || (visible && control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Failed);
         visualPending = visualPending || (visible && control._visualPreparationEnabled && control._visualPreparationPending);
@@ -2805,8 +2969,9 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         _pendingStages.intrinsic = intrinsicPending;
         // A later callback may dirty an owner already visited in this pass.
         // Keep that request; an extra no-work traversal is safer than losing it.
-        _pendingStages.content = _pendingStages.content || contentPending;
-        _pendingStages.visual  = _pendingStages.visual || visualPending;
+        _pendingStages.content     = _pendingStages.content || contentPending;
+        _pendingStages.visual      = _pendingStages.visual || visualPending;
+        _contentPreparationWaiting = contentWaiting;
     }
     // The Debug verification's whole layout (VerifyLayoutScopesForTest) is not input: the pass it checks already compared and
     // kept or cancelled the capture, as a pass without the verification does, and as every pass did before W6.3 (a pass that
@@ -2830,7 +2995,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
         }
     }
     // Reentrant replacement requests another preparation; never publish its deferred geometry as complete.
-    Control* const pendingCapture     = ! verifying && (contentPending || contentFailed) && rootCurrent() ? _capturedControl : nullptr;
+    // Content waiting for a borrowed scheduler's work item is pending content here (W10.2).
+    Control* const pendingCapture     = ! verifying && (contentPending || contentFailed || contentWaiting) && rootCurrent() ? _capturedControl : nullptr;
     Control* const pendingGesture     = pendingCapture ? ControlCaptureAccess::GestureOwner(*this) : nullptr;
     const auto pendingCaptureLifetime = pendingCapture ? GetControlLifetimeToken(*pendingCapture) : std::weak_ptr<int>{};
     const auto pendingGestureLifetime = pendingGesture ? GetControlLifetimeToken(*pendingGesture) : std::weak_ptr<int>{};
@@ -2905,7 +3071,8 @@ bool ControlHost::PreparePendingPageLayout() noexcept
     }
     if (layoutComplete && preparedIntrinsic)
         _contentGeometryChanged = true; // Publish deferred geometry only after the frame completes.
-    const bool prepared = layoutComplete && ! _pendingStages.content;
+    // W10.2: a waiting control's content is not ready either, but its work item's completion asks for the next turn.
+    const bool prepared = layoutComplete && ! _pendingStages.content && ! _contentPreparationWaiting;
 #if defined(_DEBUG)
     if (prepared && g_hostPreparationDepth == 1u && root && rootCurrent() && Detail::LayoutScopeVerificationEnabled())
         VerifyLayoutScopesForTest(*root);
@@ -2995,6 +3162,7 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         const bool pendingContent       = _pendingStages.content;
         const bool pendingVisual        = _pendingStages.visual;
         const bool contentContinues     = _contentPreparationContinues;
+        const bool contentWaiting       = _contentPreparationWaiting;
         const HRESULT contentFailure    = _contentPreparationFailure;
         const uint64_t contentResources = _preparedContentResources;
         const uint64_t contentType      = _preparedContentTypography;
@@ -3148,6 +3316,7 @@ void ControlHost::VerifyLayoutScopesForTest(Control& root) noexcept
         _pendingStages.content        = pendingContent;
         _pendingStages.visual         = pendingVisual;
         _contentPreparationContinues  = contentContinues;
+        _contentPreparationWaiting    = contentWaiting;
         _contentPreparationFailure    = contentFailure;
         _preparedContentResources     = contentResources;
         _preparedContentTypography    = contentType;
@@ -3269,6 +3438,60 @@ void ControlHost::CancelPreparedContent() noexcept
     if (root)
         cancel(cancel, *root);
 }
+void ControlHost::SetWorkScheduler(std::shared_ptr<IWorkScheduler> scheduler) noexcept
+{
+    // The scheduler is read by the owner thread's preparation; a call from another thread would race it.
+    if (_attachmentOwnerThreadId != 0u && _attachmentOwnerThreadId != GetCurrentThreadId())
+    {
+        Debug::Error(L"DxUi::ControlHost: refusing foreign-thread SetWorkScheduler owner={} current={}.", _attachmentOwnerThreadId, GetCurrentThreadId());
+        return;
+    }
+    if (scheduler == _workScheduler)
+        return;
+    // The previous scheduler is released last: its destructor is application code, which may complete items inline.
+    const std::shared_ptr<IWorkScheduler> previous = std::exchange(_workScheduler, std::move(scheduler));
+    // Every waiting control prepares again: it finds that its outstanding item belongs to another scheduler and takes the work
+    // back (Core_PerformanceAndResources.md, "Borrowed scheduler"). The walk reads only the tree; it calls no preparation.
+    Control* const root     = _root.get();
+    const auto rootLifetime = root ? GetControlLifetimeToken(*root) : std::weak_ptr<int>{};
+    const auto current      = [&]() noexcept { return root && ! rootLifetime.expired() && _root.get() == root; };
+    bool woke               = false;
+    const auto wake         = [&](auto&& self, Control& control) noexcept -> void
+    {
+        const auto lifetime = GetControlLifetimeToken(control);
+        if (control._contentPreparationEnabled && control._contentPreparationState == Control::ContentPreparationState::Waiting)
+        {
+            control._contentPreparationState = Control::ContentPreparationState::Pending;
+            LayoutScopeAccess::MarkPending(control);
+            woke = true;
+        }
+        // The Source view of a rich text editor parses in its visual preparation, which has no waiting state of its own: it
+        // prepares again too.
+        if (control._visualPreparationEnabled)
+            if (const auto* const editor = dynamic_cast<const RichTextEditor*>(&control); editor && editor->GetViewMode() == RichText::ViewMode::Source)
+            {
+                control.RequestVisualContentPreparation(false);
+                woke = true;
+            }
+        for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count && ! lifetime.expired() && current(); ++index)
+            if (Control* const child = control.GetLogicalChild(index))
+                self(self, *child);
+        if (! lifetime.expired() && current() && PaintExtentAccess::Kind(control) == PaintKind::PageHost)
+            if (auto& page = static_cast<PageHost&>(control); page._outgoingPage && page._outgoingPage != page._currentPage)
+                self(self, *page._outgoingPage);
+    };
+    if (root)
+        wake(wake, *root);
+    if (woke)
+    {
+        _pendingStages.content = true;
+        Invalidate();
+    }
+}
+const std::shared_ptr<IWorkScheduler>& ControlHost::GetWorkScheduler() const noexcept
+{
+    return _workScheduler;
+}
 void ControlHost::PublishPreparedContent() noexcept
 {
     if (! _contentGeometryChanged || HasPendingContentPreparation())
@@ -3284,28 +3507,39 @@ void ControlHost::PublishPreparedContent() noexcept
 
 bool PageHost::FinishTransition() noexcept
 {
-    if (_transition.active)
+    const bool wasActive = _transition.active;
+    if (wasActive)
     {
         NoteHitTestChange(*this, HitRevisionSite::PageTransitionEnd); // the current page is hit again
-        // W4.10: the translated, faded pages leave pixels that the pages at rest do not cover: the whole view repaints.
-        if (ControlHost* const host = GetHost())
-            PaintExtentAccess::MarkFull(*host);
     }
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     _transition.active                     = false;
-    _transition.hasConnectedAnimation      = false;
-    _transition.linearProgress             = 1.0f;
-    _transition.startTickMs                = 0u;
-    _transition.sourceRectDip              = D2D1::RectF();
-    _transition.targetRectDip              = D2D1::RectF();
+    if (ControlHost* const host = GetHost(); host && wasActive)
+    {
+        // W5.6: the transition drew inside the PageHost's bounds alone; the page at rest reaches as far as it does: every cached
+        // extent of the host is stale, and the page's extent repaints.
+        ++host->_paintTopologyRevision;
+        RequestInvalidate();
+        if (ownerLifetime.expired())
+            return false;
+    }
+    _transition.hasConnectedAnimation = false;
+    _transition.linearProgress        = 1.0f;
+    _transition.startTickMs           = 0u;
 #if DXUI_ENABLE_DIAGNOSTICS
     _transition.debugFrozen         = false;
     _transition.debugFrozenProgress = 1.0f;
 #endif
+    ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     auto outgoing = std::move(_outgoingPage);
+    auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite
     if (outgoing)
     {
         outgoing->PropagateHost(nullptr);
+    }
+    if (retired)
+    {
+        retired->PropagateHost(nullptr);
     }
     return ! ownerLifetime.expired();
 }
@@ -3359,13 +3593,13 @@ void Separator::Paint(ControlHost& host) const
                                                      : (_toolbarStyle ? ResolveToolbarVisualStyle(host.GetTheme()).separatorLine : host.GetTheme().gridLine);
     if (_orientation == SeparatorOrientation::Vertical)
     {
-        const float centerX = std::floor((bounds.left + bounds.right) * 0.5f) + 0.5f;
-        DrawLineWithColor(host, D2D1::Point2F(centerX, bounds.top + inset), D2D1::Point2F(centerX, bounds.bottom - inset), color, 1.0f);
+        const float centerX = HairlineCenterDip(host, (bounds.left + bounds.right) * 0.5f);
+        DrawLineWithColor(host, D2D1::Point2F(centerX, bounds.top + inset), D2D1::Point2F(centerX, bounds.bottom - inset), color, HairlineWidthDip(host));
     }
     else
     {
-        const float centerY = std::floor((bounds.top + bounds.bottom) * 0.5f) + 0.5f;
-        DrawLineWithColor(host, D2D1::Point2F(bounds.left + inset, centerY), D2D1::Point2F(bounds.right - inset, centerY), color, 1.0f);
+        const float centerY = HairlineCenterDip(host, (bounds.top + bounds.bottom) * 0.5f);
+        DrawLineWithColor(host, D2D1::Point2F(bounds.left + inset, centerY), D2D1::Point2F(bounds.right - inset, centerY), color, HairlineWidthDip(host));
     }
 }
 
@@ -3643,6 +3877,88 @@ Button::Button(std::wstring text) : _text(std::move(text))
 {
     ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::Button);
     SetFocusable(true);
+}
+
+void Button::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+namespace
+{
+// The design-system token of each Button::MotionField (W5.4 motion table): washes on spring.micro, the chevron, knob, mark,
+// dot, dash and mark on spring.control.
+constexpr std::array kButtonMotionTokens{Detail::MotionToken::SpringMicro,
+                                         Detail::MotionToken::SpringMicro,
+                                         Detail::MotionToken::SpringMicro,
+                                         Detail::MotionToken::SpringControl,
+                                         Detail::MotionToken::SpringControl,
+                                         Detail::MotionToken::SpringControl,
+                                         Detail::MotionToken::SpringControl};
+} // namespace
+
+float Button::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float Button::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    const auto index = static_cast<size_t>(field);
+    if (_motion)
+        return _motion->fields[index].Value(host);
+    return (_motionRest >> index) & 1u ? 1.0f : 0.0f;
+}
+
+void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
+{
+    static_assert(kButtonMotionTokens.size() == static_cast<size_t>(MotionField::Count));
+    const auto index        = static_cast<size_t>(field);
+    const auto bit          = static_cast<uint8_t>(1u << index);
+    const bool wasOn        = (_motionRest & bit) != 0u;
+    ControlHost* const host = GetHost();
+    // Lands at once: no host, a control not yet painted on it (a state set up before the first frame), a hidden or disabled
+    // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
+    // and tint do not fade (ResolveFocusAnimationProgress).
+    // (the shared rule, Detail::StateChangeLandsAtOnce).
+    const bool land    = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest        = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const float target = on ? 1.0f : 0.0f;
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it, each
+        // other field at rest on its target and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, kButtonMotionTokens[index]);
+            RouteAffects(affects);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] =
+                Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), kButtonMotionTokens[other]);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, kButtonMotionTokens[index], land, affects));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void Button::SnapMotion(MotionField field, bool on) noexcept
+{
+    const auto index = static_cast<size_t>(field);
+    const auto bit   = static_cast<uint8_t>(1u << index);
+    _motionRest      = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (_motion)
+        _motion->fields[index].Snap(on ? 1.0f : 0.0f);
+}
+
+void Button::SyncPressMotion() noexcept
+{
+    // The pressed look (W5.4: a field's target is what it draws): a press, or a Selector's or DropDown's open list.
+    MoveMotion(MotionField::Press, IsPressed(), Affects::None);
 }
 
 void Button::RetirePreparedIconTextLayout() noexcept
@@ -4140,17 +4456,11 @@ void Button::SetDisclosureCollapsedDirection(ChevronDirection direction) noexcep
 
 void Button::SetDisclosureExpanded(bool expanded) noexcept
 {
-    const float target = expanded ? 1.0f : 0.0f;
     if (! _disclosureExpanded.has_value())
     {
-        _disclosureExpanded                 = expanded;
-        _disclosureTransition.progress      = target;
-        _disclosureTransition.startProgress = target;
-        _disclosureTransition.target        = target;
-        _disclosureTransition.startTickMs   = 0u;
-        _disclosureTransition.initialized   = true;
-        _disclosureTransition.active        = false;
-        const auto lifetime                 = GetLifetimeToken();
+        _disclosureExpanded = expanded;
+        SnapMotion(MotionField::Disclosure, expanded);
+        const auto lifetime = GetLifetimeToken();
         // Measure reads whether a disclosure state exists when a content font size is set.
         if (_contentFontSizeDip)
         {
@@ -4175,37 +4485,13 @@ void Button::SetDisclosureExpanded(bool expanded) noexcept
 
     const auto lifetime     = GetLifetimeToken();
     ControlHost* const host = GetHost();
-    // The rotation runs on the host's animation clock from now (W3.4): hidden, unseen or not ticked meanwhile, it shows where
-    // the clock puts it when it is seen again. The clock, not the rotation, absorbs a hitch (the native timeline's clamp; an
-    // embedded application's clock is the motion clock).
-    // A rotation still running (held while unseen, or not yet ticked) is reversed from where the clock puts it.
-    if (_disclosureTransition.active && host && ! host->GetTheme().reducedMotion)
-    {
-        const uint64_t nowTickMs = host->GetAnimationTickMs();
-        if (nowTickMs >= _disclosureTransition.startTickMs)
-        {
-            const uint64_t elapsedMs = nowTickMs - _disclosureTransition.startTickMs;
-            const float linear       = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
-            _disclosureTransition.progress =
-                std::lerp(_disclosureTransition.startProgress, _disclosureTransition.target, EvaluateEasing(EasingCurve::PointToPoint, linear));
-        }
-    }
-    _disclosureExpanded                 = expanded;
-    _disclosureTransition.startProgress = _disclosureTransition.progress;
-    _disclosureTransition.target        = target;
-    _disclosureTransition.initialized   = true;
-    _disclosureTransition.active        = host && ! host->GetTheme().reducedMotion;
-    if (_disclosureTransition.active)
-    {
-        _disclosureTransition.startTickMs = host->GetAnimationTickMs();
-        MotionScheduleAccess::Request(*host, *this, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
-        if (lifetime.expired() || GetHost() != host)
-            return;
-    }
-    else
-    {
-        _disclosureTransition.progress = target;
-    }
+    // The rotation (W5.4: spring.control) runs on the host's animation clock from now (W3.4): hidden, unseen or not ticked
+    // meanwhile, it shows where the clock puts it when it is seen again; a rotation still running turns back from where the
+    // clock puts it, with its velocity.
+    _disclosureExpanded = expanded;
+    MoveMotion(MotionField::Disclosure, expanded, Affects::None);
+    if (lifetime.expired() || GetHost() != host)
+        return;
     RequestInvalidate();
     if (lifetime.expired() || GetHost() != host)
         return;
@@ -4228,8 +4514,8 @@ void Button::ClearDisclosureState() noexcept
     if (_disclosureExpanded.has_value())
     {
         _disclosureExpanded.reset();
-        _disclosureTransition = {};
-        const auto lifetime   = GetLifetimeToken();
+        SnapMotion(MotionField::Disclosure, false);
+        const auto lifetime = GetLifetimeToken();
         if (_contentFontSizeDip)
         {
             InvalidateMeasure();
@@ -4296,36 +4582,62 @@ bool Button::Invoke(ControlHost& host, bool focusSelf)
 
 void Button::Paint(ControlHost& host) const
 {
-    // A hover or focus blend in progress draws its colors through the host's transition brushes (W2.8).
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
-        host, IsColorTransitionProgress(ResolveHoverAnimationProgress(host)) || IsColorTransitionProgress(ResolveFocusAnimationProgress(host)));
-    // A disclosure rotation still running when it paints keeps its ticks (a request lost with a move between hosts).
-    if (_disclosureTransition.active)
-    {
-        MotionScheduleAccess::Request(host, *this, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
-    }
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     const FlowDirection flowDirection = GetFlowDirection();
     const bool caption                = _appearance == ButtonAppearance::Caption || _appearance == ButtonAppearance::CaptionClose;
-    auto style                        = ResolveButtonVisualStyle(host.GetTheme(),
-                                                                 IsEnabled(),
-                                                                 IsHovered(),
-                                                                 IsPressed(),
-                                                                 HasFocus(),
-                                                                 HasFocus() && host.IsKeyboardFocusVisible(),
-                                                                 _primary || host.GetDefaultButton() == this,
-                                                                 ResolveHoverAnimationProgress(host),
-                                                                 ResolveFocusAnimationProgress(host),
-                                                                 _toggleState.value_or(false));
-    style                             = ResolveButtonAppearanceVisualStyle(host.GetTheme(),
-                                                                           style,
-                                                                           _appearance,
-                                                                           IsEnabled(),
-                                                                           IsPressed(),
-                                                                           _primary || host.GetDefaultButton() == this,
-                                                                           _toggleState.value_or(false),
-                                                                           caption ? (IsHovered() ? 1.0f : 0.0f) : ResolveHoverAnimationProgress(host));
-    const D2D1_COLOR_F transparent    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
-    const auto drawContent            = [&](std::wstring_view text, const D2D1_RECT_F& bounds, FontRole role, const D2D1_COLOR_F& color, bool wrap = false)
+    const float hoverProgress         = ResolveHoverAnimationProgress(host);
+    const float focusProgress         = ResolveFocusAnimationProgress(host);
+    // The focus wash and ring fade out after focus leaves, while the keyboard cue shows.
+    const bool focusShown     = HasFocus() || focusProgress > 0.0f;
+    const float pressProgress = MotionProgress(host, MotionField::Press);
+    // The press wash (W5.4): the style resolved released and pressed, mixed by the press progress, each color in the space of
+    // its ends at rest (hover and focus at their targets: one space per motion).
+    const auto resolveWith = [&](float hoverAt, float focusAt)
+    {
+        return [&, hoverAt, focusAt](bool pressed, bool /*unused*/)
+        {
+            const ButtonVisualStyle resolved = ResolveButtonVisualStyle(host.GetTheme(),
+                                                                        IsEnabled(),
+                                                                        IsHovered(),
+                                                                        pressed,
+                                                                        focusShown,
+                                                                        focusShown && host.IsKeyboardFocusVisible(),
+                                                                        _primary || host.GetDefaultButton() == this,
+                                                                        hoverAt,
+                                                                        focusAt,
+                                                                        _toggleState.value_or(false));
+            return ResolveButtonAppearanceVisualStyle(host.GetTheme(),
+                                                      resolved,
+                                                      _appearance,
+                                                      IsEnabled(),
+                                                      pressed,
+                                                      _primary || host.GetDefaultButton() == this,
+                                                      _toggleState.value_or(false),
+                                                      hoverAt); // caption buttons too: their hover wash fades (W5.4 review A, L-A6)
+        };
+    };
+    const float hoverRest = MotionRestProgress(MotionField::Hover);
+    const float focusRest = MotionRestProgress(MotionField::Focus);
+    const auto resolveAt  = [&](float hover, float focus)
+    {
+        return Detail::ResolveMixed(resolveWith(hover, focus),
+                                    resolveWith(hoverRest, focusRest),
+                                    Detail::MixButtonStyleFromRest,
+                                    pressProgress,
+                                    MotionRestProgress(MotionField::Press),
+                                    0.0f);
+    };
+    const ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // The hover and focus blends in flight are in-between colors (TransitionBrushScope): those that differ from the style at
+    // their targets.
+    if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
+        Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
+    const float focusRingOpacity   = Detail::ClampProgress(focusProgress);
+    const float disclosureProgress = MotionProgress(host, MotionField::Disclosure);
+    const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+    const auto drawContent         = [&](std::wstring_view text, const D2D1_RECT_F& bounds, FontRole role, const D2D1_COLOR_F& color, bool wrap = false)
     {
         DrawCenteredText(host,
                          text,
@@ -4388,18 +4700,20 @@ void Button::Paint(ControlHost& host) const
     if (_variant == ButtonVariant::Hyperlink)
     {
         const auto& theme     = host.GetTheme();
-        const D2D1_COLOR_F fg = IsEnabled() ? theme.selectionFill : theme.disabledText;
+        const D2D1_COLOR_F fg = ResolveHyperlinkInk(theme, IsEnabled());
         if (style.showFocus)
         {
-            PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip);
+            PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip, focusRingOpacity);
         }
         drawContent(_text, GetBounds(), FontRole::Body, fg);
-        if (IsHovered() && IsEnabled())
+        // The underline fades in and out with the hover progress (W5.4).
+        if (hoverProgress > 0.0f && IsEnabled())
         {
-            const D2D1_RECT_F b      = GetBounds();
-            const float widthDip     = (std::max)(0.0f, b.right - b.left);
-            const float heightDip    = (std::max)(1.0f, b.bottom - b.top);
-            const float availableDip = (std::max)(0.0f, widthDip - 8.0f);
+            const D2D1_COLOR_F underline = Detail::MixMotionColor(Detail::ShownColor(fg, false), fg, hoverProgress);
+            const D2D1_RECT_F b          = GetBounds();
+            const float widthDip         = (std::max)(0.0f, b.right - b.left);
+            const float heightDip        = (std::max)(1.0f, b.bottom - b.top);
+            const float availableDip     = (std::max)(0.0f, widthDip - 8.0f);
             if (_preparedHyperlinkValid && _preparedHyperlinkHost == &host && _preparedHyperlinkRevision == _iconTextInputRevision &&
                 _preparedHyperlinkResources == host.GetResourceGeneration() && _preparedHyperlinkTypography == host.GetTypographyRevision() &&
                 _preparedHyperlinkFlow == flowDirection && _preparedHyperlinkBoundsWidth == widthDip && _preparedHyperlinkBoundsHeight == heightDip)
@@ -4408,7 +4722,7 @@ void Button::Paint(ControlHost& host) const
                 const float underlineLeftDip  = b.left + ((widthDip - underlineWidthDip) * 0.5f);
                 const float underlineRightDip = underlineLeftDip + underlineWidthDip;
                 const float underlineYDip     = SnapDipToPixel(host, b.bottom - 3.0f);
-                DrawLineWithColor(host, D2D1::Point2F(underlineLeftDip, underlineYDip), D2D1::Point2F(underlineRightDip, underlineYDip), fg, 1.0f);
+                DrawLineWithColor(host, D2D1::Point2F(underlineLeftDip, underlineYDip), D2D1::Point2F(underlineRightDip, underlineYDip), underline, 1.0f);
             }
         }
         return;
@@ -4417,23 +4731,67 @@ void Button::Paint(ControlHost& host) const
     if (_variant == ButtonVariant::Selector)
     {
         ButtonChromeDrawSpec spec{};
-        spec.bounds          = GetBounds();
-        spec.text            = _text;
-        spec.variant         = _variant;
-        spec.enabled         = IsEnabled();
-        spec.hovered         = IsHovered();
-        spec.pressed         = IsPressed();
-        spec.focused         = HasFocus();
-        spec.keyboardFocused = HasFocus() && host.IsKeyboardFocusVisible();
-        spec.hoverStrength   = ResolveHoverAnimationProgress(host);
-        spec.focusStrength   = ResolveFocusAnimationProgress(host);
+        spec.bounds  = GetBounds();
+        spec.text    = _text;
+        spec.variant = _variant;
+        spec.enabled = IsEnabled();
+        spec.hovered = IsHovered();
+        // Focus shows while its wash and ring fade out (W5.4), as the other variants' do.
+        spec.focused         = focusShown;
+        spec.keyboardFocused = focusShown && host.IsKeyboardFocusVisible();
+        // The chrome resolved released and pressed, at the given hover and focus progress.
+        const auto resolveChrome = [&](bool pressed, float hoverAt, float focusAt)
+        {
+            ButtonChromeDrawSpec at = spec;
+            at.pressed              = pressed;
+            at.hoverStrength        = hoverAt;
+            at.focusStrength        = focusAt;
+            return ResolveButtonChromeResolvedStyle(host.GetTheme(), at);
+        };
+        // The press (W5.4) mixes the two by its progress, each color in the space of its ends at rest (hover and focus at their
+        // targets: one space per motion).
+        ButtonChromeResolvedStyle chrome = resolveChrome(pressProgress >= 1.0f, hoverProgress, focusProgress);
+        if (pressProgress > 0.0f && pressProgress < 1.0f)
+        {
+            const ButtonChromeResolvedStyle pressed    = resolveChrome(true, hoverProgress, focusProgress);
+            const ButtonChromeResolvedStyle releasedAt = resolveChrome(false, hoverRest, focusRest);
+            const ButtonChromeResolvedStyle pressedAt  = resolveChrome(true, hoverRest, focusRest);
+            const auto mix                             = [&](const D2D1_COLOR_F& from,
+                                                             const D2D1_COLOR_F& to,
+                                                             bool fromShown,
+                                                             bool toShown,
+                                                             const D2D1_COLOR_F& restFrom,
+                                                             const D2D1_COLOR_F& restTo) noexcept
+            {
+                return Detail::MixMotionColor(Detail::ShownColor(from, fromShown),
+                                              Detail::ShownColor(to, toShown),
+                                              pressProgress,
+                                              Detail::ShownColor(restFrom, fromShown),
+                                              Detail::ShownColor(restTo, toShown));
+            };
+            chrome.fill       = mix(chrome.fill, pressed.fill, chrome.showFill, pressed.showFill, releasedAt.fill, pressedAt.fill);
+            chrome.border     = mix(chrome.border, pressed.border, chrome.showBorder, pressed.showBorder, releasedAt.border, pressedAt.border);
+            chrome.text       = mix(chrome.text, pressed.text, true, true, releasedAt.text, pressedAt.text);
+            chrome.chevron    = mix(chrome.chevron, pressed.chevron, true, true, releasedAt.chevron, pressedAt.chevron);
+            chrome.showFill   = chrome.showFill || pressed.showFill;
+            chrome.showBorder = chrome.showBorder || pressed.showBorder;
+            chrome.showFocus  = chrome.showFocus || pressed.showFocus;
+        }
 
         IDWriteTextFormat* const textFormat = ResolveContentTextFormat(host, FontRole::Body);
         IDWriteTextFormat* const iconFormat =
             host.GetTextFormat(FontRole::Icon, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(flowDirection));
-        // DrawButtonChrome sets the brush's color before each draw: it takes a brush no keyed color owns (W2.8).
-        DrawButtonChromeText(
-            &host, host.GetDeviceContext(), TransitionBrushScope::ScratchBrush(host, style.text), textFormat, iconFormat, host.GetTheme(), spec);
+        // DrawButtonChrome sets the brush's color before each draw: it takes a brush no keyed color owns (W2.8). The focus ring
+        // fades with the focus progress.
+        DrawResolvedButtonChrome(&host,
+                                 host.GetDeviceContext(),
+                                 TransitionBrushScope::ScratchBrush(host, style.text),
+                                 textFormat,
+                                 iconFormat,
+                                 host.GetTheme(),
+                                 spec,
+                                 chrome,
+                                 focusRingOpacity);
         return;
     }
 
@@ -4441,12 +4799,11 @@ void Button::Paint(ControlHost& host) const
     {
         if (style.showFocus)
         {
-            PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip);
+            PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip, focusRingOpacity);
         }
         if (_disclosureExpanded.has_value())
         {
-            const float progress = host.GetTheme().reducedMotion ? (_disclosureExpanded.value() ? 1.0f : 0.0f) : _disclosureTransition.progress;
-            DrawDisclosureChevron(host, GetBounds(), progress, style.text, _disclosureCollapsedDirection);
+            DrawDisclosureChevron(host, GetBounds(), disclosureProgress, style.text, _disclosureCollapsedDirection);
         }
         else
         {
@@ -4473,13 +4830,12 @@ void Button::Paint(ControlHost& host) const
     }
     if (style.showFocus)
     {
-        PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip);
+        PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip, focusRingOpacity);
     }
 
     if (_disclosureExpanded.has_value())
     {
-        const float progress = host.GetTheme().reducedMotion ? (_disclosureExpanded.value() ? 1.0f : 0.0f) : _disclosureTransition.progress;
-        DrawDisclosureChevron(host, GetBounds(), progress, style.text, _disclosureCollapsedDirection);
+        DrawDisclosureChevron(host, GetBounds(), disclosureProgress, style.text, _disclosureCollapsedDirection);
     }
     else if (_variant == ButtonVariant::DropDown)
     {
@@ -4499,8 +4855,9 @@ void Button::Paint(ControlHost& host) const
                                                       layout.textRect.right + style.textOffsetXDip,
                                                       layout.textRect.bottom + style.textOffsetYDip);
         drawContent(_text, textRect, FontRole::Body, style.text);
+        const float dividerX = HairlineCenterDip(host, layout.dividerX);
         DrawLineWithColor(
-            host, D2D1::Point2F(layout.dividerX, GetBounds().top + 6.0f), D2D1::Point2F(layout.dividerX, GetBounds().bottom - 6.0f), style.border, 1.0f);
+            host, D2D1::Point2F(dividerX, GetBounds().top + 6.0f), D2D1::Point2F(dividerX, GetBounds().bottom - 6.0f), style.border, HairlineWidthDip(host));
         DrawCenteredText(host, std::wstring_view(&kButtonDropDownChevronGlyph, 1u), layout.chevronRect, FontRole::Icon, style.text);
     }
     else if (_variant == ButtonVariant::IconOnly)
@@ -4561,14 +4918,14 @@ void Button::Paint(ControlHost& host) const
             const auto& swatches = theme.highContrast ? highContrastSwatches : _themePreview->swatches;
             for (size_t i = 0u; i < swatches.size(); ++i)
             {
-                const float left  = bounds.left + margin + static_cast<float>(i) * (swatchWidth + gap);
-                const auto swatch = D2D1::RectF(left, swatchTop, left + swatchWidth, swatchBottom);
+                const float left            = bounds.left + margin + static_cast<float>(i) * (swatchWidth + gap);
+                const HairlineBorder swatch = ResolveHairlineBorder(host, D2D1::RectF(left, swatchTop, left + swatchWidth, swatchBottom), 0.0f);
                 if (auto* dc = host.GetDeviceContext())
                 {
                     if (auto* brush = host.GetSolidBrush(swatches[i]))
-                        dc->FillRectangle(swatch, brush);
+                        dc->FillRectangle(swatch.outer, brush);
                     if (auto* border = host.GetSolidBrush(theme.highContrast ? theme.border : theme.buttonBorder))
-                        dc->DrawRectangle(swatch, border, 1.0f);
+                        dc->DrawRectangle(swatch.stroke.rect, border, swatch.widthDip);
                 }
             }
             const auto textRect = D2D1::RectF(bounds.left + style.textOffsetXDip,
@@ -4631,6 +4988,7 @@ bool Button::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButto
     }
     _pressed         = true;
     _pressedDropDown = dropDownPoint;
+    SyncPressMotion();
     Invalidate(host);
     return true;
 }
@@ -4668,6 +5026,7 @@ bool Button::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
     const auto onClick        = _onClick;
     _pressed                  = false;
     _pressedDropDown          = false;
+    SyncPressMotion();
     TraceButtonDiagnostics(L"dxui.button.mouse-up-dispatch",
                            L"hwnd={:#x} text=\"{}\" variant={} wasPressed={} hitButton={} invokeDropDown={} hasClick={} hasDropDown={}",
                            reinterpret_cast<uintptr_t>(host.GetHwnd()),
@@ -4719,57 +5078,57 @@ bool Button::OnMnemonic(ControlHost& host)
 
 float Button::DebugGetHoverAnimationProgress() const noexcept
 {
-    return _hoverTransition.progress;
+    return DebugMotionProgress(MotionField::Hover);
 }
 
 float Button::DebugGetFocusAnimationProgress() const noexcept
 {
-    return _focusTransition.progress;
+    return DebugMotionProgress(MotionField::Focus);
 }
 
 float Button::DebugGetDisclosureAnimationProgress() const noexcept
 {
-    return _disclosureTransition.progress;
+    return DebugMotionProgress(MotionField::Disclosure);
+}
+
+float Button::DebugMotionProgress(MotionField field) const noexcept
+{
+    // The progress the last Tick showed (the compatibility readers stored it so before W5.4); the start before any Tick.
+    const auto index = static_cast<size_t>(field);
+    if (! _motion)
+        return ((_motionRest >> index) & 1u) ? 1.0f : 0.0f;
+    const Detail::AnimatedFloat& value = _motion->fields[index];
+    if (value.IsAtRest())
+        return value.Target();
+    return value.Sample((std::max)(_motion->tickedUs, value.Motion().StartUs())).value;
 }
 
 bool Button::DebugIsDisclosureAnimationActive() const noexcept
 {
-    return _disclosureTransition.active;
+    return _motion && ! _motion->fields[static_cast<size_t>(MotionField::Disclosure)].IsAtRest();
 }
 
 bool Button::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    const float hoverProgressBefore = _hoverTransition.progress;
-    const float focusProgressBefore = _focusTransition.progress;
-    const bool hoverAnimating       = AdvanceInteractionTransition(host, _hoverTransition, nowTickMs);
-    const bool focusAnimating       = AdvanceInteractionTransition(host, _focusTransition, nowTickMs);
-    const bool disclosureAnimating  = AdvanceDisclosureTransition(host, nowTickMs);
-    // The disclosure transition invalidates itself; interaction transitions invalidate only when their progress moved.
-    if (_hoverTransition.progress != hoverProgressBefore || _focusTransition.progress != focusProgressBefore)
-    {
-        Invalidate(host);
-    }
-    return hoverAnimating || focusAnimating || disclosureAnimating;
+    // Every animated field of the family (W5.4) advances in one call, which repaints while any moved and asks for its next wake.
+    if (! _motion)
+        return false;
+    _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released (W5.4): _motionRest holds each field's target.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
 }
 
-void Button::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+void Button::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // Transitions only (W3.4): hover and focus run linearly from their last tick, the chevron from its start on the clock.
+    // The family's animated fields (W5.4): none loops; the motion settles when the last field lands.
     loop         = false;
     settleTickMs = 0u;
-    if (host.GetTheme().reducedMotion)
-        return;
-    for (const InteractionTransitionState* transition : {&_hoverTransition, &_focusTransition})
-    {
-        if (! transition->active)
-            continue;
-        const uint64_t fromMs = transition->anchored ? transition->lastTickMs : host.GetAnimationTickMs();
-        const auto remainingMs =
-            static_cast<uint64_t>(std::ceil(std::fabs(transition->target - transition->progress) * static_cast<float>(_interactionAnimationDurationMs))) + 1u;
-        settleTickMs = (std::max)(settleTickMs, fromMs + remainingMs);
-    }
-    if (_disclosureTransition.active)
-        settleTickMs = (std::max)(settleTickMs, _disclosureTransition.startTickMs + _disclosureAnimationDurationMs);
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
 }
 
 bool Button::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
@@ -4795,10 +5154,12 @@ bool Button::OnMouseLeave(ControlHost& host)
                            _pressedDropDown ? 1 : 0,
                            IsEnabled() ? 1 : 0,
                            IsVisible() ? 1 : 0);
-    if (_pressed && host.GetCapturedControl() != this)
+    // A press a touch or pen contact's capture slot holds (W5.8) is kept too: the mouse's leave is not its end.
+    if (_pressed && ! ControlCaptureAccess::HoldsAnyCapture(host, *this))
     {
         _pressed         = false;
         _pressedDropDown = false;
+        SyncPressMotion();
         Invalidate(host);
     }
     static_cast<void>(host.ClearTooltip());
@@ -4851,12 +5212,14 @@ void Button::DebugSetPreparedIconTextLayoutDisabledForTest(bool disabled) noexce
 void Button::SetPressed(bool pressed) noexcept
 {
     _pressed = pressed;
+    SyncPressMotion();
 }
 
 void Button::SetPressedVisual(bool pressed) noexcept
 {
     // The pressed look an application drives itself (SetPressed is the press gesture's own store, which repaints with it).
-    Assign(_pressed, pressed, Affects::Paint);
+    if (Assign(_pressed, pressed, Affects::Paint))
+        SyncPressMotion();
 }
 
 void Button::OnCaptureLost(ControlHost& host)
@@ -4874,6 +5237,7 @@ void Button::OnCaptureLost(ControlHost& host)
     {
         _pressed         = false;
         _pressedDropDown = false;
+        SyncPressMotion();
         Invalidate(host);
     }
     static_cast<void>(host.ClearTooltip());
@@ -4921,6 +5285,7 @@ bool Button::InvokeDropDown(ControlHost& host)
 
     _pressed      = true;
     _dropDownOpen = true;
+    SyncPressMotion();
     Invalidate(host);
     const auto onDropDownClick        = _onDropDownClick;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
@@ -4940,6 +5305,7 @@ bool Button::InvokeDropDown(ControlHost& host)
     _dropDownOpen    = false;
     _pressed         = false;
     _pressedDropDown = false;
+    SyncPressMotion();
     Invalidate(host);
     return true;
 }
@@ -4947,137 +5313,40 @@ bool Button::InvokeDropDown(ControlHost& host)
 void Button::OnFocusChanged(ControlHost& host, bool focused)
 {
     Control::OnFocusChanged(host, focused);
-    UpdateInteractionTransition(host, _focusTransition, focused ? 1.0f : 0.0f);
+    // The focus wash and ring (W5.4: spring.micro); a hidden or disabled button takes its state at once.
+    MoveMotion(MotionField::Focus, focused, Affects::Paint);
 }
 
 void Button::OnHoverChanged(ControlHost& host, bool hovered)
 {
     Control::OnHoverChanged(host, hovered);
-    UpdateInteractionTransition(host, _hoverTransition, hovered ? 1.0f : 0.0f);
+    MoveMotion(MotionField::Hover, hovered, Affects::Paint);
 }
 
-void Button::UpdateInteractionTransition(ControlHost& host, InteractionTransitionState& transition, float target) noexcept
+void Button::OnEnabledChanged(bool enabled) noexcept
 {
-    // A transition held while unseen is retargeted from where the clock puts it (W3.4).
-    if (transition.active && transition.anchored && ! host.GetTheme().reducedMotion)
-        static_cast<void>(AdvanceInteractionTransition(host, transition, host.GetAnimationTickMs()));
-    const float clampedTarget = std::clamp(target, 0.0f, 1.0f);
-    transition.target         = clampedTarget;
-
-    if (host.GetTheme().reducedMotion || ! IsEnabled() || ! IsVisible() || std::fabs(transition.progress - clampedTarget) <= 0.0001f)
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps ticking on a disabled button (W5.4): its fields land on their targets; its next tick frees the block.
+    if (! enabled)
     {
-        transition.progress   = clampedTarget;
-        transition.lastTickMs = 0u;
-        transition.anchored   = false;
-        transition.active     = false;
-        Invalidate(host);
-        return;
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     }
-
-    // Seed from the host's animation clock, which its ticks follow, so a fresh transition neither fast-forwards on its first
-    // tick nor waits for the clock to catch up.
-    transition.lastTickMs           = host.GetAnimationTickMs();
-    transition.anchored             = true;
-    transition.active               = true;
-    const auto lifetime             = GetLifetimeToken();
-    ControlHost* const originalHost = GetHost();
-    // Linear at one full span per duration: it reaches its target when the distance left has run (W3.4), a millisecond later
-    // for rounding.
-    const auto remainingMs =
-        static_cast<uint64_t>(std::ceil(std::fabs(clampedTarget - transition.progress) * static_cast<float>(_interactionAnimationDurationMs))) + 1u;
-    MotionScheduleAccess::Request(host, *this, transition.lastTickMs + remainingMs);
-    if (! lifetime.expired() && GetHost() == originalHost)
-        Invalidate(host);
-}
-
-bool Button::AdvanceInteractionTransition(const ControlHost& host, InteractionTransitionState& transition, uint64_t nowTickMs) noexcept
-{
-    if (host.GetTheme().reducedMotion || ! transition.active)
-    {
-        return false;
-    }
-
-    if (! transition.anchored)
-    {
-        transition.lastTickMs = nowTickMs;
-        transition.anchored   = true;
-        return true;
-    }
-
-    const uint64_t elapsedMs = ElapsedTickMs(transition.lastTickMs, nowTickMs);
-    transition.lastTickMs    = nowTickMs;
-    if (elapsedMs == 0u)
-    {
-        return transition.active;
-    }
-
-    const float step             = static_cast<float>(elapsedMs) / static_cast<float>(_interactionAnimationDurationMs);
-    const float previousProgress = transition.progress;
-    if (transition.progress < transition.target)
-    {
-        transition.progress = (std::min)(transition.progress + step, transition.target);
-    }
-    else
-    {
-        transition.progress = (std::max)(transition.progress - step, transition.target);
-    }
-
-    const bool changedThisTick = std::fabs(transition.progress - previousProgress) > 0.0001f;
-    if (std::fabs(transition.progress - transition.target) <= 0.0001f)
-    {
-        transition.progress   = transition.target;
-        transition.active     = false;
-        transition.anchored   = false;
-        transition.lastTickMs = 0u;
-    }
-
-    return transition.active || changedThisTick;
-}
-
-bool Button::AdvanceDisclosureTransition(ControlHost& host, uint64_t nowTickMs) noexcept
-{
-    if (! _disclosureExpanded.has_value() || ! _disclosureTransition.initialized)
-    {
-        return false;
-    }
-    if (host.GetTheme().reducedMotion)
-    {
-        _disclosureTransition.progress = _disclosureTransition.target;
-        _disclosureTransition.active   = false;
-        return false;
-    }
-    if (! _disclosureTransition.active)
-    {
-        return false;
-    }
-    // A transfer can carry a stamp from a later host clock. Continue on this clock from the last displayed position.
-    if (nowTickMs < _disclosureTransition.startTickMs)
-    {
-        _disclosureTransition.startTickMs   = nowTickMs;
-        _disclosureTransition.startProgress = _disclosureTransition.progress;
-    }
-    // Where the clock puts the rotation (W3.4): a hidden or unseen period, or a pause in ticking, does not hold it back.
-    const uint64_t elapsedMs       = ElapsedTickMs(_disclosureTransition.startTickMs, nowTickMs);
-    const float linearProgress     = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_disclosureAnimationDurationMs), 0.0f, 1.0f);
-    const float easedProgress      = EvaluateEasing(EasingCurve::PointToPoint, linearProgress);
-    _disclosureTransition.progress = std::lerp(_disclosureTransition.startProgress, _disclosureTransition.target, easedProgress);
-    if (linearProgress >= 1.0f)
-    {
-        _disclosureTransition.progress = _disclosureTransition.target;
-        _disclosureTransition.active   = false;
-    }
-    Invalidate(host);
-    return _disclosureTransition.active;
 }
 
 float Button::ResolveHoverAnimationProgress(const ControlHost& host) const noexcept
 {
-    return host.GetTheme().reducedMotion ? (IsHovered() ? 1.0f : 0.0f) : _hoverTransition.progress;
+    return Detail::ClampProgress(MotionProgress(host, MotionField::Hover));
 }
 
 float Button::ResolveFocusAnimationProgress(const ControlHost& host) const noexcept
 {
-    return host.GetTheme().reducedMotion ? (HasFocus() ? 1.0f : 0.0f) : _focusTransition.progress;
+    // In High Contrast the focus ring and tint do not fade (W5.4, A11): drawn opaque as soon as focus shows and gone as soon
+    // as it leaves, also when High Contrast arrives while a fade is in flight.
+    if (host.GetTheme().highContrast)
+        return MotionRestProgress(MotionField::Focus);
+    return Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
 }
 
 Toggle::Toggle(std::wstring text) : Button(std::move(text))
@@ -5087,7 +5356,16 @@ Toggle::Toggle(std::wstring text) : Button(std::move(text))
 
 void Toggle::SetChecked(bool checked) noexcept
 {
-    Assign(_checked, checked, Affects::Paint | Affects::SemanticState);
+    // The knob, track and knob colors move with the checked progress (W5.4: spring.control).
+    Assign(_checked, checked, Affects::Paint | Affects::SemanticState, [this]() noexcept { SyncCheckedMotion(); });
+}
+
+void Toggle::SyncCheckedMotion() noexcept
+{
+    if (auto* const checkbox = dynamic_cast<Checkbox*>(this))
+        checkbox->SyncIndicatorMotion();
+    else
+        MoveMotion(MotionField::Checked, _checked, Affects::None);
 }
 
 bool Toggle::IsChecked() const noexcept
@@ -5132,18 +5410,42 @@ ToggleLayoutMetrics Toggle::GetLayoutMetrics() const noexcept
 
 void Toggle::Paint(ControlHost& host) const
 {
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
-        host, IsColorTransitionProgress(ResolveHoverAnimationProgress(host)) || IsColorTransitionProgress(ResolveFocusAnimationProgress(host)));
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     const FlowDirection flowDirection = GetFlowDirection();
-    const ToggleVisualStyle style     = ResolveToggleVisualStyle(host.GetTheme(),
-                                                                 IsEnabled(),
-                                                                 IsHovered(),
-                                                                 IsPressed(),
-                                                                 HasFocus(),
-                                                                 host.IsKeyboardFocusVisible(),
-                                                                 IsChecked(),
-                                                                 ResolveHoverAnimationProgress(host),
-                                                                 ResolveFocusAnimationProgress(host));
+    const float hoverProgress         = ResolveHoverAnimationProgress(host);
+    const float focusProgress         = ResolveFocusAnimationProgress(host);
+    const float pressProgress         = MotionProgress(host, MotionField::Press);
+    const float checkedProgress       = MotionProgress(host, MotionField::Checked);
+    const bool focusShown             = HasFocus() || focusProgress > 0.0f;
+    // The press wash and the checked track and knob colors (W5.4): the style at both ends of each, mixed by its progress.
+    // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
+    const auto resolveWith = [&](float hoverAt, float focusAt)
+    {
+        return [&, hoverAt, focusAt](bool pressed, bool checked)
+        {
+            return ResolveToggleVisualStyle(
+                host.GetTheme(), IsEnabled(), IsHovered(), pressed, focusShown, host.IsKeyboardFocusVisible(), checked, hoverAt, focusAt);
+        };
+    };
+    const float hoverRest = MotionRestProgress(MotionField::Hover);
+    const float focusRest = MotionRestProgress(MotionField::Focus);
+    const auto resolveAt  = [&](float hover, float focus)
+    {
+        return Detail::ResolveMixed(resolveWith(hover, focus),
+                                    resolveWith(hoverRest, focusRest),
+                                    Detail::MixToggleStyleFromRest,
+                                    pressProgress,
+                                    MotionRestProgress(MotionField::Press),
+                                    checkedProgress);
+    };
+    ToggleVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
+        Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
+    // Knob diameter by state, 12 rest, 14 hover, 10 pressed (spec §3.5), continuous with the hover and press progress (W5.4).
+    if (IsEnabled())
+        style.knobDiameter = std::lerp(12.0f + 2.0f * hoverProgress, 10.0f, Detail::ClampProgress(pressProgress));
     const ToggleLayoutMetrics metrics = GetLayoutMetrics();
     if (style.showRowFill)
     {
@@ -5151,16 +5453,16 @@ void Toggle::Paint(ControlHost& host) const
     }
     if (style.showFocus && metrics.focusRect.right > metrics.focusRect.left && metrics.focusRect.bottom > metrics.focusRect.top)
     {
-        PaintFocusRing(host, metrics.backgroundRect, metrics.compactSwitchOnly ? 7.0f : 8.0f);
+        PaintFocusRing(host, metrics.backgroundRect, metrics.compactSwitchOnly ? 7.0f : 8.0f, focusProgress);
     }
 
     DrawRoundedRect(host, metrics.trackRect, style.trackFill, style.trackBorder, kToggleTrackHeightDip * 0.5f);
-    // Knob diameter varies by state: 12 rest, 14 hover, 10 pressed (spec §3.5)
-    const float knobRadius = style.knobDiameter * 0.5f;
-    const D2D1_ELLIPSE ellipse =
-        D2D1::Ellipse(D2D1::Point2F((metrics.knobRect.left + metrics.knobRect.right) * 0.5f, (metrics.knobRect.top + metrics.knobRect.bottom) * 0.5f),
-                      knobRadius,
-                      knobRadius);
+    // The knob slides between its unchecked and checked places with the checked progress, its trace of overshoot included.
+    const float knobRadius     = style.knobDiameter * 0.5f;
+    const D2D1_RECT_F knobOff  = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
+    const D2D1_RECT_F knobOn   = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
+    const float knobCenterX    = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, checkedProgress);
+    const D2D1_ELLIPSE ellipse = D2D1::Ellipse(D2D1::Point2F(knobCenterX, (metrics.knobRect.top + metrics.knobRect.bottom) * 0.5f), knobRadius, knobRadius);
     FillEllipseWithColor(host, ellipse, style.knobFill);
     DrawEllipseWithColor(host, ellipse, style.knobBorder, 1.0f);
 
@@ -5246,6 +5548,7 @@ void Toggle::ApplyCheckedState(ControlHost& host, bool checked, bool notify)
     }
 
     _checked = checked;
+    SyncCheckedMotion();
     Invalidate(host);
     if (notify)
     {
@@ -5265,12 +5568,30 @@ Checkbox::Checkbox(std::wstring text) : Toggle(std::move(text))
 bool Checkbox::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const bool willToggle = ! rightButton && IsEnabled() && IsPressed() && PointInRect(GetHitBounds(), point);
-    if (willToggle)
-    {
-        _indeterminate = false;
-    }
+    if (! willToggle)
+        return Toggle::OnMouseUp(host, point, rightButton, modifiers);
+    // The indicator's fields move once the checked state is applied too (SyncIndicatorMotion): a toggle of an indeterminate box
+    // keeps its fill and moves the dash and the mark only.
+    _indeterminate                    = false;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*this);
+    const bool handled                = Toggle::OnMouseUp(host, point, rightButton, modifiers);
+    if (! lifetime.expired())
+        SyncIndicatorMotion();
+    return handled;
+}
 
-    return Toggle::OnMouseUp(host, point, rightButton, modifiers);
+void Checkbox::SyncIndicatorMotion() noexcept
+{
+    // Each field's target is the final visual quantity it draws (W5.4); Paint reads each field alone. Each motion start's wake
+    // can run the application's code, which may destroy the checkbox (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    MoveMotion(MotionField::Indeterminate, _indeterminate, Affects::None);
+    if (lifetime.expired())
+        return;
+    MoveMotion(MotionField::Checked, IsChecked() || _indeterminate, Affects::None);
+    if (lifetime.expired())
+        return;
+    MoveMotion(MotionField::Mark, IsChecked() && ! _indeterminate, Affects::None);
 }
 
 bool Checkbox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
@@ -5280,17 +5601,21 @@ bool Checkbox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         return false;
     }
 
-    if (virtualKey == VK_SPACE || virtualKey == VK_LEFT || virtualKey == VK_RIGHT)
-    {
-        const bool wasIndeterminate = _indeterminate;
-        _indeterminate              = false;
-        if (wasIndeterminate)
-        {
-            Invalidate(host);
-        }
-    }
+    if (virtualKey != VK_SPACE && virtualKey != VK_LEFT && virtualKey != VK_RIGHT)
+        return Toggle::OnKeyDown(host, virtualKey, modifiers);
 
-    return Toggle::OnKeyDown(host, virtualKey, modifiers);
+    // As a click (OnMouseUp): the indicator's fields move with the checked state the key applies.
+    const bool wasIndeterminate = _indeterminate;
+    _indeterminate              = false;
+    if (wasIndeterminate)
+    {
+        Invalidate(host);
+    }
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*this);
+    const bool handled                = Toggle::OnKeyDown(host, virtualKey, modifiers);
+    if (! lifetime.expired())
+        SyncIndicatorMotion();
+    return handled;
 }
 
 bool Checkbox::OnMnemonic(ControlHost& host)
@@ -5300,14 +5625,19 @@ bool Checkbox::OnMnemonic(ControlHost& host)
         return false;
     }
 
-    _indeterminate = false;
-    return Toggle::OnMnemonic(host);
+    // As a click (OnMouseUp): the indicator's fields move with the checked state the mnemonic applies.
+    _indeterminate                    = false;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*this);
+    const bool handled                = Toggle::OnMnemonic(host);
+    if (! lifetime.expired())
+        SyncIndicatorMotion();
+    return handled;
 }
 
 void Checkbox::SetIndeterminate(bool indeterminate) noexcept
 {
     // UI Automation reads the third toggle state, as SetChecked publishes the other two.
-    Assign(_indeterminate, indeterminate, Affects::Paint | Affects::SemanticState);
+    Assign(_indeterminate, indeterminate, Affects::Paint | Affects::SemanticState, [this]() noexcept { SyncIndicatorMotion(); });
 }
 
 bool Checkbox::IsIndeterminate() const noexcept
@@ -5317,19 +5647,42 @@ bool Checkbox::IsIndeterminate() const noexcept
 
 void Checkbox::Paint(ControlHost& host) const
 {
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
-        host, IsColorTransitionProgress(ResolveHoverAnimationProgress(host)) || IsColorTransitionProgress(ResolveFocusAnimationProgress(host)));
-    const bool rightToLeft          = IsRightToLeft();
-    const bool effectiveChecked     = IsChecked() || _indeterminate;
-    const CheckboxVisualStyle style = ResolveCheckboxVisualStyle(host.GetTheme(),
-                                                                 IsEnabled(),
-                                                                 IsHovered(),
-                                                                 IsPressed(),
-                                                                 HasFocus(),
-                                                                 host.IsKeyboardFocusVisible(),
-                                                                 effectiveChecked,
-                                                                 ResolveHoverAnimationProgress(host),
-                                                                 ResolveFocusAnimationProgress(host));
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
+    const bool rightToLeft    = IsRightToLeft();
+    const float hoverProgress = ResolveHoverAnimationProgress(host);
+    const float focusProgress = ResolveFocusAnimationProgress(host);
+    // Each field draws its own quantity (W5.4): the fill (checked or indeterminate), the dash, the mark (checked and not
+    // indeterminate); none is combined with another.
+    const float fillProgress  = MotionProgress(host, MotionField::Checked);
+    const float dashProgress  = MotionProgress(host, MotionField::Indeterminate);
+    const float markProgress  = MotionProgress(host, MotionField::Mark);
+    const float pressProgress = MotionProgress(host, MotionField::Press);
+    const bool focusShown     = HasFocus() || focusProgress > 0.0f;
+    // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
+    const auto resolveWith = [&](float hoverAt, float focusAt)
+    {
+        return [&, hoverAt, focusAt](bool pressed, bool checked)
+        {
+            return ResolveCheckboxVisualStyle(
+                host.GetTheme(), IsEnabled(), IsHovered(), pressed, focusShown, host.IsKeyboardFocusVisible(), checked, hoverAt, focusAt);
+        };
+    };
+    const float hoverRest = MotionRestProgress(MotionField::Hover);
+    const float focusRest = MotionRestProgress(MotionField::Focus);
+    const auto resolveAt  = [&](float hover, float focus)
+    {
+        return Detail::ResolveMixed(resolveWith(hover, focus),
+                                    resolveWith(hoverRest, focusRest),
+                                    Detail::MixCheckboxStyleFromRest,
+                                    pressProgress,
+                                    MotionRestProgress(MotionField::Press),
+                                    fillProgress);
+    };
+    const CheckboxVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
+        Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 
     const D2D1_RECT_F bounds      = GetBounds();
     const D2D1_RECT_F contentRect = D2D1::RectF(bounds.left + 1.0f, bounds.top + 1.0f, bounds.right - 1.0f, bounds.bottom - 1.0f);
@@ -5339,7 +5692,7 @@ void Checkbox::Paint(ControlHost& host) const
     }
     if (style.showFocus)
     {
-        PaintFocusRing(host, contentRect, 4.0f);
+        PaintFocusRing(host, contentRect, 4.0f, focusProgress);
     }
 
     const float indicatorSize   = 16.0f;
@@ -5348,19 +5701,42 @@ void Checkbox::Paint(ControlHost& host) const
     const D2D1_RECT_F indicator = D2D1::RectF(indicatorLeft, indicatorTop, indicatorLeft + indicatorSize, indicatorTop + indicatorSize);
     DrawRoundedRect(host, indicator, style.indicatorFill, style.indicatorBorder, 4.0f);
 
-    if (_indeterminate)
+    if (dashProgress > 0.0f)
     {
-        // Horizontal dash (spec §3.6) — 1.5 DIP stroke, centered in indicator
+        // Horizontal dash (spec §3.6) — 1.5 DIP stroke, centered in indicator; it grows from the centre with its progress (W5.4).
         const float centerY    = (indicator.top + indicator.bottom) * 0.5f;
+        const float centerX    = (indicator.left + indicator.right) * 0.5f;
         const float dashInset  = 4.0f;
-        const D2D1_POINT_2F p0 = D2D1::Point2F(indicator.left + dashInset, centerY);
-        const D2D1_POINT_2F p1 = D2D1::Point2F(indicator.right - dashInset, centerY);
+        const float halfLength = (indicatorSize * 0.5f - dashInset) * dashProgress;
+        const D2D1_POINT_2F p0 = D2D1::Point2F(dashProgress >= 1.0f ? indicator.left + dashInset : centerX - halfLength, centerY);
+        const D2D1_POINT_2F p1 = D2D1::Point2F(dashProgress >= 1.0f ? indicator.right - dashInset : centerX + halfLength, centerY);
         DrawLineWithColor(host, p0, p1, style.check, 1.5f);
     }
-    else if (IsChecked())
+    if (markProgress > 0.0f)
     {
-        const D2D1_RECT_F checkRect = InflateRect(indicator, -1.0f, -1.0f);
-        DrawCenteredText(host, GetCheckboxCheckGlyph(host), checkRect, GetCheckboxCheckFontRole(host), style.check);
+        const D2D1_RECT_F checkRect       = InflateRect(indicator, -1.0f, -1.0f);
+        ID2D1DeviceContext* const context = host.GetDeviceContext();
+        if (markProgress == 1.0f || ! context)
+        {
+            DrawCenteredText(host, GetCheckboxCheckGlyph(host), checkRect, GetCheckboxCheckFontRole(host), style.check);
+        }
+        else
+        {
+            // The mark in flight (W5.4): revealed from the leading edge and grown from the indicator's centre by its progress,
+            // inside the control's own paint (a part of the control, not a W5.3 effect of the whole control).
+            D2D1_MATRIX_3X2_F saved{};
+            context->GetTransform(&saved);
+            const float scale = 0.5f + 0.5f * markProgress;
+            const D2D1_POINT_2F center((checkRect.left + checkRect.right) * 0.5f, (checkRect.top + checkRect.bottom) * 0.5f);
+            context->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, center) * saved);
+            const float revealed     = (checkRect.right - checkRect.left) * Detail::ClampProgress(markProgress);
+            const D2D1_RECT_F reveal = rightToLeft ? D2D1::RectF(checkRect.right - revealed, checkRect.top, checkRect.right, checkRect.bottom)
+                                                   : D2D1::RectF(checkRect.left, checkRect.top, checkRect.left + revealed, checkRect.bottom);
+            context->PushAxisAlignedClip(reveal, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            DrawCenteredText(host, GetCheckboxCheckGlyph(host), checkRect, GetCheckboxCheckFontRole(host), style.check);
+            context->PopAxisAlignedClip();
+            context->SetTransform(saved);
+        }
     }
 
     DrawTextWithMnemonic(host,
@@ -5391,7 +5767,11 @@ bool RadioButton::AssignChecked(bool checked) noexcept
         return false;
     }
     _checked = checked;
-    RequestInvalidate();
+    // The motion start's wake can run the application's code, which may destroy the button (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    MoveMotion(MotionField::Checked, checked, Affects::None);
+    if (! lifetime.expired())
+        RequestInvalidate();
     return true;
 }
 
@@ -5427,18 +5807,38 @@ void RadioButton::SetGroup(RadioButtons* group) noexcept
 
 void RadioButton::Paint(ControlHost& host) const
 {
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
-        host, IsColorTransitionProgress(ResolveHoverAnimationProgress(host)) || IsColorTransitionProgress(ResolveFocusAnimationProgress(host)));
-    const bool rightToLeft             = IsRightToLeft();
-    const RadioButtonVisualStyle style = ResolveRadioButtonVisualStyle(host.GetTheme(),
-                                                                       IsEnabled(),
-                                                                       IsHovered(),
-                                                                       IsPressed(),
-                                                                       HasFocus(),
-                                                                       host.IsKeyboardFocusVisible(),
-                                                                       _checked,
-                                                                       ResolveHoverAnimationProgress(host),
-                                                                       ResolveFocusAnimationProgress(host));
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
+    const bool rightToLeft      = IsRightToLeft();
+    const float hoverProgress   = ResolveHoverAnimationProgress(host);
+    const float focusProgress   = ResolveFocusAnimationProgress(host);
+    const float checkedProgress = MotionProgress(host, MotionField::Checked);
+    const float pressProgress   = MotionProgress(host, MotionField::Press);
+    const bool focusShown       = HasFocus() || focusProgress > 0.0f;
+    // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
+    const auto resolveWith = [&](float hoverAt, float focusAt)
+    {
+        return [&, hoverAt, focusAt](bool pressed, bool checked)
+        {
+            return ResolveRadioButtonVisualStyle(
+                host.GetTheme(), IsEnabled(), IsHovered(), pressed, focusShown, host.IsKeyboardFocusVisible(), checked, hoverAt, focusAt);
+        };
+    };
+    const float hoverRest = MotionRestProgress(MotionField::Hover);
+    const float focusRest = MotionRestProgress(MotionField::Focus);
+    const auto resolveAt  = [&](float hover, float focus)
+    {
+        return Detail::ResolveMixed(resolveWith(hover, focus),
+                                    resolveWith(hoverRest, focusRest),
+                                    Detail::MixRadioButtonStyleFromRest,
+                                    pressProgress,
+                                    MotionRestProgress(MotionField::Press),
+                                    checkedProgress);
+    };
+    const RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
+        Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 
     const D2D1_RECT_F bounds      = GetBounds();
     const D2D1_RECT_F contentRect = D2D1::RectF(bounds.left + 1.0f, bounds.top + 1.0f, bounds.right - 1.0f, bounds.bottom - 1.0f);
@@ -5448,7 +5848,7 @@ void RadioButton::Paint(ControlHost& host) const
     }
     if (style.showFocus)
     {
-        PaintFocusRing(host, contentRect, 4.0f);
+        PaintFocusRing(host, contentRect, 4.0f, focusProgress);
     }
 
     // 20 DIP outer circle (spec §3.3)
@@ -5461,9 +5861,10 @@ void RadioButton::Paint(ControlHost& host) const
     FillEllipseWithColor(host, outerRing, style.circleFill);
     DrawEllipseWithColor(host, outerRing, style.circleBorder, 1.0f);
 
-    if (_checked)
+    if (checkedProgress > 0.0f)
     {
-        const float dotRadius       = style.dotDiameterDip * 0.5f;
+        // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
+        const float dotRadius       = style.dotDiameterDip * 0.5f * checkedProgress;
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
         FillEllipseWithColor(host, innerDot, style.dotFill);
     }
@@ -5682,8 +6083,8 @@ void RadioButtons::Paint(ControlHost& host) const
 
 namespace
 {
-// One indeterminate sweep (spec §3.8). Reduced motion rests the segment at the phase that centers it.
-constexpr uint64_t kIndeterminateLoopMs          = 2000u;
+// One indeterminate sweep (spec §3.8) is the curve.loop token (W5.4). Reduced motion rests the segment at the phase that
+// centers it.
 constexpr float kReducedMotionIndeterminatePhase = 0.5f;
 
 struct ProgressTrack
@@ -5702,9 +6103,9 @@ struct ProgressTrack
     return ProgressTrack{D2D1::RectF(bounds.left, trackTop, bounds.right, trackTop + trackHeight), trackHeight};
 }
 
-[[nodiscard]] float ResolveIndeterminatePhase(const ThemePalette& theme, float animationPhase) noexcept
+[[nodiscard]] float ResolveIndeterminatePhase(const MotionPolicy& policy, float animationPhase) noexcept
 {
-    return theme.reducedMotion ? kReducedMotionIndeterminatePhase : animationPhase;
+    return policy.ShouldAnimate() ? animationPhase : kReducedMotionIndeterminatePhase;
 }
 
 [[nodiscard]] D2D1_RECT_F ComputeIndeterminateSegmentRect(const D2D1_RECT_F& track, float phase) noexcept
@@ -5719,12 +6120,123 @@ struct ProgressTrack
 }
 } // namespace
 
+// ProgressBar's motion (W5.4): the determinate fill's fraction of the range (spring.control) and the indeterminate sweep's
+// loop, 0 to 1 repeated (curve.loop), which runs while the sweep shows and is at rest on 0 when it stops (_sweepPhase keeps
+// where it stopped). The block is released once both are at rest.
+struct ProgressBar::Motion final
+{
+    Detail::AnimatedFloat fraction;
+    Detail::AnimatedFloat sweep;
+    uint64_t tickedUs = 0u; // the instant of the last Tick (a clock reset restarts the sweep from the phase it showed)
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fraction, sweep);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fraction, sweep);
+    }
+};
+
+void ProgressBar::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+ProgressBar::Motion& ProgressBar::EnsureMotion() noexcept
+{
+    // The first motion allocates the block, each field at rest on what the bar shows (allocation failure is fatal).
+    if (Detail::EnsureMotionBlock(_motion))
+    {
+        _motion->fraction = Detail::AnimatedFloat(static_cast<float>(GetRestFraction()), Detail::MotionToken::SpringControl);
+        _motion->sweep    = Detail::AnimatedFloat(0.0f, Detail::MotionToken::CurveLoop);
+    }
+    return *_motion;
+}
+
+double ProgressBar::GetRestFraction() const noexcept
+{
+    const double range = (_maximum > _minimum) ? (_maximum - _minimum) : 1.0;
+    return std::clamp((_value - _minimum) / range, 0.0, 1.0);
+}
+
+double ProgressBar::GetShownFraction() const noexcept
+{
+    // At rest exactly the value's fraction; while the fill moves (W5.4, spring.control) its sample, held inside the track.
+    if (! _motion || _motion->fraction.IsAtRest())
+        return GetRestFraction();
+    return std::clamp(static_cast<double>(Detail::ShownValue(GetHost(), _motion->fraction)), 0.0, 1.0);
+}
+
+float ProgressBar::GetShownSweepPhase() const noexcept
+{
+    if (! _motion || _motion->sweep.IsAtRest())
+        return _sweepPhase;
+    const float phase = _sweepPhase + Detail::ShownValue(GetHost(), _motion->sweep);
+    return phase - std::floor(phase);
+}
+
+bool ProgressBar::ShouldSweep() const noexcept
+{
+    // An empty bar has nothing to sweep: it asks for no frames until it has bounds again.
+    const D2D1_RECT_F bounds = GetBounds();
+    return _indeterminate && ! _animationPaused && ! Detail::MotionLandsAtOnce(GetHost(), *this) && bounds.right > bounds.left && bounds.bottom > bounds.top;
+}
+
+void ProgressBar::SyncSweep() noexcept
+{
+    const bool run     = ShouldSweep();
+    const bool running = _motion && ! _motion->sweep.IsAtRest();
+    if (run == running)
+        return;
+    if (run)
+    {
+        // The loop (curve.loop) runs from now on the host's clock, seen or not (W3.4), from the phase the bar shows; also when
+        // started before the bar's first paint (AssignAnimated lands state changes there, never a loop).
+        Motion& motion = EnsureMotion();
+        motion.sweep.Snap(0.0f);
+        static_cast<void>(Detail::AssignAnimated(*this, motion.sweep, 1.0f, Detail::MotionToken::CurveLoop));
+        return;
+    }
+    // A sweep that stops (paused, disabled, hidden, out of motion or of size) keeps the phase the clock gives it now.
+    // Its caller frees the block: Tick after its advance, any other caller at the next tick (ReleaseMotionAtNextTick).
+    _sweepPhase = GetShownSweepPhase();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->sweep, 0.0f, Detail::MotionToken::CurveLoop, true));
+}
+
+void ProgressBar::MoveFraction(double from) noexcept
+{
+    const auto target = static_cast<float>(GetRestFraction());
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    if (! _motion)
+    {
+        // No block: the bar shows its fraction already. A change that lands needs none.
+        if (static_cast<float>(from) == target)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringControl);
+            return;
+        }
+        EnsureMotion().fraction.Snap(static_cast<float>(from));
+    }
+    // Retargeted in flight from its value and velocity (W5.4); the block goes once both fields rest.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fraction, target, Detail::MotionToken::SpringControl, land, Affects::None));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
 void ProgressBar::SetValue(double value) noexcept
 {
     // Like Slider, a non-finite value is rejected: NaN would reach UI Automation.
     if (! std::isfinite(value))
         return;
-    Assign(_value, value, Affects::Paint | Affects::SemanticValue);
+    // The fill moves to the new value under spring.control (W5.4), from where it shows.
+    const double from                 = GetShownFraction();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (Assign(_value, value, Affects::Paint | Affects::SemanticValue) && ! lifetime.expired())
+        MoveFraction(from);
 }
 
 double ProgressBar::GetValue() const noexcept
@@ -5736,7 +6248,16 @@ void ProgressBar::SetMinimum(double minimum) noexcept
 {
     if (! std::isfinite(minimum))
         return;
-    Assign(_minimum, minimum, Affects::Paint | Affects::SemanticValue);
+    // A range change shows its fraction at once.
+    Assign(_minimum,
+           minimum,
+           Affects::Paint | Affects::SemanticValue,
+           [this]() noexcept
+    {
+        if (_motion)
+            _motion->fraction.Snap(static_cast<float>(GetRestFraction()));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    });
 }
 
 double ProgressBar::GetMinimum() const noexcept
@@ -5748,7 +6269,15 @@ void ProgressBar::SetMaximum(double maximum) noexcept
 {
     if (! std::isfinite(maximum))
         return;
-    Assign(_maximum, maximum, Affects::Paint | Affects::SemanticValue);
+    Assign(_maximum,
+           maximum,
+           Affects::Paint | Affects::SemanticValue,
+           [this]() noexcept
+    {
+        if (_motion)
+            _motion->fraction.Snap(static_cast<float>(GetRestFraction()));
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    });
 }
 
 double ProgressBar::GetMaximum() const noexcept
@@ -5763,62 +6292,36 @@ void ProgressBar::SetIndeterminate(bool indeterminate) noexcept
            Affects::Paint,
            [this, indeterminate]() noexcept
     {
-        _animationPhase = 0.0f;
-        _phaseSeeded    = false;
-        if (indeterminate && ! _animationPaused && IsEnabled() && IsVisible())
-        {
-            if (ControlHost* host = GetHost(); host && ! host->GetTheme().reducedMotion)
-            {
-                // The loop starts now on the host's clock, seen or not (W3.4).
-                SeedPhase(host->GetAnimationTickMs());
-                MotionScheduleAccess::Request(*host, *this, kMotionLoop);
-            }
-        }
+        // A new sweep starts at phase 0; under reduced motion (or with no host, disabled or hidden) it lands at once.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncSweep();
+        if (lifetime.expired())
+            return;
+        _sweepPhase = 0.0f;
+        if (indeterminate && ! ShouldSweep())
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::CurveLoop);
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     });
 }
 
-void ProgressBar::SeedPhase(uint64_t nowTickMs) const noexcept
+void ProgressBar::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // The loop runs from now, starting at the phase it shows: a start and an offset, so a clock earlier than the offset keeps
-    // the phase (W3.4).
-    _phaseOffsetMs =
-        static_cast<uint64_t>(std::lround(std::clamp(_animationPhase, 0.0f, 1.0f) * static_cast<float>(kIndeterminateLoopMs))) % kIndeterminateLoopMs;
-    _phaseStartMs = nowTickMs;
-    _phaseSeeded  = true;
-}
-
-float ProgressBar::PhaseAt(uint64_t nowTickMs) const noexcept
-{
-    // Whole loops are dropped before converting, so any elapsed time advances the phase by less than one loop.
-    const uint64_t elapsedMs = nowTickMs >= _phaseStartMs ? nowTickMs - _phaseStartMs : 0u;
-    return static_cast<float>((elapsedMs % kIndeterminateLoopMs + _phaseOffsetMs) % kIndeterminateLoopMs) / static_cast<float>(kIndeterminateLoopMs);
-}
-
-void ProgressBar::FreezePhase(uint64_t nowTickMs) noexcept
-{
-    // A loop that stops (paused, disabled, hidden or out of motion) keeps the phase the clock gives it now, not the one its last
-    // tick left: a loop held while unseen was not ticked (W3.4).
-    if (_phaseSeeded && nowTickMs >= _phaseStartMs)
-        _animationPhase = PhaseAt(nowTickMs);
-    _phaseSeeded = false;
-}
-
-void ProgressBar::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
-{
-    const D2D1_RECT_F bounds = GetBounds();
-    loop         = _indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! host.GetTheme().reducedMotion && bounds.right > bounds.left &&
-                   bounds.bottom > bounds.top;
+    // Its animated fields (W5.4); a sweep that should run and has not started yet (its first Tick starts it) loops too.
+    loop         = ShouldSweep();
     settleTickMs = 0u;
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
 }
 
 void ProgressBar::OnEnabledChanged(bool enabled) noexcept
 {
-    if (! enabled)
-    {
-        if (const ControlHost* host = GetHost())
-            FreezePhase(host->GetAnimationTickMs());
-    }
     Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled bar (W5.4): the fill lands and the sweep stops where it shows.
+    if (! enabled && _motion)
+        _motion->fraction.Land();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    SyncSweep();
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 bool ProgressBar::IsIndeterminate() const noexcept
@@ -5828,23 +6331,15 @@ bool ProgressBar::IsIndeterminate() const noexcept
 
 void ProgressBar::SetAnimationPaused(bool paused) noexcept
 {
+    // A pause keeps the phase the clock gives it at the pause; the sweep resumes from it.
     Assign(_animationPaused,
            paused,
            Affects::Paint,
-           [this, paused]() noexcept
+           [this]() noexcept
     {
-        // A pause keeps the phase the clock gives it at the pause; the loop resumes from it.
-        if (const ControlHost* pausingHost = GetHost(); paused && pausingHost)
-            FreezePhase(pausingHost->GetAnimationTickMs());
-        _phaseSeeded = false;
-        if (! paused && _indeterminate && IsEnabled() && IsVisible())
-        {
-            if (ControlHost* host = GetHost(); host && ! host->GetTheme().reducedMotion)
-            {
-                SeedPhase(host->GetAnimationTickMs());
-                MotionScheduleAccess::Request(*host, *this, kMotionLoop);
-            }
-        }
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncSweep();
+        Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
     });
 }
 
@@ -5909,15 +6404,10 @@ void ProgressBar::Paint(ControlHost& host) const
         return rect;
     };
 
-    // Reduced motion paints a resting segment and requests no ticks.
-    if (_indeterminate && ! _animationPaused && IsEnabled() && IsVisible() && ! theme.reducedMotion && bounds.right > bounds.left && bounds.bottom > bounds.top)
-    {
+    // Reduced motion paints a resting segment and requests no ticks. A sweep that should run and has not started (shown again,
+    // or out of reduced motion) asks for the Tick that starts it; a host, a size or an enabled state starts it at once.
+    if (ShouldSweep() && (! _motion || _motion->sweep.IsAtRest()))
         MotionScheduleAccess::Request(host, *this, kMotionLoop);
-        // A loop started before the bar had a host starts when it is first painted, on the host's clock (W3.4): its phase
-        // never depends on when its first tick happens to come.
-        if (! _phaseSeeded)
-            SeedPhase(host.GetAnimationTickMs());
-    }
 
     const ProgressTrack progressTrack = ComputeProgressTrack(bounds, _indeterminate, _trackHeightDip);
     const D2D1_RECT_F track           = progressTrack.rect;
@@ -5929,7 +6419,8 @@ void ProgressBar::Paint(ControlHost& host) const
 
     if (_indeterminate)
     {
-        const D2D1_RECT_F seg = oriented(ComputeIndeterminateSegmentRect(track, ResolveIndeterminatePhase(theme, _animationPhase)));
+        const D2D1_RECT_F seg =
+            oriented(ComputeIndeterminateSegmentRect(track, ResolveIndeterminatePhase(Detail::HostMotionPolicy(host), GetShownSweepPhase())));
         if (seg.right > seg.left)
         {
             DrawRoundedRect(host, seg, style.progressFill, style.progressFill, radius);
@@ -5971,13 +6462,14 @@ void ProgressBar::Paint(ControlHost& host) const
 
         if (auto* dividerBrush = host.GetSolidBrush(style.trackFill); dividerBrush && host.GetDeviceContext())
         {
-            host.GetDeviceContext()->DrawLine(D2D1::Point2F(midpoint, trackTop), D2D1::Point2F(midpoint, trackTop + trackHeight), dividerBrush, 1.0f);
+            const float dividerX = HairlineCenterDip(host, midpoint);
+            host.GetDeviceContext()->DrawLine(
+                D2D1::Point2F(dividerX, trackTop), D2D1::Point2F(dividerX, trackTop + trackHeight), dividerBrush, HairlineWidthDip(host));
         }
     }
     else
     {
-        const double range    = (_maximum > _minimum) ? (_maximum - _minimum) : 1.0;
-        const double fraction = std::clamp((_value - _minimum) / range, 0.0, 1.0);
+        const double fraction = GetShownFraction(); // W5.4: the fill moves under spring.control
         const float fillWidth = static_cast<float>(fraction) * (bounds.right - bounds.left);
         if (fillWidth > 0.5f)
         {
@@ -5989,31 +6481,58 @@ void ProgressBar::Paint(ControlHost& host) const
 
 bool ProgressBar::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    // An empty bar has nothing to sweep: it requests no frames until it has bounds again.
-    const D2D1_RECT_F bounds = GetBounds();
-    if (! _indeterminate || _animationPaused || ! IsEnabled() || ! IsVisible() || host.GetTheme().reducedMotion || ! (bounds.right > bounds.left) ||
-        ! (bounds.bottom > bounds.top))
+    // A sweep that should run starts (shown again, out of reduced motion) and one that should not stops where it shows (an
+    // empty bar asks for no frames until it has bounds again). The phase comes from the clock, not from the ticks it received
+    // (W3.4): a loop held while unseen resumes in phase. Then every animated field (W5.4) advances in one call.
+    // A clock that went back behind the sweep's start (a reset) restarts it from the phase its last tick showed.
+    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+    if (_motion && ! _motion->sweep.IsAtRest() && _motion->sweep.StartsAfter(nowUs))
     {
-        // A stopped loop keeps the phase the clock gives it now and resumes from it.
-        FreezePhase(nowTickMs);
-        return false;
+        const float phase = _sweepPhase + _motion->sweep.Sample(_motion->tickedUs).value;
+        _sweepPhase       = phase - std::floor(phase);
+        _motion->sweep.Snap(0.0f);
     }
+    // SyncSweep's start or stop routes a repaint, which can run the application's code (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    SyncSweep();
+    if (lifetime.expired() || ! _motion)
+        return false;
+    _motion->tickedUs = nowUs;
+    const bool more   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // A looping sweep keeps the block; once both fields rest it is released (_value and _sweepPhase hold what they show).
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
 
-    // The phase comes from the clock, not from the ticks it received (W3.4): a loop held while unseen resumes in phase. A loop
-    // not yet seeded (no host when it started, or a pause) starts from the phase it shows; a clock that moves backwards
-    // re-seeds it at the phase it shows instead of wrapping the elapsed time.
-    if (! _phaseSeeded || nowTickMs < _phaseStartMs)
-        SeedPhase(nowTickMs);
-    _animationPhase = PhaseAt(nowTickMs);
-    Invalidate(host);
-    return true;
+void ProgressBar::PropagateHost(ControlHost* host) noexcept
+{
+    // A sweep that leaves its host keeps the phase that host's clock gives it; one started before the bar had a host starts
+    // when it gets one, on that host's clock (W3.4).
+    if (_motion && host != GetHost() && ! _motion->sweep.IsAtRest())
+    {
+        _sweepPhase = GetShownSweepPhase();
+        _motion->sweep.Snap(0.0f);
+    }
+    Control::PropagateHost(host);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    SyncSweep();
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void ProgressBar::OnBoundsChanged() noexcept
+{
+    Control::OnBoundsChanged();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    SyncSweep();
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
 D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& theme) const noexcept
 {
     const ProgressTrack progressTrack = ComputeProgressTrack(GetBounds(), true, _trackHeightDip);
-    auto rect                         = ComputeIndeterminateSegmentRect(progressTrack.rect, ResolveIndeterminatePhase(theme, _animationPhase));
+    auto rect = ComputeIndeterminateSegmentRect(progressTrack.rect, ResolveIndeterminatePhase(MotionPolicy{theme.reducedMotion}, GetShownSweepPhase()));
     if (IsRightToLeft())
     {
         const auto bounds = GetBounds();
@@ -6024,6 +6543,153 @@ D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& th
     return rect;
 }
 #endif
+
+// PageIndicator's motion (W5.4): the selection position in page units under spring.spatial, and the focus ring's opacity under
+// spring.micro. The block is released once both are at rest (_selectedIndex and the focus hold where they rest).
+struct PageIndicator::Motion final
+{
+    Detail::AnimatedFloat position;
+    Detail::AnimatedFloat focus;
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(position, focus);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(position, focus);
+    }
+};
+
+namespace
+{
+// A selection control's motion block allocated with every field at rest (W5.4): the position on `position` (spring.spatial),
+// the focus ring on `focused` (spring.micro).
+template <typename Block, typename Deleter> void EnsureSelectionMotionBlock(std::unique_ptr<Block, Deleter>& block, float position, bool focused) noexcept
+{
+    if (! Detail::EnsureMotionBlock(block))
+        return;
+    block->position = Detail::AnimatedFloat(position, Detail::MotionToken::SpringSpatial);
+    block->focus    = Detail::AnimatedFloat(focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro);
+}
+} // namespace
+
+void PageIndicator::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+float PageIndicator::GetShownSelectionPosition() const noexcept
+{
+    if (! _motion)
+        return static_cast<float>(_selectedIndex);
+    return Detail::ShownValue(GetHost(), _motion->position);
+}
+
+void PageIndicator::MoveSelectionPosition(float from) noexcept
+{
+    const auto target = static_cast<float>(_selectedIndex);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    if (! _motion)
+    {
+        // No block: the dots show _selectedIndex already. A change that lands needs none; the first motion allocates it, the
+        // position where the dots were.
+        if (from == target)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
+            return;
+        }
+        EnsureSelectionMotionBlock(_motion, from, HasFocus());
+    }
+    // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void PageIndicator::LandSelectionPosition() noexcept
+{
+    if (! _motion)
+        return;
+    // The focus ring around the selected dot lands with it (its place jumps). A landing routes no code before the last one.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
+    static_cast<void>(
+        Detail::MoveAnimated(*this, _motion->position, static_cast<float>(_selectedIndex), Detail::MotionToken::SpringSpatial, true, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+float PageIndicator::GetShownFocusRing(const ControlHost& host) const noexcept
+{
+    // In High Contrast the ring does not fade: drawn at its target.
+    if (! _motion || host.GetTheme().highContrast)
+        return HasFocus() ? 1.0f : 0.0f;
+    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+}
+
+void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
+{
+    // The ring fades in or out (W5.4, spring.micro), from the focus before the change: at once by the shared rules and in High
+    // Contrast.
+    const bool was = HasFocus();
+    Control::OnFocusChanged(host, focused);
+    if (was == focused)
+        return;
+    ControlHost* const current = GetHost();
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    if (! _motion)
+    {
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        EnsureSelectionMotionBlock(_motion, static_cast<float>(_selectedIndex), was);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool PageIndicator::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    // The position advances in one call, which repaints the indicator (its dots are its whole extent) while it moves and asks
+    // for its next wake; once it lands the block is released.
+    if (! _motion)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
+
+void PageIndicator::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Its animated field (W5.4): it never loops; the motion settles when the position lands.
+    loop         = false;
+    settleTickMs = 0u;
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+float PageIndicator::DebugGetShownSelectionPosition() const noexcept
+{
+    return GetShownSelectionPosition();
+}
+#endif
+
+void PageIndicator::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled indicator (W5.4): the position and the focus ring land, and the block is released.
+    if (! enabled)
+        LandSelectionPosition();
+}
 
 PageIndicator::PageIndicator()
 {
@@ -6055,7 +6721,13 @@ void PageIndicator::SetPageCount(uint32_t count) noexcept
         {
             _selectedIndex = _pageCount - 1;
         }
+        // Losing focusability can drop the focus and run application code: the landing goes on only while the control lives.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         SetFocusable(_pageCount >= 2);
+        if (lifetime.expired())
+            return;
+        // A structural change lands the moving selection on the selected page (W5.4).
+        LandSelectionPosition();
     });
 }
 
@@ -6070,7 +6742,12 @@ void PageIndicator::SetSelectedIndex(uint32_t index) noexcept
     {
         return;
     }
+    // The page changes at once (UI Automation reads it); the selected dot moves there from where it shows (W5.4).
+    const float from                  = GetShownSelectionPosition();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     Assign(_selectedIndex, (std::min)(index, _pageCount - 1), Affects::Paint | Affects::SemanticValue);
+    if (! lifetime.expired())
+        MoveSelectionPosition(from);
 }
 
 uint32_t PageIndicator::GetSelectedIndex() const noexcept
@@ -6155,22 +6832,30 @@ void PageIndicator::Paint(ControlHost& host) const
         return;
     }
 
+    // The selection position (W5.4, page units; held on the row so the reach covers it): a dot's emphasis is 1 at its own page
+    // and falls to 0 one page away; it sizes the dot and mixes its color. At rest exactly the selected dot is emphasized.
+    const float position      = std::clamp(GetShownSelectionPosition(), 0.0f, static_cast<float>(_pageCount - 1u));
     const ThemePalette& theme = host.GetTheme();
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     for (uint32_t index = 0; index < _pageCount; ++index)
     {
-        const bool selected        = index == _selectedIndex;
-        const float radius         = selected ? kSelectedDotRadiusDip : kDotRadiusDip;
+        const float emphasis       = Detail::ClampProgress(1.0f - std::fabs(static_cast<float>(index) - position));
+        const float radius         = std::lerp(kDotRadiusDip, kSelectedDotRadiusDip, emphasis);
         const D2D1_POINT_2F center = DotCenter(index);
         const D2D1_ELLIPSE ellipse = D2D1::Ellipse(center, radius, radius);
-        const D2D1_COLOR_F fill    = selected ? theme.accent : theme.subduedText;
+        const D2D1_COLOR_F fill    = Detail::MixMotionColor(theme.subduedText, theme.accent, emphasis);
         FillEllipseWithColor(host, ellipse, fill);
     }
 
-    if (HasFocus() && host.IsKeyboardFocusVisible())
+    // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
+    if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
-        const D2D1_POINT_2F center = DotCenter(_selectedIndex);
+        // The ring follows the moving dot: the first dot's centre plus the position's share of the row.
+        const D2D1_POINT_2F first  = DotCenter(0u);
+        const D2D1_POINT_2F center = D2D1::Point2F(first.x + kDotGapDip * position, first.y);
         const float pad            = kSelectedDotRadiusDip + 3.0f;
-        PaintFocusRing(host, D2D1::RectF(center.x - pad, center.y - pad, center.x + pad, center.y + pad), pad);
+        PaintFocusRing(host, D2D1::RectF(center.x - pad, center.y - pad, center.x + pad, center.y + pad), pad, focus);
     }
 }
 
@@ -6248,8 +6933,15 @@ void PageIndicator::SelectIndex(ControlHost& host, uint32_t index)
     {
         return;
     }
+    // The page, its publication and the callback change at once; the selected dot moves there from where it shows (W5.4).
+    const float from                  = GetShownSelectionPosition();
     _selectedIndex                    = index;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    MoveSelectionPosition(from);
+    if (lifetime.expired())
+    {
+        return;
+    }
     PublishAccessibility();
     if (lifetime.expired())
     {
@@ -6453,12 +7145,38 @@ bool ShouldRenderThroughputGraphBands(bool rainbowMode, bool perStreamBands, boo
     return rainbowMode || (perStreamBands && maximumConcurrentColorSlots >= 2u);
 }
 
+namespace
+{
+// PaintThroughputGraphBands; `host`: the host whose controls are painting (ThroughputGraph::Paint), its layer counted (W5.12,
+// review N2), or null (an application's own call: its layer is the application's).
+ThroughputGraphBandPaintMetrics PaintThroughputGraphBandsFor(ControlHost* host,
+                                                             ID2D1RenderTarget* target,
+                                                             const D2D1_RECT_F& bounds,
+                                                             std::span<const ThroughputGraphSample> samples,
+                                                             double displayedLatestValue,
+                                                             double maximum,
+                                                             const ThroughputGraphBandPaintOptions& options) noexcept;
+} // namespace
+
 ThroughputGraphBandPaintMetrics PaintThroughputGraphBands(ID2D1RenderTarget* target,
                                                           const D2D1_RECT_F& bounds,
                                                           std::span<const ThroughputGraphSample> samples,
                                                           double displayedLatestValue,
                                                           double maximum,
                                                           const ThroughputGraphBandPaintOptions& options) noexcept
+{
+    return PaintThroughputGraphBandsFor(nullptr, target, bounds, samples, displayedLatestValue, maximum, options);
+}
+
+namespace
+{
+ThroughputGraphBandPaintMetrics PaintThroughputGraphBandsFor(ControlHost* host,
+                                                             ID2D1RenderTarget* target,
+                                                             const D2D1_RECT_F& bounds,
+                                                             std::span<const ThroughputGraphSample> samples,
+                                                             double displayedLatestValue,
+                                                             double maximum,
+                                                             const ThroughputGraphBandPaintOptions& options) noexcept
 {
     ThroughputGraphBandPaintMetrics metrics{};
     metrics.sampleCount  = samples.size();
@@ -6637,11 +7355,92 @@ ThroughputGraphBandPaintMetrics PaintThroughputGraphBands(ID2D1RenderTarget* tar
         return finish();
     }
     const D2D1_LAYER_PARAMETERS layerParameters = D2D1::LayerParameters(bounds, areaGeometry.get());
-    target->PushLayer(layerParameters, layer.get());
-    target->DrawBitmap(bandBitmap.get(), bounds, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    target->PopLayer();
+    if (host)
+    {
+        const CountedPaintLayer pushed(*host, *target, layerParameters, layer.get());
+        target->DrawBitmap(bandBitmap.get(), bounds, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    }
+    else
+    {
+        target->PushLayer(layerParameters, layer.get());
+        target->DrawBitmap(bandBitmap.get(), bounds, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        target->PopLayer();
+    }
     metrics.geometryCount = 1u;
     return finish();
+}
+} // namespace
+
+// ThroughputGraph's motion (W5.4): the newest sample's value and the current-value marker, each the value itself, moving to its
+// target under spring.control. The block is released once both rest.
+struct ThroughputGraph::Motion final
+{
+    Detail::AnimatedFloat latest;
+    Detail::AnimatedFloat current;
+    uint64_t tickedUs = 0u; // the instant of the last Tick (GetDebugState samples there)
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(latest, current);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(latest, current);
+    }
+};
+
+void ThroughputGraph::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+double ThroughputGraph::GetShownValue(bool latest) const noexcept
+{
+    const double target = latest ? _targetLatestValue : _targetCurrentValue;
+    if (! _motion)
+        return target;
+    const Detail::AnimatedFloat& field = latest ? _motion->latest : _motion->current;
+    if (field.IsAtRest())
+        return target;
+    return static_cast<double>(Detail::ShownValue(GetHost(), field));
+}
+
+double ThroughputGraph::GetDebugShownValue(bool latest) const noexcept
+{
+    const double target = latest ? _targetLatestValue : _targetCurrentValue;
+    if (! _motion)
+        return target;
+    const Detail::AnimatedFloat& field = latest ? _motion->latest : _motion->current;
+    if (field.IsAtRest())
+        return target;
+    return static_cast<double>(field.Sample((std::max)(_motion->tickedUs, field.Motion().StartUs())).value);
+}
+
+void ThroughputGraph::MoveValue(bool latest, double previousTarget, bool land) noexcept
+{
+    const double target = latest ? _targetLatestValue : _targetCurrentValue;
+    land                = land || Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    if (! _motion)
+    {
+        // No block: the graph shows its targets already. A change that lands needs none.
+        if (previousTarget == target)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringControl);
+            return;
+        }
+        // The first motion allocates the block, each field at rest on what the graph shows (allocation failure is fatal).
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        _motion->latest  = Detail::AnimatedFloat(static_cast<float>(_targetLatestValue), Detail::MotionToken::SpringControl);
+        _motion->current = Detail::AnimatedFloat(static_cast<float>(_targetCurrentValue), Detail::MotionToken::SpringControl);
+        (latest ? _motion->latest : _motion->current).Snap(static_cast<float>(previousTarget));
+    }
+    // From where it shows, its velocity kept in flight (W5.4); Assign has routed the paint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(
+        *this, latest ? _motion->latest : _motion->current, static_cast<float>(target), Detail::MotionToken::SpringControl, land, Affects::None));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 void ThroughputGraph::SetSamples(std::span<const ThroughputGraphSample> samples)
@@ -6654,25 +7453,8 @@ void ThroughputGraph::SetSamples(std::span<const ThroughputGraphSample> samples)
            [this, previousTarget]() noexcept
     {
         _targetLatestValue = _samples.empty() ? 0.0 : std::max(0.0, _samples.back().value);
-
-        ControlHost* const host  = GetHost();
-        const bool targetChanged = previousTarget != _targetLatestValue;
-        if (host && ! host->GetTheme().reducedMotion && ! _samples.empty() && targetChanged)
-        {
-            // Stamped now on the host's clock, so a transition that starts unseen lands where the clock says, and retargeted from
-            // where the clock puts the one still running, held while unseen or not (W3.4).
-            const uint64_t nowTickMs = host->GetAnimationTickMs();
-            _transitionStartValue =
-                ResolveTransitionValueAt(_transitionStartValue, previousTarget, _transitionStartTickMs, _displayedLatestValue, _transitionActive, nowTickMs);
-            _transitionStartTickMs = nowTickMs;
-            _transitionActive      = true;
-            MotionScheduleAccess::Request(*host, *this, _transitionStartTickMs + _transitionDurationMs);
-        }
-        else if (! _transitionActive || ! host || host->GetTheme().reducedMotion || _samples.empty())
-        {
-            _displayedLatestValue = _targetLatestValue;
-            _transitionActive     = false;
-        }
+        // The newest value moves under spring.control (W5.4); an emptied graph shows its empty state at once.
+        MoveValue(true, previousTarget, _samples.empty());
     });
 }
 
@@ -6700,26 +7482,8 @@ void ThroughputGraph::SetCurrentValueMarker(double value, std::wstring label, st
            Affects::Paint,
            [this, previousTarget]() noexcept
     {
-        ControlHost* const host  = GetHost();
-        const bool targetChanged = previousTarget != _targetCurrentValue;
-        if (host && ! host->GetTheme().reducedMotion && targetChanged)
-        {
-            const uint64_t nowTickMs           = host->GetAnimationTickMs();
-            _currentValueTransitionStart       = ResolveTransitionValueAt(_currentValueTransitionStart,
-                                                                          previousTarget,
-                                                                          _currentValueTransitionStartTickMs,
-                                                                          _displayedCurrentValue,
-                                                                          _currentValueTransitionActive,
-                                                                          nowTickMs);
-            _currentValueTransitionStartTickMs = nowTickMs;
-            _currentValueTransitionActive      = true;
-            MotionScheduleAccess::Request(*host, *this, _currentValueTransitionStartTickMs + _transitionDurationMs);
-        }
-        else if (! _currentValueTransitionActive || ! host || host->GetTheme().reducedMotion)
-        {
-            _displayedCurrentValue        = _targetCurrentValue;
-            _currentValueTransitionActive = false;
-        }
+        // The marker moves under spring.control (W5.4); a label change alone moves nothing.
+        MoveValue(false, previousTarget, false);
     });
 }
 
@@ -6740,8 +7504,8 @@ void ThroughputGraph::SetPerStreamBands(bool enabled) noexcept
 
 void ThroughputGraph::SetTransitionDuration(uint64_t durationMs) noexcept
 {
-    // Read by the next transition step, never painted directly.
-    Assign(_transitionDurationMs, std::max<uint64_t>(1u, durationMs), Affects::None);
+    // W5.4: the values move under the spring.control token, which has no duration; kept for source compatibility.
+    static_cast<void>(durationMs);
 }
 
 ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
@@ -6753,18 +7517,18 @@ ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
     state.renderedGeometryCount            = _lastBandPaintMetrics.geometryCount;
     state.activeColorSlotCount             = _lastBandPaintMetrics.activeColorSlotCount;
     state.bandsActive                      = _lastBandPaintMetrics.bandsActive;
-    state.transitionActive                 = _transitionActive;
+    state.transitionActive                 = _motion && ! _motion->latest.IsAtRest();
     state.reducedMotion                    = _lastReducedMotion;
     state.highContrast                     = _lastHighContrast;
     state.bandRenderDurationUs             = _lastBandPaintMetrics.renderDurationUs;
     state.bandFillAlpha                    = _lastBandPaintMetrics.fillAlpha;
-    state.displayedLatestValue             = _displayedLatestValue;
+    state.displayedLatestValue             = GetDebugShownValue(true);
     state.targetLatestValue                = _targetLatestValue;
-    state.currentValueMarkerVisible        = _displayedCurrentValue > 0.0 || _targetCurrentValue > 0.0;
+    state.currentValueMarkerVisible        = GetDebugShownValue(false) > 0.0 || _targetCurrentValue > 0.0;
     state.secondarySeriesVisible           = std::ranges::any_of(_secondarySamples, [](double value) noexcept { return value > 0.0; });
     state.secondarySeriesColorCustomized   = _secondarySeriesColor.has_value();
     state.currentValueTrailingLabelVisible = ! _currentValueTrailingLabel.empty();
-    state.displayedCurrentValue            = _displayedCurrentValue;
+    state.displayedCurrentValue            = GetDebugShownValue(false);
     state.targetCurrentValue               = _targetCurrentValue;
     for (const auto& sample : _samples)
     {
@@ -6805,19 +7569,23 @@ void ThroughputGraph::Paint(ControlHost& host) const
         }
     }
 
+    // W5.4: the newest value and the marker as they move (spring.control), sampled once on the host's clock.
+    const double displayedLatestValue  = GetShownValue(true);
+    const double displayedCurrentValue = GetShownValue(false);
+    // The scale follows what is drawn: the newest sample and the marker by their shown values, so a moving value moves the scale
+    // with it and nothing jumps to its target first (W5.4).
     double observedMaximum = 0.0;
-    for (const auto& sample : _samples)
+    for (size_t index = 0u; index + 1u < _samples.size(); ++index)
     {
-        observedMaximum = std::max(observedMaximum, std::max(0.0, sample.value));
+        observedMaximum = std::max(observedMaximum, std::max(0.0, _samples[index].value));
     }
     for (const double sample : _secondarySamples)
     {
         observedMaximum = std::max(observedMaximum, sample);
     }
-    observedMaximum                      = std::max(observedMaximum, _displayedLatestValue);
-    observedMaximum                      = std::max(observedMaximum, _displayedCurrentValue);
-    observedMaximum                      = std::max(observedMaximum, _targetCurrentValue);
-    const bool currentValueMarkerVisible = _displayedCurrentValue > 0.0 || _targetCurrentValue > 0.0;
+    observedMaximum                      = std::max(observedMaximum, displayedLatestValue);
+    observedMaximum                      = std::max(observedMaximum, displayedCurrentValue);
+    const bool currentValueMarkerVisible = displayedCurrentValue > 0.0 || _targetCurrentValue > 0.0;
     const double graphMaximum            = currentValueMarkerVisible ? observedMaximum * 1.10 : observedMaximum;
     const double maximum                 = std::max({1.0, _limit, graphMaximum});
 
@@ -6837,18 +7605,19 @@ void ThroughputGraph::Paint(ControlHost& host) const
         {
             D2D1_COLOR_F bandFillColor = palette.accent;
             bandFillColor.a            = palette.highContrast ? 0.32f : (palette.dark ? 0.22f : 0.18f);
-            _lastBandPaintMetrics      = PaintThroughputGraphBands(context,
-                                                                   bounds,
-                                                                   _samples,
-                                                                   _displayedLatestValue,
-                                                                   maximum,
-                                                                   ThroughputGraphBandPaintOptions{
-                                                                       .baseFillColor  = bandFillColor,
-                                                                       .rainbowMode    = _rainbowMode,
-                                                                       .perStreamBands = _perStreamBands,
-                                                                       .highContrast   = palette.highContrast,
-                                                                       .dark           = palette.dark,
-                                                                   });
+            _lastBandPaintMetrics      = PaintThroughputGraphBandsFor(&host,
+                                                                      context,
+                                                                      bounds,
+                                                                      _samples,
+                                                                      displayedLatestValue,
+                                                                      maximum,
+                                                                      ThroughputGraphBandPaintOptions{
+                                                                          .baseFillColor  = bandFillColor,
+                                                                          .rainbowMode    = _rainbowMode,
+                                                                          .perStreamBands = _perStreamBands,
+                                                                          .highContrast   = palette.highContrast,
+                                                                          .dark           = palette.dark,
+                                                                      });
         }
 
         if (_samples.size() > 1u)
@@ -6858,7 +7627,7 @@ void ThroughputGraph::Paint(ControlHost& host) const
                 const auto& previous       = _samples[index - 1u];
                 const auto& current        = _samples[index];
                 const double previousValue = std::max(0.0, previous.value);
-                const double currentValue  = index + 1u == _samples.size() ? _displayedLatestValue : std::max(0.0, current.value);
+                const double currentValue  = index + 1u == _samples.size() ? displayedLatestValue : std::max(0.0, current.value);
                 const D2D1_POINT_2F from   = D2D1::Point2F(bounds.left + step * static_cast<float>(index - 1u),
                                                            bounds.bottom - static_cast<float>(previousValue / maximum) * (bounds.bottom - bounds.top));
                 const D2D1_POINT_2F to     = D2D1::Point2F(bounds.left + step * static_cast<float>(index),
@@ -6894,7 +7663,7 @@ void ThroughputGraph::Paint(ControlHost& host) const
 
     if (currentValueMarkerVisible && maximum > 0.0)
     {
-        const float y = bounds.bottom - static_cast<float>(_displayedCurrentValue / maximum) * (bounds.bottom - bounds.top);
+        const float y = bounds.bottom - static_cast<float>(displayedCurrentValue / maximum) * (bounds.bottom - bounds.top);
         if (auto* markerBrush = host.GetSolidBrush(palette.disabledText))
         {
             context->DrawLine(D2D1::Point2F(bounds.left, y), D2D1::Point2F(bounds.right, y), markerBrush, 1.0f);
@@ -6945,74 +7714,123 @@ void ThroughputGraph::Paint(ControlHost& host) const
     }
 }
 
-double ThroughputGraph::ResolveTransitionValueAt(
-    double startValue, double targetValue, uint64_t startTickMs, double displayed, bool active, uint64_t nowTickMs) const noexcept
+void ThroughputGraph::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    if (! active || nowTickMs < startTickMs)
-        return displayed;
-    const uint64_t elapsed = nowTickMs - startTickMs;
-    const double linear    = std::clamp(static_cast<double>(elapsed) / static_cast<double>(_transitionDurationMs), 0.0, 1.0);
-    return startValue + (targetValue - startValue) * (1.0 - std::pow(1.0 - linear, 3.0));
-}
-
-void ThroughputGraph::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
-{
-    // Two value transitions, each from its start on the clock (W3.4).
+    // Its animated fields (W5.4): none loops; the motion settles when the last field lands.
     loop         = false;
     settleTickMs = 0u;
-    if (host.GetTheme().reducedMotion)
-        return;
-    const auto settle = [&](bool active, uint64_t startTickMs) noexcept
-    {
-        if (active)
-            settleTickMs = (std::max)(settleTickMs, startTickMs + _transitionDurationMs);
-    };
-    settle(_transitionActive, _transitionStartTickMs);
-    settle(_currentValueTransitionActive, _currentValueTransitionStartTickMs);
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
 }
 
 bool ThroughputGraph::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    if (! _transitionActive && ! _currentValueTransitionActive)
-    {
+    // Both fields (W5.4) advance in one call, which repaints while either moved and asks for its next wake.
+    if (! _motion)
         return false;
-    }
-    if (host.GetTheme().reducedMotion)
-    {
-        _displayedLatestValue         = _targetLatestValue;
-        _displayedCurrentValue        = _targetCurrentValue;
-        _transitionActive             = false;
-        _currentValueTransitionActive = false;
-        Invalidate(host);
-        return false;
-    }
-
-    const auto advanceTransition =
-        [nowTickMs, this](double& startValue, double targetValue, uint64_t& startTickMs, double& displayedValue, bool& active) noexcept
-    {
-        if (! active)
-        {
-            return;
-        }
-        // A lower clock belongs to another host (or a reset). Keep the last displayed value on its first tick.
-        if (nowTickMs < startTickMs)
-        {
-            startValue  = displayedValue;
-            startTickMs = nowTickMs;
-        }
-        const uint64_t elapsed = nowTickMs - startTickMs;
-        const double linear    = std::clamp(static_cast<double>(elapsed) / static_cast<double>(_transitionDurationMs), 0.0, 1.0);
-        const double eased     = 1.0 - std::pow(1.0 - linear, 3.0);
-        displayedValue         = startValue + (targetValue - startValue) * eased;
-        active                 = linear < 1.0;
-    };
-
-    advanceTransition(_transitionStartValue, _targetLatestValue, _transitionStartTickMs, _displayedLatestValue, _transitionActive);
-    advanceTransition(
-        _currentValueTransitionStart, _targetCurrentValue, _currentValueTransitionStartTickMs, _displayedCurrentValue, _currentValueTransitionActive);
-    Invalidate(host);
-    return _transitionActive || _currentValueTransitionActive;
+    _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once both have landed the block is released: the targets hold what they show.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
 }
+
+void ThroughputGraph::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled graph (W5.4): its values land on their targets.
+    if (! enabled && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+// Slider's motion (W5.4): the thumb's state as one level (Thumb, spring.micro), the touch halo inside it, the thumb's place
+// (Position, spring.control) and the focus ring's opacity (Focus, spring.micro). Each field's target is what the slider shows,
+// so a state change moves one field and Paint reads one field per quantity.
+struct Slider::Motion final
+{
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+    uint64_t tickedUs = 0u; // the instant of the last Tick (the Debug… readers sample there)
+    // The Thumb level goes between rest and touch-pressed without the hover segment (review B, L-4: touch has no hover), set
+    // when a touch press starts from rest and kept by its release (SliderThumbDirect).
+    bool direct = false;
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u, "Apply passes three fields");
+};
+
+void Slider::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+namespace
+{
+// The Thumb level of each look: at rest, hovered, pressed by the mouse or a pen, pressed by a touch contact (the touch halo).
+constexpr float kSliderThumbRest    = 0.0f;
+constexpr float kSliderThumbHovered = 1.0f;
+constexpr float kSliderThumbPressed = 2.0f;
+constexpr float kSliderThumbTouched = 3.0f;
+
+// The look a Thumb level shows, piecewise: from rest to hovered, hovered to pressed, pressed to touch-pressed (the halo grows).
+// A direct look (review B, L-4: a touch press from rest and its release) skips the hover segment: from rest to pressed in one
+// stretch (`press` from 0 to 1 over levels 0 to 2, the thumb's size and fill mixed from the rest look), then the halo. At the
+// levels 0, 2 and 3 both forms show the same look, so a field switches form only there.
+struct SliderThumbLook final
+{
+    float hover = 0.0f;
+    float press = 0.0f;
+    float halo  = 0.0f;
+    bool direct = false;
+};
+
+[[nodiscard]] constexpr SliderThumbLook ResolveSliderThumbLook(float level, bool direct = false) noexcept
+{
+    if (direct)
+    {
+        const float press = Detail::ClampProgress((level - kSliderThumbRest) / (kSliderThumbPressed - kSliderThumbRest));
+        return SliderThumbLook{press, press, Detail::ClampProgress(level - kSliderThumbPressed), true};
+    }
+    return SliderThumbLook{Detail::ClampProgress(level - kSliderThumbRest),
+                           Detail::ClampProgress(level - kSliderThumbHovered),
+                           Detail::ClampProgress(level - kSliderThumbPressed)};
+}
+// The thumb shows the hover look for a mouse or a pen over the slider, never for a touch contact (review B, L-4: touch has no
+// hover, and a host keeps the control hovered after the contact lifts, until the next pointer event moves elsewhere).
+[[nodiscard]] bool SliderShowsHover(const Control& slider, const ControlHost* host) noexcept
+{
+    return slider.IsHovered() && (! host || host->GetPointerDevice() != PointerDevice::Touch);
+}
+// Whether a move of the Thumb level from `shown` toward `target` (the previous target `was`) takes the direct form: a touch
+// press from rest, or the release of a touch press. The form changes only at a level where both forms look the same.
+[[nodiscard]] constexpr bool SliderThumbDirect(bool current, float shown, float was, float target) noexcept
+{
+    if (shown > kSliderThumbRest && shown < kSliderThumbPressed)
+        return current;
+    if (target == kSliderThumbTouched)
+        return shown <= kSliderThumbRest || current;
+    return target == kSliderThumbRest && was == kSliderThumbTouched;
+}
+// The plain Thumb level that shows the inner thumb at the size a direct `level` shows (W5.4 fixes 2, L1): a direct level
+// between rest and pressed shows a size between the rest and pressed sizes, which the plain form shows between rest and
+// hovered. Other levels look the same in both forms.
+[[nodiscard]] constexpr float SliderThumbPlainLevel(float level) noexcept
+{
+    if (level <= kSliderThumbRest || level >= kSliderThumbPressed)
+        return level;
+    const float size = kSliderThumbDiameterDip + ((kSliderThumbPressedDiameterDip - kSliderThumbDiameterDip) * (level / kSliderThumbPressed));
+    return (size - kSliderThumbDiameterDip) / (kSliderThumbHoverDiameterDip - kSliderThumbDiameterDip);
+}
+} // namespace
 
 void Slider::SetOrientation(SliderOrientation orientation) noexcept
 {
@@ -7088,17 +7906,10 @@ void Slider::SetValue(double value) noexcept
     if (! std::isfinite(value))
         return;
     const double clamped = ClampValue(value);
+    // The value the slider has changes nothing (W5.4): an application that echoes the value back from its change handler
+    // (two-way binding) keeps the thumb's motion toward it. A different value snaps, by contract.
     if (IsSameValueTarget(clamped))
-    {
-        // A model acknowledgement can match the accepted target while the painted thumb is still easing. SetValue is silent
-        // and immediate even for that same target: it retires the animation work.
-        if (_valueAnimationActive)
-        {
-            SnapDisplayedValue();
-            RequestInvalidate();
-        }
         return;
-    }
     Assign(_value, clamped, Affects::Paint | Affects::SemanticValue, [this]() noexcept { SnapDisplayedValue(); });
 }
 
@@ -7208,160 +8019,152 @@ double Slider::ClampValue(double value) const noexcept
     return (std::clamp)(value, _minimum, _maximum);
 }
 
-double Slider::GetDisplayedNormalizedValue() const noexcept
+Slider::Motion& Slider::EnsureMotion() noexcept
+{
+    if (Detail::EnsureMotionBlock(_motion))
+    {
+        _motion->fields[static_cast<size_t>(MotionField::Thumb)] = Detail::AnimatedFloat(MotionRest(MotionField::Thumb), Detail::MotionToken::SpringMicro);
+        _motion->fields[static_cast<size_t>(MotionField::Position)] =
+            Detail::AnimatedFloat(MotionRest(MotionField::Position), Detail::MotionToken::SpringControl);
+        _motion->fields[static_cast<size_t>(MotionField::Focus)] = Detail::AnimatedFloat(MotionRest(MotionField::Focus), Detail::MotionToken::SpringMicro);
+    }
+    return *_motion;
+}
+
+float Slider::MotionRest(MotionField field) const noexcept
+{
+    if (field == MotionField::Thumb)
+        return static_cast<float>(_motionRest);
+    if (field == MotionField::Focus)
+        return HasFocus() ? 1.0f : 0.0f;
+    return static_cast<float>(GetRestNormalizedValue());
+}
+
+float Slider::MotionValueOf(MotionField field) const noexcept
+{
+    if (! _motion)
+        return MotionRest(field);
+    const Detail::AnimatedFloat& value = _motion->fields[static_cast<size_t>(field)];
+    if (value.IsAtRest())
+        return MotionRest(field);
+    const ControlHost* const host = GetHost();
+    return host ? value.Value(*host) : value.Target();
+}
+
+float Slider::DebugMotionValueOf(MotionField field) const noexcept
+{
+    if (! _motion)
+        return MotionRest(field);
+    const Detail::AnimatedFloat& value = _motion->fields[static_cast<size_t>(field)];
+    if (value.IsAtRest())
+        return MotionRest(field);
+    return value.Sample((std::max)(_motion->tickedUs, value.Motion().StartUs())).value;
+}
+
+void Slider::MoveMotion(MotionField field, float target) noexcept
+{
+    // The Thumb level and the Focus ring move here; Position moves in SetValueInternal. Focus is moved before the control's focus
+    // changes (OnFocusChanged), so its rest is still the focus before the change. In High Contrast the ring does not fade.
+    ControlHost* const host = GetHost();
+    const bool land         = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const float rest        = MotionRest(field);
+    const float shown       = MotionValueOf(field);
+    if (field == MotionField::Thumb)
+        _motionRest = static_cast<uint8_t>(target);
+    if (! _motion)
+    {
+        // No block: the slider shows its targets already. A change that lands needs none.
+        if (rest == target)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            RequestInvalidate();
+            return;
+        }
+        static_cast<void>(EnsureMotion());
+        _motion->fields[static_cast<size_t>(field)].Snap(rest);
+    }
+    // The direct (touch) form is for a touch target only (W5.4 fixes 2, L1): a mouse or pen target (hovered, pressed) drops it
+    // and the motion goes on from the size shown, from the plain level that shows it, so nothing jumps then or when the block
+    // is freed.
+    if (field == MotionField::Thumb && _motion->direct && (target == kSliderThumbHovered || target == kSliderThumbPressed))
+    {
+        _motion->direct = false;
+        if (const float plain = SliderThumbPlainLevel(shown); plain != shown)
+            _motion->fields[static_cast<size_t>(field)].Snap(plain);
+    }
+    else if (field == MotionField::Thumb)
+        _motion->direct = SliderThumbDirect(_motion->direct, shown, rest, target);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[static_cast<size_t>(field)], target, Detail::MotionToken::SpringMicro, land));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void Slider::ReleaseMotionAtNextTick() noexcept
+{
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void Slider::SnapMotion() noexcept
+{
+    _motionRest = static_cast<uint8_t>(_dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed)
+                                                 : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
+    if (! _motion)
+        return;
+    _motion->fields[static_cast<size_t>(MotionField::Thumb)].Snap(MotionRest(MotionField::Thumb));
+    _motion->fields[static_cast<size_t>(MotionField::Focus)].Snap(MotionRest(MotionField::Focus));
+    SnapDisplayedValue();
+}
+
+void Slider::OnFocusChanged(ControlHost& host, bool focused)
+{
+    // The ring fades in or out (W5.4): moved from the focus before the change, which Control::OnFocusChanged then records. The
+    // move can run the application's code, which may destroy the slider (W5.4 fixes 2, M1).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (focused != HasFocus())
+        MoveMotion(MotionField::Focus, focused ? 1.0f : 0.0f);
+    if (lifetime.expired())
+        return;
+    Control::OnFocusChanged(host, focused);
+}
+
+double Slider::GetRestNormalizedValue() const noexcept
 {
     if (_maximum <= _minimum)
     {
         return 0.0;
     }
-    return (std::clamp)((_displayedValue - _minimum) / (_maximum - _minimum), 0.0, 1.0);
+    return (std::clamp)((_value - _minimum) / (_maximum - _minimum), 0.0, 1.0);
+}
+
+double Slider::GetDisplayedNormalizedValue() const noexcept
+{
+    // At rest exactly the value's place; while the position moves (W5.4, spring.control) its sample at the host's clock, its
+    // trace of overshoot held inside the track.
+    if (_maximum <= _minimum)
+        return 0.0;
+    return (std::clamp)(static_cast<double>(MotionValueOf(MotionField::Position)), 0.0, 1.0);
 }
 
 void Slider::SnapDisplayedValue() noexcept
 {
-    _displayedValue            = _value;
-    _valueAnimationStart       = _value;
-    _valueAnimationTarget      = _value;
-    _valueAnimationStartTickMs = 0u;
-    _valueAnimationActive      = false;
-}
-
-void Slider::BeginValueAnimation(ControlHost& host, double fromValue, double toValue) noexcept
-{
-    if (host.GetTheme().reducedMotion || std::fabs(fromValue - toValue) <= 0.0001)
-    {
-        SnapDisplayedValue();
-        Invalidate(host);
+    if (! _motion)
         return;
-    }
-
-    _displayedValue                 = fromValue;
-    _valueAnimationStart            = fromValue;
-    _valueAnimationTarget           = toValue;
-    _valueAnimationStartTickMs      = host.GetAnimationTickMs();
-    _valueAnimationActive           = true;
-    const auto lifetime             = GetLifetimeToken();
-    ControlHost* const originalHost = GetHost();
-    // Pure visual motion (W3.4): the committed value and its notifications happened before; the display lands when it settles.
-    MotionScheduleAccess::Request(host, *this, _valueAnimationStartTickMs + _valueAnimationDurationMs);
-    if (! lifetime.expired() && GetHost() == originalHost)
-        Invalidate(host);
-}
-
-bool Slider::AdvanceValueAnimation(ControlHost& host, uint64_t nowTickMs) noexcept
-{
-    if (! _valueAnimationActive)
-    {
-        return false;
-    }
-    if (host.GetTheme().reducedMotion)
-    {
-        SnapDisplayedValue();
-        Invalidate(host);
-        return false;
-    }
-
-    const uint64_t elapsedMs   = ElapsedTickMs(_valueAnimationStartTickMs, nowTickMs);
-    const float linearProgress = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_valueAnimationDurationMs), 0.0f, 1.0f);
-    const float easedProgress  = EvaluateEasing(EasingCurve::PointToPoint, linearProgress);
-    const double previous      = _displayedValue;
-    _displayedValue            = std::lerp(_valueAnimationStart, _valueAnimationTarget, static_cast<double>(easedProgress));
-    const bool changed         = std::fabs(_displayedValue - previous) > 0.0001;
-    if (linearProgress >= 1.0f)
-    {
-        SnapDisplayedValue();
-    }
-    if (changed)
-    {
-        Invalidate(host);
-    }
-    return _valueAnimationActive || changed;
-}
-
-void Slider::BeginVisualTransition(ControlHost& host, VisualTransitionState& transition, float target) noexcept
-{
-    // A transition held while unseen is retargeted from where the clock puts it (W3.4).
-    if (transition.active && ! host.GetTheme().reducedMotion)
-        static_cast<void>(AdvanceVisualTransition(transition, host.GetAnimationTickMs(), EasingCurve::FastDecelerate));
-    const float clampedTarget = std::clamp(target, 0.0f, 1.0f);
-    if (host.GetTheme().reducedMotion || ! IsEnabled() || ! IsVisible() || std::fabs(transition.progress - clampedTarget) <= 0.0001f)
-    {
-        transition.progress      = clampedTarget;
-        transition.startProgress = clampedTarget;
-        transition.target        = clampedTarget;
-        transition.startTickMs   = 0u;
-        transition.active        = false;
-        Invalidate(host);
-        return;
-    }
-
-    transition.startProgress        = transition.progress;
-    transition.target               = clampedTarget;
-    transition.startTickMs          = host.GetAnimationTickMs();
-    transition.active               = true;
-    const auto lifetime             = GetLifetimeToken();
-    ControlHost* const originalHost = GetHost();
-    MotionScheduleAccess::Request(host, *this, transition.startTickMs + _interactionAnimationDurationMs);
-    if (! lifetime.expired() && GetHost() == originalHost)
-        Invalidate(host);
-}
-
-bool Slider::AdvanceVisualTransition(VisualTransitionState& transition, uint64_t nowTickMs, EasingCurve curve) noexcept
-{
-    if (! transition.active)
-    {
-        return false;
-    }
-
-    const uint64_t elapsedMs   = ElapsedTickMs(transition.startTickMs, nowTickMs);
-    const float linearProgress = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_interactionAnimationDurationMs), 0.0f, 1.0f);
-    const float easedProgress  = EvaluateEasing(curve, linearProgress);
-    const float previous       = transition.progress;
-    transition.progress        = std::lerp(transition.startProgress, transition.target, easedProgress);
-    const bool changed         = std::fabs(transition.progress - previous) > 0.0001f;
-    if (linearProgress >= 1.0f)
-    {
-        transition.progress      = transition.target;
-        transition.startProgress = transition.target;
-        transition.startTickMs   = 0u;
-        transition.active        = false;
-    }
-    return transition.active || changed;
-}
-
-void Slider::SnapVisualTransitions() noexcept
-{
-    const float hoverTarget        = (IsHovered() || _dragging) ? 1.0f : 0.0f;
-    const float pressTarget        = _dragging ? 1.0f : 0.0f;
-    _hoverTransition.progress      = hoverTarget;
-    _hoverTransition.startProgress = hoverTarget;
-    _hoverTransition.target        = hoverTarget;
-    _hoverTransition.startTickMs   = 0u;
-    _hoverTransition.active        = false;
-    _pressTransition.progress      = pressTarget;
-    _pressTransition.startProgress = pressTarget;
-    _pressTransition.target        = pressTarget;
-    _pressTransition.startTickMs   = 0u;
-    _pressTransition.active        = false;
-    const float touchTarget        = (_dragging && _touchDragging) ? 1.0f : 0.0f;
-    _touchTransition.progress      = touchTarget;
-    _touchTransition.startProgress = touchTarget;
-    _touchTransition.target        = touchTarget;
-    _touchTransition.startTickMs   = 0u;
-    _touchTransition.active        = false;
+    _motion->fields[static_cast<size_t>(MotionField::Position)].Snap(MotionRest(MotionField::Position));
+    ReleaseMotionAtNextTick();
 }
 
 void Slider::SyncInteractionVisuals(ControlHost& host) noexcept
 {
     const auto lifetime             = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
-    BeginVisualTransition(host, _hoverTransition, (IsHovered() || _dragging) ? 1.0f : 0.0f);
+    MoveMotion(MotionField::Thumb,
+               _dragging ? (_touchDragging ? kSliderThumbTouched : kSliderThumbPressed)
+                         : (SliderShowsHover(*this, GetHost()) ? kSliderThumbHovered : kSliderThumbRest));
     if (lifetime.expired() || GetHost() != originalHost)
         return;
-    BeginVisualTransition(host, _pressTransition, _dragging ? 1.0f : 0.0f);
-    if (lifetime.expired() || GetHost() != originalHost)
-        return;
-    BeginVisualTransition(host, _touchTransition, (_dragging && _touchDragging) ? 1.0f : 0.0f);
+    Invalidate(host);
 }
 
 // "Same target" absorbs floating noise, well below the smallest step (0.0001), so a minimum step still moves.
@@ -7374,11 +8177,12 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     if (! std::isfinite(value))
         return;
     const double clamped = ClampValue(value);
+    const auto position  = static_cast<size_t>(MotionField::Position);
     if (IsSameValueTarget(clamped))
     {
-        // A model acknowledgement can match the accepted target while the painted thumb is still easing.
-        // SetValue is silent and immediate even for that same target; it must also retire animation work.
-        if (! animatePosition && _valueAnimationActive)
+        // The same target while the thumb still moves. SetValue never gets here with it (the same value changes nothing and
+        // keeps the motion); a drag that follows the pointer exactly (no animation) lands a jump still in flight here.
+        if (! animatePosition && _motion && ! _motion->fields[position].IsAtRest())
         {
             SnapDisplayedValue();
             RequestInvalidate();
@@ -7387,32 +8191,36 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     }
 
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    // Where the thumb is now on the clock, not where its last tick left it: a transition held while unseen (W3.4) is
-    // retargeted from its clock-correct place.
-    double previousDisplayed = _displayedValue;
-    if (_valueAnimationActive && host && ! host->GetTheme().reducedMotion)
-    {
-        const uint64_t elapsedMs   = ElapsedTickMs(_valueAnimationStartTickMs, host->GetAnimationTickMs());
-        const float linearProgress = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_valueAnimationDurationMs), 0.0f, 1.0f);
-        previousDisplayed =
-            std::lerp(_valueAnimationStart, _valueAnimationTarget, static_cast<double>(EvaluateEasing(EasingCurve::PointToPoint, linearProgress)));
-    }
+    // The position moves (W5.4, spring.control) from where it shows now, its velocity kept, for a keyboard or UI Automation
+    // edit and a pointer press that jumps the thumb. A drag follows the pointer exactly from its first move on (review B, M-2:
+    // a retarget per move would trail the pointer for the whole drag), as SetValue does (by contract) and any change that lands
+    // (no host, reduced motion, a hidden or disabled slider): a jump still in flight lands there.
+    const bool travelling = _motion && ! _motion->fields[position].IsAtRest();
+    const bool lands      = ! host || Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool animate    = ! lands && animatePosition;
+    if (animate)
+        static_cast<void>(EnsureMotion()); // before the value changes: the position starts where the thumb shows
     _value = clamped;
-    if (_dragging || ! animatePosition || ! host || host->GetTheme().reducedMotion)
+    if (animate)
     {
-        SnapDisplayedValue();
-        if (host)
-        {
-            Invalidate(*host);
-        }
-        else
-        {
-            RequestInvalidate();
-        }
+        static_cast<void>(Detail::MoveAnimated(
+            *this, _motion->fields[position], MotionRest(MotionField::Position), Detail::MotionToken::SpringControl, false, Affects::None));
     }
     else
     {
-        BeginValueAnimation(*host, previousDisplayed, _value);
+        SnapDisplayedValue();
+        if (animatePosition || travelling)
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringControl);
+    }
+    if (lifetime.expired())
+        return;
+    if (host)
+    {
+        Invalidate(*host);
+    }
+    else
+    {
+        RequestInvalidate();
     }
 
     if (lifetime.expired())
@@ -7440,8 +8248,13 @@ D2D1_POINT_2F Slider::GetThumbCenter() const noexcept
 
 float Slider::ResolveInnerThumbDiameter() const noexcept
 {
-    const float hovered = std::lerp(kSliderThumbDiameterDip, kSliderThumbHoverDiameterDip, _hoverTransition.progress);
-    return std::lerp(hovered, kSliderThumbPressedDiameterDip, _pressTransition.progress);
+    // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
+    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
+    if (look.direct)
+        return std::lerp(kSliderThumbDiameterDip, kSliderThumbPressedDiameterDip, look.press);
+    if (look.press > 0.0f)
+        return std::lerp(kSliderThumbHoverDiameterDip, kSliderThumbPressedDiameterDip, look.press);
+    return std::lerp(kSliderThumbDiameterDip, kSliderThumbHoverDiameterDip, look.hover);
 }
 
 float Slider::ResolveHaloDiameter(const D2D1_RECT_F& bounds) const noexcept
@@ -7457,15 +8270,22 @@ D2D1_COLOR_F Slider::ResolveChromeColor(const ThemePalette& theme) const noexcep
         return IsEnabled() ? theme.borderStrong : theme.disabledText;
     }
 
-    const float mix        = std::lerp(theme.dark ? 0.32f : 0.10f, theme.dark ? 0.44f : 0.16f, _hoverTransition.progress);
-    const float pressedMix = std::lerp(mix, theme.dark ? 0.52f : 0.22f, _pressTransition.progress);
-    D2D1_COLOR_F chrome    = BlendColor(theme.surfaceBackground, theme.text, pressedMix);
-    if (! IsEnabled())
+    // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
+    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
+    // The chrome at each level is a fixed blend; between two levels it is a moving color (noted, W5.4 H1).
+    const auto at = [&](float mix) noexcept
     {
-        chrome = BlendColor(chrome, theme.windowBackground, 0.45f);
-    }
-    chrome.a = 1.0f;
-    return chrome;
+        D2D1_COLOR_F chrome = BlendColor(theme.surfaceBackground, theme.text, mix);
+        if (! IsEnabled())
+            chrome = BlendColor(chrome, theme.windowBackground, 0.45f);
+        chrome.a = 1.0f;
+        return chrome;
+    };
+    const D2D1_COLOR_F hovered = at(theme.dark ? 0.44f : 0.16f);
+    if (look.direct)
+        return Detail::MixMotionColor(at(theme.dark ? 0.32f : 0.10f), at(theme.dark ? 0.52f : 0.22f), look.press);
+    return look.press > 0.0f ? Detail::MixMotionColor(hovered, at(theme.dark ? 0.52f : 0.22f), look.press)
+                             : Detail::MixMotionColor(at(theme.dark ? 0.32f : 0.10f), hovered, look.hover);
 }
 
 D2D1_RECT_F Slider::GetTrackRect() const noexcept
@@ -7508,9 +8328,11 @@ D2D1_RECT_F Slider::GetHaloRect() const noexcept
 
 D2D1_RECT_F Slider::GetTouchHaloRect() const noexcept
 {
-    // Grows from the chrome disc to the grab area as the touch transition runs, and shrinks back after the drag.
+    // Grows from the chrome disc to the grab area with a touch press, and shrinks back after the drag (W5.4: the Thumb level's
+    // last stretch, from pressed to touch-pressed).
     const D2D1_POINT_2F center = GetThumbCenter();
-    const float diameter       = std::lerp(ResolveHaloDiameter(GetBounds()), kSliderTouchHaloDiameterDip, _touchTransition.progress);
+    const float touch          = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb)).halo;
+    const float diameter       = std::lerp(ResolveHaloDiameter(GetBounds()), kSliderTouchHaloDiameterDip, touch);
     const float radius         = diameter * 0.5f;
     return D2D1::RectF(center.x - radius, center.y - radius, center.x + radius, center.y + radius);
 }
@@ -7569,7 +8391,7 @@ D2D1_RECT_F Slider::GetFillRect() const noexcept
     return IsRightToLeft() ? D2D1::RectF(center.x, track.top, track.right, track.bottom) : D2D1::RectF(track.left, track.top, center.x, track.bottom);
 }
 
-void Slider::UpdateValueFromPoint(ControlHost& host, D2D1_POINT_2F point) noexcept
+void Slider::UpdateValueFromPoint(ControlHost& host, D2D1_POINT_2F point, bool animate) noexcept
 {
     D2D1_POINT_2F mapped = point;
     if (_orientation == SliderOrientation::Vertical)
@@ -7596,7 +8418,7 @@ void Slider::UpdateValueFromPoint(ControlHost& host, D2D1_POINT_2F point) noexce
     }
 
     const double nextValue = _minimum + ((std::clamp)(normalized, 0.0, 1.0) * (_maximum - _minimum));
-    SetValueInternal(&host, nextValue, true, false);
+    SetValueInternal(&host, nextValue, true, animate);
 }
 
 void Slider::Paint(ControlHost& host) const
@@ -7609,21 +8431,31 @@ void Slider::Paint(ControlHost& host) const
         return;
     }
 
+    // An in-between thumb, chrome or halo color is drawn through the frame's transition brushes, never kept (W5.4); only those
+    // are noted (MixMotionColor), so the track, fill and tick colors come from the keyed brushes also while the value moves.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     const auto& theme          = host.GetTheme();
     const bool enabled         = IsEnabled();
     const D2D1_RECT_F track    = GetTrackRect();
     const D2D1_RECT_F fill     = GetFillRect();
     const D2D1_RECT_F thumb    = GetThumbRect();
     const D2D1_POINT_2F center = GetThumbCenter();
+    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
     const D2D1_COLOR_F trackColor =
         theme.highContrast ? theme.borderDefault : D2D1::ColorF(theme.text.r, theme.text.g, theme.text.b, theme.dark ? 0.36f : 0.26f);
     const D2D1_COLOR_F fillColor = enabled ? theme.accent : BlendColor(theme.disabledText, theme.windowBackground, theme.dark ? 0.45f : 0.35f);
     D2D1_COLOR_F thumbFill       = fillColor;
     if (enabled && ! theme.highContrast)
     {
-        thumbFill = BlendColor(theme.accent, theme.accentHover, _hoverTransition.progress);
-        thumbFill = BlendColor(thumbFill, theme.accentPressed, _pressTransition.progress);
+        // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
+        if (look.direct)
+            thumbFill = Detail::MixMotionColor(theme.accent, theme.accentPressed, look.press);
+        else
+            thumbFill = look.press > 0.0f ? Detail::MixMotionColor(theme.accentHover, theme.accentPressed, look.press)
+                                          : Detail::MixMotionColor(theme.accent, theme.accentHover, look.hover);
     }
+    const float touch           = look.halo;
     const float trackRadius     = kSliderTrackThicknessDip * 0.5f;
     const D2D1_COLOR_F noStroke = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     DrawRoundedRect(host, track, trackColor, noStroke, trackRadius);
@@ -7644,23 +8476,30 @@ void Slider::Paint(ControlHost& host) const
             const float normalized = static_cast<float>((tick - _minimum) / (_maximum - _minimum));
             if (_orientation == SliderOrientation::Vertical)
             {
-                const float y = track.bottom - (normalized * (track.bottom - track.top));
-                DrawLineWithColor(host, D2D1::Point2F(track.left - kSliderTickLengthDip, y), D2D1::Point2F(track.left - 1.0f, y), theme.borderDefault, 1.0f);
+                // W5.13: a hairline on whole device pixels across its width.
+                const float y = HairlineCenterDip(host, track.bottom - (normalized * (track.bottom - track.top)));
+                DrawLineWithColor(host,
+                                  D2D1::Point2F(track.left - kSliderTickLengthDip, y),
+                                  D2D1::Point2F(track.left - 1.0f, y),
+                                  theme.borderDefault,
+                                  HairlineWidthDip(host));
             }
             else
             {
                 const float progress = IsRightToLeft() ? (1.0f - normalized) : normalized;
-                const float x        = track.left + (progress * (track.right - track.left));
-                DrawLineWithColor(
-                    host, D2D1::Point2F(x, track.bottom + 1.0f), D2D1::Point2F(x, track.bottom + kSliderTickLengthDip), theme.borderDefault, 1.0f);
+                const float x        = HairlineCenterDip(host, track.left + (progress * (track.right - track.left)));
+                DrawLineWithColor(host,
+                                  D2D1::Point2F(x, track.bottom + 1.0f),
+                                  D2D1::Point2F(x, track.bottom + kSliderTickLengthDip),
+                                  theme.borderDefault,
+                                  HairlineWidthDip(host));
             }
         }
     }
 
-    if (_touchTransition.progress > 0.0f)
+    if (touch > 0.0f)
     {
-        // Constrain only the extra touch feedback; ordinary thumb, tick and focus-ring painting retains its contract.
-        // Ancestor viewport and host clips stay stacked, including ScrollPanel's content-space transform.
+        // Constrain only the extra touch feedback; ancestor viewport and host clips stay stacked, ScrollPanel's transform included.
         dc->PushAxisAlignedClip(GetBounds(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto restoreClip            = wil::scope_exit([dc] { dc->PopAxisAlignedClip(); });
         const D2D1_RECT_F touchHalo = GetTouchHaloRect();
@@ -7668,12 +8507,15 @@ void Slider::Paint(ControlHost& host) const
         if (theme.highContrast)
         {
             const float ringRadius = touchRadius - (kSliderTouchHaloRingWidthDip * 0.5f);
-            DrawEllipseWithColor(host, D2D1::Ellipse(center, ringRadius, ringRadius), theme.selectionFill, kSliderTouchHaloRingWidthDip);
+            DrawEllipseWithColor(
+                host, D2D1::Ellipse(center, ringRadius, ringRadius), ResolveHighContrastMark(theme, theme.selectionFill), kSliderTouchHaloRingWidthDip);
         }
         else
         {
             D2D1_COLOR_F haloColor = theme.accent;
-            haloColor.a            = kSliderTouchHaloOpacity * _touchTransition.progress;
+            haloColor.a            = kSliderTouchHaloOpacity * touch;
+            if (touch < 1.0f)
+                TransitionBrushScope::Note(haloColor); // fading in or out: in between
             FillEllipseWithColor(host, D2D1::Ellipse(center, touchRadius, touchRadius), haloColor);
         }
     }
@@ -7686,63 +8528,36 @@ void Slider::Paint(ControlHost& host) const
     const float thumbRadius         = (thumb.right - thumb.left) * 0.5f;
     const D2D1_ELLIPSE thumbEllipse = D2D1::Ellipse(center, thumbRadius, thumbRadius);
     FillEllipseWithColor(host, thumbEllipse, thumbFill);
-    if (HasFocus() && host.IsKeyboardFocusVisible())
+    // The ring fades in and out with the Focus field (W5.4: spring.micro opacity) while the keyboard cue shows; in High
+    // Contrast it is drawn at its target.
+    const float focus = theme.highContrast ? MotionRest(MotionField::Focus) : Detail::ClampProgress(MotionValueOf(MotionField::Focus));
+    if ((HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
-        PaintFocusRing(host, chrome, chromeRadius);
+        PaintFocusRing(host, chrome, chromeRadius, focus);
     }
 }
 
-void Slider::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
+void Slider::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // Transitions only, each from its start on the clock (W3.4).
+    // Its animated fields (W5.4): none loops; the motion settles when the last field lands.
     loop         = false;
     settleTickMs = 0u;
-    if (host.GetTheme().reducedMotion)
-        return;
-    for (const VisualTransitionState* transition : {&_hoverTransition, &_pressTransition, &_touchTransition})
-    {
-        if (transition->active)
-            settleTickMs = (std::max)(settleTickMs, transition->startTickMs + _interactionAnimationDurationMs);
-    }
-    if (_valueAnimationActive)
-        settleTickMs = (std::max)(settleTickMs, _valueAnimationStartTickMs + _valueAnimationDurationMs);
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
 }
 
 bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    if (! IsEnabled() || ! IsVisible())
-    {
-        SnapVisualTransitions();
-        SnapDisplayedValue();
+    // Every animated field (W5.4) advances in one call, which repaints while any moved and asks for its next wake.
+    if (! _motion)
         return false;
-    }
-    if (host.GetTheme().reducedMotion)
-    {
-        const bool hoverWasActive = _hoverTransition.active;
-        const bool pressWasActive = _pressTransition.active;
-        const bool touchWasActive = _touchTransition.active;
-        const bool valueWasActive = _valueAnimationActive;
-        SnapVisualTransitions();
-        SnapDisplayedValue();
-        if (hoverWasActive || pressWasActive || touchWasActive || valueWasActive)
-        {
-            Invalidate(host);
-        }
-        return false;
-    }
-
-    const float hoverBefore   = _hoverTransition.progress;
-    const float pressBefore   = _pressTransition.progress;
-    const float touchBefore   = _touchTransition.progress;
-    const bool hoverAnimating = AdvanceVisualTransition(_hoverTransition, nowTickMs, EasingCurve::FastDecelerate);
-    const bool pressAnimating = AdvanceVisualTransition(_pressTransition, nowTickMs, EasingCurve::FastDecelerate);
-    const bool touchAnimating = AdvanceVisualTransition(_touchTransition, nowTickMs, EasingCurve::FastDecelerate);
-    const bool valueAnimating = AdvanceValueAnimation(host, nowTickMs);
-    if (_hoverTransition.progress != hoverBefore || _pressTransition.progress != pressBefore || _touchTransition.progress != touchBefore)
-    {
-        Invalidate(host);
-    }
-    return hoverAnimating || pressAnimating || touchAnimating || valueAnimating;
+    _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released: _motionRest and the value hold each field's target.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
 }
 
 bool Slider::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
@@ -7759,7 +8574,7 @@ bool Slider::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButto
     ++_dragEpoch;
     _dragInitialValue          = _value;
     _dragging                  = true;
-    _touchDragging             = host.GetPointerDevice() == PointerDevice::Touch;
+    _touchDragging             = host.GetPointerDetails().device == PointerDevice::Touch;
     const D2D1_POINT_2F center = GetThumbCenter();
     // Grab uses the unpainted 48 DIP hit band, not the painted halo or inner thumb.
     const float grabRadius = kSliderHitExtentDip * 0.5f;
@@ -7781,7 +8596,8 @@ bool Slider::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButto
     SyncInteractionVisuals(host);
     if (lifetime.expired() || GetHost() != originalHost)
         return true;
-    UpdateValueFromPoint(host, point);
+    // A press that jumps the thumb moves it under spring.control (W5.4); the drag then follows from where it travels.
+    UpdateValueFromPoint(host, point, true);
     return true;
 }
 
@@ -7789,6 +8605,9 @@ bool Slider::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifier
 {
     if (! _dragging)
     {
+        // A mouse or pen moving over a slider a touch left hovered shows the hover look now (SliderShowsHover).
+        if (_motionRest != static_cast<uint8_t>(SliderShowsHover(*this, &host) ? kSliderThumbHovered : kSliderThumbRest))
+            SyncInteractionVisuals(host);
         return false;
     }
 
@@ -7806,7 +8625,9 @@ bool Slider::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
     const auto life                 = GetLifetimeToken();
     ControlHost* const originalHost = GetHost();
     const auto dragEpoch            = _dragEpoch;
-    UpdateValueFromPoint(host, point);
+    // A release with no move since a press that jumped the thumb lets that jump finish; after a move the thumb is at rest
+    // under the pointer and follows it exactly.
+    UpdateValueFromPoint(host, point, _motion && ! _motion->fields[static_cast<size_t>(MotionField::Position)].IsAtRest());
     // The preview callback may cancel, restart, detach or transfer capture.
     // An older release must never end the newer gesture.
     if (life.expired() || GetHost() != originalHost || _dragEpoch != dragEpoch || ! _dragging)
@@ -7896,8 +8717,8 @@ void Slider::OnHoverChanged(ControlHost& host, bool hovered)
 void Slider::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
-    SnapVisualTransitions();
-    SnapDisplayedValue();
+    // Nothing keeps ticking on a disabled slider (W5.4): its fields land on its state.
+    SnapMotion();
 }
 
 void Slider::OnCaptureLost(ControlHost& host)
@@ -7909,8 +8730,7 @@ void Slider::OnCaptureLost(ControlHost& host)
         _touchDragging             = false;
         _dragThumbPointerOffsetDip = 0.0f;
         _value                     = ClampValue(_dragInitialValue);
-        SnapDisplayedValue();
-        SnapVisualTransitions();
+        SnapMotion();
         Invalidate(host);
         NotifyChange(SliderChangePhase::Cancel, true);
     }
@@ -7942,14 +8762,15 @@ D2D1_RECT_F Slider::DebugGetFillRect() const noexcept
     return GetFillRect();
 }
 
+// W5.4: the Thumb level's stretches, sampled at the host's animation clock (the shared motion probe observes their motion).
 float Slider::DebugGetHoverAnimationProgress() const noexcept
 {
-    return _hoverTransition.progress;
+    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb), _motion && _motion->direct).hover;
 }
 
 float Slider::DebugGetPressAnimationProgress() const noexcept
 {
-    return _pressTransition.progress;
+    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb), _motion && _motion->direct).press;
 }
 
 D2D1_RECT_F Slider::DebugGetTouchHaloRect() const noexcept
@@ -7959,12 +8780,14 @@ D2D1_RECT_F Slider::DebugGetTouchHaloRect() const noexcept
 
 float Slider::DebugGetTouchHaloProgress() const noexcept
 {
-    return _touchTransition.progress;
+    return ResolveSliderThumbLook(DebugMotionValueOf(MotionField::Thumb)).halo;
 }
 
 double Slider::DebugGetDisplayedValue() const noexcept
 {
-    return _displayedValue;
+    if (_maximum <= _minimum || ! _motion || _motion->fields[static_cast<size_t>(MotionField::Position)].IsAtRest())
+        return _value;
+    return _minimum + (std::clamp)(static_cast<double>(DebugMotionValueOf(MotionField::Position)), 0.0, 1.0) * (_maximum - _minimum);
 }
 #endif
 
@@ -8822,7 +9645,7 @@ bool MenuBar::ActivateItem(ControlHost& host, size_t index, bool keyboardInvocat
 
     _selectedIndex             = index;
     _hoveredIndex              = index;
-    const D2D1_RECT_F itemRect = GetItemRect(host, index);
+    const D2D1_RECT_F itemRect = RenderEffectsAccess::MapRectOut(*this, GetItemRect(host, index)); // W5.3: as shown
     const POINT screenPoint    = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.left, itemRect.bottom));
     Debug::Info(
         L"DxUi::MenuTrace MenuBar activate hwnd={:#x} capture={:#x} index={} keyboard={} anchor=({}, {}) itemRectDip=({:.1f},{:.1f},{:.1f},{:.1f}) label='{}'",
@@ -8865,15 +9688,16 @@ bool MenuBar::TryGetItemScreenRect(const ControlHost& host, size_t index, RECT& 
         return false;
     }
 
-    const D2D1_RECT_F itemRect = GetItemRect(host, index);
-    if (itemRect.right <= itemRect.left || itemRect.bottom <= itemRect.top)
+    const D2D1_RECT_F ownRect = GetItemRect(host, index);
+    if (ownRect.right <= ownRect.left || ownRect.bottom <= ownRect.top)
     {
         return false;
     }
 
-    const POINT topLeft     = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.left, itemRect.top));
-    const POINT bottomRight = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.right, itemRect.bottom));
-    rectPx                  = RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+    const D2D1_RECT_F itemRect = RenderEffectsAccess::MapRectOut(*this, ownRect); // W5.3: as shown
+    const POINT topLeft        = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.left, itemRect.top));
+    const POINT bottomRight    = host.DipPointToScreenPoint(D2D1::Point2F(itemRect.right, itemRect.bottom));
+    rectPx                     = RECT{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
     return true;
 }
 
@@ -9392,6 +10216,226 @@ TabControl::TabControl()
     SetFocusable(true);
 }
 
+// TabControl's motion (W5.4): the selection position in tab units under spring.spatial, and the position the last paint drew
+// the chrome at (Paint records it; the next motion frame repaints the strip from there). The block is released once the
+// position is at rest (_selectedIndex holds it). `fromTab` is the tab the motion started on, when it started exactly on one;
+// the preparation pass prepares `from`, that tab's chrome geometry, so a frame that shows the chrome there draws it as at rest.
+// `focus` is the focus ring's opacity under spring.micro (W5.4); the block is released once it is at rest too.
+struct TabControl::Motion final
+{
+    Detail::AnimatedFloat position;
+    Detail::AnimatedFloat focus;
+    mutable float painted = 0.0f;
+    std::optional<size_t> fromTab;
+    PreparedAttachedGeometry from;
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(position, focus);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(position, focus);
+    }
+};
+
+void TabControl::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+std::optional<float> TabControl::GetShownSelectionPosition() const noexcept
+{
+    if (! _selectedIndex)
+        return std::nullopt;
+    if (! _motion)
+        return static_cast<float>(_selectedIndex.value());
+    return Detail::ShownValue(GetHost(), _motion->position);
+}
+
+D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position) const noexcept
+{
+    // Between the visible tabs on either side of the position (a hidden tab has no rectangle), by the position's share of the
+    // way from one to the other: the left edge, the right edge and so the width move together. Held on the row of tabs.
+    const std::vector<D2D1_RECT_F>& rects = EnsureTabHeaderLayoutCache().tabRects;
+    if (rects.empty())
+        return D2D1::RectF();
+    const auto shown    = [&rects](size_t index) noexcept { return rects[index].right > rects[index].left; };
+    const float clamped = std::clamp(position, 0.0f, static_cast<float>(rects.size() - 1u));
+    auto lower          = static_cast<size_t>(std::floor(clamped));
+    auto upper          = static_cast<size_t>(std::ceil(clamped));
+    while (lower > 0u && ! shown(lower))
+        --lower;
+    while (upper + 1u < rects.size() && ! shown(upper))
+        ++upper;
+    if (! shown(lower))
+        lower = upper;
+    if (! shown(upper))
+        upper = lower;
+    if (lower == upper)
+        return rects[lower];
+    const float t          = Detail::ClampProgress((clamped - static_cast<float>(lower)) / static_cast<float>(upper - lower));
+    const D2D1_RECT_F from = rects[lower];
+    const D2D1_RECT_F to   = rects[upper];
+    return D2D1::RectF(
+        std::lerp(from.left, to.left, t), std::lerp(from.top, to.top, t), std::lerp(from.right, to.right, t), std::lerp(from.bottom, to.bottom, t));
+}
+
+void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
+{
+    if (! _selectedIndex || ! from)
+    {
+        // From or to no selection: nothing to move between; a changed selection lands at once.
+        if (_motion)
+            LandSelectionPosition();
+        else if (from != GetShownSelectionPosition())
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
+        return;
+    }
+    const auto target = static_cast<float>(_selectedIndex.value());
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    if (! _motion)
+    {
+        // No block: the chrome shows on the selected tab already. A change that lands needs none; the first motion allocates
+        // it, the position where the chrome was.
+        if (from.value() == target)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
+            return;
+        }
+        EnsureSelectionMotionBlock(_motion, from.value(), HasFocus());
+        _motion->painted = from.value();
+    }
+    else if (_motion->position.IsAtRest() && _motion->position.Target() != from.value() && ! land)
+    {
+        // A block at rest elsewhere than where the chrome showed (review B, M-1: a block the focus ring's change made, at rest
+        // on the new selection): the motion starts from where the chrome showed.
+        _motion->position.Snap(from.value());
+        _motion->painted = from.value();
+    }
+    // The tab the motion starts on, if it starts exactly on one (the chrome at rest there, or a motion that already reached it).
+    const float start = from.value();
+    _motion->fromTab  = start == std::floor(start) && start >= 0.0f && static_cast<size_t>(start) < _tabs.size()
+                            ? std::optional<size_t>(static_cast<size_t>(start))
+                            : std::nullopt;
+    // Retargeted in flight from its value and velocity; the selection's own change routed the repaint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, land, Affects::None));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void TabControl::LandSelectionPosition() noexcept
+{
+    if (! _motion)
+        return;
+    const float target = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : _motion->position.Target();
+    // The focus ring around the chrome lands with it (its place jumps with the structure). A landing routes no code before the
+    // last one.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    // The selection indicator and its focus ring (W5.4) advance in one call, whose frames repaint only the strip of the header
+    // they change, from where the last frame drew the indicator to where this one draws it with the ring around it, and never
+    // the page under it (Detail::AdvanceAnimatedInk). Without a selection there is no ring to draw: it lands. Then the
+    // children, as Panel::Tick does.
+    // W5.9: a reorder drag resting near the strip's edge scrolls it.
+    bool more = TickDragAutoScroll(host, nowTickMs);
+    if (_motion)
+    {
+        if (! _selectedIndex)
+            _motion->focus.Land();
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
+        const auto strip                  = [this, nowUs]() noexcept
+        {
+            const Detail::AnimatedFloat& field = _motion->position;
+            const float shown                  = field.IsAtRest() ? field.Target() : field.Sample(nowUs).value;
+            const D2D1_RECT_F was              = GetSelectionIndicatorRect(_motion->painted);
+            const D2D1_RECT_F is               = GetSelectionIndicatorRect(shown);
+            constexpr float reach              = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
+            return D2D1::RectF((std::min)(was.left, is.left) - reach,
+                               (std::min)(was.top, is.top) - reach,
+                               (std::max)(was.right, is.right) + reach,
+                               (std::max)(was.bottom, is.bottom) + kTabAttachFillExtensionDip + reach);
+        };
+        more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus) || more;
+        if (lifetime.expired())
+            return false;
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    }
+    return Panel::Tick(host, nowTickMs) || more;
+}
+
+void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
+{
+    // Its animated field (W5.4): it never loops; the motion settles when the position lands. Its pages request and state their
+    // own motion.
+    loop         = false;
+    settleTickMs = 0u;
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
+}
+
+void TabControl::OnEnabledChanged(bool enabled) noexcept
+{
+    // W5.9: a disabled tab control ends its reorder drag.
+    if (! enabled)
+        CancelTabReorderDrag(GetHost());
+    Panel::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled tab control (W5.4): the position and the focus ring land, and the block is released.
+    if (! enabled)
+        LandSelectionPosition();
+}
+
+void TabControl::OnHidden() noexcept
+{
+    // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag.
+    CancelTabReorderDrag(GetHost());
+    Panel::OnHidden();
+}
+
+float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
+{
+    // In High Contrast the ring does not fade: drawn at its target.
+    if (! _motion || host.GetTheme().highContrast)
+        return HasFocus() ? 1.0f : 0.0f;
+    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+}
+
+void TabControl::OnFocusChanged(ControlHost& host, bool focused)
+{
+    // The ring fades in or out (W5.4, spring.micro), from the focus before the change: at once by the shared rules and in High
+    // Contrast. The first frame repaints the ring through the control's own paint route; Tick repaints the ring alone.
+    const bool was = HasFocus();
+    Panel::OnFocusChanged(host, focused);
+    if (was == focused)
+        return;
+    ControlHost* const current = GetHost();
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    if (! _motion)
+    {
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        const float position = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f;
+        EnsureSelectionMotionBlock(_motion, position, was);
+        _motion->painted = position;
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, focused ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, land, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
 void TabControl::RemoveTab(size_t index) noexcept
 {
     const auto& children = AccessChildren();
@@ -9448,10 +10492,12 @@ std::unique_ptr<Control> TabControl::TakeChild(size_t index) noexcept
 
 void TabControl::ClearChildren() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: the tabs removed end a reorder drag
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     _tabs.clear();
     _selectedIndex.reset();
     InvalidateTabHeaderLayoutCache();
+    LandSelectionPosition();
     Panel::ClearChildren();
     if (! lifetime.expired())
         static_cast<void>(SyncLayout());
@@ -9465,6 +10511,8 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
     {
         return false;
     }
+    // W5.9: a tab removed ends a reorder drag (its capture is released without telling anyone, so nothing runs here).
+    CancelTabReorderDrag(GetHost());
     ControlHost* const initialHost      = GetHost();
     const uint64_t focusBeforeObservers = initialHost ? initialHost->_focusRequestRevision : 0u;
     // Cancel forwarded capture while the page is still attached.
@@ -9481,7 +10529,9 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
     {
         if (Control* focused = host->GetFocusControl(); host->_focusRequestRevision != focusBeforeObservers && focused && IsControlInTree(page, focused))
             return false;
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(page, captured))
+        // The host's own capture, whatever capture scope a pointer callback opened, and every touch or pen contact's capture slot
+        // inside the page (W5.8).
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(page, captured))
         {
             const uint64_t focusBeforeCancellation = host->_focusRequestRevision;
             host->CancelCapturedControlInteraction();
@@ -9489,12 +10539,18 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
                 return false;
             if (Control* focused = host->GetFocusControl(); host->_focusRequestRevision != focusBeforeCancellation && focused && IsControlInTree(page, focused))
                 return false;
-            if (Control* restoredCapture = host->GetCapturedControl(); restoredCapture && IsControlInTree(page, restoredCapture))
+            if (Control* restoredCapture = host->_capturedControl; restoredCapture && IsControlInTree(page, restoredCapture))
                 return false;
             currentIndex = FindTabIndex(page, pageLifetime);
             if (! currentIndex)
                 return false;
         }
+        ControlCaptureAccess::CancelContactCapturesIn(*host, *page);
+        if (controlLifetime.expired() || pageLifetime.expired() || GetHost() != host)
+            return false;
+        currentIndex = FindTabIndex(page, pageLifetime);
+        if (! currentIndex)
+            return false;
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(page, focused))
         {
             // A focus callback may destroy the TabControl, remove the requested page, or shift it among its siblings.
@@ -9520,7 +10576,7 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
         }
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(page, focused))
             return false;
-        if (Control* captured = host->GetCapturedControl(); captured && IsControlInTree(page, captured))
+        if (Control* captured = host->_capturedControl; captured && IsControlInTree(page, captured))
             return false;
     }
 
@@ -9560,6 +10616,8 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
             }
         }
     }
+    // A structural change lands the moving selection indicator on the selected tab (W5.4).
+    LandSelectionPosition();
 
     // Detach before hover callbacks so the removed page cannot regain focus.
     DetachChildPreservingInheritance(*removedPage);
@@ -9594,9 +10652,11 @@ void TabControl::SetTabTitle(size_t index, std::wstring title)
            Affects::Paint | Affects::SemanticName,
            [this, index]() noexcept
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab retitled ends a reorder drag
         _tabs[index].measuredTitleWidthDip.reset();
         _tabs[index].measuredTitleTextFormat = nullptr;
         InvalidateTabHeaderLayoutCache();
+        LandSelectionPosition();
         static_cast<void>(SyncLayout(false));
     });
 }
@@ -9634,7 +10694,9 @@ void TabControl::SetTabClosable(size_t index, bool closable) noexcept
            Affects::Paint | Affects::SemanticState,
            [this]() noexcept
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab made closable or not ends a reorder drag
         InvalidateTabHeaderLayoutCache();
+        LandSelectionPosition();
         static_cast<void>(SyncLayout(false));
     });
 }
@@ -9656,6 +10718,7 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
            Affects::Paint | Affects::SemanticState,
            [this, index, visible]() noexcept
     {
+        CancelTabReorderDrag(GetHost()); // W5.9: a tab hidden or shown ends a reorder drag
         if (! visible)
         {
             if (_hoveredTabIndex == index)
@@ -9686,6 +10749,7 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
         }
 
         InvalidateTabHeaderLayoutCache();
+        LandSelectionPosition();
         static_cast<void>(SyncLayout(false));
     });
 }
@@ -9702,9 +10766,9 @@ void TabControl::SetTabReorderingEnabled(bool enabled) noexcept
            Affects::None,
            [this, enabled]() noexcept
     {
-        if (! enabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
+        if (! enabled)
         {
-            CancelPointerGesture(GetHost());
+            CancelTabReorderDrag(GetHost());
         }
     });
 }
@@ -9738,8 +10802,13 @@ void TabControl::SetSelectedIndex(std::optional<size_t> index) noexcept
             }
         }
     }
-    // The selected tab item, and the one a focused tab control reports focused.
+    // The selected tab item, and the one a focused tab control reports focused; the page switches at once and the selected tab
+    // chrome moves there from where it shows (W5.4).
+    const std::optional<float> from   = GetShownSelectionPosition();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     Assign(_selectedIndex, index, Affects::Paint | Affects::SemanticState, [this]() noexcept { static_cast<void>(SyncLayout(false)); });
+    if (! lifetime.expired())
+        MoveSelectionPosition(from);
 }
 
 std::optional<size_t> TabControl::GetSelectedIndex() const noexcept
@@ -10028,7 +11097,34 @@ D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
         return D2D1::RectF();
     }
 
-    return layout.tabRects[index];
+    D2D1_RECT_F rect = layout.tabRects[index];
+    // W5.9: during a reorder drag the strip shows the tabs as they will be after the drop, from the cached rectangles (the
+    // layout is not rebuilt): the dragged tab in its target slot, and the tabs it passed shifted by its width and one gap
+    // toward its old place. The model keeps its order until the drop.
+    if (! IsTabReorderPreviewShown() || rect.right <= rect.left)
+        return rect;
+    const size_t from = _headerGesture.index.value();
+    const size_t to   = _headerGesture.targetIndex;
+    if (from >= layout.tabRects.size() || to >= layout.tabRects.size())
+        return rect;
+    const D2D1_RECT_F& dragged = layout.tabRects[from];
+    const float width          = dragged.right - dragged.left;
+    const bool later           = to > from;
+    // Toward the strip's end on screen: rightward in left-to-right, leftward in right-to-left.
+    const bool rightward = later != IsRightToLeft();
+    if (index == from)
+    {
+        const D2D1_RECT_F& slot = layout.tabRects[to];
+        return rightward ? D2D1::RectF(slot.right - width, rect.top, slot.right, rect.bottom)
+                         : D2D1::RectF(slot.left, rect.top, slot.left + width, rect.bottom);
+    }
+    if (later ? (index > from && index <= to) : (index >= to && index < from))
+    {
+        const float shift = (rightward ? -1.0f : 1.0f) * (width + kTabHeaderGapDip);
+        rect.left += shift;
+        rect.right += shift;
+    }
+    return rect;
 }
 
 D2D1_RECT_F TabControl::GetCloseButtonRect(size_t index) const noexcept
@@ -10270,8 +11366,13 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     Control* const requestedPage             = initialChildren[index].get();
     const std::weak_ptr<int> pageLifetime    = GetControlLifetimeToken(*requestedPage);
     const std::weak_ptr<int> controlLifetime = GetLifetimeToken();
-    _selectedIndex                           = index;
-    if (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired()))
+    // The tab, its page and the focus change at once; the selected tab chrome moves there from where it shows (W5.4). The move
+    // is asked for before the focus changes (review B, M-1): the focus change of an unfocused control makes the motion block,
+    // which must then hold the motion from the tab the chrome showed on, not a block at rest on the new tab.
+    const std::optional<float> from = GetShownSelectionPosition();
+    _selectedIndex                  = index;
+    MoveSelectionPosition(from);
+    if (controlLifetime.expired() || (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
     {
         return false;
     }
@@ -10280,8 +11381,14 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     {
         return true;
     }
-    _selectedIndex = currentIndex;
-    if (! SyncLayout() || controlLifetime.expired())
+    if (_selectedIndex != currentIndex)
+    {
+        // The focus callbacks moved the tabs: the chrome moves on to where the page is now, from where it shows.
+        const std::optional<float> shown = GetShownSelectionPosition();
+        _selectedIndex                   = currentIndex;
+        MoveSelectionPosition(shown);
+    }
+    if (controlLifetime.expired() || ! SyncLayout() || controlLifetime.expired())
     {
         return false;
     }
@@ -10384,33 +11491,51 @@ void TabControl::ReorderTab(size_t fromIndex, size_t toIndex) noexcept
         }
     }
     InvalidateTabHeaderLayoutCache();
+    LandSelectionPosition();
 }
 
 void TabControl::CancelPointerGesture(ControlHost* host) noexcept
 {
     const bool hadActive = _headerGesture.IsActive();
     _headerGesture.Reset();
-    if (hadActive && host && host->GetCapturedControl() == this)
+    // From a public setter too (no pointer event): whichever capture holds the gesture, a contact's slot or the host's (W5.8).
+    if (hadActive && host)
     {
-        host->ReleaseMouseCapture();
+        ControlCaptureAccess::ReleaseCaptureOf(*host, *this);
+    }
+}
+
+void TabControl::CancelTabReorderDrag(ControlHost* host) noexcept
+{
+    if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
+        return;
+    const bool previewed = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index.value();
+    CancelPointerGesture(host);
+    // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints.
+    if (previewed)
+    {
+        RequestVisualContentPreparation(false);
+        RequestInvalidate();
     }
 }
 
 void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
-    if (! _tabReorderingEnabled || _headerGesture.kind != HeaderGesture::Kind::TabReorderDrag || ! _headerGesture.index.has_value())
+    if (! _tabReorderingEnabled || ! IsTabReorderPreviewShown())
     {
         return;
     }
 
     const size_t dragIndex = _headerGesture.index.value();
-    if (dragIndex >= _tabs.size())
+    if (dragIndex >= _tabs.size() || _headerGesture.targetIndex >= _tabs.size())
     {
         return;
     }
-    // The dragged tab passes a visible neighbor once the pointer crosses that neighbor's midpoint, toward the neighbor;
-    // a fast drag passes several. Only a crossing moves it, so it neither swaps the moment the drag starts nor flips back
-    // and forth, and passing the last tab's midpoint reaches the last slot.
+    // W5.9: a drag moves the target slot only; the model changes once, at the drop. The dragged tab passes a visible neighbor
+    // once the pointer crosses that neighbor's midpoint as the strip shows it (the slots as they will be after the move),
+    // toward the neighbor; a fast drag passes several. A passed neighbor shifts by the dragged tab's width toward its old
+    // place, so a pointer resting near the midpoint it just crossed never flips the slot back, and passing the last tab's
+    // midpoint reaches the last slot.
     const bool rtl    = IsRightToLeft();
     const auto passed = [&](size_t neighbor, bool later) noexcept
     {
@@ -10418,47 +11543,133 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
         const float midpoint      = (tabRect.left + tabRect.right) * 0.5f;
         return (later != rtl) ? point.x > midpoint : point.x < midpoint;
     };
-    std::optional<size_t> target;
-    for (size_t neighbor = dragIndex + 1u; neighbor < _tabs.size(); ++neighbor)
+    // The nearest visible tab after (or before) the dragged one, in the order the strip shows.
+    const auto shownNeighbor = [&](bool later) noexcept -> std::optional<size_t>
     {
-        if (! _tabs[neighbor].visible)
-            continue;
-        if (! passed(neighbor, true))
-            break;
-        target = neighbor;
-    }
-    for (size_t neighbor = dragIndex; ! target.has_value() && neighbor-- > 0u;)
-    {
-        if (! _tabs[neighbor].visible)
-            continue;
-        if (! passed(neighbor, false))
-            break;
-        // Keep walking toward the start: a fast drag may pass more than one earlier tab.
-        target = neighbor;
-        while (neighbor-- > 0u)
+        const size_t target = _headerGesture.targetIndex;
+        if (later)
         {
-            if (! _tabs[neighbor].visible)
-                continue;
-            if (! passed(neighbor, false))
-                break;
-            target = neighbor;
+            for (size_t index = target < dragIndex ? target : target + 1u; index < _tabs.size(); ++index)
+                if (index != dragIndex && _tabs[index].visible)
+                    return index;
+        }
+        else
+        {
+            for (size_t index = target > dragIndex ? target + 1u : target; index-- > 0u;)
+                if (index != dragIndex && _tabs[index].visible)
+                    return index;
+        }
+        return std::nullopt;
+    };
+    const size_t before = _headerGesture.targetIndex;
+    for (std::optional<size_t> next = shownNeighbor(true); next && passed(next.value(), true); next = shownNeighbor(true))
+        _headerGesture.targetIndex = static_cast<uint32_t>(next.value() < dragIndex ? next.value() + 1u : next.value());
+    if (_headerGesture.targetIndex == before)
+        for (std::optional<size_t> next = shownNeighbor(false); next && passed(next.value(), false); next = shownNeighbor(false))
+            _headerGesture.targetIndex = static_cast<uint32_t>(next.value() > dragIndex ? next.value() - 1u : next.value());
+    if (_headerGesture.targetIndex == before)
+    {
+        return;
+    }
+    // The strip repaints the tabs in their new places (the selected chrome is drawn there unprepared during the drag).
+    InvalidateHeaderBand(host);
+}
+
+void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
+{
+    // W5.9: a drag's slot change moves tabs within the header strip only: the strip, with the selected tab's attach fill below
+    // it and the focus ring's reach around it, is repainted, never the page under it. The strip clips its titles, and the
+    // model and its accessibility records are unchanged until the drop, so the repaint is declared.
+    const D2D1_RECT_F header = GetHeaderRect();
+    constexpr float reach    = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
+    const AttestedInvalidation declared(&host);
+    PaintExtentAccess::InvalidateInk(
+        host, *this, D2D1::RectF(header.left - reach, header.top - reach, header.right + reach, header.bottom + kTabAttachFillExtensionDip + reach));
+}
+
+float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
+{
+    // W5.9: within 24 DIP of the viewport's edge the strip scrolls toward that edge, in proportion to the depth, at most
+    // 600 DIP per second, reached at the edge and beyond it (over an overflow button). The scroll offset grows toward the
+    // strip's end, which is the right edge in left-to-right and the left edge in right-to-left.
+    constexpr float kZoneDip           = 24.0f;
+    constexpr float kMaxSpeedDipPerSec = 600.0f;
+    const auto& layout                 = EnsureTabHeaderLayoutCache();
+    if (! layout.needsOverflowButtons || layout.viewportRightDip <= layout.viewportLeftDip)
+        return 0.0f;
+    const float towardEnd = IsRightToLeft() ? -1.0f : 1.0f;
+    if (x > layout.viewportRightDip - kZoneDip)
+        return towardEnd * kMaxSpeedDipPerSec * (std::min)(1.0f, (x - (layout.viewportRightDip - kZoneDip)) / kZoneDip);
+    if (x < layout.viewportLeftDip + kZoneDip)
+        return -towardEnd * kMaxSpeedDipPerSec * (std::min)(1.0f, ((layout.viewportLeftDip + kZoneDip) - x) / kZoneDip);
+    return 0.0f;
+}
+
+bool TabControl::TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    const float speed = _tabReorderingEnabled && IsTabReorderPreviewShown() ? GetDragAutoScrollSpeed(_headerGesture.pressX) : 0.0f;
+    // Without a drag near an edge the header layout is not asked for: a tick of a resting tab control builds nothing.
+    if (speed == 0.0f)
+    {
+        _headerGesture.autoScrollTickMs.reset();
+        return false;
+    }
+    const auto& layout        = EnsureTabHeaderLayoutCache();
+    const float viewportWidth = (std::max)(0.0f, layout.viewportRightDip - layout.viewportLeftDip);
+    const float maxOffset     = (std::max)(0.0f, layout.totalTabWidthDip - viewportWidth);
+    // Nothing to do at the end the strip scrolls toward: the clock is dropped and the ticks stop.
+    if (speed > 0.0f ? _headerScrollOffsetDip >= maxOffset : _headerScrollOffsetDip <= 0.0f)
+    {
+        _headerGesture.autoScrollTickMs.reset();
+        return false;
+    }
+    const auto now = static_cast<uint32_t>(nowTickMs);
+    if (! _headerGesture.autoScrollTickMs)
+    {
+        // The first tick only starts the clock: the scroll is proportional to the time spent in the zone.
+        _headerGesture.autoScrollTickMs = now;
+        return true;
+    }
+    // A long gap between ticks (a stalled frame) scrolls at most 50 ms' worth.
+    const uint32_t elapsedMs        = (std::min)(now - _headerGesture.autoScrollTickMs.value(), 50u);
+    _headerGesture.autoScrollTickMs = now;
+    const float oldOffset           = _headerScrollOffsetDip;
+    _headerScrollOffsetDip          = (std::clamp)(oldOffset + speed * static_cast<float>(elapsedMs) / 1000.0f, 0.0f, maxOffset);
+    const float delta               = _headerScrollOffsetDip - oldOffset;
+    if (delta == 0.0f)
+        return true;
+    // The tabs move by the change, in place in the cached layout (nothing is measured again): left as the offset grows in
+    // left-to-right, right in right-to-left.
+    const float shift = IsRightToLeft() ? delta : -delta;
+    for (D2D1_RECT_F& rect : _tabHeaderLayoutCache.tabRects)
+    {
+        if (rect.right > rect.left)
+        {
+            rect.left += shift;
+            rect.right += shift;
         }
     }
-    if (! target)
-    {
-        return;
-    }
+    // The headers' rectangles moved: a geometry change of this tab control's record, marked for UI Automation (W8.2).
+    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Geometry);
+    // The slot follows the tabs moving under the resting pointer, and the strip repaints.
+    UpdateDragReorder(host, D2D1::Point2F(_headerGesture.pressX, 0.0f));
+    InvalidateHeaderBand(host);
+    return true;
+}
 
+void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept
+{
     const auto& children = AccessChildren();
-    if (dragIndex >= children.size() || ! children[dragIndex])
+    if (fromIndex >= _tabs.size() || toIndex >= _tabs.size() || fromIndex >= children.size() || ! children[fromIndex])
     {
+        RequestVisualContentPreparation(false);
+        Invalidate(host);
         return;
     }
-    Control* const movedPage                   = children[dragIndex].get();
+    Control* const movedPage                   = children[fromIndex].get();
     const std::weak_ptr<int> movedPageLifetime = GetControlLifetimeToken(*movedPage);
     const std::weak_ptr<int> ownerLifetime     = GetLifetimeToken();
-    ReorderTab(dragIndex, target.value());
-    _headerGesture.index = target;
+    ReorderTab(fromIndex, toIndex);
     if (! SyncLayout() || ownerLifetime.expired())
     {
         return;
@@ -10466,10 +11677,8 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
     if (! currentIndex)
     {
-        CancelPointerGesture(&host);
         return;
     }
-    _headerGesture.index = currentIndex;
     Invalidate(host);
     if (ownerLifetime.expired())
     {
@@ -10478,8 +11687,8 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     const auto onTabReordered = _onTabReordered;
     if (onTabReordered)
     {
-        // Application code inside this noexcept drag step: a throwing callback leaves the committed order as it is.
-        static_cast<void>(TryControlCallback([&] { (*onTabReordered)(dragIndex, currentIndex.value()); }));
+        // Application code inside this noexcept drop: a throwing callback leaves the committed order as it is.
+        static_cast<void>(TryControlCallback([&] { (*onTabReordered)(fromIndex, currentIndex.value()); }));
     }
 }
 
@@ -10493,20 +11702,23 @@ void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
 
     const auto& theme          = host.GetTheme();
     const D2D1_COLOR_F divider = theme.highContrast ? theme.border : theme.borderStrong;
-    const float dividerY       = SnapDipToPixel(host, dividerRect.top);
+    const float dividerY       = HairlineEdgeCenterDip(host, dividerRect.top, 1.0f);
     const auto drawSegment     = [&](const float fromX, const float toX) noexcept
     {
         const float left  = std::clamp(fromX, dividerRect.left, dividerRect.right);
         const float right = std::clamp(toX, dividerRect.left, dividerRect.right);
         if (right - left > 0.5f)
         {
-            DrawLineWithColor(host, D2D1::Point2F(left, dividerY), D2D1::Point2F(right, dividerY), divider, 1.0f);
+            DrawLineWithColor(host, D2D1::Point2F(left, dividerY), D2D1::Point2F(right, dividerY), divider, HairlineWidthDip(host));
         }
     };
 
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
     {
-        const D2D1_RECT_F selectedTabRect = GetTabRect(_selectedIndex.value());
+        // The divider opens under the chrome where it is drawn (W5.4): between two tabs while the selection position moves.
+        const std::optional<float> shownPosition = GetShownSelectionPosition();
+        const bool indicatorMoving               = shownPosition && _motion && ! _motion->position.IsAtRest();
+        const D2D1_RECT_F selectedTabRect        = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetTabRect(_selectedIndex.value());
         drawSegment(dividerRect.left, selectedTabRect.left);
         drawSegment(selectedTabRect.right, dividerRect.right);
         return;
@@ -10530,23 +11742,65 @@ void TabControl::Paint(ControlHost& host) const
     const D2D1_RECT_F headerRect  = GetHeaderRect();
     const D2D1_RECT_F contentRect = GetContentRect();
 
-    FillRectangleWithColor(host, bounds, theme.windowBackground);
-    FillRectangleWithColor(host, contentRect, theme.cardBackground);
+    // W5.13: on whole device pixels, so that no fill spills a partial pixel outside the content's border.
+    FillRectangleWithColor(host, SnapRectToPixel(host, bounds), theme.windowBackground);
+    FillRectangleWithColor(host, SnapRectToPixel(host, contentRect), theme.cardBackground);
+    // The selected tab chrome (its card, its border and the gap it opens in the separator) is drawn at the selection position
+    // (W5.4): on the selected tab at rest, between two tabs while it moves.
+    const std::optional<float> shownPosition = GetShownSelectionPosition();
+    const bool indicatorMoving               = shownPosition && _motion && ! _motion->position.IsAtRest();
+    std::optional<D2D1_RECT_F> indicator;
+    if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
+        indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetTabRect(_selectedIndex.value());
+    // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
+    // prepares nothing (a preparation repaints the whole control, the page under the strip included).
+    const bool dragChrome = ! indicatorMoving && indicator && IsTabReorderPreviewShown();
+    // Where this paint draws the chrome: the next motion frame repaints from there (a paint the Tick did not sample, such as a
+    // capture at a frozen progress, is still covered).
+    if (indicatorMoving)
+        _motion->painted = shownPosition.value();
+    // In flight the chrome exactly on a tab (the two ends of a motion: the tab it started on, the selected tab) is that tab's
+    // chrome at rest: drawn through the geometry the preparation pass prepared for it, when that geometry is current.
+    const PreparedAttachedGeometry* restChrome = nullptr;
+    std::optional<size_t> restChromeIndex;
+    if (indicatorMoving && indicator)
+    {
+        const auto current = [&](const PreparedAttachedGeometry& geometry) noexcept
+        {
+            const D2D1_RECT_F& at = indicator.value();
+            return geometry.valid && geometry.owner == &host && geometry.resourceGeneration == host.GetResourceGeneration() && geometry.dpi == host.GetDpi() &&
+                   geometry.sourceRect.left == at.left && geometry.sourceRect.top == at.top && geometry.sourceRect.right == at.right &&
+                   geometry.sourceRect.bottom == at.bottom;
+        };
+        const float shown = shownPosition.value();
+        if (shown == std::floor(shown) && shown >= 0.0f && static_cast<size_t>(shown) < _tabs.size())
+        {
+            if (current(_selectedHeaderGeometry))
+                restChrome = &_selectedHeaderGeometry;
+            else if (current(_motion->from))
+                restChrome = &_motion->from;
+            if (restChrome)
+                restChromeIndex = static_cast<size_t>(shown);
+        }
+    }
     if (contentRect.right > contentRect.left && contentRect.bottom > contentRect.top)
     {
+        // W5.13: the content's border is a hairline inside its snapped edges.
+        const HairlineBorder contentBorder    = ResolveHairlineBorder(host, contentRect, 0.0f);
+        const D2D1_RECT_F line                = contentBorder.stroke.rect;
         const auto drawHeaderSeparatorSegment = [&](const float fromX, const float toX) noexcept
         {
             const float left  = std::clamp(fromX, contentRect.left, contentRect.right);
             const float right = std::clamp(toX, contentRect.left, contentRect.right);
             if (right - left > 0.5f)
             {
-                DrawLineWithColor(host, D2D1::Point2F(left, contentRect.top), D2D1::Point2F(right, contentRect.top), theme.borderDefault, 1.0f);
+                DrawLineWithColor(host, D2D1::Point2F(left, line.top), D2D1::Point2F(right, line.top), theme.borderDefault, contentBorder.widthDip);
             }
         };
 
-        if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
+        if (indicator)
         {
-            const D2D1_RECT_F selectedTabRect = GetTabRect(_selectedIndex.value());
+            const D2D1_RECT_F selectedTabRect = indicator.value();
             drawHeaderSeparatorSegment(contentRect.left, selectedTabRect.left);
             drawHeaderSeparatorSegment(selectedTabRect.right, contentRect.right);
         }
@@ -10555,18 +11809,10 @@ void TabControl::Paint(ControlHost& host) const
             drawHeaderSeparatorSegment(contentRect.left, contentRect.right);
         }
 
-        DrawLineWithColor(
-            host, D2D1::Point2F(contentRect.left, contentRect.top), D2D1::Point2F(contentRect.left, contentRect.bottom), theme.borderDefault, 1.0f);
-        DrawLineWithColor(host,
-                          D2D1::Point2F(contentRect.right - 1.0f, contentRect.top),
-                          D2D1::Point2F(contentRect.right - 1.0f, contentRect.bottom),
-                          theme.borderDefault,
-                          1.0f);
-        DrawLineWithColor(host,
-                          D2D1::Point2F(contentRect.left, contentRect.bottom - 1.0f),
-                          D2D1::Point2F(contentRect.right, contentRect.bottom - 1.0f),
-                          theme.borderDefault,
-                          1.0f);
+        const D2D1_RECT_F outer = contentBorder.outer;
+        DrawLineWithColor(host, D2D1::Point2F(line.left, outer.top), D2D1::Point2F(line.left, outer.bottom), theme.borderDefault, contentBorder.widthDip);
+        DrawLineWithColor(host, D2D1::Point2F(line.right, outer.top), D2D1::Point2F(line.right, outer.bottom), theme.borderDefault, contentBorder.widthDip);
+        DrawLineWithColor(host, D2D1::Point2F(outer.left, line.bottom), D2D1::Point2F(outer.right, line.bottom), theme.borderDefault, contentBorder.widthDip);
     }
 
     if (NeedsOverflowButtons())
@@ -10595,8 +11841,38 @@ void TabControl::Paint(ControlHost& host) const
                          FlowDirection::LeftToRight);
     }
 
-    const D2D1_RECT_F clipRect = D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom);
+    // W5.13: the clip's edges on whole device pixels, as the tab's snapped border: a clip between pixels would cut part of it.
+    const D2D1_RECT_F clipRect = SnapRectToPixel(host, D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom));
     dc->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    if ((indicatorMoving || dragChrome) && indicator && ! restChrome)
+    {
+        // In flight the chrome has no prepared geometry (it is prepared for the selected tab): the same top-rounded card and
+        // border, drawn as a rounded rectangle whose lower corners a clip cuts off, which creates nothing per frame.
+        const D2D1_RECT_F rect       = indicator.value();
+        const D2D1_RECT_F fillRect   = SnapRectToPixel(host, D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom + kTabAttachFillExtensionDip));
+        const D2D1_RECT_F strokeRect = SnapRectToPixel(host, rect);
+        const float radius       = std::clamp(kTabCornerRadiusDip, 0.0f, (std::min)((fillRect.right - fillRect.left) * 0.5f, fillRect.bottom - fillRect.top));
+        const float strokeBottom = std::clamp(SnapDipToPixel(host, rect.bottom - kTabAttachStrokeInsetDip), strokeRect.top + radius, fillRect.bottom);
+        if (fillRect.right > fillRect.left && fillRect.bottom > fillRect.top)
+        {
+            dc->PushAxisAlignedClip(fillRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if (auto* brush = host.GetSolidBrush(theme.cardBackground))
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(fillRect.left, fillRect.top, fillRect.right, fillRect.bottom + radius), radius, radius),
+                                         brush);
+            dc->PopAxisAlignedClip();
+            dc->PushAxisAlignedClip(D2D1::RectF(strokeRect.left - 1.0f, strokeRect.top - 1.0f, strokeRect.right + 1.0f, strokeBottom),
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            // W5.13: the same hairline as the prepared chrome, inside the snapped edges.
+            const HairlineBorder hairline = ResolveHairlineBorder(host, rect, radius);
+            const D2D1_RECT_F line        = hairline.stroke.rect;
+            if (auto* brush = host.GetSolidBrush(theme.borderDefault))
+                dc->DrawRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(line.left, line.top, line.right, strokeBottom + radius), hairline.stroke.radiusX, hairline.stroke.radiusY),
+                    brush,
+                    hairline.widthDip);
+            dc->PopAxisAlignedClip();
+        }
+    }
     for (size_t index = 0u; index < _tabs.size(); ++index)
     {
         if (! _tabs[index].visible)
@@ -10609,9 +11885,14 @@ void TabControl::Paint(ControlHost& host) const
         const bool closeVisible        = IsCloseButtonVisible(index);
         const D2D1_COLOR_F fill        = selected ? theme.cardBackground : (hovered ? theme.headerHovered : theme.windowBackground);
         const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
-        if (selected)
+        if (restChrome && restChromeIndex == index)
         {
-            DrawPreparedTopRoundedAttachedRect(host, _selectedHeaderGeometry, fill, theme.borderDefault);
+            DrawPreparedTopRoundedAttachedRect(host, *restChrome, theme.cardBackground, theme.borderDefault);
+        }
+        else if (selected)
+        {
+            if (! indicatorMoving && ! dragChrome)
+                DrawPreparedTopRoundedAttachedRect(host, _selectedHeaderGeometry, fill, theme.borderDefault);
         }
         else if (hovered)
         {
@@ -10653,12 +11934,13 @@ void TabControl::Paint(ControlHost& host) const
     }
     dc->PopAxisAlignedClip();
 
-    if (HasFocus() && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
+    // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
+    if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
     {
         // W4.10: a selected tab can lie outside the control (one long title, or more tabs than fit); its ring is clipped to the
         // control's painted extent (its bounds plus the library's 3 DIP reach, snapped outward to whole device pixels, so a ring
         // inside it keeps every pixel), instead of declaring a reach of hundreds of DIP. A pixel change, named in the changelog.
-        const D2D1_RECT_F tab     = GetTabRect(_selectedIndex.value());
+        const D2D1_RECT_F tab     = indicator ? indicator.value() : GetTabRect(_selectedIndex.value()); // W5.4: with the chrome
         const D2D1_RECT_F control = GetBounds();
         D2D1_MATRIX_3X2_F transform{};
         dc->GetTransform(&transform);
@@ -10667,7 +11949,8 @@ void TabControl::Paint(ControlHost& host) const
         if (clip)
             dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host, transform, InflateRect(control, kLibraryPaintReachDip, kLibraryPaintReachDip)),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
-        PaintFocusRing(host, tab, 6.0f);
+        const TransitionBrushScope transition(host, _motion && ! _motion->focus.IsAtRest(), TransitionBrushScope::NotedColors{});
+        PaintFocusRing(host, tab, 6.0f, focus);
         if (clip)
             dc->PopAxisAlignedClip();
     }
@@ -10698,7 +11981,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
         case HeaderPart::CloseButton:
             host.CaptureMouse(this);
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
-            _headerGesture.index         = hit.index;
+            _headerGesture.index         = static_cast<uint32_t>(hit.index);
             _headerGesture.reorderActive = false;
             if (IsFocusable() && ! FocusControlAndSurvive(host, *this))
             {
@@ -10712,10 +11995,13 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
                 return true;
             }
             host.CaptureMouse(this);
-            _headerGesture.kind           = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
-            _headerGesture.index          = hit.index;
-            _headerGesture.dragStartPoint = point;
-            _headerGesture.reorderActive  = false;
+            _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
+            _headerGesture.index         = static_cast<uint32_t>(hit.index);
+            _headerGesture.pressX        = point.x;
+            _headerGesture.reorderActive = false;
+            // W5.9: where the tab was grabbed (after the press's selection scrolled the strip), and its slot until it moves.
+            _headerGesture.grabOffsetDip = point.x - GetTabRect(hit.index).left;
+            _headerGesture.targetIndex   = static_cast<uint32_t>(hit.index);
             return true;
     }
 
@@ -10724,13 +12010,41 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
 
 bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
+    // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
+    // nothing; only a slot change repaints, the header band alone.
+    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
+    {
+        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
+        {
+            _headerGesture.reorderActive = true;
+            // A tooltip shown or pending starts its hide delay once, as the drag begins, and the hover highlight (a close
+            // button shown on hover included) drops until the drag ends.
+            static_cast<void>(host.BeginTooltipHideDelay());
+            if (_hoveredTabIndex.has_value())
+            {
+                _hoveredTabIndex.reset();
+                InvalidateHeaderBand(host);
+            }
+        }
+        if (_headerGesture.reorderActive)
+        {
+            _headerGesture.pressX = point.x; // the pointer's last x, for the auto-scroll between moves
+            UpdateDragReorder(host, point);
+            // Near the strip's edge (or over an overflow button) the strip scrolls on the animation clock (also under reduced
+            // motion: it follows the pointer, it is no transition).
+            if (GetDragAutoScrollSpeed(point.x) != 0.0f)
+                host.RequestAnimation(*this);
+            return true;
+        }
+    }
+
     const HeaderHitInfo hit = HitTestHeader(point);
     const std::optional<size_t> nextHover =
         (hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton) ? std::optional<size_t>{hit.index} : std::nullopt;
     bool tooltipChanged = false;
     if (nextHover.has_value() && nextHover.value() < _tabs.size() && ! _tabs[nextHover.value()].tooltipText.empty())
     {
-        tooltipChanged = host.SetTooltipDelayed(std::wstring(_tabs[nextHover.value()].tooltipText), point);
+        tooltipChanged = host.SetTooltipDelayed(std::wstring(_tabs[nextHover.value()].tooltipText), RenderEffectsAccess::MapPointOut(*this, point));
     }
     else
     {
@@ -10745,19 +12059,6 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
     else if (tooltipChanged)
     {
         Invalidate(host);
-    }
-
-    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
-    {
-        if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.dragStartPoint.x) >= 6.0f)
-        {
-            _headerGesture.reorderActive = true;
-        }
-        if (_headerGesture.reorderActive)
-        {
-            UpdateDragReorder(host, point);
-            return true;
-        }
     }
 
     return hit.part != HeaderPart::None;
@@ -10781,8 +12082,14 @@ bool TabControl::OnMouseLeave(ControlHost& host)
 
 void TabControl::OnCaptureLost(ControlHost& host)
 {
+    // W5.9: a reorder drag that loses the capture ends with the order unchanged and no callback.
     const bool hadPressedState = _headerGesture.IsActive();
+    const bool previewed       = IsTabReorderPreviewShown();
     _headerGesture.Reset();
+    if (previewed)
+    {
+        RequestVisualContentPreparation(false);
+    }
     if (hadPressedState)
     {
         Invalidate(host);
@@ -10802,6 +12109,22 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     const HeaderHitInfo hit     = HitTestHeader(point);
     const HeaderGesture gesture = _headerGesture;
     _headerGesture.Reset();
+
+    if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive && gesture.index.has_value())
+    {
+        // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
+        // where it started changes nothing.
+        if (gesture.targetIndex != gesture.index.value())
+        {
+            DropDraggedTab(host, gesture.index.value(), gesture.targetIndex);
+        }
+        else
+        {
+            RequestVisualContentPreparation(false);
+            Invalidate(host);
+        }
+        return false;
+    }
 
     if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && gesture.index == hit.index)
     {
@@ -10834,6 +12157,12 @@ bool TabControl::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whee
 
 bool TabControl::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
 {
+    // W5.9: Escape puts a dragged tab back and ends the drag; without an active drag it is left as before.
+    if (virtualKey == VK_ESCAPE && IsTabReorderPreviewShown())
+    {
+        CancelTabReorderDrag(&host);
+        return true;
+    }
     if (GetVisibleTabCount() == 0u)
     {
         return false;
@@ -10928,7 +12257,7 @@ void TabControl::PrepareVisualContent(ControlHost& host) noexcept
             geometry = {};
             return;
         }
-        const auto rect = header.tabRects[index.value()];
+        const auto rect = GetTabRect(index.value()); // W5.9: where the strip shows it, a reorder drag's preview included
         if (geometry.valid && geometry.owner == &host && geometry.resourceGeneration == host.GetResourceGeneration() && geometry.dpi == host.GetDpi() &&
             geometry.sourceRect.left == rect.left && geometry.sourceRect.top == rect.top && geometry.sourceRect.right == rect.right &&
             geometry.sourceRect.bottom == rect.bottom)
@@ -10953,6 +12282,9 @@ void TabControl::PrepareVisualContent(ControlHost& host) noexcept
     };
     prepare(_selectedIndex, true, _selectedHeaderGeometry);
     prepare(_hoveredTabIndex != _selectedIndex ? _hoveredTabIndex : std::nullopt, false, _hoveredHeaderGeometry);
+    // W5.4: the selected chrome on the tab its motion started on, for the frames that show it exactly there.
+    if (_motion)
+        prepare(! _motion->position.IsAtRest() && _motion->fromTab != _selectedIndex ? _motion->fromTab : std::nullopt, true, _motion->from);
     const auto& theme = host.GetTheme();
     for (const auto& color : {theme.windowBackground,
                               theme.cardBackground,
@@ -10976,11 +12308,16 @@ void TabControl::CancelVisualContentPreparation() noexcept
 {
     _selectedHeaderGeometry = {};
     _hoveredHeaderGeometry  = {};
+    if (_motion)
+        _motion->from = {};
 }
 void TabControl::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     const bool hostChanged                 = GetHost() != host;
+    // W5.9: leaving its host ends a reorder drag (the capture it holds is the old host's).
+    if (hostChanged)
+        CancelTabReorderDrag(GetHost());
     Panel::PropagateHost(host);
     if (ownerLifetime.expired())
     {
@@ -10989,12 +12326,16 @@ void TabControl::PropagateHost(ControlHost* host) noexcept
     if (hostChanged)
     {
         InvalidateTabTitleMeasurements();
+        LandSelectionPosition();
     }
 }
 
 void TabControl::OnBoundsChanged() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: a change of the control's bounds ends a reorder drag
     InvalidateTabHeaderLayoutCache();
+    // The tabs move with the control: a moving selection indicator lands (W5.4).
+    LandSelectionPosition();
     // Not routed: a resize changes no tab, title or selection. The page's bounds are marked by its own SetBounds, the headers'
     // rectangles and offset by the geometry mark SetBounds made for this control (W8.2), and SetBounds repaints.
     static_cast<void>(SyncLayout(false));
@@ -11002,6 +12343,7 @@ void TabControl::OnBoundsChanged() noexcept
 
 void TabControl::OnFlowDirectionChanged() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: the strip is laid out again: a reorder drag ends
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnFlowDirectionChanged();
     if (ownerLifetime.expired())
@@ -11009,11 +12351,13 @@ void TabControl::OnFlowDirectionChanged() noexcept
         return;
     }
     InvalidateTabHeaderLayoutCache();
+    LandSelectionPosition();
     static_cast<void>(SyncLayout());
 }
 
 void TabControl::OnDensityChanged() noexcept
 {
+    CancelTabReorderDrag(GetHost()); // W5.9: the tabs are measured again: a reorder drag ends
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnDensityChanged();
     if (ownerLifetime.expired())
@@ -11021,6 +12365,7 @@ void TabControl::OnDensityChanged() noexcept
         return;
     }
     InvalidateTabTitleMeasurements();
+    LandSelectionPosition();
     static_cast<void>(SyncLayout());
 }
 
@@ -11033,6 +12378,7 @@ void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
         return;
     }
     InvalidateTabTitleMeasurements();
+    LandSelectionPosition();
     static_cast<void>(SyncLayout());
 }
 
@@ -11080,6 +12426,14 @@ D2D1_RECT_F TabControl::DebugGetBackButtonRect() const noexcept
 D2D1_RECT_F TabControl::DebugGetForwardButtonRect() const noexcept
 {
     return GetForwardButtonRect();
+}
+
+D2D1_RECT_F TabControl::DebugGetSelectionIndicatorRect() const noexcept
+{
+    const std::optional<float> position = GetShownSelectionPosition();
+    if (! position)
+        return D2D1::RectF();
+    return _motion && ! _motion->position.IsAtRest() ? GetSelectionIndicatorRect(position.value()) : GetTabRect(_selectedIndex.value());
 }
 #endif
 
@@ -11351,9 +12705,135 @@ void StatusStrip::Paint(ControlHost& host) const
     }
 }
 
+namespace
+{
+// A ColorSwatch's style between two ends (W5.4), each color in the space of its ends at rest.
+[[nodiscard]] ColorSwatchVisualStyle MixColorSwatchStyleFromRest(const ColorSwatchVisualStyle& from,
+                                                                 const ColorSwatchVisualStyle& to,
+                                                                 float t,
+                                                                 const ColorSwatchVisualStyle& restFrom,
+                                                                 const ColorSwatchVisualStyle& restTo) noexcept
+{
+    ColorSwatchVisualStyle style = t < 0.5f ? from : to;
+    style.fill                   = Detail::MixMotionColor(from.fill, to.fill, t, restFrom.fill, restTo.fill);
+    style.border                 = Detail::MixMotionColor(from.border, to.border, t, restFrom.border, restTo.border);
+    style.focus                  = Detail::MixMotionColor(from.focus, to.focus, t, restFrom.focus, restTo.focus);
+    style.swatchFill             = Detail::MixMotionColor(from.swatchFill, to.swatchFill, t, restFrom.swatchFill, restTo.swatchFill);
+    style.swatchBorder           = Detail::MixMotionColor(from.swatchBorder, to.swatchBorder, t, restFrom.swatchBorder, restTo.swatchBorder);
+    style.showFocus              = from.showFocus || to.showFocus;
+    return style;
+}
+} // namespace
+
+// The ColorSwatch's motion (W5.4): one spring.micro progress per ColorSwatch::MotionField (hover, press, focus).
+struct ColorSwatch::Motion final
+{
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u, "Apply passes three fields");
+};
+
+void ColorSwatch::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
 ColorSwatch::ColorSwatch(std::optional<uint32_t> swatchArgb) : _swatchArgb(swatchArgb)
 {
     ControlModelQueryAccess::SetAccessibilityKind(*this, Detail::AccessibilityControlKind::ColorSwatch);
+}
+
+float ColorSwatch::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float ColorSwatch::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    if (_motion)
+        return _motion->fields[static_cast<size_t>(field)].Value(host);
+    return MotionRestProgress(field);
+}
+
+void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const auto index                    = static_cast<size_t>(field);
+    const auto bit                      = static_cast<uint8_t>(1u << index);
+    const bool wasOn                    = (_motionRest & bit) != 0u;
+    ControlHost* const host             = GetHost();
+    // Focus lands in High Contrast, where its border and ring do not fade (Paint draws them at its target there).
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
+        // each other field at rest on its target and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void ColorSwatch::SetPressed(bool pressed) noexcept
+{
+    _pressed = pressed;
+    MoveMotion(MotionField::Press, pressed);
+}
+
+bool ColorSwatch::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    if (! _motion)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released: _motionRest holds each field's target.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
+
+void ColorSwatch::OnFocusChanged(ControlHost& host, bool focused)
+{
+    Control::OnFocusChanged(host, focused);
+    MoveMotion(MotionField::Focus, focused);
+}
+
+void ColorSwatch::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Control::OnHoverChanged(host, hovered);
+    MoveMotion(MotionField::Hover, hovered);
+}
+
+void ColorSwatch::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps ticking on a disabled swatch: its fields land on their targets.
+    if (! enabled)
+    {
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+    }
 }
 
 void ColorSwatch::SetOnClick(std::function<void()> onClick)
@@ -11373,17 +12853,43 @@ std::optional<uint32_t> ColorSwatch::GetSwatchValue() const noexcept
 
 void ColorSwatch::Paint(ControlHost& host) const
 {
-    const D2D1_RECT_F bounds           = GetBounds();
-    const ColorSwatchVisualStyle style = ResolveColorSwatchVisualStyle(
-        host.GetTheme(), IsEnabled(), IsHovered(), _pressed, HasFocus(), HasFocus() && host.IsKeyboardFocusVisible(), _swatchArgb);
+    // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
+    const ThemePalette& theme = host.GetTheme();
+    const D2D1_RECT_F bounds  = GetBounds();
+    const bool keyboardFocus  = host.IsKeyboardFocusVisible();
+    const auto resolve        = [&](bool hovered, bool pressed, bool focused) noexcept
+    { return ResolveColorSwatchVisualStyle(theme, IsEnabled(), hovered, pressed, focused, focused && keyboardFocus, _swatchArgb); };
+    // Each field's progress mixes the style resolved at its two ends, each color in the space of its ends at rest (W5.4). In
+    // High Contrast focus does not fade: its border and ring are drawn at its target.
+    const float hover     = MotionProgress(host, MotionField::Hover);
+    const float press     = MotionProgress(host, MotionField::Press);
+    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
+    const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
+    const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
+    const auto atFocusEnd = [&](bool focused)
+    {
+        return Detail::ResolveMixed(
+            [&](bool hovered, bool pressed) noexcept { return resolve(hovered, pressed, focused); }, [&](bool hovered, bool pressed) noexcept {
+            return resolve(hovered, pressed, focusRest);
+        }, MixColorSwatchStyleFromRest, hover, MotionRestProgress(MotionField::Hover), press);
+    };
+    const ColorSwatchVisualStyle style =
+        focus <= 0.0f   ? atFocusEnd(false)
+        : focus >= 1.0f ? atFocusEnd(true)
+                        : MixColorSwatchStyleFromRest(
+                              atFocusEnd(false), atFocusEnd(true), focus, resolve(hoverRest, pressRest, false), resolve(hoverRest, pressRest, true));
     DrawRoundedRect(host, bounds, style.fill, style.border, 4.0f);
 
     const D2D1_RECT_F innerRect = InflateRect(bounds, -4.0f, -4.0f);
     DrawRoundedRect(host, innerRect, style.swatchFill, style.swatchBorder, 2.5f);
 
-    if (style.showFocus)
+    // The ring fades in and out with the focus progress (W5.4: spring.micro opacity) where focus chrome shows.
+    if ((HasFocus() || focus > 0.0f) && resolve(false, false, true).showFocus)
     {
-        PaintFocusRing(host, bounds, 4.0f);
+        PaintFocusRing(host, bounds, 4.0f, focus);
     }
 }
 
@@ -11398,7 +12904,7 @@ bool ColorSwatch::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool right
     {
         return true;
     }
-    _pressed = PointInRect(GetHitBounds(), point);
+    SetPressed(PointInRect(GetHitBounds(), point));
     Invalidate(host);
     return _pressed;
 }
@@ -11412,7 +12918,7 @@ bool ColorSwatch::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     }
 
     const bool wasPressed = _pressed;
-    _pressed              = false;
+    SetPressed(false);
     Invalidate(host);
     if (wasPressed && PointInRect(GetHitBounds(), point))
     {
@@ -11455,7 +12961,7 @@ void ColorSwatch::OnCaptureLost(ControlHost& host)
 {
     if (_pressed)
     {
-        _pressed = false;
+        SetPressed(false);
         Invalidate(host);
     }
 }
@@ -11491,6 +12997,24 @@ void StackPanel::SetOrientation(StackOrientation orientation) noexcept
 StackOrientation StackPanel::GetOrientation() const noexcept
 {
     return _orientation;
+}
+
+void StackPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    // Read by the next ApplyLayout, never painted: Affects::None. Turned off, a glide in flight lands and its block is released.
+    Assign(_layoutTransitionEnabled,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (! enabled)
+            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+    });
+}
+
+bool StackPanel::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
 }
 
 void StackPanel::SetGap(float gapDip) noexcept
@@ -11595,6 +13119,8 @@ void StackPanel::ApplyLayout()
     const float padRight                   = _padRight;
     const float padBottom                  = _padBottom;
     const size_t initialChildCount         = GetLogicalChildCount();
+    // W5.5: the children's places before the pass (no callback runs in it), when the glide is on.
+    const bool glide = PaintExtentAccess::BeginLayoutGlide(*this, _layoutTransitionEnabled);
 
     const float crossStart = vertical ? bounds.left + padLeft : bounds.top + padTop;
     const float crossEnd   = vertical ? bounds.right - padRight : bounds.bottom - padBottom;
@@ -11672,6 +13198,9 @@ void StackPanel::ApplyLayout()
         mainCursor += rightToLeft ? -childExtent : childExtent;
         first = false;
     });
+    // W5.5: the places after it, and the glide from the ones before (a pass that stopped lands).
+    if (glide && ! ownerLifetime.expired())
+        PaintExtentAccess::CommitLayoutGlide(*this, ! staleLayout && _layoutRevision == layoutRevision);
 }
 
 HRESULT ArrangeMeasuredActions(std::span<const D2D1_SIZE_F> sizes,
@@ -11764,10 +13293,15 @@ void ScrollPanel::SetInnerHovered(Control* child) noexcept
     if (ControlHost* const host = GetHost(); host && child != _innerHoveredChild)
     {
         // Only a child that is still alive and in this panel (LiveInnerHovered's test, which itself clears through here).
-        if (_innerHoveredChild && ! _innerHoveredLifetime.expired() && IsControlInTree(this, _innerHoveredChild))
+        const bool left = _innerHoveredChild && ! _innerHoveredLifetime.expired() && IsControlInTree(this, _innerHoveredChild);
+        if (left)
             PaintExtentAccess::AddHoverChange(*host, *_innerHoveredChild);
         if (child)
             PaintExtentAccess::AddHoverChange(*host, *child);
+        // W5.12: the host's hovered control may be this panel before and after, so nothing else asks for the frame that paints
+        // the change (a child that is gone or left the panel needs none: it is not drawn here).
+        if (left || child)
+            PaintExtentAccess::RequestHoverFrame(*host);
     }
     _innerHoveredChild    = child;
     _innerHoveredLifetime = child ? child->GetLifetimeToken() : std::weak_ptr<int>{};
@@ -11798,12 +13332,65 @@ Control* ScrollPanel::LiveInnerCaptured() const noexcept
     return _innerCapturedChild;
 }
 
+namespace
+{
+// A touch or pen pan that passed its slop is a held gesture (W5.7): its lift ends the pan, never as a long press. A still
+// finger whose pan is only pending is not.
+bool ScrollPanHolds(const Detail::ScrollFeel* feel) noexcept
+{
+    return feel && feel->pan.state == Detail::ScrollPan::State::Panning;
+}
+} // namespace
+
+bool HeldPressAccess::PressIsHeldGesture(const Control* control) noexcept
+{
+    // Through nested ScrollPanel forwarding: the panel's own scrollbar thumb drag, else the child whose press it carries.
+    for (size_t depth = 0u; control && depth < 64u; ++depth)
+    {
+        if (const auto* const panel = dynamic_cast<const ScrollPanel*>(control))
+        {
+            if (panel->_dragThumb || ScrollPanHolds(panel->_scrollFeel.get()))
+                return true;
+            Control* const child = panel->LiveInnerCaptured();
+            if (child == control)
+                return false;
+            control = child;
+            continue;
+        }
+        if (const auto* const slider = dynamic_cast<const Slider*>(control))
+            return slider->_dragging; // a track or thumb press sets the value at once and drags
+        if (const auto* const splitter = dynamic_cast<const Splitter*>(control))
+            return splitter->_dragging;
+        if (const auto* const picker = dynamic_cast<const ColorPicker*>(control))
+            return picker->_drag != ColorPicker::Drag::None;
+        if (const auto* const grid = dynamic_cast<const Grid*>(control))
+        {
+            using Kind      = Grid::GridPointerGesture::Kind;
+            const Kind kind = grid->_pointerGesture.kind;
+            return kind == Kind::ColumnResize || kind == Kind::HeaderReorderDrag || kind == Kind::VerticalThumbDrag || kind == Kind::HorizontalThumbDrag ||
+                   ScrollPanHolds(grid->_scrollFeel.get());
+        }
+        if (const auto* const tree = dynamic_cast<const Tree*>(control))
+            return tree->_dragVerticalThumb || ScrollPanHolds(tree->_scrollFeel.get());
+        if (const auto* const field = dynamic_cast<const TextField*>(control))
+            // The password shows while a pointer holds the reveal button (a key holding it is no pointer press).
+            return field->_passwordRevealInteraction.pressed && ! field->_passwordRevealInteraction.keyboardFocused;
+        if (const auto* const combo = dynamic_cast<const ComboBox*>(control))
+            return combo->_dragPopupScrollbar;
+        if (const auto* const editor = dynamic_cast<const RichTextEditor*>(control))
+            return RichTextEditorPressIsHeldGesture(*editor);
+        return false;
+    }
+    return false;
+}
+
 bool ScrollPanel::HostCaptureCarriesGesture(const ControlHost& host) const noexcept
 {
-    const Control* const captured = host.GetCapturedControl();
+    // Any capture carries it: the host's (the mouse, the primary contact) or a touch or pen contact's slot (W5.8), so another
+    // pointer's move or leave never mistakes a contact's live gesture for an ended one.
     for (const Control* control = this; control; control = control->_parent)
     {
-        if (control == captured)
+        if (ControlCaptureAccess::HoldsAnyCapture(host, *control))
             return true;
     }
     return false;
@@ -11822,8 +13409,9 @@ void ScrollPanel::OnDescendantDetaching(Control& subtree) noexcept
             static_cast<void>(TryControlCallback([&] { captured->OnCaptureLost(*host); }));
             if (selfLifetime.expired() || GetHost() != host || _parent != parent)
                 return;
-            if (! _dragThumb && host->GetCapturedControl() == this)
-                host->ReleaseMouseCapture();
+            // The capture that carried the child's gesture, a contact's slot or the host's (W5.8).
+            if (! _dragThumb)
+                ControlCaptureAccess::ReleaseCaptureOf(*host, *this);
         }
     }
 }
@@ -11859,21 +13447,38 @@ void ScrollPanel::ClearChildren() noexcept
     Panel::ClearChildren();
 }
 
+namespace
+{
+// W5.7 re-review L-f: the offset the application last read when the panel was drawn at `drawnOffsetDip`. Content is drawn
+// past its range only through the scrolling feel, whose axis holds the range it was drawn in.
+[[nodiscard]] float PreviouslyReportedScrollOffset(float drawnOffsetDip, const Detail::ScrollFeel* feel) noexcept
+{
+    if (drawnOffsetDip < 0.0f)
+        return 0.0f;
+    if (feel && static_cast<double>(drawnOffsetDip) > feel->vertical.Maximum())
+        return static_cast<float>(feel->vertical.Maximum());
+    return drawnOffsetDip;
+}
+} // namespace
+
 void ScrollPanel::SetContentHeight(float heightDip) noexcept
 {
     if (! std::isfinite(heightDip))
     {
         return;
     }
-    const float previousOffset = _scrollOffsetDip;
-    const auto lifetime        = GetLifetimeToken();
+    const float previousOffset   = _scrollOffsetDip;
+    const float previousReported = PreviouslyReportedScrollOffset(previousOffset, _scrollFeel.get());
+    const auto lifetime          = GetLifetimeToken();
     if (Assign(_contentHeightDip, (std::max)(0.0f, heightDip), Affects::Paint, [this]() noexcept { ClampScrollOffset(); }) && ! lifetime.expired())
-        static_cast<void>(NotifyScrollChanged(previousOffset));
+        static_cast<void>(NotifyScrollChanged(previousOffset, GetScrollOffset() != previousReported));
 }
 
 void StackPanel::OnBoundsChanged() noexcept
 {
     ++_layoutRevision;
+    if (_layoutTransitionEnabled) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlideIfResized(*this); // W5.5: a change of the panel's size is drawn at once
 }
 
 void StackPanel::OnFlowDirectionChanged() noexcept
@@ -11905,9 +13510,21 @@ float ScrollPanel::GetContentHeight() const noexcept
     return _contentHeightDip;
 }
 
+namespace
+{
+// What the application reads of a scroll offset: inside [0, extent] always. The rubber band moves the drawn content past
+// the range; that is a picture displacement, never a scroll position (W5.7 review M7).
+[[nodiscard]] float ReportedScrollOffset(float offsetDip, float extent) noexcept
+{
+    if (! std::isfinite(extent) || ! (extent > 0.0f) || ! std::isfinite(offsetDip))
+        return 0.0f;
+    return (std::clamp)(offsetDip, 0.0f, extent);
+}
+} // namespace
+
 float ScrollPanel::GetScrollOffset() const noexcept
 {
-    return _scrollOffsetDip;
+    return ReportedScrollOffset(_scrollOffsetDip, GetScrollableExtent());
 }
 
 void ScrollPanel::SetScrollOffset(float offsetDip) noexcept
@@ -11941,10 +13558,11 @@ void ScrollPanel::ScrollToTop() noexcept
 void ScrollPanel::OnBoundsChanged() noexcept
 {
     Panel::OnBoundsChanged();
-    const float previousOffset = _scrollOffsetDip;
+    const float previousOffset   = _scrollOffsetDip;
+    const float previousReported = PreviouslyReportedScrollOffset(previousOffset, _scrollFeel.get());
     ClampScrollOffset();
     if (_scrollOffsetDip != previousOffset)
-        static_cast<void>(NotifyScrollChanged(previousOffset));
+        static_cast<void>(NotifyScrollChanged(previousOffset, GetScrollOffset() != previousReported));
 }
 
 void ScrollPanel::SetScrollStepDip(float stepDip) noexcept
@@ -12068,7 +13686,7 @@ void ScrollPanel::ClampScrollOffset() noexcept
     _scrollOffsetDip   = (! std::isfinite(extent) || extent <= 0.0f) ? 0.0f : (std::clamp)(_scrollOffsetDip, 0.0f, extent);
 }
 
-bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip) noexcept
+bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip, bool reportChange) noexcept
 {
     // Every offset change comes here: content moved under a still pointer (an open popup of a scrolled child included).
     if (_scrollOffsetDip != previousOffsetDip)
@@ -12078,12 +13696,15 @@ bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip) noexcept
         PaintExtentAccess::ScrollMoved(*this, previousOffsetDip);
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_scrollOffsetDip != previousOffsetDip && _onScrollChanged)
+    // The application hears of the offset inside the range only: a rubber band past an edge changes the picture, not it
+    // (the motion passes `reportChange` false then).
+    const float reported = ReportedScrollOffset(_scrollOffsetDip, GetScrollableExtent());
+    if (_scrollOffsetDip != previousOffsetDip && reportChange && _onScrollChanged)
     {
         const auto onScrollChanged = _onScrollChanged;
         // The scroll has committed; a standard application exception stops this
         // continuation without escaping the noexcept setter/input boundary.
-        if (! TryControlCallback([&] { (*onScrollChanged)(_scrollOffsetDip); }))
+        if (! TryControlCallback([&] { (*onScrollChanged)(reported); }))
             return false;
     }
     return ! lifetime.expired();
@@ -12096,13 +13717,15 @@ D2D1_POINT_2F ScrollPanel::ToContentSpace(D2D1_POINT_2F viewportPoint) const noe
 
 Control* ScrollPanel::FindChildAtContent(D2D1_POINT_2F contentPoint)
 {
-    return FindPanelChildHit(*this, GetLifetimeToken(), [contentPoint](Control& child) { return child.IsVisible() ? child.HitTest(contentPoint) : nullptr; });
+    return FindPanelChildHit(
+        *this, GetLifetimeToken(), [contentPoint](Control& child) { return child.IsVisible() ? RenderEffectsAccess::HitTest(child, contentPoint) : nullptr; });
 }
 
 Control* ScrollPanel::FindOverlayChildAtContent(D2D1_POINT_2F contentPoint)
 {
-    return FindPanelChildHit(
-        *this, GetLifetimeToken(), [contentPoint](Control& child) { return child.IsVisible() ? child.HitTestOverlay(contentPoint) : nullptr; });
+    return FindPanelChildHit(*this, GetLifetimeToken(), [contentPoint](Control& child) {
+        return child.IsVisible() ? RenderEffectsAccess::HitTestOverlay(child, contentPoint) : nullptr;
+    });
 }
 
 const Control* ScrollPanel::FindOverlayChildAtContent(D2D1_POINT_2F contentPoint) const
@@ -12185,8 +13808,8 @@ void ScrollPanel::Paint(ControlHost& host) const
     PaintExtentAccess::IntersectClip(host, oldTransform, viewport);
 
     // Apply scroll transform
-    auto scrollTransform = oldTransform;
-    scrollTransform._32 -= _scrollOffsetDip;
+    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
+    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
     dc->SetTransform(scrollTransform);
     auto restoreDrawingState = wil::scope_exit([dc, oldTransform, pushClip]
     {
@@ -12228,8 +13851,8 @@ void ScrollPanel::PaintOverlay(ControlHost& host) const
 
     D2D1_MATRIX_3X2_F oldTransform;
     dc->GetTransform(&oldTransform);
-    auto scrollTransform = oldTransform;
-    scrollTransform._32 -= _scrollOffsetDip;
+    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
+    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
     dc->SetTransform(scrollTransform);
     const auto restoreDrawingState = wil::scope_exit([dc, oldTransform] { dc->SetTransform(oldTransform); });
 
@@ -12257,6 +13880,44 @@ const Control* ScrollPanel::HitTest(D2D1_POINT_2F point) const
     return const_cast<ScrollPanel*>(this)->HitTest(point);
 }
 
+// HitTest answers this panel for every point inside it, so the host asks it for the cursor: it answers what the child its
+// pointer events go to answers, with the same selection and mapping as OnMouseMove's forward sites. That lookup runs the
+// children's HitTest, which an application's control may override (application code, as the host's own cursor hit test
+// runs): a failure in it follows the host's hit-test policy.
+WindowHostCursorKind ScrollPanel::ResolveCursorKind(ControlHost& host, D2D1_POINT_2F pointDip) const noexcept
+try
+{
+    if (_dragThumb)
+        return WindowHostCursorKind::Default;
+    auto& self                       = const_cast<ScrollPanel&>(*this);
+    const D2D1_POINT_2F contentPoint = ToContentSpace(pointDip);
+    const Control* child             = nullptr;
+    if (_innerCapturedChild)
+        child = LiveInnerCaptured();
+    else
+    {
+        child = self.FindOverlayChildAtContent(contentPoint);
+        if (! child)
+        {
+            if ((UsesInternalScrollbar() && PointInRect(GetScrollbarTrackRect(), pointDip)) || ! PointInRect(GetViewportRect(), pointDip))
+                return WindowHostCursorKind::Default;
+            child = self.FindChildAtContent(contentPoint);
+        }
+    }
+    if (! child)
+        return WindowHostCursorKind::Default;
+    const std::optional<D2D1_POINT_2F> local = RenderEffectsAccess::PointFor(child, contentPoint, this); // W5.3: its own point
+    return local ? child->ResolveCursorKind(host, *local) : WindowHostCursorKind::Default;
+}
+catch (const std::bad_alloc&)
+{
+    Failure::FailAllocation();
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
+}
+
 Control* ScrollPanel::HitTestOverlay(D2D1_POINT_2F point)
 {
     if (! IsVisible() || ! IsEnabled())
@@ -12281,7 +13942,17 @@ bool ScrollPanel::DismissOverlayOnPointerDown(ControlHost& host, D2D1_POINT_2F p
 
 bool ScrollPanel::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
-    return DispatchPress(host, point, rightButton, modifiers, 1u);
+    const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+    ArmScrollPan(host, point, rightButton);
+    if (selfLifetime.expired())
+        return true;
+    // A contact that caught the moving content activates nothing: its press reaches no child.
+    const bool caught  = _scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::PendingWithoutTap;
+    const bool handled = ! caught && DispatchPress(host, point, rightButton, modifiers, 1u);
+    if (selfLifetime.expired())
+        return handled;
+    AfterScrollPanPress(host);
+    return handled || (_scrollFeel && _scrollFeel->pan.IsPending());
 }
 
 bool ScrollPanel::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
@@ -12289,16 +13960,41 @@ bool ScrollPanel::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, boo
     // The second press of a double-click reaches the child under the pointer as that child's double-click (a control
     // without one treats it as a press, so a second right-click opens its menu again), and the scrollbar as a press: a
     // second click on the track pages again and a second press on the thumb drags it, as on a native scrollbar.
-    return DispatchPress(host, point, rightButton, modifiers, 2u);
+    const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+    ArmScrollPan(host, point, rightButton);
+    if (selfLifetime.expired())
+        return true;
+    const bool caught  = _scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::PendingWithoutTap;
+    const bool handled = ! caught && DispatchPress(host, point, rightButton, modifiers, 2u);
+    if (selfLifetime.expired())
+        return handled;
+    AfterScrollPanPress(host);
+    return handled || (_scrollFeel && _scrollFeel->pan.IsPending());
 }
 
 bool ScrollPanel::OnMouseTripleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
-    return DispatchPress(host, point, rightButton, modifiers, 3u);
+    // W5.7 re-review L-b: the third press stops a moving panel as the first two do.
+    const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+    ArmScrollPan(host, point, rightButton);
+    if (selfLifetime.expired())
+        return true;
+    const bool caught  = _scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::PendingWithoutTap;
+    const bool handled = ! caught && DispatchPress(host, point, rightButton, modifiers, 3u);
+    if (selfLifetime.expired())
+        return handled;
+    AfterScrollPanPress(host);
+    return handled || (_scrollFeel && _scrollFeel->pan.IsPending());
 }
 
 bool ScrollPanel::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
+    // W5.7 re-review L-b: a middle press stops a moving panel where it is drawn (it never pans: armed as a press that
+    // cannot), then acts as usual.
+    const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+    ArmScrollPan(host, point, true);
+    if (selfLifetime.expired())
+        return true;
     return DispatchPress(host, point, false, modifiers, 4u);
 }
 
@@ -12317,8 +14013,10 @@ bool ScrollPanel::OnMouseMiddleUp(ControlHost& host, D2D1_POINT_2F point, UINT m
     {
         // The release reaches the child that owns the forwarded gesture, as its press did. As in a host, the middle
         // release ends no gesture by itself: the gesture stays the child's until its own button is up or it releases it.
+        // W5.3: in the child's own coordinates. A middle release ends no gesture, so a singular transform drops it.
         Control* const capturedChild = LiveInnerCaptured();
-        return capturedChild && capturedChild->OnMouseMiddleUp(host, contentPoint, modifiers);
+        const auto local             = RenderEffectsAccess::PointFor(capturedChild, contentPoint, this);
+        return capturedChild && local && capturedChild->OnMouseMiddleUp(host, *local, modifiers);
     }
     if (_dragThumb)
         return false;
@@ -12328,26 +14026,36 @@ bool ScrollPanel::OnMouseMiddleUp(ControlHost& host, D2D1_POINT_2F point, UINT m
     if (queryLifetime.expired())
         return false;
     if (overlayChild)
-        return overlayChild->OnMouseMiddleUp(host, contentPoint, modifiers);
+    {
+        const auto local = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this);
+        return local && overlayChild->OnMouseMiddleUp(host, *local, modifiers);
+    }
     if (PointInRect(GetViewportRect(), point))
     {
         Control* const child = FindChildAtContent(contentPoint);
         if (queryLifetime.expired())
             return false;
         if (child)
-            return child->OnMouseMiddleUp(host, contentPoint, modifiers);
+        {
+            const auto local = RenderEffectsAccess::PointFor(child, contentPoint, this);
+            return local && child->OnMouseMiddleUp(host, *local, modifiers);
+        }
     }
     return false;
 }
 
 bool ScrollPanel::DispatchPress(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers, unsigned clickCount)
 {
+    // W5.3: every press reaches the child in its own coordinates; a singular transform on the way delivers nothing.
     const auto forward = [&](Control& child, D2D1_POINT_2F contentPoint)
     {
-        return clickCount == 4u   ? child.OnMouseMiddleDown(host, contentPoint, modifiers)
-               : clickCount == 3u ? child.OnMouseTripleClick(host, contentPoint, rightButton, modifiers)
-               : clickCount == 2u ? child.OnMouseDoubleClick(host, contentPoint, rightButton, modifiers)
-                                  : child.OnMouseDown(host, contentPoint, rightButton, modifiers);
+        const std::optional<D2D1_POINT_2F> local = RenderEffectsAccess::PointFor(&child, contentPoint, this);
+        if (! local)
+            return false;
+        return clickCount == 4u   ? child.OnMouseMiddleDown(host, *local, modifiers)
+               : clickCount == 3u ? child.OnMouseTripleClick(host, *local, rightButton, modifiers)
+               : clickCount == 2u ? child.OnMouseDoubleClick(host, *local, rightButton, modifiers)
+                                  : child.OnMouseDown(host, *local, rightButton, modifiers);
     };
     // A host takes no capture for a middle press: the panel forwards one as a gesture only when the child captured itself.
     const auto takesGesture = [&](Control& liveChild) noexcept
@@ -12473,6 +14181,8 @@ bool ScrollPanel::DispatchPress(ControlHost& host, D2D1_POINT_2F point, bool rig
 
 bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
+    if (ContinueScrollPan(host, point))
+        return true;
     if ((_innerCapturedChild || _dragThumb) && ! HostCaptureCarriesGesture(host))
     {
         // The capture went away without a capture-loss callback: the gesture ended, and this move is ordinary hover.
@@ -12484,8 +14194,10 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
     if (_innerCapturedChild)
     {
         // The gesture continues to its release even when the pressed child has left the panel meanwhile.
+        // W5.3: in the child's own coordinates; a singular transform on the way delivers nothing.
         if (Control* const capturedChild = LiveInnerCaptured())
-            capturedChild->OnMouseMove(host, ToContentSpace(point), modifiers);
+            if (const auto local = RenderEffectsAccess::PointFor(capturedChild, ToContentSpace(point), this))
+                capturedChild->OnMouseMove(host, *local, modifiers);
         return true;
     }
 
@@ -12554,7 +14266,8 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
         if (overlayChild)
         {
             overlayLifetime = overlayChild->GetLifetimeToken();
-            overlayChild->OnMouseMove(host, contentPoint, modifiers);
+            if (const auto local = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this)) // W5.3: its own coordinates
+                overlayChild->OnMouseMove(host, *local, modifiers);
             if (selfLifetime.expired())
             {
                 return true;
@@ -12593,7 +14306,8 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
     if (Control* const hoveredChild = LiveInnerHovered())
     {
         const std::weak_ptr<int> childLifetime = _innerHoveredLifetime;
-        hoveredChild->OnMouseMove(host, contentPoint, modifiers);
+        if (const auto local = RenderEffectsAccess::PointFor(hoveredChild, contentPoint, this)) // W5.3: its own coordinates
+            hoveredChild->OnMouseMove(host, *local, modifiers);
         if (selfLifetime.expired())
         {
             return true;
@@ -12606,6 +14320,8 @@ bool ScrollPanel::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modif
 
 bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
+    if (! rightButton && FinishScrollPan(host, true))
+        return true;
     if (_innerCapturedChild)
     {
         // A pressed child that left the panel during its gesture still ends it here: the release reaches no other child.
@@ -12615,7 +14331,23 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
         const bool gestureEnds                = rightButton == _innerCaptureRightButton;
         const uint64_t captureRevision        = _innerCaptureRevision;
         ControlHost* const originalHost       = GetHost();
-        const bool handled                    = capturedChild ? capturedChild->OnMouseUp(host, ToContentSpace(point), rightButton, modifiers) : true;
+        // W5.3: in the child's own coordinates. When a transform on the way has become singular there is no such position: a
+        // release that ends the gesture reaches the child as a capture loss instead (it cancels, activating nothing), and
+        // the release of a second button is dropped.
+        const auto local = RenderEffectsAccess::PointFor(capturedChild, ToContentSpace(point), this);
+        if (capturedChild && ! local)
+        {
+            if (gestureEnds)
+            {
+                SetInnerCaptured(nullptr);
+                capturedChild->OnCaptureLost(host);
+                if (selfLifetime.expired())
+                    return true;
+                UpdateInnerHover(host, point);
+            }
+            return true;
+        }
+        const bool handled = capturedChild ? capturedChild->OnMouseUp(host, *local, rightButton, modifiers) : true;
         if (selfLifetime.expired() || ! gestureEnds || GetHost() != originalHost || _innerCaptureRevision != captureRevision)
             return handled;
         // Keep the forwarded owner visible during its release; a callback may have replaced the gesture.
@@ -12660,7 +14392,8 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     }
     if (overlayChild)
     {
-        return overlayChild->OnMouseUp(host, contentPoint, rightButton, modifiers);
+        const auto local = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this); // W5.3: its own coordinates
+        return local && overlayChild->OnMouseUp(host, *local, rightButton, modifiers);
     }
 
     // Dispatch to child
@@ -12674,7 +14407,8 @@ bool ScrollPanel::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
         }
         if (child)
         {
-            return child->OnMouseUp(host, contentPoint, rightButton, modifiers);
+            const auto local = RenderEffectsAccess::PointFor(child, contentPoint, this); // W5.3: its own coordinates
+            return local && child->OnMouseUp(host, *local, rightButton, modifiers);
         }
     }
 
@@ -12693,7 +14427,8 @@ bool ScrollPanel::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whe
     if (overlayChild)
     {
         const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
-        const bool childHandled               = overlayChild->OnMouseWheel(host, contentPoint, wheelDelta, modifiers);
+        const auto local                      = RenderEffectsAccess::PointFor(overlayChild, contentPoint, this); // W5.3: its own coordinates
+        const bool childHandled               = local && overlayChild->OnMouseWheel(host, *local, wheelDelta, modifiers);
         if (selfLifetime.expired())
         {
             return childHandled;
@@ -12715,7 +14450,8 @@ bool ScrollPanel::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whe
         if (child)
         {
             const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
-            const bool childHandled               = child->OnMouseWheel(host, contentPoint, wheelDelta, modifiers);
+            const auto local                      = RenderEffectsAccess::PointFor(child, contentPoint, this); // W5.3: its own coordinates
+            const bool childHandled               = local && child->OnMouseWheel(host, *local, wheelDelta, modifiers);
             if (selfLifetime.expired())
             {
                 return childHandled;
@@ -12737,22 +14473,9 @@ bool ScrollPanel::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whe
         return false;
     }
 
-    const float steps          = wheelDelta / static_cast<float>(WHEEL_DELTA);
-    const float previousOffset = _scrollOffsetDip;
-    _scrollOffsetDip -= steps * _scrollStepDip;
-    ClampScrollOffset();
-    if (_scrollOffsetDip == previousOffset)
-    {
-        // At the bound nothing moves: repaint nothing and leave the wheel to an enclosing scroller.
-        return false;
-    }
-    {
-        // A declared repaint: the scroll is marked for UI Automation as this panel's scroll scope moving (W8.3).
-        const AttestedInvalidation declared(GetHost());
-        RequestInvalidate();
-    }
-    static_cast<void>(NotifyScrollChanged(previousOffset));
-    return true;
+    // W5.7: the shared wheel (a notch springs, a fraction moves at once). At the bound nothing moves: repaint nothing and leave
+    // the wheel to an enclosing scroller.
+    return WheelScrollMotion(host, wheelDelta);
 }
 
 bool ScrollPanel::OnMouseLeave(ControlHost& host)
@@ -12789,6 +14512,13 @@ bool ScrollPanel::OnMouseLeave(ControlHost& host)
 
 void ScrollPanel::OnCaptureLost(ControlHost& host)
 {
+    {
+        // A pan whose capture ends springs back from any overscroll and does not fling.
+        const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+        static_cast<void>(FinishScrollPan(host, false));
+        if (selfLifetime.expired())
+            return;
+    }
     const bool hadDrag           = _dragThumb || _innerCapturedChild != nullptr;
     Control* const capturedChild = LiveInnerCaptured();
     SetInnerCaptured(nullptr);
@@ -12809,6 +14539,237 @@ void ScrollPanel::OnCaptureLost(ControlHost& host)
     {
         Invalidate(host);
     }
+}
+
+// ---- ScrollPanel scrolling feel (W5.7; UI_InputAndAccessibility.md, "Scrolling feel") --------------------------------
+
+namespace
+{
+[[nodiscard]] uint64_t ScrollClockUs(const ControlHost& host) noexcept
+{
+    return host.GetAnimationTickMs() * 1'000u;
+}
+[[nodiscard]] MotionPolicy ScrollMotionPolicy(const ControlHost& host) noexcept
+{
+    return MotionPolicy{host.GetTheme().reducedMotion};
+}
+} // namespace
+
+void ScrollPanel::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
+{
+    if (! _scrollFeel)
+        return;
+    Detail::ScrollFeel& feel   = *_scrollFeel;
+    const float previousOffset = _scrollOffsetDip;
+    // The rubber band shows the content beyond its range: the offset is outside [0, extent] only then.
+    _scrollOffsetDip                  = static_cast<float>(feel.vertical.Value(nowUs));
+    feel.verticalDrawn                = static_cast<double>(_scrollOffsetDip);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_scrollOffsetDip != previousOffset)
+    {
+        {
+            // A declared repaint: the scroll is marked for UI Automation as this panel's scroll scope moving (W8.3).
+            const AttestedInvalidation declared(GetHost());
+            RequestInvalidate();
+        }
+        const float extent       = GetScrollableExtent();
+        const bool reportedMoved = ReportedScrollOffset(_scrollOffsetDip, extent) != ReportedScrollOffset(previousOffset, extent);
+        if (! NotifyScrollChanged(previousOffset, reportedMoved) || lifetime.expired())
+            return;
+    }
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
+        host.RequestAnimation(*this);
+}
+
+bool ScrollPanel::WheelScrollMotion(ControlHost& host, float wheelDelta) noexcept
+{
+    Detail::ScrollFeel& feel = Detail::EnsureScrollFeel(_scrollFeel);
+    const D2D1_RECT_F bounds = GetBounds();
+    const float viewportDip  = (std::max)(0.0f, bounds.bottom - bounds.top);
+    // The step is one notch at the system's default of three lines; a notch moves the system's wheel-line count of lines.
+    const double lineDip   = static_cast<double>(_scrollStepDip) / 3.0;
+    const size_t pageLines = (std::max<size_t>)(1u, static_cast<size_t>(std::floor(static_cast<double>(viewportDip) / lineDip)));
+    const size_t lines     = ResolveWheelScrollLineCount(pageLines);
+    if (lines == 0u)
+        return false;
+    Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, static_cast<double>(_scrollOffsetDip), static_cast<double>(GetScrollableExtent()), viewportDip);
+    if (! feel.vertical.Wheel(
+            Detail::WheelScrollDip(wheelDelta, lines, lineDip), Detail::IsFractionalWheelDelta(wheelDelta), ScrollClockUs(host), ScrollMotionPolicy(host)))
+        return false;
+    ApplyScrollMotion(host, ScrollClockUs(host));
+    return true;
+}
+
+void ScrollPanel::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton) noexcept
+{
+    const PointerDetails& details     = host.GetPointerDetails();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const uint64_t nowUs              = ScrollClockUs(host);
+    const auto sync                   = [this]() noexcept
+    {
+        const D2D1_RECT_F bounds = GetBounds();
+        Detail::SyncScrollAxis(_scrollFeel->vertical,
+                               _scrollFeel->verticalDrawn,
+                               static_cast<double>(_scrollOffsetDip),
+                               static_cast<double>(GetScrollableExtent()),
+                               (std::max)(0.0f, bounds.bottom - bounds.top));
+    };
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
+    {
+        if (ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+            return; // a pan in progress: a second button or contact changes nothing
+        // The capture that carried the pan ended without telling the panel: that pan is over, and the content rests in range.
+        _scrollFeel->pan.Reset();
+        sync();
+        _scrollFeel->vertical.Stop(nowUs);
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return;
+    }
+    const bool mayPan = Detail::PressMayPan(details, rightButton, true) && _internalScrollbarEnabled && GetScrollableExtent() > 0.0f &&
+                        PointInRect(GetViewportRect(), point) && ! (UsesInternalScrollbar() && PointInRect(GetScrollbarTrackRect(), point));
+    bool caught       = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A press stops a moving panel where it is drawn. A contact that may pan catches it: the content holds, overscroll
+        // included, a pan from there continues through the rubber band, and the press reaches no child. Any other press (the
+        // mouse, the scroll bar) stops it in range and goes on as usual.
+        sync();
+        if (mayPan)
+            _scrollFeel->vertical.BeginPan(nowUs);
+        else
+            _scrollFeel->vertical.Stop(nowUs);
+        caught = mayPan;
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return;
+    }
+    if (! mayPan)
+        return;
+    Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
+    pan.Reset();
+    pan.state     = caught ? Detail::ScrollPan::State::PendingWithoutTap : Detail::ScrollPan::State::Pending;
+    pan.pointerId = details.id;
+    pan.originX = pan.lastX = point.x;
+    pan.originY = pan.lastY = point.y;
+}
+
+void ScrollPanel::AfterScrollPanPress(ControlHost& host) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsPending())
+        return;
+    if (_dragThumb)
+    {
+        static_cast<void>(FinishScrollPan(host, false)); // the press took the scroll bar's thumb
+        return;
+    }
+    if (_innerCapturedChild || host.GetCapturedControl() == this)
+        return;
+    // Nothing under the contact took the press: the panel holds the contact so it can pan. A press that no longer owns the
+    // pointer (a child's handler let the contact go: another window took the capture, or a nested loop ate the lift) leaves
+    // nothing to hold: the pending pan ends and no capture is taken.
+    if (! PressStillOwnsPointer(host, false))
+    {
+        static_cast<void>(FinishScrollPan(host, false));
+        return;
+    }
+    host.CaptureMouse(this);
+}
+
+bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
+        return false;
+    Detail::ScrollFeel& feel      = *_scrollFeel;
+    Detail::ScrollPan& pan        = feel.pan;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (details.device == PointerDevice::Mouse || details.id != pan.pointerId)
+        return false; // another pointer: a second contact is ignored by the pan
+    const D2D1_RECT_F bounds = GetBounds();
+    const float viewportDip  = (std::max)(0.0f, bounds.bottom - bounds.top);
+    if (pan.IsPending())
+    {
+        if (_dragThumb)
+        {
+            static_cast<void>(FinishScrollPan(host, false));
+            return false;
+        }
+        const Detail::ScrollPanAxis axis = Detail::CrossedPanSlop(pan, point.x, point.y, false, _internalScrollbarEnabled && GetScrollableExtent() > 0.0f);
+        if (axis == Detail::ScrollPanAxis::None)
+            return false; // still a press of the child
+        Control* const child = LiveInnerCaptured();
+        // Dragging down asks for a smaller offset. A nested scroller at its bound in that direction hands the drag to this
+        // panel when this panel can move that way (the drag chains outward, as the wheel does).
+        const double offsetDelta = static_cast<double>(pan.originY) - static_cast<double>(point.y);
+        const bool canMove       = Detail::CanScrollToward(Detail::ScrollFeelAccess::GetVerticalRoom(*this), offsetDelta);
+        if (child && Detail::ControlKeepsDragAlong(*child, axis, offsetDelta, details.device, canMove))
+        {
+            pan.Reset(); // the child's own drag along that axis
+            return false;
+        }
+        // The panel takes the gesture: the pressed child loses its capture (no click follows) and the content follows the
+        // contact from here.
+        pan.state = Detail::ScrollPan::State::Panning;
+        pan.lastX = point.x;
+        pan.lastY = point.y;
+        Detail::SyncScrollAxis(
+            feel.vertical, feel.verticalDrawn, static_cast<double>(_scrollOffsetDip), static_cast<double>(GetScrollableExtent()), viewportDip);
+        feel.vertical.BeginPan(ScrollClockUs(host));
+        const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
+        if (child)
+        {
+            SetInnerCaptured(nullptr);
+            static_cast<void>(TryControlCallback([&] { child->OnCaptureLost(host); }));
+            if (selfLifetime.expired())
+                return true;
+        }
+        // An enclosing panel that holds the capture and forwards the gesture here keeps it: taking it from that panel would
+        // read there as a gesture ended without a capture-loss callback.
+        if (! HostCaptureCarriesGesture(host))
+            host.CaptureMouse(this);
+        return true;
+    }
+    const double delta = static_cast<double>(point.y) - static_cast<double>(pan.lastY);
+    pan.lastX          = point.x;
+    pan.lastY          = point.y;
+    Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, static_cast<double>(_scrollOffsetDip), static_cast<double>(GetScrollableExtent()), viewportDip);
+    feel.vertical.PanBy(-delta, details.timeUs, ScrollMotionPolicy(host).ShouldAnimate());
+    ApplyScrollMotion(host, ScrollClockUs(host));
+    return true;
+}
+
+bool ScrollPanel::FinishScrollPan(ControlHost& host, bool lifted) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
+        return false;
+    Detail::ScrollFeel& feel      = *_scrollFeel;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (lifted && (details.device == PointerDevice::Mouse || details.id != feel.pan.pointerId))
+        return false;
+    const Detail::ScrollPan::State state = feel.pan.state;
+    feel.pan.Reset();
+    if (state == Detail::ScrollPan::State::Pending)
+        return false; // a press that never panned: the child's release follows as usual
+    // A started pan flings; a press that caught the moving content (it reached no child) springs back from any overscroll.
+    const MotionPolicy policy = ScrollMotionPolicy(host);
+    feel.vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
+                         ScrollClockUs(host),
+                         policy,
+                         lifted && state == Detail::ScrollPan::State::Panning,
+                         policy.ShouldAnimate());
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (lifted && host.GetCapturedControl() == this)
+        host.ReleaseMouseCapture();
+    if (lifetime.expired())
+        return true;
+    ApplyScrollMotion(host, ScrollClockUs(host));
+    return true;
+}
+
+bool ScrollPanel::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    // W5.7 re-review M-b: Panel::Tick advances the scroll motion, so a subclass whose override chains to Panel::Tick keeps it.
+    return Panel::Tick(host, nowTickMs);
 }
 
 bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)

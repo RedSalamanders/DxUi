@@ -5,10 +5,10 @@
 template <typename ConfigureAction, typename ArrangeActions>
 static void TestLocalizedShortViewport(GraphicsFixture& gpu, ConfigureAction configureAction, ArrangeActions arrangeActions)
 {
+    ComplexUiModel model;
     EmbeddedScene scene;
     Hr(scene.Initialize(gpu.device.get()), "localized scene attach");
-    auto& view = scene.view;
-    ComplexUiModel model;
+    auto& view      = scene.view;
     model.names[0]  = L"Présentation détaillée — 東京 — élément sélectionné";
     auto root       = std::make_unique<DxUi::Panel>();
     auto* body      = root->AddChild<DxUi::ScrollPanel>();

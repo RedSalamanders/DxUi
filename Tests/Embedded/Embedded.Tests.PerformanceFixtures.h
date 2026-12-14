@@ -448,6 +448,9 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     run.hardware              = options.hardware;
     run.cppAllocationsCounted = true;
     run.entryPrivateBytes     = ComplexUiBenchmark::Memory().PrivateUsage;
+    // The fixture models' own allocations (GridModelAllocationScope) read this executable's count.
+    g_gridModelAllocationProbe          = []() noexcept { return allocations; };
+    const auto stopModelAllocationProbe = wil::scope_exit([]() noexcept { g_gridModelAllocationProbe = nullptr; });
     GraphicsFixture gpu;
     gpu.width  = variant.width;
     gpu.height = variant.height;
@@ -467,7 +470,7 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
         run.phases[phase].index = phase;
         run.phases[phase].steps.reserve(definition.phases[phase].steps);
     }
-    run.memory.reserve(definition.phases.size() + 5u);
+    run.memory.reserve(definition.phases.size() + 6u);
     if (options.heapTraceEverySteps != 0u)
         run.heapTrace.reserve(TotalSteps(definition) / options.heapTraceEverySteps + definition.phases.size());
     // W9.5: the heap walks' storage, on the heap before the scene is tracked (a walk allocates nothing).
@@ -532,6 +535,8 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 allocations                 = 0u;
                 largeAllocations            = 0u;
                 largeAllocationMinimumBytes = definition.largeAllocationBytes != 0u ? definition.largeAllocationBytes : std::numeric_limits<size_t>::max();
+                g_gridModelAllocations      = 0u;
+                g_treeModelAllocations      = 0u;
                 countAllocations            = true;
                 instance.Step(phase, step);
                 HRESULT framed = instance.Frame(gpu);
@@ -553,7 +558,11 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
                 const std::optional<DxUi::TestSupport::HeapWalkFigures> unswept =
                     lastStep ? std::optional<DxUi::TestSupport::HeapWalkFigures>(heapScratch->total) : std::nullopt;
                 static_cast<void>(tracker.Sweep());
-                steps.push_back(StepRecord{scope.Delta(), counted, large});
+                steps.push_back(StepRecord{scope.Delta(),
+                                           counted,
+                                           large,
+                                           definition.countsModelAllocations ? g_gridModelAllocations : 0u,
+                                           definition.countsModelAllocations ? g_treeModelAllocations : 0u});
                 if (unswept)
                 {
                     sample("phase", definition.phases[phase].name, true);
@@ -568,6 +577,15 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
             if (definition.phases[phase].steps == 0u)
                 sample("phase", definition.phases[phase].name, true);
         }
+        // W10.1: the shown state again after the application trimmed its device (the driver keeps freed textures pooled until a
+        // Present or a Trim, so the "phase" samples above are noise on a hardware adapter). Additive: it follows the last phase.
+        if (! definition.phases.empty())
+            if (wil::com_ptr_nothrow<IDXGIDevice3> shownDevice3; SUCCEEDED(gpu.device->QueryInterface(IID_PPV_ARGS(shownDevice3.put()))))
+            {
+                gpu.context->ClearState();
+                shownDevice3->Trim();
+                sample("shown-trimmed", definition.phases.back().name, true);
+            }
         run.trackedResources = tracker.Held();
         run.trackerOverflow  = tracker.Overflow();
         {
@@ -858,6 +876,88 @@ __declspec(noinline) inline void TestFx5MatchesWorkCounterReceipt()
 
 // The W9.1 gate on FX5: every G13 line is reported as a counter on the fixture and compared with its budget; a line over
 // budget is a recorded exception naming its closing item; the registry's per-cache breakdown adds up to the statistics.
+// The G13 per-control line read a second time on FX5 (W5.4): after its phases, every Toggle, Checkbox and RadioButton is
+// changed (checked or unchecked) and every Button hovered in turn, motion on, then the scene is left to settle; a family control holds
+// its motion block only while it moves (ReleaseMotionAtRest), so the tracked bytes at rest come back to where they were.
+__declspec(noinline) inline void TestFx5G13AfterInteraction()
+{
+    RunOptions options;
+    int64_t beforeBytes = 0, flightBytes = 0, settledBytes = 0;
+    std::array<int64_t, 3> settled{};
+    size_t changed      = 0u;
+    options.afterPhases = [&](EmbeddedInstance& instance, GraphicsFixture& gpu)
+    {
+        const auto frame = [&]
+        {
+            instance.AdvanceTime(16u);
+            Hr(instance.Frame(gpu), "FX5 G13 interaction frame");
+        };
+        // FX5 runs under reduced motion (Definition::reducedMotion): motion on, so each change moves its fields.
+        countLiveBytes           = false;
+        DxUi::ThemePalette theme = instance.View().Controls().GetTheme();
+        theme.reducedMotion      = false;
+        instance.View().Controls().SetTheme(theme);
+        countLiveBytes = true;
+        for (size_t step = 0u; step < 120u; ++step)
+            frame();
+        std::vector<DxUi::Control*> family;
+        const auto collect = [&](const auto& self, DxUi::Control* control) -> void
+        {
+            if (! control)
+                return;
+            if (dynamic_cast<DxUi::Button*>(control))
+                family.push_back(control);
+            for (size_t index = 0u; index < control->GetLogicalChildCount(); ++index)
+                self(self, const_cast<DxUi::Control*>(control->GetLogicalChild(index)));
+        };
+        countLiveBytes = false;
+        collect(collect, instance.View().Controls().GetRoot());
+        family.shrink_to_fit();
+        countLiveBytes = true;
+        beforeBytes    = liveBytes;
+        // Three rounds: changed, back, changed again. The third settles on the first's state with every cache warm, so any
+        // bytes a motion kept per interaction show as the difference between the first and third settled figures.
+        for (size_t round = 0u; round < 3u; ++round)
+        {
+            changed = 0u;
+            for (DxUi::Control* const control : family)
+            {
+                if (auto* const toggle = dynamic_cast<DxUi::Toggle*>(control))
+                    toggle->SetChecked(! toggle->IsChecked());
+                else if (auto* const radio = dynamic_cast<DxUi::RadioButton*>(control))
+                    radio->SetChecked(! radio->IsChecked());
+                else
+                {
+                    const D2D1_RECT_F bounds = control->GetBounds();
+                    static_cast<void>(instance.Pointer({DxUi::PointerAction::Move, (bounds.left + bounds.right) * 0.5f, (bounds.top + bounds.bottom) * 0.5f}));
+                }
+                ++changed;
+            }
+            static_cast<void>(instance.Pointer({DxUi::PointerAction::Leave, 0.0f, 0.0f}));
+            frame();
+            flightBytes = round == 0u ? liveBytes : flightBytes;
+            for (size_t step = 0u; step < 120u; ++step)
+                frame();
+            settled[round] = liveBytes;
+        }
+        settledBytes   = settled[0];
+        countLiveBytes = false;
+        family         = {};
+        countLiveBytes = true;
+    };
+    const RunRecord run      = RunEmbedded(Fx5::kDefinition, Fx5::kVariants[0], options);
+    const uint64_t controls  = run.controls.value_or(1u);
+    const auto perControl    = [&](int64_t bytes) { return static_cast<uint64_t>(bytes) / controls; };
+    const int64_t builtBytes = run.memory[1].trackedLiveBytes.value_or(0);
+    std::cout << "FX5 G13 per control: built " << perControl(builtBytes) << " B, after the phases " << perControl(beforeBytes) << " B, one frame after "
+              << changed << " family controls changed " << perControl(flightBytes) << " B, settled " << perControl(settledBytes) << " B (" << controls
+              << " controls; settled minus before " << settledBytes - beforeBytes << " B; the third round settles " << settled[2] - settled[0]
+              << " B from the first, the second " << settled[1] - settled[0] << " B)\n";
+    Check(changed > 0u, "FX5 has Button-family controls to change");
+    Check(flightBytes > beforeBytes, "the changed controls hold motion blocks while they move");
+    Check(settled[2] <= settled[0], "an interaction settled keeps no bytes: the motion blocks are released (third round against the first)");
+}
+
 __declspec(noinline) inline void TestFx5G13Budgets()
 {
     RunOptions options;

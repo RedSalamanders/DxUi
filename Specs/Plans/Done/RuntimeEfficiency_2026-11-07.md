@@ -1,7 +1,7 @@
 # Runtime efficiency and rendering quality, 7 November 2026 (revised 11 November 2026)
 
 Archived on 13 November 2026 and superseded by the
-[performance and motion plan](../WIP/PerformanceAndMotion_2026-11-13.md), whose appendix maps each item here to where
+[performance and motion plan](PerformanceAndMotion_2026-11-13.md), whose appendix maps each item here to where
 its surviving content now lives. This file remains the full evidence ledger and the record of the external studies;
 nothing in it is scheduled work, and its references to a Windows 10 baseline no longer apply. The text below is kept
 as written.

@@ -1,6 +1,6 @@
 # W7.2 Incremental parse reuse — Markdown parse work per one-character insert
 
-Plan item W7.2 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior
+Plan item W7.2 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior
 in [controls and layout](../../../Specs/UI/UI_ControlsAndLayout.md) ("Incremental parse reuse") and the bounds in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md).
 

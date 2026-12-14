@@ -281,30 +281,32 @@ void TestThemeColorsPaletteDerivesLightControlChrome()
                      BlendForTest(palette.headerBackground, D2D1::ColorF(palette.pressedFill.r, palette.pressedFill.g, palette.pressedFill.b, 1.0f), 0.16f),
                      "light viewer theme derives pressed header chrome from the palette pressed overlay");
     RequireColorNear(palette.focusStroke,
-                     BlendForTest(palette.selectionFill, palette.selectionText, 0.04f),
-                     "light viewer theme derives focus stroke chrome from selection fill and selection text");
+                     ResolveHighContrastMark(palette, BlendForTest(palette.selectionFill, palette.selectionText, 0.04f)),
+                     "light high-contrast viewer theme derives focus stroke chrome from selection fill and selection text, then makes it read on the window");
     RequireColorDifferent(palette.focusStroke, palette.accent, "light viewer theme focus stroke follows selection fill instead of raw accent");
+    // Colours derived from the stroke keep the unadjusted derivation; only the stroke itself is made to read on the window.
+    const D2D1_COLOR_F derivedStroke = BlendForTest(palette.selectionFill, palette.selectionText, 0.04f);
     RequireColorNear(palette.hoverFill,
-                     D2D1::ColorF(palette.focusStroke.r, palette.focusStroke.g, palette.focusStroke.b, 0.30f),
+                     D2D1::ColorF(derivedStroke.r, derivedStroke.g, derivedStroke.b, 0.30f),
                      "light viewer theme derives hover fill chrome from the palette focus stroke in high contrast");
     RequireColorNear(palette.pressedFill,
-                     D2D1::ColorF(palette.focusStroke.r, palette.focusStroke.g, palette.focusStroke.b, 0.38f),
+                     D2D1::ColorF(derivedStroke.r, derivedStroke.g, derivedStroke.b, 0.38f),
                      "light viewer theme derives pressed fill chrome from the palette focus stroke in high contrast");
     RequireColorNear(palette.buttonFill,
                      BlendForTest(palette.surfaceBackground, palette.selectionFill, 0.02f),
                      "light viewer theme derives button fill from the palette selection fill");
     RequireColorDifferent(palette.buttonFill, palette.accent, "light viewer theme button fill follows selection fill instead of raw accent");
     RequireColorNear(palette.buttonBorder,
-                     BlendForTest(palette.border, palette.focusStroke, 0.06f),
+                     BlendForTest(palette.border, derivedStroke, 0.06f),
                      "light viewer theme derives button border chrome from the palette focus stroke");
     RequireColorNear(palette.buttonHotFill,
-                     BlendForTest(palette.buttonFill, palette.focusStroke, 0.05f),
+                     BlendForTest(palette.buttonFill, derivedStroke, 0.05f),
                      "light viewer theme derives button hot fill chrome from the palette focus stroke");
     RequireColorNear(palette.buttonPressedFill,
-                     BlendForTest(palette.buttonFill, palette.focusStroke, 0.10f),
+                     BlendForTest(palette.buttonFill, derivedStroke, 0.10f),
                      "light viewer theme derives button pressed fill chrome from the palette focus stroke");
     RequireColorNear(palette.inputBorder,
-                     BlendForTest(palette.border, palette.focusStroke, 0.08f),
+                     BlendForTest(palette.border, derivedStroke, 0.08f),
                      "light viewer theme derives input border chrome from the palette focus stroke");
     RequireColorDifferent(palette.inputFill, palette.windowBackground, "light viewer theme derives input fill from the live colors");
     RequireColorDifferent(palette.tooltipBackground, palette.windowBackground, "light viewer theme derives tooltip background from the live colors");
@@ -347,11 +349,12 @@ void TestThemeColorsPaletteDerivesDarkHighContrastChrome()
 
     Require(palette.dark, "dark high-contrast viewer theme keeps the palette in dark mode");
     Require(palette.highContrast, "dark high-contrast viewer theme preserves high contrast");
+    const D2D1_COLOR_F derivedStroke = BlendForTest(palette.selectionFill, palette.selectionText, 0.10f);
     RequireColorNear(palette.hoverFill,
-                     D2D1::ColorF(palette.focusStroke.r, palette.focusStroke.g, palette.focusStroke.b, 0.30f),
+                     D2D1::ColorF(derivedStroke.r, derivedStroke.g, derivedStroke.b, 0.30f),
                      "dark high-contrast viewer theme strengthens hover fill alpha to the shared high-contrast contract");
     RequireColorNear(palette.pressedFill,
-                     D2D1::ColorF(palette.focusStroke.r, palette.focusStroke.g, palette.focusStroke.b, 0.38f),
+                     D2D1::ColorF(derivedStroke.r, derivedStroke.g, derivedStroke.b, 0.38f),
                      "dark high-contrast viewer theme strengthens pressed fill alpha to the shared high-contrast contract");
     RequireFloatNear(palette.selectionInactiveFill.a, 1.0f, 0.0001f, "dark high-contrast viewer theme keeps inactive selection fully opaque");
     Require(palette.pressedFill.a > palette.hoverFill.a, "dark high-contrast viewer theme keeps pressed fill stronger than hover fill");

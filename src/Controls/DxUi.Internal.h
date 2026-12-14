@@ -12,6 +12,7 @@
 #include <new>
 #include <oleauto.h>
 #include <span>
+#include <typeinfo>
 #include <utility>
 
 namespace DxUi
@@ -91,7 +92,11 @@ struct ControlCaptureAccess
 {
     [[nodiscard]] static Control* GestureOwner(const ControlHost& host) noexcept
     {
-        Control* owner = host.GetCapturedControl();
+        return GestureOwnerOf(host.GetCapturedControl());
+    }
+    // The control whose gesture a capture of `owner` carries, through nested ScrollPanel forwarding.
+    [[nodiscard]] static Control* GestureOwnerOf(Control* owner) noexcept
+    {
         while (const auto* panel = dynamic_cast<const ScrollPanel*>(owner))
         {
             Control* const child = panel->LiveInnerCaptured();
@@ -101,10 +106,54 @@ struct ControlCaptureAccess
         }
         return owner;
     }
+    // W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts"): a control can hold the host's capture (the mouse, the
+    // primary contact) or a secondary contact's capture slot. GetCapturedControl answers the slot only while the host calls that
+    // contact's control; code that runs outside such a call (a key, a timer, a hover change, a tree change) asks these instead.
+    [[nodiscard]] static bool HoldsAnyCapture(const ControlHost& host, const Control& control) noexcept
+    {
+        return host.HoldsAnyPointerCapture(&control);
+    }
+    // Whether any capture may carry `control`'s gesture: one held by the control or by a control that contains it (a
+    // ScrollPanel holds the capture of the child whose press it forwards).
+    // (Defined after ControlModelQueryAccess, whose LogicalParent it walks.)
+    [[nodiscard]] static bool CaptureCarriesGestureOf(const ControlHost& host, const Control& control) noexcept;
+    // Ends the capture that carries `control`'s gesture without telling it (as ReleaseMouseCapture): a contact's slot when one
+    // carries it, else the host's capture when that is `control` itself.
+    static void ReleaseCaptureOf(ControlHost& host, const Control& control) noexcept
+    {
+        if (host.ReleaseContactCapturesOf(&control) || host._capturedControl != &control)
+            return;
+        const ControlHost::ContactCaptureKey scope = std::exchange(host._contactCaptureScope, ControlHost::ContactCaptureKey{});
+        host.ReleaseMouseCapture();
+        host._contactCaptureScope = scope;
+    }
+    // Ends a contact capture slot that carries `control`'s gesture, if one does (true); the host's capture is left alone.
+    static bool ReleaseContactGestureOf(ControlHost& host, const Control& control) noexcept
+    {
+        return host.ReleaseContactCapturesOf(&control);
+    }
+    // Cancels (OnCaptureLost) every contact capture slot whose control is inside `subtree`, which is leaving the tree.
+    static void CancelContactCapturesIn(ControlHost& host, const Control& subtree) noexcept
+    {
+        host.CancelContactCapturesInSubtree(&subtree);
+    }
+};
+
+// W5.8 (UI_InputAndAccessibility.md, "Touch and pen contacts", long press): whether `control`'s current press is itself a
+// held gesture that a still finger legitimately keeps (a value set at the press, a drag, a reveal held down), so that a touch
+// held still and lifted is that gesture's ordinary release, never a long press. Answers through a ScrollPanel's forwarding to
+// the child it carries. A touch or pen pan of a ScrollPanel, Grid or Tree that passed its slop is one (W5.7); a pan still
+// within its slop is not. Library controls only: an application's control keeps the long press.
+struct HeldPressAccess
+{
+    [[nodiscard]] static bool PressIsHeldGesture(const Control* control) noexcept;
+    // Defined with RichTextEditor's private state.
+    [[nodiscard]] static bool RichTextEditorPressIsHeldGesture(const RichTextEditor& editor) noexcept;
 };
 
 // A cancellation callback can replace the tree or capture another control. Release only the cancelling control's
-// unchanged gesture, including nested ScrollPanel forwarding. Weak tokens reject address reuse after destruction.
+// unchanged gesture, including nested ScrollPanel forwarding. Weak tokens reject address reuse after destruction. A gesture a
+// touch or pen contact's capture slot carries (W5.8) is released from that slot.
 [[nodiscard]] inline auto ReleaseUnchangedCaptureOnExit(ControlHost& host, Control& cancelling) noexcept
 {
     Control* const gesture     = &cancelling;
@@ -113,9 +162,12 @@ struct ControlCaptureAccess
     const auto gestureLifetime = GetControlLifetimeToken(cancelling);
     return wil::scope_exit([&host, captured, gesture, lifetime, gestureLifetime]() noexcept
     {
-        if (captured && ! lifetime.expired() && ! gestureLifetime.expired() && host.GetCapturedControl() == captured &&
-            ControlCaptureAccess::GestureOwner(host) == gesture)
+        if (gestureLifetime.expired())
+            return;
+        if (captured && ! lifetime.expired() && host.GetCapturedControl() == captured && ControlCaptureAccess::GestureOwner(host) == gesture)
             host.ReleaseMouseCapture();
+        else
+            static_cast<void>(ControlCaptureAccess::ReleaseContactGestureOf(host, *gesture));
     });
 }
 
@@ -131,6 +183,12 @@ struct ControlModelQueryAccess
     [[nodiscard]] static Detail::AccessibilityControlKind AccessibilityKind(const Control& control) noexcept
     {
         return static_cast<Detail::AccessibilityControlKind>(control._accessibilityKind);
+    }
+    // Whether the host is resetting its interaction state (detach, a root replaced, ResetInteractionState): a model owner told of
+    // it there asks its model nothing, since the caller's model may already be gone at a detach and the other two repaint all.
+    [[nodiscard]] static bool IsResettingInteractionState(const ControlHost& host) noexcept
+    {
+        return host._resettingInteractionState;
     }
     // Called by a library control class's constructor, after its bases': the most derived library class wins.
     static void SetAccessibilityKind(Control& control, Detail::AccessibilityControlKind kind) noexcept
@@ -240,6 +298,30 @@ struct ControlModelQueryAccess
     }
     // Scrolls the grid until the row, and the column when given, is in its viewport. Runs the model's getters.
     static void RevealGridItem(Grid& grid, size_t rowIndex, std::optional<size_t> columnIndex);
+    // W10.1 test seam: the Grid's vertical arithmetic on its current groups, as paint, hit testing and scrolling read it (the
+    // parity tests compare it with a reference that keeps one extent per visible item). Reads the model.
+    struct GridVerticalProbe
+    {
+        struct Item
+        {
+            bool header       = false;
+            size_t rowIndex   = 0u;
+            size_t groupIndex = 0u;
+            float topDip      = 0.0f;
+            float bottomDip   = 0.0f;
+        };
+        double rowTopDip        = 0.0;  // GetRowTopDip of the row asked for
+        double bodyHeightDip    = 0.0;  // GetBodyContentHeight
+        float viewportTopDip    = 0.0f; // the body rectangle the rows scroll in (GetContentRect)
+        double viewportDip      = 0.0;
+        double rawExtentDip     = 0.0; // GetRawVerticalScrollableExtent
+        double alignedExtentDip = 0.0; // GetVerticalScrollableExtent
+        double restingOffsetDip = 0.0; // NormalizeVerticalScrollOffset of the offset asked for
+        std::vector<Item> items;       // BuildVisibleBodyItems at the current offset
+        size_t rowExtentsBytes  = 0u;  // the cached row extents: the object, its exceptions (one per header at most)
+        size_t groupLayoutBytes = 0u;  // the cached groups and their collapsed-row prefix, by capacity
+    };
+    [[nodiscard]] static GridVerticalProbe ProbeGridVertical(const Grid& grid, size_t rowIndex, double offsetDip);
     [[nodiscard]] static uint64_t Revision(const Tree& owner) noexcept
     {
         return owner._modelRevision;
@@ -266,6 +348,16 @@ struct ControlModelQueryAccess
         return owner.GetHost();
     }
 };
+
+inline bool ControlCaptureAccess::CaptureCarriesGestureOf(const ControlHost& host, const Control& control) noexcept
+{
+    for (const Control* walk = &control; walk; walk = ControlModelQueryAccess::LogicalParent(*walk))
+    {
+        if (host.HoldsAnyPointerCapture(walk))
+            return true;
+    }
+    return false;
+}
 
 // Shared by model reads and delegate dispatch. The revision also rejects replacing a model and restoring its pointer.
 template <typename Owner, typename Model> class BorrowedControlModelGuard final
@@ -491,7 +583,9 @@ void EndTextLayoutPaint(std::vector<Entry>& table, uint64_t generation, size_t i
 // paint. A paint of a region only (W4.10, W4.9) starts no generation, so it evicts nothing its view still shows, and ends one
 // for the strings inside the region (W9.5): every entry records where its ink is on screen, and an entry that two region
 // paints in a row painted over without drawing it is released. A hidden, detached or device-replaced host and a new
-// typography revision keep none.
+// typography revision keep none. An entry whose layout draws only plain glyph runs on one line keeps those runs in place of the
+// layout (W6.5, RetainedTextInk; about 0.2 KB against about 18 KB), so the layout bytes below are a ceiling that only refused
+// strings (colour fonts, several lines, trimming signs, strings first drawn rotated or mirrored) still reach.
 inline constexpr size_t kTextLayoutCacheInitialEntries = 32u;
 // The bound balances memory against layout work (W2.1 receipt, "Bound"). DirectWrite keeps about 18 KB of live heap per
 // retained short string (about 27 KB of private bytes with the heap's own retention), which the registry's byte count (the
@@ -502,6 +596,10 @@ inline constexpr size_t kTextLayoutCacheInitialEntries = 32u;
 // the bound are drawn through DrawText.
 inline constexpr size_t kTextLayoutCacheMaxEntries  = 2048u;
 inline constexpr size_t kMaxRetainedTextLayoutUnits = 4096u;
+// W6.5: the cleared glyph-run storage of released entries the table keeps for its next captures, as the Grid keeps its own
+// (kCellGlyphRunSpareLimit): a scroll frame releases about as many strings as it lays out, so a few dozen let it capture without
+// allocating; more would only hold memory (about 0.2 KB each).
+inline constexpr size_t kTextGlyphRunSpareLimit = 64u;
 struct TextLayoutCacheAccess final
 {
     // DrawHostText: the retained layout of `text` in `format` at `rect`'s size, created on a miss, or DrawText.
@@ -536,6 +634,10 @@ private:
                         D2D1_DRAW_TEXT_OPTIONS options) noexcept;
     // The absences of a completed region paint (BeginPaint, below): each place it painted over without drawing the string there.
     static void CountRegionAbsences(ControlHost& host) noexcept;
+    // W6.5: empties an entry's ink; captured runs are cleared and kept as a spare for the next capture (ControlHost::
+    // _textGlyphRunSpares, at most kTextGlyphRunSpareLimit), or freed beyond that bound.
+    static void ReleaseInk(ControlHost& host, ControlHost::RetainedTextLayout& entry) noexcept;
+    static void KeepSpare(ControlHost& host, std::unique_ptr<Detail::CellGlyphRuns, Detail::CellGlyphRunsDeleter> runs) noexcept;
 
 public:
     // A host paint: nested paints share the outer one's paint and generation. A whole paint starts a generation; a paint of a
@@ -583,7 +685,10 @@ public:
     // Returns every layout, string and the table itself.
     static void Release(ControlHost& host) noexcept;
     [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
-    // The table's own storage: its entries and their heap strings (DirectWrite keeps the layouts' storage).
+    // Of the live entries, those held as captured glyph runs, their layout released (W6.5).
+    [[nodiscard]] static size_t GlyphRunEntries(const ControlHost& host) noexcept;
+    // The table's own storage: its entries, their heap strings, their captured glyph runs and the spare run storage
+    // (DirectWrite keeps the layouts' storage).
     [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;
 };
 // Brackets one host paint of the tree (native render, embedded preparation).
@@ -654,6 +759,11 @@ struct LayoutScopeAccess final
     }
     // Queued controls per host; an assignment beyond them invalidates its ancestors at once, as before.
     static constexpr size_t kDeferredMeasureCapacity = 64u;
+    // W10.2: a borrowed scheduler's work item of `control` completed. Requests its content (or, `visual`, its visual) preparation
+    // and asks for a turn the way a cooperative continuation does: an embedded view gets its preparation request (no paint
+    // region, invalidation count or UI Automation mark: what the turn changes marks itself); a window host invalidates for a
+    // continuation, as its own frame does when content preparation continues.
+    static void ResumeAfterWorkItem(const Control& control, bool visual) noexcept;
     // Marks the control and its ancestors up to the first one already marked.
     static void MarkPending(const Control& control) noexcept
     {
@@ -762,9 +872,25 @@ inline constexpr uint64_t kMotionLoop = UINT64_MAX;
 struct MotionScheduleAccess final
 {
     static void Request(ControlHost& host, const Control& control, uint64_t settleTickMs) noexcept;
+    // Request's frames for motion that may loop and settle at once (W5.2: a looping field beside a finite one): held while
+    // unseen, a held control wakes once at settleTickMs (0: none, a loop alone wakes nothing), loop or not, as the host keeps
+    // a loop together with a settle time.
+    static void RequestMotion(ControlHost& host, const Control& control, bool loop, uint64_t settleTickMs) noexcept;
+    // One tick at dueTickMs for motion that waits between frames (W5.2: a steps curve between its jumps), tagged as Request's
+    // frames are: held while unseen (a held control wakes once at settleTickMs, none when it is 0). A class that does not
+    // state its motion is asked a plain deadline (RequestAnimationAt). Either way the control's earlier deadline, if it has
+    // one, is kept: a wake that comes early is harmless (the Tick computes the next one from all its fields), a late one
+    // paints a jump late.
+    static void RequestAt(ControlHost& host, const Control& control, uint64_t dueTickMs, bool loop, uint64_t settleTickMs) noexcept;
+    // One tick on the next frame for a motion block whose fields all rest (W5.4 review A, M-A1: a block is freed only in its
+    // control's Tick, so a change that lands it outside Tick asks for that tick). A control that already has a motion request
+    // keeps its tags and gains the tick (W5.4 fixes 2, L3); anything else asks one plain tick. A hidden control's request is
+    // held and served once the control is shown.
+    static void RequestOnce(ControlHost& host, const Control& control) noexcept;
     // What a control's motion is now, as the control itself states it (W3.4): whether it loops, and when the transition
-    // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph, the
-    // Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain. The frame
+    // in flight settles (0: none). Only the exact tagged library classes state it (ProgressBar, Slider, ThroughputGraph,
+    // PageIndicator, TabControl, the Button family, Tree, Grid); false for anything else, a derived class included, whose requests stay plain, except the one
+    // class a test registers with Detail::SetMotionStateForTest (diagnostics builds). The frame
     // schedule asks it when a Tick asks for more (a wake's put-back, the compatibility whole-tree walk), so a held request
     // stays held and a later transition gets its own settle time.
     struct Facts final
@@ -800,6 +926,17 @@ namespace Detail
 // late. Thread-local; declared here only, set by tests alone.
 void SetMotionCatchUpDisabledForTest(bool disabled) noexcept;
 [[nodiscard]] bool IsMotionCatchUpDisabledForTest() noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Test seam (W5.4, the oracle's negative control): the one class outside the library that states its motion, exactly that
+// type, so a test control whose picture only its own Tick advances is held while unseen and caught up like a library class.
+// Consulted only when no library class matched. Thread-local; a null type clears it; set by tests alone.
+using MotionStateForTestFn = void (*)(const ControlHost& host, const Control& control, bool& loop, uint64_t& settleTickMs) noexcept;
+void SetMotionStateForTest(const std::type_info* type, MotionStateForTestFn state) noexcept;
+#endif
+// W10.2: a library control's PrepareContent returns this success code while a work item of the host's borrowed scheduler holds
+// its preparation. The host records the control as waiting (Control::ContentPreparationState::Waiting): the pass is not
+// prepared and asks for no turn; the item's completion requests the control's next preparation. Never public.
+inline constexpr HRESULT kContentPreparationWaiting = MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0x0210);
 } // namespace Detail
 
 // Painted extent, paint region and culling (W4.10; Core_PerformanceAndResources.md, "Paint region"; UI_ControlsAndLayout.md,
@@ -849,6 +986,125 @@ inline void ControlModelQueryAccess::RequestIntrinsicLayoutOfTree(Control& contr
     }
 }
 
+// Render effects (W5.3; UI_ControlsAndLayout.md, "Render effects"): a control's transform, opacity and clip, kept in its side
+// state (Control::RenderEffects, DxUi.RenderEffects.h) only once it set one. Every query here starts with Has, a null test,
+// so a control without effects pays that alone. The effects are read at the host's animation clock: the paint, the paint
+// region, the cull, hit testing and UI Automation all see the same values in one frame.
+struct RenderEffectsAccess final
+{
+    [[nodiscard]] static bool Has(const Control& control) noexcept
+    {
+        return control._sideState && control._sideState->effects;
+    }
+    // The effects at one instant, in the coordinates the control's parent draws it in: `matrix` (about the centre of its
+    // bounds), its opacity and its clip (in the same coordinates, the control's bounds origin added).
+    struct Sample final
+    {
+        D2D1_MATRIX_3X2_F matrix = D2D1::Matrix3x2F::Identity();
+        bool transformed         = false; // matrix is not the identity
+        bool invertible          = true;  // a non-invertible transform paints and hits nothing
+        float opacity            = 1.0f;
+        bool clip                = false;
+        D2D1_ROUNDED_RECT clipRect{};
+    };
+    // At the clock of the control's host (its targets when it has none, where every effect is at rest).
+    [[nodiscard]] static Sample Current(const Control& control) noexcept;
+    [[nodiscard]] static Sample SampleAt(const Control& control, uint64_t nowUs) noexcept;
+    // `rect` from the control's own coordinates (its bounds' space, as its Paint draws) to its parent's, under `sample`: cut
+    // by the clip, then the box of the transformed rectangle; empty at opacity 0 or under a non-invertible transform. The
+    // overlay pass (`overlay`) follows the transform alone. No-op without effects.
+    static void Apply(const Sample& sample, bool overlay, D2D1_RECT_F& rect) noexcept;
+    static void Apply(const Control& control, bool overlay, D2D1_RECT_F& rect) noexcept
+    {
+        if (Has(control))
+            Apply(Current(control), overlay, rect);
+    }
+    // As Apply, by the transform and the clip alone: what the unseen-motion schedule tests (MotionScheduleAccess::IsSeen). An
+    // opacity never holds motion: a fade routes no hit change, so a subtree fading in from 0 would stay held while it shows.
+    // Nor does a non-invertible transform that is moving (a scale from 0), whose own frames would be held with it.
+    static void ApplyGeometry(const Control& control, bool overlay, D2D1_RECT_F& rect) noexcept;
+    // Hit testing through the effects: the point is mapped by the inverse transform, then tested against the clip (the overlay
+    // pass: the transform alone); a miss is nullptr. Without effects, the control's own HitTest unchanged.
+    [[nodiscard]] static Control* HitTest(Control& control, D2D1_POINT_2F point);
+    [[nodiscard]] static Control* HitTestOverlay(Control& control, D2D1_POINT_2F point);
+    // True while any control of the process holds render effects: without any, nothing below walks or maps.
+    [[nodiscard]] static bool AnyAlive() noexcept;
+    // A pointer position for `target` (W5.3): `point` in the coordinates of `above`'s content (nullptr: the host's), mapped
+    // through the inverse transforms of every control from below `above` down to and including `target`, outermost first,
+    // into the target's own untransformed coordinates. Clips are not tested (a captured control gets positions outside it).
+    // False when a transform on the way is singular: deliver nothing. No walk while no control has effects.
+    [[nodiscard]] static bool MapPointInto(const Control& target, D2D1_POINT_2F& point, const Control* above = nullptr) noexcept;
+    [[nodiscard]] static bool MapPointDown(const Control& control, const Control* above, D2D1_POINT_2F& point) noexcept;
+    // The dispatch sites' form of MapPointInto: the position for `target` (the point itself without a target), or none.
+    [[nodiscard]] static std::optional<D2D1_POINT_2F> PointFor(const Control* target, D2D1_POINT_2F point, const Control* above = nullptr) noexcept
+    {
+        if (target && ! MapPointInto(*target, point, above))
+            return std::nullopt;
+        return point;
+    }
+    // The anchors' mapping (caret, composition, text extents, tooltip, popup, context menu): from the control's own coordinates
+    // (its bounds' space, where its positions are delivered) to the host's as shown. Outermost last: the control's transform,
+    // then for each ancestor the scroll offset a ScrollPanel applies to its content and the ancestor's transform, as its paint
+    // draws them (clips and opacities ignored). Without effects, the scroll offsets alone. A PageHost transition is not mapped.
+    [[nodiscard]] static D2D1_MATRIX_3X2_F ToHost(const Control& control) noexcept;
+    [[nodiscard]] static D2D1_POINT_2F MapPointOut(const Control& control, D2D1_POINT_2F point) noexcept;
+    // The box of `rect` under ToHost.
+    [[nodiscard]] static D2D1_RECT_F MapRectOut(const Control& control, const D2D1_RECT_F& rect) noexcept;
+    // The inverse: a point or a rectangle (its box) of the host in the control's own coordinates; unchanged when the mapping
+    // is singular (nothing of the control is shown).
+    [[nodiscard]] static D2D1_POINT_2F MapPointIn(const Control& control, D2D1_POINT_2F point) noexcept;
+    [[nodiscard]] static D2D1_RECT_F MapRectIn(const Control& control, const D2D1_RECT_F& rect) noexcept;
+    // The exact inverse of MapPointOut: none when the mapping is singular (nothing of the control is shown, no point of it).
+    [[nodiscard]] static std::optional<D2D1_POINT_2F> TryMapPointIn(const Control& control, D2D1_POINT_2F point) noexcept;
+    // The box of `rect` under `transform`: exact while `transform` is a translation (an inverted rectangle stays inverted),
+    // else the box of its four transformed corners. The one rectangle mapping of the anchors and of UI Automation's scopes.
+    [[nodiscard]] static D2D1_RECT_F BoxOf(const D2D1_RECT_F& rect, const D2D1_MATRIX_3X2_F& transform) noexcept;
+    // What one paint of the control pushed on the device context (PaintExtentAccess::PaintingScope, OverlayScope).
+    struct Pushed final
+    {
+        D2D1_MATRIX_3X2_F outerTransform{};
+        D2D1_RECT_F outerClip{};
+        // W5.13: the host's device-scale state before this push entered it (restored by Pop; ControlHost::_deviceScaleContext;
+        // the DPI Pop puts back is the state's own).
+        const ID2D1DeviceContext* outerDeviceScaleContext = nullptr;
+        float outerDeviceScaleDpi                         = 0.0f;
+        float outerDeviceScale                            = 0.0f;
+        const ControlHost* outerDeviceScaleHost           = nullptr; // the thread's host in the state before (round 4a)
+        bool outerClipBounded                             = false;
+        bool transform                                    = false; // the world transform was set
+        bool dpi                                          = false; // entered the device-scale state: DPI 96, the pixel scale in the world transform (W5.13)
+        bool axisClip                                     = false; // PushAxisAlignedClip
+        bool layer                                        = false; // PushLayer (opacity, a rounded or rotated clip)
+        bool clipNarrowed                                 = false; // the cull clip was narrowed to the clip
+        bool skip                                         = false; // opacity 0 or a non-invertible transform: nothing of the subtree is painted
+    };
+    // Pushes the control's effects before its Paint (`overlay`: its PaintOverlay, the transform alone): the world transform,
+    // then a rectangular clip (PushAxisAlignedClip) or, for a rounded clip or one the world transform rotates, the clip's
+    // geometry as the mask of the layer, and the opacity as that layer's (PushLayer with no layer object: no CreateLayer). A
+    // skipped paint pushes an empty clip, so a caller that paints anyway draws nothing.
+    static void Push(ControlHost& host, const Control& control, bool overlay, Pushed& pushed) noexcept;
+    // Push of a given sample (W5.5: the control's effects composed with its panel's layout glide); a control without effects
+    // may be pushed so. Push is PushSample of Current(control).
+    static void PushSample(ControlHost& host, const Control& control, const Sample& sample, bool overlay, Pushed& pushed) noexcept;
+    // `effects` (the control's own sample, or none) followed by `glide`: the matrices composed, the opacities multiplied, the clip
+    // of `effects` kept.
+    [[nodiscard]] static Sample Compose(const Sample& effects, const Sample& glide) noexcept;
+    static void Pop(ControlHost& host, const Pushed& pushed) noexcept;
+    // The host's frame schedule ticks a control through this: its Tick, then its effects' frame (AdvanceAnimatedRouting).
+    // Without effects, exactly control.Tick.
+    static bool Tick(Control& control, ControlHost& host, uint64_t nowTickMs);
+    // Folds the effects' motion into what the control states to the unseen-motion schedule (MotionScheduleAccess::State).
+    static void StateMotion(const Control& control, bool& loop, uint64_t& settleTickMs) noexcept;
+    // DxUi.RenderEffects.cpp: the storage, allocated in the side state on first use; the step every change starts with (the
+    // subtree's extent under the effects of the frame on screen joins the region, the parent's cached extent is stale); and
+    // one assignment.
+    [[nodiscard]] static Control::RenderEffects& Ensure(Control& control) noexcept;
+    static void NoteShownExtent(Control& control, Control::RenderEffects& effects) noexcept;
+    template <typename Field, typename Target>
+    static void Assign(
+        Control& control, Control::RenderEffects& effects, Field& field, const Target& target, PropertyMotion motion, Control::Affects affects) noexcept;
+};
+
 struct PaintExtentAccess final
 {
     static constexpr uint8_t kDeclared   = 1u; // Control::_paintFlags: the extent is trusted
@@ -859,6 +1115,20 @@ struct PaintExtentAccess final
     // A library control whose Paint draws the hover of a control inside it (TagPicker draws its field's frame from its inner
     // ComboBox's hover): a hover change below it adds its own extent too (AddHoverChange).
     static constexpr uint8_t kPaintsInnerHover = 8u;
+    // The control has painted since it joined its host (W5.4): set by a PaintingScope outside the frame verifier's reference
+    // paint, cleared when its host changes. A state set before it lands at once (AssignAnimated, Button::MoveMotion).
+    static constexpr uint8_t kPainted = 16u;
+    [[nodiscard]] static bool HasPainted(const Control& control) noexcept
+    {
+        return (control._paintFlags & kPainted) != 0u;
+    }
+#if DXUI_ENABLE_DIAGNOSTICS
+    // Tests only: a control on a host that paints nothing (a windowless WindowHost) counts as painted, so its state changes move.
+    static void MarkPaintedForTest(const Control& control) noexcept
+    {
+        control._paintFlags = static_cast<uint8_t>(control._paintFlags | kPainted);
+    }
+#endif
     // Resolves kind and declaration when a control joins a host (PropagateHost).
     static void Resolve(Control& control) noexcept;
     [[nodiscard]] static bool IsDeclared(const Control& control) noexcept
@@ -871,15 +1141,36 @@ struct PaintExtentAccess final
     }
     // The control's own extent (bounds plus reach) in its coordinates; false when unbounded or undeclared.
     [[nodiscard]] static bool OwnExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
-    // The extent of the control and what it paints below it, in its coordinates (a panel's cached subtree extent); false when
-    // unbounded.
+    // What the control, painted after a connected element, covers of it (W5.6): its bounds, grown only by an overhang its
+    // class declared itself (DeclarePaintOverhang); for a panel (Panel and its kinds, ScrollPanel, PopupLayer, PageHost at
+    // rest) also what its visible descendants cover, a ScrollPanel's cut to its viewport. False when a reach is unbounded.
+    [[nodiscard]] static bool CoverOverSibling(const ControlHost& host, const Control& control, D2D1_RECT_F& cover) noexcept;
+    // CoverOverSibling's walk: adds what `control` and its subtree cover, moved up by `shift` and cut to `clip` (none when
+    // null), to `cover` (`any`: whether it holds anything yet).
+    [[nodiscard]] static bool AddSubtreeCover(
+        const ControlHost& host, const Control& control, float shift, const D2D1_RECT_F* clip, D2D1_RECT_F& cover, bool& any) noexcept;
+    // The extent of the control and what it paints below it, in the coordinates its parent draws it in: its local extent under
+    // its render effects (W5.3); false when unbounded.
     [[nodiscard]] static bool Extent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
+    // The same before the control's own render effects, in its own coordinates (a panel's cached subtree extent).
+    [[nodiscard]] static bool LocalExtent(const ControlHost& host, const Control& control, D2D1_RECT_F& extent) noexcept;
+    // W5.3: a PopupLayer, or a panel whose subtree holds one (read after LocalExtent): its subtree extent is mapped as overlay
+    // content, which no clip or opacity of the effects above it cuts.
+    [[nodiscard]] static bool HoldsOverlay(const Control& control) noexcept;
+    // W5.3: a point outside the panel's bounds may still hit a descendant its render effects (its own or a descendant's) draw
+    // there: true when the subtree holds effects and the point lies in its subtree extent (or that extent is unbounded).
+    // False at once while no control of the process has effects.
+    [[nodiscard]] static bool ChildrenMayHitOutside(const Panel& panel, D2D1_POINT_2F point) noexcept;
+    // W5.3: the control's subtree extent under its render effects sampled at `nowUs` (the instant of the frame on screen),
+    // mapped to the view and added to the region (or the region marked full). Requests no frame.
+    static void AddEffectExtentAt(ControlHost& host, const Control& control, uint64_t nowUs) noexcept;
     // The extent mapped through its ancestors to DIPs of the view and clipped to it; false when the whole view must repaint.
     // An empty result (scrolled out, off the view) adds nothing.
     [[nodiscard]] static bool ViewExtent(const ControlHost& host, const Control& control, bool subtree, D2D1_RECT_F& extent) noexcept;
     // Maps `rect` from the coordinates `ancestor`'s children are drawn in to DIPs of the view, through `ancestor` and every
     // control above it (scroll offsets, viewports unless `overlay`), clipped to the view; false when the whole view must repaint.
-    [[nodiscard]] static bool MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect) noexcept;
+    // `geometryOnly`: the ancestors' render effects by their transform and clip alone (RenderEffectsAccess::ApplyGeometry).
+    [[nodiscard]] static bool MapToView(const ControlHost& host, const Control* ancestor, bool overlay, D2D1_RECT_F& rect, bool geometryOnly = false) noexcept;
     // The control's painted extent may have changed (bounds, visibility, reach, ink escape): its ancestors' cached extents are
     // stale. Walks up to the first one already stale.
     static void ExtentChanged(const Control& control) noexcept;
@@ -894,12 +1185,51 @@ struct PaintExtentAccess final
     // Hover moved onto or off `control` (it and what it paints below it), and every ancestor that paints the hover of a
     // control inside it (kPaintsInnerHover). Requests no frame.
     static void AddHoverChange(ControlHost& host, const Control& control) noexcept;
+    // Requests the region frame that paints a hover change added with AddHoverChange, for a hover a control tracks below the
+    // host's own hovered control (a ScrollPanel's inner hover, W5.12): the host's hover did not change, so it asks for none.
+    // Hover is drawn, never published: the invalidation is attested.
+    static void RequestHoverFrame(ControlHost& host) noexcept;
     // A ScrollPanel's offset moved from `previousOffset`: the overlay content below it (drawn through no viewport) moved with
     // it, so its extent at the old and the new offset joins the region, and the panels above extend again.
     static void ScrollMoved(const ScrollPanel& panel, float previousOffset) noexcept;
     // The scale from DIPs to device pixels of the paint region and the cull: the embedded host's own float DPI (not the integer
     // GetDpi() rounds it to), the window host's DPI otherwise.
     [[nodiscard]] static float PixelScale(const ControlHost& host) noexcept;
+    // W5.13 round 4a: PixelScale of the host whose context `target` is while that context is painted at device scale (the host
+    // whose RenderEffectsAccess::Push entered the state last on this thread, its state not suspended); 0 for any other target,
+    // whose DPI is then the surface's. For a drawing helper handed a context and no host (DrawButtonChrome).
+    [[nodiscard]] static float TargetPixelScale(const ID2D1RenderTarget& target) noexcept;
+    // A world transform read from the host's device context, as a map to the view's DIPs. Under a translated subtree painted at
+    // 96 DPI with the pixel scale in the world transform (RenderEffectsAccess::Push, W5.13), the world maps to device pixels:
+    // this takes the kept scale back out (ControlHost::_deviceScaleContext, the host's current context only). Unchanged
+    // everywhere else. Every function here that takes a world transform applies it.
+    [[nodiscard]] static D2D1_MATRIX_3X2_F DipWorld(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform) noexcept;
+    // For its lifetime, a subtree painted at device scale (DipWorld) is painted at exactly the DPI the context had before, with
+    // its world in DIPs again and the state suspended, as without it: the popup material and transient surfaces and a
+    // PageHost's transition, whose bitmaps, blurs, shadow masks and snapping read the context's DPI and an identity or
+    // translation world. Nothing anywhere else.
+    class HostScaleScope final
+    {
+    public:
+        explicit HostScaleScope(ControlHost& host) noexcept;
+        ~HostScaleScope();
+        HostScaleScope(const HostScaleScope&)            = delete;
+        HostScaleScope& operator=(const HostScaleScope&) = delete;
+        HostScaleScope(HostScaleScope&&)                 = delete;
+        HostScaleScope& operator=(HostScaleScope&&)      = delete;
+        // The scale the state it suspended kept (device pixels per DIP), 0 when it suspended nothing (W5.13 round 4a).
+        [[nodiscard]] float SuspendedScale() const noexcept
+        {
+            return _host ? _scale : 0.0f;
+        }
+
+    private:
+        ControlHost* _host      = nullptr; // set while the scope suspended the state
+        ID2D1DeviceContext* _dc = nullptr;
+        D2D1_MATRIX_3X2_F _world{};
+        float _dpi   = 0.0f;
+        float _scale = 0.0f;
+    };
     // `rect` (world space under `transform`, which must not rotate or skew) grown to the device pixels it touches, in world
     // space again: an aliased axis-aligned clip to it keeps exactly those pixels.
     [[nodiscard]] static D2D1_RECT_F SnapOutward(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
@@ -920,6 +1250,16 @@ struct PaintExtentAccess final
     static void MarkFull(const ControlHost& host) noexcept;
     // Culling: whether `extent` (in the current world space of `dc`) misses the paint clip.
     [[nodiscard]] static bool MissesClip(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& extent) noexcept;
+    // W10.1 slice E: whether this paint leaves out part of what can be seen of `control`, whose bounds are `rect` (world space under
+    // `transform`): a paint of one rectangle of a region frame that does not cover the control's visible part, the part its
+    // ancestors' clips (ScrollPanel viewports, render-effect clips) and the view leave of it, mapped and snapped to device
+    // pixels as the control's own invalidation is. A paint whose clip holds all of `rect`, or whose region rectangle encloses
+    // that visible part, paints all of it that can be seen. False for a whole frame, with regions off and in a verifier's
+    // reference paint; true when the visible part cannot be mapped (an ancestor that did not declare its extent).
+    [[nodiscard]] static bool PaintsPartOf(const ControlHost& host,
+                                           const Control& control,
+                                           const D2D1_MATRIX_3X2_F& transform,
+                                           const D2D1_RECT_F& rect) noexcept;
     // Whether every device pixel of the clip lies wholly inside `rect` (world space): an inner clip to it changes nothing.
     [[nodiscard]] static bool ClipEnclosedBy(const ControlHost& host, const D2D1_MATRIX_3X2_F& transform, const D2D1_RECT_F& rect) noexcept;
     // Narrows the paint clip to `rect` (world space); the caller restores the previous clip.
@@ -976,6 +1316,16 @@ struct PaintExtentAccess final
         bool outerEscaped     = false;
         bool clipSuspended    = false; // the control is undeclared: the clip below is unbounded
         bool outerClipBounded = false;
+        // W5.3: the control's render effects, pushed before everything above reads the world transform and popped last.
+        RenderEffectsAccess::Pushed effects{};
+        // Opacity 0 or a non-invertible transform: the caller does not call Paint (a caller that does draws into an empty clip).
+        [[nodiscard]] bool SkipsPaint() const noexcept
+        {
+            return effects.skip;
+        }
+        // W5.5: a child of a panel's layout glide: `glide` (the glide's sample, null: none) is composed after the control's own
+        // effects (its matrix, then the glide's; their opacities multiplied; its clip moving with it) and pushed as they are.
+        PaintingScope(ControlHost& host, const Control& control, const RenderEffectsAccess::Sample* glide) noexcept;
     };
 #if DXUI_ENABLE_DIAGNOSTICS
     // W4.9, the window verifier's outside check: the control painting now (`host._paintingControl`) read the animation clock in
@@ -1013,6 +1363,9 @@ struct PaintExtentAccess final
         std::vector<ControlHost::RetainedTextLayout> _layouts;
         std::vector<wil::com_ptr<ID2D1SolidColorBrush>> _transitionBrushes;
         size_t _transitionBrushesUsed = 0u;
+        // W5.12 (reviews N4 and N5): the frame's overlay backdrop cache, set aside; the reference paint makes a cache of its own,
+        // released at the end.
+        std::unique_ptr<SurfaceBackdropCache, Detail::SurfaceBackdropCacheDeleter> _surfaceBackdrop;
     };
 #endif
     // Brackets one control's PaintOverlay: the overlay pass follows the culling rule of the paint pass, so below an undeclared
@@ -1025,7 +1378,38 @@ struct PaintExtentAccess final
         OverlayScope& operator=(const OverlayScope&) = delete;
         ControlHost& host;
         bool clipSuspended = false;
+        RenderEffectsAccess::Pushed effects{}; // W5.3: the control's transform, for its overlay content too
+        // W5.5: the same under a panel's layout glide (`glide`: the glide's sample, composed after the control's effects).
+        OverlayScope(ControlHost& host, const Control& control, const RenderEffectsAccess::Sample* glide) noexcept;
     };
+
+    // ---- Layout transitions of a panel's children (W5.5; DxUi.PanelLayoutGlide.h and .cpp) ---------------------------------
+    using LayoutGlide = Control::SideState::LayoutGlide;
+    // An adopter (StackPanel::ApplyLayout) brackets its layout pass: BeginLayoutGlide before it sets any child's bounds, then
+    // CommitLayoutGlide after (`completed`: the pass laid out every child; a pass that stopped lands). Begin returns false and
+    // releases the block when the glide is off (`enabled`), or the panel is hidden or in no host; else it allocates the block on
+    // first use, lands what moves unless this pass glides (not the first pass; the panel's size, the pixel scale, the flow
+    // direction and the density those of the last pass; motion not reduced), and records the visible children's places
+    // before. Commit records them after and starts the motions, adds where they are drawn to the paint region and asks the
+    // panel's frames.
+    static bool BeginLayoutGlide(Panel& panel, bool enabled) noexcept;
+    static void CommitLayoutGlide(Panel& panel, bool completed) noexcept;
+    // The glide in flight lands at once (the region gets the drawn places, the extents above are stale); `release` frees the
+    // block (hidden, another host, the glide turned off).
+    static void LandLayoutGlide(Panel& panel, bool release) noexcept;
+    // Lands the glide when the panel's size is not the last pass's (its own bounds changed).
+    static void LandLayoutGlideIfResized(Panel& panel) noexcept;
+    // Panel::Tick: the frame on screen's drawn places and the new ones join the region; returns whether it still moves.
+    static bool TickLayoutGlide(Panel& panel, ControlHost& host, uint64_t nowTickMs) noexcept;
+    // The glide Panel paints from now: null at rest, under reduced motion, or without a block.
+    [[nodiscard]] static const LayoutGlide* PaintedLayoutGlide(const ControlHost& host, const Panel& panel) noexcept;
+    // Tests: the bytes the block holds (its size and its buffers' capacity), 0 without one; and the drawn sample of a child.
+    [[nodiscard]] static size_t LayoutGlideBytes(const Panel& panel) noexcept;
+    // Whether the glide draws `child` now: still the panel's, visible, on the panel's host.
+    [[nodiscard]] static bool LayoutGlideShows(const Panel& panel, const Control& child) noexcept;
+    [[nodiscard]] static bool LayoutGlideSample(const Control& child, RenderEffectsAccess::Sample& sample) noexcept;
+    // Tests: the child's glide at the instant on screen before snapping (its translation and velocity, DIPs and DIPs per second).
+    [[nodiscard]] static bool LayoutGlideMotion(const Control& child, float& dy, float& velocityY) noexcept;
 };
 namespace Detail
 {
@@ -1079,9 +1463,33 @@ struct safearray_deleter
 using unique_safearray = std::unique_ptr<SAFEARRAY, safearray_deleter>;
 
 [[nodiscard]] bool PointInRect(const D2D1_RECT_F& rect, const D2D1_POINT_2F& point) noexcept;
+// A result that means the Direct3D or Direct2D device is lost (DxUi.WindowHost.cpp; the compositor layers report one, W5.9).
+[[nodiscard]] bool IsDeviceLossHResult(HRESULT hr) noexcept;
 [[nodiscard]] D2D1_RECT_F InflateRect(const D2D1_RECT_F& rect, float amountX, float amountY) noexcept;
 [[nodiscard]] float SnapDipToPixel(const ControlHost& host, float dip) noexcept;
 [[nodiscard]] D2D1_RECT_F SnapRectToPixel(const ControlHost& host, const D2D1_RECT_F& rect) noexcept;
+// Hairlines (W5.13; UI_ControlsAndLayout.md, "Hairlines"): 1 DIP rounded to whole device pixels, at least one, drawn on pixel
+// centres. A hairline border's outer edge is the snapped rectangle; its stroke's centre line is inset by half the width, so the
+// stroke covers whole device pixels, and the centre line's corner radius shrinks by the same half width (never below 0).
+struct HairlineBorder final
+{
+    D2D1_RECT_F outer{};        // the snapped rectangle: the border's outer edge
+    D2D1_ROUNDED_RECT stroke{}; // the stroke's centre line
+    float widthDip = 1.0f;      // the stroke's width
+    // The snapped rectangle is thinner or lower than two widths: a stroke would spill outside it, so it is drawn as a fill of
+    // `outer` in the border's colour (DrawRoundedRect does).
+    bool solid = false;
+};
+[[nodiscard]] float HairlineWidthDip(const ControlHost& host) noexcept;
+[[nodiscard]] HairlineBorder ResolveHairlineBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip) noexcept;
+// The general form (W5.13): a border of `borderDip` DIP is max(1, round(borderDip x scale)) whole device pixels, with the
+// hairline's geometry (ResolveHairlineBorder is borderDip = 1).
+[[nodiscard]] HairlineBorder ResolveBorder(const ControlHost& host, const D2D1_RECT_F& rect, float radiusDip, float borderDip) noexcept;
+// The centre line of a hairline whose outer edge is `edgeDip` (snapped) and which lies on its increasing side when `inward` is
+// +1 (a top or left edge), on its decreasing side when -1 (a bottom or right edge).
+[[nodiscard]] float HairlineEdgeCenterDip(const ControlHost& host, float edgeDip, float inward) noexcept;
+// The centre line of a hairline drawn as close as whole device pixels allow to `centerDip` (a separator).
+[[nodiscard]] float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept;
 [[nodiscard]] std::optional<size_t> FindMnemonicTextIndex(std::wstring_view text, wchar_t mnemonic) noexcept;
 // Gives `control` the host's focus, first the window's native focus when asked, and says whether the control outlived it.
 // The control that loses focus, the focused control's own handler and the host's focus-changed callback run inside, and
@@ -1268,7 +1676,6 @@ void SetNativeWindowImeSuppressed(ControlHost* host, bool suppressed) noexcept;
 [[nodiscard]] bool IsRenderStageActiveForDebug() noexcept;
 [[nodiscard]] bool IsRenderStageActive() noexcept;
 void EmitRenderMutationBlockedForDebug() noexcept;
-[[nodiscard]] bool CaptureBackdropScreenRegion(const RECT& screenRect, WindowHostBitmapCapture& outCapture, std::wstring_view componentName) noexcept;
 
 inline constexpr float kMenuItemHeightDip                  = MenuBar::kDefaultHeightDip;
 inline constexpr float kMenuCompactItemHeightDip           = 24.0f;
@@ -1358,8 +1765,10 @@ inline constexpr float kOverlayAcrylicBackdropBlurDip  = 40.0f;
 
 void DrawRoundedRect(ControlHost& host, const D2D1_RECT_F& rect, const D2D1_COLOR_F& fill, const D2D1_COLOR_F& stroke, float radiusDip = 4.0f);
 
-// WinUI double-stroke focus ring: outer stroke (2 DIP) + inner stroke (1 DIP) outside control bounds.
-void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip) noexcept;
+// WinUI double-stroke focus ring: outer stroke (2 DIP) + inner stroke (1 DIP) outside control bounds. `opacity` (W5.4: the
+// ring appears and disappears with its control's focus progress) scales both strokes' alpha; 0 draws nothing. A ring between
+// 0 and 1 is drawn inside the control's TransitionBrushScope.
+void PaintFocusRing(ControlHost& host, const D2D1_RECT_F& controlBounds, float controlCornerRadiusDip, float opacity = 1.0f) noexcept;
 
 // Popup/menu drop shadow. Uses the D2D shadow effect when available and falls back
 // to a coarse rounded-rect approximation only if effect creation fails.
@@ -1373,6 +1782,12 @@ void DrawDropShadow(ControlHost& host,
 // W4.9: an effect about to be drawn into the frame's target at `offset` (local DIPs) whose pixels depend on the paint clip (a
 // shadow or blur drawn for each paint) declares its output bounds (PaintExtentAccess::NoteClipDependentDraw).
 void NoteClipDependentEffectDraw(ControlHost& host, ID2D1DeviceContext& dc, ID2D1Effect& effect, D2D1_POINT_2F offset) noexcept;
+
+// W5.12: a native popup window (a menu popup) takes the DWM transient backdrop behind its whole window, small rounded corners
+// and the frame extended over its client area, so DWM draws its material, border and shadow; DWM's light or dark mode
+// (DWMWA_USE_IMMERSIVE_DARK_MODE, which its backdrop tint and border follow) is the theme's `dark`. False when the backdrop was
+// refused: the popup's material is then Solid (ResolveMenuPopupWindowMaterialForTest).
+[[nodiscard]] bool ApplyPopupWindowSystemBackdrop(HWND hwnd, bool dark) noexcept;
 
 // W2.4: the thread's shared native device stack (DxUi.WindowHost.cpp; Rendering_Win32Host.md, "Shared device stack") is kept
 // past its last native host or popup while an EmbeddedHost is attached on the thread. EmbeddedHost::Attach and Detach report
@@ -1467,6 +1882,8 @@ struct PopupMaterialStyle
     float backdropOpacity       = 0.0f;
     float backdropBlurDip       = 0.0f;
     float backdropDetailOpacity = 0.0f;
+    // W5.12: false on a popup window with the DWM transient backdrop, whose shadow DWM draws around the tight window.
+    bool drawShadow = true;
 };
 
 // Selects the shadow strategy. Solid popups over content draw both retained effect passes to preserve their blend.
@@ -1534,19 +1951,29 @@ struct PopupSurfaceCache
     [[nodiscard]] uint64_t ResidentBytes() const noexcept;
 };
 
-// Paints the popup surface into `rect` with the host's device context. `backdrop` is the bitmap made from the capture at
-// open (or null: no blur). The pixels are those of creating every object for this paint, as before W2.4.
+// Paints the popup surface into `rect` with the host's device context. `backdrop` is a bitmap of the pixels behind the popup
+// (a test's installed picture; or null: no blur). The pixels are those of creating every object for this paint, as before W2.4.
+// `blurViewSurface` (W5.12, an in-window or embedded overlay, `backdrop` null): the backdrop is the view's own surface behind
+// the popup in this paint pass (SurfaceBackdropAccess). When that blur cannot be made in this paint (the pane is not ready:
+// over the bound, the copy failed, the target is not readable, a layer is open), the popup paints `solidMaterial` (the Solid
+// material of its theme) instead, or, when it is null, `material` with an opaque base fill and no backdrop.
 void PaintPopupMaterialSurface(ControlHost& host,
                                PopupSurfaceCache& cache,
                                ID2D1Bitmap1* backdrop,
                                const D2D1_RECT_F& rect,
                                float cornerRadiusDip,
                                const PopupMaterialStyle& material,
-                               PopupShadowTarget shadowTarget) noexcept;
+                               PopupShadowTarget shadowTarget,
+                               bool blurViewSurface                    = false,
+                               const PopupMaterialStyle* solidMaterial = nullptr) noexcept;
 // The surface cache of the menu popup whose content control this is, or null (DxUi.Menu.cpp; the retained-cache registry).
 [[nodiscard]] PopupSurfaceCache* FindMenuPopupSurfaceCache(const Control& control) noexcept;
-// Tests: the material a menu popup resolves for `theme` (its surface is drawn with kPopupRoundSmallCornerRadiusDip corners).
+// Tests: the material a menu popup resolves for `theme` (its surface is drawn with kPopupRoundSmallCornerRadiusDip corners),
+// with its shadow drawn (drawShadow true), as the shared surface draws it over content; the popup window itself draws none.
 [[nodiscard]] PopupMaterialStyle ResolveMenuPopupMaterialForTest(const ThemePalette& theme) noexcept;
+// The material a menu popup window paints (MenuContentControl::Paint): with DWM's backdrop (`systemBackdrop`) the theme's, without
+// it the Solid material (review M6), unless a test installed a backdrop capture (`appBackdropBlur`).
+[[nodiscard]] PopupMaterialStyle ResolveMenuPopupWindowMaterialForTest(const ThemePalette& theme, bool systemBackdrop, bool appBackdropBlur) noexcept;
 // The resources this thread has created so far (every counted kind a popup surface makes): a frame that made any draws the
 // per-paint way (DxUi.cpp, PaintPopupMaterialSurface).
 [[nodiscard]] uint64_t PopupResourceCreations() noexcept;
@@ -1567,28 +1994,188 @@ void PaintPopupBackdropLayer(ControlHost& host,
                              bool retain,
                              bool createLayer) noexcept;
 
+// W5.12 (Specs/Core/Core_PerformanceAndResources.md, "Overlay backdrops"): an in-window or embedded overlay blurs the view's own
+// surface, as it is in the paint pass that draws the overlay, never a picture kept from its open. Each pane, at its own paint,
+// copies its own read extent of the surface and downsamples it (the pyramid), blurs the smallest level, cropped to the extent,
+// into a scratch bitmap and draws that scaled up inside its rounded clip. No pane reuses a copy made for another pane (review N1:
+// controls draw on the device context directly, so what was drawn between two panes is not known), so the work of a frame is
+// bounded by the panes' own areas. Everything is made on a context of the cache's own, so the paint clip, layers and transform
+// of the frame touch none of it, and a pane draws only in a pass whose area encloses its read extent, so a region frame draws
+// what a whole frame draws (the extent is recorded as a clip-dependent drawing: a region rectangle that meets it grows to it,
+// W4.9). The scratch bitmaps are retained and shared: one pane uses them at a time.
+struct SurfaceBackdropCache
+{
+    // Bound of a pane's copy (ControlHost::_surfaceBackdropCache): a pane whose read extent exceeds it draws no blur. Every
+    // scratch bitmap has its own bound, enforced where it is made
+    // (EnsureBackdropScratch refuses a larger one and never grows past it): the copy kMaxCopyBytes, level k (half, quarter,
+    // eighth) kMaxCopyBytes / 4^(k+1) (together under a third), the blur's input and its result kMaxPaneBytes each, and the
+    // padding run kMaxPaddingBytes. So the row's resident bytes stay under kMaxResidentBytes, 7/3 of kMaxCopyBytes and the
+    // padding run (review M3).
+    static constexpr uint32_t kMaxLevels        = 3u; // a factor of at most 8
+    static constexpr uint64_t kMaxCopyBytes     = 16u * 1024u * 1024u;
+    static constexpr uint64_t kMaxPaneBytes     = kMaxCopyBytes / 2u;
+    static constexpr uint64_t kMaxPaddingBytes  = (uint64_t{1u} << kMaxLevels) * 4u; // one row of at most factor - 1 pixels
+    static constexpr uint64_t kMaxResidentBytes = kMaxCopyBytes * 7u / 3u + kMaxPaddingBytes;
+
+    wil::com_ptr<ID2D1Device> device;                 // every object below was made on it
+    const ID2D1DeviceContext* frameContext = nullptr; // the frame's context the copy was read for (identity only)
+    wil::com_ptr<ID2D1DeviceContext> context;         // the cache's own context, drawing only into the scratch bitmaps
+    wil::com_ptr<ID2D1Bitmap1> copy;                  // the view's pixels of one pane's read extent, at the target's format
+    // One run of the copy's padding (review N8): the corner pixel repeated along one padding row, at the copy's format. The
+    // corner block of a copy padded at both edges is copied from it row by row (a bitmap is never copied onto itself).
+    wil::com_ptr<ID2D1Bitmap1> padding;
+    std::array<wil::com_ptr<ID2D1Bitmap1>, kMaxLevels> levels;
+    wil::com_ptr<ID2D1Bitmap1> input;   // the pane's extent at the smallest level, copied to its origin: the blur's input
+    wil::com_ptr<ID2D1Bitmap1> blurred; // one pane's blur at the smallest level, reused pane after pane
+    wil::com_ptr<ID2D1Effect> crop;
+    wil::com_ptr<ID2D1Effect> blur;
+    // Reviews N6 and N7: the read extents of the panes that asked for the scratch and whose pixels no pass has painted over
+    // since (a pane culled by region frames elsewhere still shows its blur). A pass whose area encloses an extent removes it
+    // (the pane, if still there, asks again in that pass); at the end of a frame with none left the cache is released. Over
+    // kMaxShownExtents, the last one is the union of the rest.
+    static constexpr size_t kMaxShownExtents = 4u;
+    std::array<RECT, kMaxShownExtents> shownPx{};
+    size_t shownCount = 0u;
+
+    [[nodiscard]] size_t Entries() const noexcept;
+    [[nodiscard]] uint64_t ResidentBytes() const noexcept;
+};
+
+// What SurfaceBackdropAccess::Prepare made of a pane in this paint pass.
+enum class SurfaceBackdropPaneState : uint8_t
+{
+    Unavailable, // the blur cannot be made in this paint (or the pane asks for none): the pane is the Solid surface (rule 4)
+    Ready,       // the pane's blur is in the cache's blurred scratch
+    // The pass does not reach the pane's read extent (a region rectangle elsewhere): its pixels are not repainted in this pass,
+    // so the pane keeps its requested material and draws no blur, and nothing of it is remade (review N3).
+    OutsidePass,
+};
+
+// One pane's place in the view, worked out by SurfaceBackdropAccess::Prepare.
+struct SurfaceBackdropPane
+{
+    RECT panePx{};   // the pane's box in device pixels of the view
+    RECT extentPx{}; // what its blur reads: the box and the blur's reach, on the factor's grid, clamped to the view
+    uint32_t factor                = 1u;
+    SurfaceBackdropPaneState state = SurfaceBackdropPaneState::Unavailable;
+
+    [[nodiscard]] bool Ready() const noexcept
+    {
+        return state == SurfaceBackdropPaneState::Ready;
+    }
+    // The blur cannot be made: the pane draws the Solid surface for this paint.
+    [[nodiscard]] bool Unavailable() const noexcept
+    {
+        return state == SurfaceBackdropPaneState::Unavailable;
+    }
+};
+
+struct SurfaceBackdropAccess final
+{
+    // Works out `pane` for `rect` (world space under the current transform) blurred with `blurDip`, records its read extent as a
+    // clip-dependent drawing and, when the pass may read it, copies that extent, builds its pyramid and blurs the pane. Called
+    // before the pane draws anything (its shadow included).
+    static void Prepare(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_RECT_F& rect, float blurDip, SurfaceBackdropPane& pane) noexcept;
+    // Draws a prepared pane's blur inside the rounded `rect` at `opacity`; nothing when it is not ready.
+    static void Draw(ControlHost& host,
+                     ID2D1DeviceContext& dc,
+                     PopupBackdropState& clip,
+                     const SurfaceBackdropPane& pane,
+                     const D2D1_RECT_F& rect,
+                     float cornerRadiusDip,
+                     float opacity) noexcept;
+    // A frame's passes are painted, whole or regional (before the verifier's reference paint): when no pane that asked for the
+    // backdrop is left unpainted-over, the cache is released (reviews L1, N6 and N7).
+    static void EndFrame(ControlHost& host) noexcept;
+    // A paint pass starts (PaintExtentAccess::SetClip, the verifier's reference paints included): the device context's target
+    // now is the surface this pass paints; a pane on any other target (a page snapshot, an off-screen bitmap) is the Solid
+    // surface (review N2). Outside the verifier, the shown extents the pass's area encloses are removed.
+    static void BeginPass(ControlHost& host) noexcept;
+    // Every layer the library pushes while controls paint goes through these (review N2), so a pane inside one is the Solid
+    // surface: the layer's content reaches the target only when it closes. A layer pushed by application code is not seen.
+    // PopLayer pops what one PushLayer pushed; CountedPaintLayer pairs them on every path.
+    static void PushLayer(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_LAYER_PARAMETERS1& parameters, ID2D1Layer* layer) noexcept;
+    static void PushLayer(ControlHost& host, ID2D1RenderTarget& target, const D2D1_LAYER_PARAMETERS& parameters, ID2D1Layer* layer) noexcept;
+    static void PopLayer(ControlHost& host, ID2D1RenderTarget& target) noexcept;
+    // The count alone, for a caller that pops the layer itself (RenderEffectsAccess::Pop, whose context may be gone).
+    static void NoteLayerPopped(ControlHost& host) noexcept;
+    static void Release(ControlHost& host) noexcept;
+    [[nodiscard]] static size_t Entries(const ControlHost& host) noexcept;
+    [[nodiscard]] static uint64_t ResidentBytes(const ControlHost& host) noexcept;
+};
+
+// A layer pushed through SurfaceBackdropAccess::PushLayer and popped when the object goes, on every path (review N2).
+class CountedPaintLayer final
+{
+public:
+    CountedPaintLayer(ControlHost& host, ID2D1RenderTarget& target, const D2D1_LAYER_PARAMETERS& parameters, ID2D1Layer* layer) noexcept
+        : _host(host),
+          _target(target)
+    {
+        SurfaceBackdropAccess::PushLayer(host, target, parameters, layer);
+    }
+    CountedPaintLayer(ControlHost& host, ID2D1DeviceContext& dc, const D2D1_LAYER_PARAMETERS1& parameters, ID2D1Layer* layer) noexcept
+        : _host(host),
+          _target(dc)
+    {
+        SurfaceBackdropAccess::PushLayer(host, dc, parameters, layer);
+    }
+    ~CountedPaintLayer()
+    {
+        SurfaceBackdropAccess::PopLayer(_host, _target);
+    }
+    CountedPaintLayer(const CountedPaintLayer&)            = delete;
+    CountedPaintLayer& operator=(const CountedPaintLayer&) = delete;
+    CountedPaintLayer(CountedPaintLayer&&)                 = delete;
+    CountedPaintLayer& operator=(CountedPaintLayer&&)      = delete;
+
+private:
+    ControlHost& _host;
+    ID2D1RenderTarget& _target;
+};
+
 inline constexpr auto kTextDrawOptions = static_cast<D2D1_DRAW_TEXT_OPTIONS>(D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
 
-// W2.8 (Specs/Core/Core_PerformanceAndResources.md, "Format and brush caches"). While an active scope lives, a color the
-// host's keyed brush map does not hold is drawn through the host's transition brushes instead of becoming a keyed entry:
-// each such request of a frame takes a brush no earlier request of that frame took and sets its color, and the next
-// frame reuses the same brushes. Library paint code opens a scope only for a color transition in progress (a Tree row's
-// fade, a Button-family hover or focus blend) and never keeps such a brush beyond the call that drew with it.
+// W2.8 (Specs/Core/Core_PerformanceAndResources.md, "Format and brush caches"). While an active scope lives, a color drawn
+// through the host's keyed brushes that the keyed map does not hold is drawn through the host's transition brushes instead
+// of becoming a keyed entry: each such request of a frame takes a brush no earlier request of that frame took and sets its
+// color, and the next frame reuses the same brushes. The pool grows to the frame's need, at most
+// ControlHost::kTransitionBrushPoolLimit; past it a request is served by the one shared fallback brush and counted
+// (frame.transitionBrushFallbacks), never by a keyed entry (W5.4). Library paint code opens a scope only while a color
+// transition is in progress and never keeps such a brush beyond the call that drew with it.
+// - A plain scope (a Tree row's fade) sends every color the keyed map does not hold to the transition brushes; within one
+//   frame, its requests for one exact color take one brush (W5.5).
+// - A noted-colors scope (W5.4: the controls' motion) sends only the colors noted in between while it is the thread's
+//   innermost scope (Note: MixMotionColor, a fading focus ring, a hover or focus blend in flight); any other color (both
+//   ends equal, a progress at 0 or 1, a constant) is keyed as outside a scope, so a scope that never closes (a looping
+//   control) still keys its constant colors. Past kNotedColorLimit distinct notes the scope sends every uncached color to
+//   the transition brushes, as a plain scope does, and counts each lost note (frame.transitionBrushFallbacks).
 class TransitionBrushScope final
 {
 public:
-    TransitionBrushScope(const ControlHost& host, bool active) noexcept : _host(active ? &host : nullptr)
+    TransitionBrushScope(const ControlHost& host, bool active) noexcept : TransitionBrushScope(host, active, false)
     {
-        if (_host)
-            ++_host->_transitionBrushScopes;
+    }
+    struct NotedColors final
+    {
+    };
+    TransitionBrushScope(const ControlHost& host, bool active, NotedColors) noexcept : TransitionBrushScope(host, active, true)
+    {
     }
     ~TransitionBrushScope()
     {
         if (_host)
+        {
             --_host->_transitionBrushScopes;
+            t_innermost = _outer;
+        }
     }
     TransitionBrushScope(const TransitionBrushScope&)            = delete;
     TransitionBrushScope& operator=(const TransitionBrushScope&) = delete;
+    TransitionBrushScope(TransitionBrushScope&&)                 = delete;
+    TransitionBrushScope& operator=(TransitionBrushScope&&)      = delete;
+
+    static constexpr size_t kNotedColorLimit = 32u;
 
     // A brush set to `color` that no keyed entry owns, for code that sets its own colors before each draw
     // (DrawButtonChrome): a keyed brush must keep its color.
@@ -1596,9 +2183,78 @@ public:
     {
         return host.GetTransitionBrush(color, true);
     }
+    // Notes `color` as in between for the thread's innermost noted-colors scope; nothing without one. Allocates nothing.
+    static void Note(const D2D1_COLOR_F& color) noexcept
+    {
+        TransitionBrushScope* const scope = t_innermost;
+        if (! scope || ! scope->_noted)
+            return;
+        const uint32_t key = PackColor(color);
+        if (IsNoted(*scope->_host, key, color))
+            return;
+        // Each note past the limit is lost and counted, also after the first (the scope then serves every uncached color).
+        if (! scope->_overflowed && scope->_count < kNotedColorLimit)
+        {
+            scope->_keys[scope->_count]     = key;
+            scope->_colors[scope->_count++] = color;
+            return;
+        }
+        scope->_overflowed = true;
+        ++Detail::Work().frame.transitionBrushFallbacks;
+    }
+    // Whether exactly `color` (under `key`) was noted in between in the thread's innermost scope, a noted-colors scope open on
+    // `host`: such a color takes a transition brush even when a keyed brush holds its key, so a motion's need of transition
+    // brushes is the same on every frame of it (no in-between color that rounds to a keyed one on one frame and not on the
+    // next); a constant color that happens to share the key of a noted one is not noted.
+    [[nodiscard]] static bool IsNoted(const ControlHost& host, uint32_t key, const D2D1_COLOR_F& color) noexcept
+    {
+        const TransitionBrushScope* const scope = t_innermost;
+        if (! scope || scope->_host != &host || ! scope->_noted)
+            return false;
+        for (size_t index = 0u; index < scope->_count; ++index)
+            if (scope->_keys[index] == key && scope->_colors[index].r == color.r && scope->_colors[index].g == color.g && scope->_colors[index].b == color.b &&
+                scope->_colors[index].a == color.a)
+                return true;
+        return false;
+    }
+    // Whether a request on `host` for a color that the keyed map does not hold takes a transition brush, while a scope is open
+    // on that host: always in a plain scope (and in a noted-colors scope past its limit), else only a noted color.
+    [[nodiscard]] static bool TakesTransitionBrush(const ControlHost& host, uint32_t key, const D2D1_COLOR_F& color) noexcept
+    {
+        const TransitionBrushScope* const scope = t_innermost;
+        if (! scope || scope->_host != &host || ! scope->_noted || scope->_overflowed)
+            return true;
+        return IsNoted(host, key, color);
+    }
+    // Whether the thread's innermost scope is a plain scope open on `host` (a Tree row's fade, W5.5): its requests share a
+    // transition brush per color within a frame (ControlHost::_sharedTransitionColors).
+    [[nodiscard]] static bool SharesColors(const ControlHost& host) noexcept
+    {
+        const TransitionBrushScope* const scope = t_innermost;
+        return scope && scope->_host == &host && ! scope->_noted;
+    }
 
 private:
-    const ControlHost* _host = nullptr;
+    TransitionBrushScope(const ControlHost& host, bool active, bool noted) noexcept : _host(active ? &host : nullptr), _noted(noted)
+    {
+        if (_host)
+        {
+            ++_host->_transitionBrushScopes;
+            _outer      = t_innermost;
+            t_innermost = this;
+        }
+    }
+
+    static inline thread_local TransitionBrushScope* t_innermost = nullptr;
+    const ControlHost* _host                                     = nullptr;
+    TransitionBrushScope* _outer                                 = nullptr;
+    // Left uninitialised (W5.4 review A, L-A5): a scope opens on every paint of a control that may move, and only the first
+    // _count entries are ever read.
+    std::array<uint32_t, kNotedColorLimit> _keys;
+    std::array<D2D1_COLOR_F, kNotedColorLimit> _colors;
+    uint8_t _count   = 0u;
+    bool _noted      = false;
+    bool _overflowed = false;
 };
 
 // Whether a hover or focus progress is between its two states: the colors blended from it are a transition's.
@@ -1682,6 +2338,11 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                          float hoverStrength,
                                                          float focusStrength,
                                                          bool toggled) noexcept;
+[[nodiscard]] D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept;
+// A mark the other themes draw in a selection colour. In a high-contrast theme it keeps that colour when it reads
+// on the window (4.5 to 1) and otherwise takes the high-contrast ink; outside high contrast it is returned as given.
+[[nodiscard]] D2D1_COLOR_F ResolveHighContrastMark(const ThemePalette& theme, const D2D1_COLOR_F& preferred) noexcept;
+[[nodiscard]] D2D1_COLOR_F ResolveHyperlinkInk(const ThemePalette& theme, bool enabled) noexcept;
 [[nodiscard]] ToggleVisualStyle ResolveToggleVisualStyle(
     const ThemePalette& theme, bool enabled, bool hovered, bool pressed, bool focused, bool keyboardFocused, bool checked) noexcept;
 [[nodiscard]] ToggleVisualStyle ResolveToggleVisualStyle(const ThemePalette& theme,
@@ -1706,6 +2367,17 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                              float focusStrength) noexcept;
 [[nodiscard]] ComboBoxVisualStyle ResolveComboBoxVisualStyle(
     const ThemePalette& theme, ComboBoxVariant variant, bool enabled, bool hovered, bool popupOpen, bool focused, bool keyboardFocused) noexcept;
+// W10.3: the placeholder of a cell whose row the model has not got (Pending) or could not get (Failed), derived from the
+// row's opaque fill and its text: a tint in ordinary contrast (the text over the fill at 10 %, 12 % in dark, 25 % on a
+// selected row; errorText at 20 % for a failed row), a 1 DIP outline and no fill in High Contrast (GrayText, the selection
+// text on a selected row, errorText for a failed row).
+struct GridPlaceholderVisualStyle final
+{
+    D2D1_COLOR_F fill    = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+    D2D1_COLOR_F outline = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+};
+[[nodiscard]] GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
+    const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected, bool failed) noexcept;
 
 // Resolve `target` by walking the live tree under `root`; `target` is never dereferenced unless it is found there,
 // so a removed (possibly destroyed) control is a safe argument. Interactive also requires every ancestor to be
@@ -1812,6 +2484,31 @@ struct AssignAccess
             control.RouteAffectsAt(affects, static_cast<uint8_t>(site));
         return true;
     }
+    // Animated assignment (W5.2, DxUi.AnimatedAssignment.h): the control's host, its lifetime and its routing.
+    [[nodiscard]] static ControlHost* Host(const Control& control) noexcept
+    {
+        return control.GetHost();
+    }
+    [[nodiscard]] static std::weak_ptr<int> Lifetime(const Control& control) noexcept
+    {
+        return control._lifetimeToken;
+    }
+    static void Route(Control& control, Control::Affects affects) noexcept
+    {
+        control.RouteAffects(affects);
+    }
+    // An animated frame: attested paint invalidation only, no accessibility geometry mark.
+    static void InvalidateFrame(Control& control) noexcept
+    {
+        control.RequestInvalidate();
+    }
+    // An animated frame of a field that moves geometry (W5.3: a render transform or clip), before its repaint: the hit
+    // revision and UI Automation's geometry mark (Control::InvalidateHitTest), so the repaint that follows is the attested
+    // part of that geometry move.
+    static void InvalidateFrameGeometry(Control& control) noexcept
+    {
+        control.InvalidateHitTest();
+    }
 };
 // Item icon text (Grid cells, Tree rows): private-use glyphs need the icon font; letters, digits and symbols keep the
 // small UI font, which the icon font would draw as missing-glyph boxes.
@@ -1823,6 +2520,75 @@ struct AssignAccess
 // popup that took capture): capturing then would strand a gesture with no button down, or close the popup. Window-less
 // and embedded hosts, whose input the application delivers, keep capturing.
 [[nodiscard]] bool PressStillOwnsPointer(const ControlHost& host, bool rightButton) noexcept;
+// W5.8: a DxUi menu's modal loop routed the lift of touch or pen contact `pointerId` on window `hwnd` itself. The window's
+// host on this thread learns it silently (no control sees it). Returns whether the contact pressed the secondary button, or
+// nothing when that host does not track it as pressed (its press went to the menu too).
+std::optional<bool> TakeMenuLoopContactLift(HWND hwnd, uint32_t pointerId) noexcept;
+// Whether `hwnd` is the window of a DxUi window host on this thread.
+[[nodiscard]] bool IsThreadWindowHost(HWND hwnd) noexcept;
+// The touch or pen contact whose press handler opens a DxUi menu on `ownerHwnd`, or 0 (the mouse, the keyboard, a contact's
+// own end, or no host of this thread). W5.8 review 5 M-a: the contact a host of this thread (native or embedded, whatever its
+// window) is delivering now and that is still pressed; only when no host delivers anything, the one the owner window's host
+// is dispatching. `secondButton`, when given, receives whether that contact presses the secondary button.
+[[nodiscard]] uint32_t MenuLoopOpeningContact(HWND ownerHwnd, bool* secondButton = nullptr) noexcept;
+// The opening contact's lift, which the menu loop routed as the initial release: its host (the one delivering it, else the
+// owner window's) learns it silently (no control sees it). Returns whether it pressed the secondary button, or nothing when
+// that host no longer tracks it as pressed.
+std::optional<bool> TakeMenuLoopOpeningContactLift(HWND ownerHwnd, uint32_t pointerId) noexcept;
+// W5.8 review 6: a DxUi menu's modal loop ended; the popup's capture took the release of a mouse press held when it began.
+// The host delivering now (the one whose handler ran the loop, whatever it delivers), else the owner window's host on this
+// thread, forgets its held mouse press.
+void EndMenuLoopMouseHold(HWND ownerHwnd) noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only (W5.8): queues `message` and posts the replay message (WndMsg::MenuLoopDebugReplay) to `message.hwnd`. A DxUi
+// menu's modal loop that retrieves a replay message handles the oldest queued message instead, as if it had retrieved it:
+// Windows refuses to post a WM_POINTER* message, so this is how a test shows what the loop does with one it retrieves.
+// Any thread. False when the queue (8 messages) is full or the post fails. A message time of 0 takes the replay's time.
+// Diagnostics are always compiled in (DXUI_ENABLE_DIAGNOSTICS is 1), so this seam ships in every build; a replay message
+// posted from outside it while the queue is empty is dropped.
+[[nodiscard]] bool DebugPostMenuLoopMessageForTest(const MSG& message) noexcept;
+// Forgets the queued messages that no loop took.
+void DebugClearMenuLoopMessagesForTest() noexcept;
+#endif
+namespace Detail
+{
+// Tests only (W10.1): the menu popup's own row arithmetic with no window, device or focus (DxUi.Menu.cpp). It builds a popup
+// over `items` with `theme` at `dpi` as a popup's creation does, with no shadow margin, so a point in popup coordinates is a
+// point on its surface. When `lateRowHeightsDip` is not empty (one entry per item) the rows are then measured late, as
+// PrepareMenuDescriptionLayouts does for described rows: an entry above 0 is that row's height, the rows are built again
+// and the content height is taken from them. Otherwise the content height is the sum the rows give, as ComputeMenuSize's is.
+// The viewport is `menuWidthDip` by `menuHeightDip`. Every query runs the popup's own function.
+class MenuPopupRowsForTest final
+{
+public:
+    MenuPopupRowsForTest(std::span<const MenuFlyoutItem> items,
+                         const ThemePalette& theme,
+                         std::span<const float> lateRowHeightsDip,
+                         float menuWidthDip,
+                         float menuHeightDip,
+                         UINT dpi);
+    ~MenuPopupRowsForTest();
+    MenuPopupRowsForTest(const MenuPopupRowsForTest&)            = delete;
+    MenuPopupRowsForTest& operator=(const MenuPopupRowsForTest&) = delete;
+
+    [[nodiscard]] float ContentHeightDip() const noexcept;
+    [[nodiscard]] bool NeedsScrollbar() const noexcept;
+    [[nodiscard]] float ScrollExtentDip() const noexcept; // GetScrollExtent
+    [[nodiscard]] float ScrollOffsetDip() const noexcept;
+    // The offset set as it is (as the wheel, the track and the thumb set it), then ClampScrollOffset; returns the result.
+    float SetScrollOffsetDip(float offsetDip) noexcept;
+    [[nodiscard]] D2D1_RECT_F ItemRectDip(size_t index) const noexcept;                 // GetItemRect at the content width
+    [[nodiscard]] D2D1_RECT_F VisibleItemRectDip(size_t index) const noexcept;          // GetVisibleItemRect at the current offset
+    [[nodiscard]] std::optional<size_t> HitTest(D2D1_POINT_2F pointDip) const noexcept; // HitTestMenuItem
+    [[nodiscard]] size_t FirstPaintedItem() const noexcept;                             // the paint's first row at the current offset
+    // EnsureItemVisible from the current offset; returns the new offset.
+    float RevealItem(size_t index) noexcept;
+
+private:
+    struct Popup;
+    std::unique_ptr<Popup> _popup;
+};
+} // namespace Detail
 
 inline constexpr PCWSTR kNativeAccessibilityTargetProperty = L"DxUi.ControlHost";
 // Exact attached HWND lookup for library-owned modal loops; never routes child/foreign window input.

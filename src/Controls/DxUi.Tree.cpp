@@ -1,6 +1,10 @@
 #include <DxUi/Failure.h>
 
+#include "DxUi.AnimatedAssignment.h"
 #include "DxUi.Internal.h"
+#include "DxUi.LayoutTransition.h"
+#include "DxUi.PageTransition.h"
+#include "DxUi.ScrollMotion.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,11 +16,58 @@
 #include <vector>
 
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 namespace DxUi
 {
+namespace Detail
+{
+// W5.5: a Tree's rows' glide, allocated at an animated expand or collapse and freed when it settles (one allocation per
+// change from rest, none per frame). Its size does not depend on the model: the bands are inline and the recorder's item
+// buffers stay empty (the Tree uses the band rule only).
+struct TreeLayoutTransition final
+{
+    TreeLayoutTransition() noexcept                              = default;
+    TreeLayoutTransition(const TreeLayoutTransition&)            = delete;
+    TreeLayoutTransition& operator=(const TreeLayoutTransition&) = delete;
+    TreeLayoutTransition(TreeLayoutTransition&&)                 = delete;
+    TreeLayoutTransition& operator=(TreeLayoutTransition&&)      = delete;
+    ~TreeLayoutTransition()                                      = default;
+
+    LayoutTransitionRecorder recorder;
+    uint64_t itemId   = 0u; // the newest toggled item
+    uint64_t rowCount = 0u; // the model's rows after the newest change: any other count means the model moved on, and it lands
+    // Set during the tree's own toggle (its delegate call): the publication it causes leaves the glide to the toggle, which
+    // continues it from where the rows are (BeginTreeExpansionAnimation) instead of landing it.
+    bool toggling = false;
+    // The newest collapse's visible removed rows: one picture made before the model changed (W5.6's snapshot), drawn by the
+    // Ghost band, released at settle, on the next toggle that glides, detach, the first paint after a device change (L2: no
+    // hook tells the tree of it sooner) and destruction.
+    PageSnapshot ghost;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> ghostContext;
+    float ghostContentTopDip    = 0.0f; // the picture's top in content coordinates (scroll 0) at the change
+    float ghostContentBottomDip = 0.0f; // the bottom of what it shows (the viewport's bottom, or the rows below), likewise
+    float ghostDeltaDip         = 0.0f; // from the top of the rows below the picture, as drawn, to the picture's top
+};
+// M1: a collapse's picture as MakeCollapseGhost makes it, before the delegate is asked. The glide adopts it only when the
+// collapse glides (BeginTreeExpansionAnimation); on every other return it goes with the toggle, so a refused or failed
+// collapse keeps nothing and leaves the glide in flight, and its picture, as they were.
+struct TreeCollapsePicture final
+{
+    PageSnapshot shot;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context; // the glide's own context when it has one (no new context per toggle)
+    float contentTopDip    = 0.0f;
+    float contentBottomDip = 0.0f;
+    uint64_t rowsEnd       = 0u;
+};
+void TreeLayoutTransitionDeleter::operator()(TreeLayoutTransition* transition) const noexcept
+{
+    delete transition;
+}
+} // namespace Detail
+
 namespace
 {
 using TreeModelQueryGuard = BorrowedControlModelGuard<Tree, ITreeModel>;
@@ -32,6 +83,136 @@ constexpr float kTreeBadgeHorizontalPaddingDip  = 16.0f;
 constexpr float kTreeContentInsetDip            = 2.0f;
 constexpr size_t kTreeBadgeWidthCacheMaxEntries = 64u;
 
+// The Tree's rows on the list extents (W10.1): uniform, no state, built on the stack for each call and allocating nothing.
+// A row's top does not depend on the count (the extents continue past it with rows of the same height), so a caller with no
+// count at hand gives none; extents, hit tests and spans give the model's count.
+[[nodiscard]] Detail::ListExtents TreeRows(float rowHeightDip, uint64_t itemCount = Detail::kListExtentsMaxCount) noexcept
+{
+    return Detail::ListExtents(itemCount, static_cast<double>(rowHeightDip));
+}
+
+// A row's top on screen: its offset in the content (the list's TopOf, exactly index times the row height) less the scroll,
+// both in double so content beyond 2^24 DIP keeps every pixel (W5.7), and only the on-screen difference narrowed to float.
+[[nodiscard]] float TreeRowTopDip(float viewportTopDip, const Detail::ListExtents& rows, uint64_t visibleIndex, double scrollDip) noexcept
+{
+    return viewportTopDip + static_cast<float>(rows.TopOf(visibleIndex) - scrollDip);
+}
+
+// The rows Paint visits: from the row at the scroll offset, those that meet the viewport laid from that row's top, and one
+// row more (as before W10.1: the span paints one row past the viewport). Nothing at or past the end.
+[[nodiscard]] VisibleSpan TreeVisibleSpan(const Detail::ListExtents& rows, double scrollDip, float viewportDip) noexcept
+{
+    VisibleSpan span{};
+    if (rows.Count() == 0u || rows.DefaultExtent() <= 0.0 || viewportDip <= 0.0f)
+        return span;
+    const double clamped = (std::max)(0.0, scrollDip);
+    if (clamped >= rows.Total())
+    {
+        span.beginIndex = rows.Count();
+        span.endIndex   = rows.Count();
+        return span;
+    }
+    const uint64_t first                   = rows.ItemAt(clamped).index;
+    const double firstTop                  = rows.TopOf(first);
+    const Detail::ListExtents::Range range = rows.ItemsIn(firstTop, static_cast<double>(viewportDip), 0.0, rows.DefaultExtent());
+    span.beginIndex                        = range.first;
+    span.endIndex                          = range.end;
+    span.offsetDip                         = static_cast<float>(clamped - firstTop);
+    return span;
+}
+
+// W5.5 round 3 (finding 4): whether a control is shown: it and every logical ancestor visible, and each page a PageHost holds
+// its current one (not the page it is changing away from). A hidden control is not ticked, so a glide started there would hold
+// its picture until shown again.
+[[nodiscard]] bool IsShownInHost(const Control& control) noexcept
+{
+    for (const Control* walk = &control; walk;)
+    {
+        if (! walk->IsVisible())
+            return false;
+        const Control* const parent = ControlModelQueryAccess::LogicalParent(*walk);
+        if (const auto* const pages = dynamic_cast<const PageHost*>(parent); pages && pages->GetPage() != walk)
+            return false;
+        walk = parent;
+    }
+    return true;
+}
+
+// W5.5: a glide offset as drawn, on whole device pixels, so a moving row's text keeps the pixel phase it has at rest.
+[[nodiscard]] float SnapToDevicePixels(float dip, float pixelsPerDip) noexcept
+{
+    return pixelsPerDip > 0.0f && std::isfinite(dip) ? std::round(dip * pixelsPerDip) / pixelsPerDip : dip;
+}
+
+// W5.5: a band's offset as the Tree draws it: a drawer stops at its place. The spring's overshoot past rest (about 2 % of
+// the distance with spring.spatial) is not drawn: inserted rows would part from the row above them, and the rows below a
+// removal would slide under the row above. Round 5 (fourth review, finding 3): every band is drawn on the side of its start
+// (LayoutBandSample::start), as round 4 drew the scroll band: an insertion moves the rows below from above their place, a
+// removal from below it, and a merged band from where its sum started (an expansion that reverses a collapse of more rows
+// starts below its place; a band of the kind's side drew it at 0, and the rows below jumped).
+[[nodiscard]] float DrawnBandOffset(const Detail::LayoutBandSample& sample) noexcept
+{
+    const bool fromAbove = sample.start < 0.0f;
+    return fromAbove ? (std::min)(sample.offset, 0.0f) : (std::max)(sample.offset, 0.0f);
+}
+
+// The drawn offset of row `index` at nowUs, on whole device pixels: what Paint (SampleTreeGlide) moves it by.
+[[nodiscard]] float DrawnRowOffset(const Detail::LayoutTransitionRecorder& recorder, uint64_t index, uint64_t nowUs, float pixelsPerDip) noexcept
+{
+    std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
+    const size_t count = recorder.SampleBands(nowUs, bands);
+    float sum          = 0.0f;
+    for (size_t band = 0u; band < count && bands[band].from <= index; ++band)
+        sum += DrawnBandOffset(bands[band]);
+    return SnapToDevicePixels(sum, pixelsPerDip);
+}
+
+// Whether every band is drawn within `distanceDip` of rest: past its first arrival a drawer shows nothing more, so the
+// glide lands then (its overshoot and return would ask frames that draw the same pixels).
+[[nodiscard]] bool DrawnBandsAtRest(const Detail::LayoutTransitionRecorder& recorder, uint64_t nowUs, float distanceDip) noexcept
+{
+    std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
+    const size_t count = recorder.SampleBands(nowUs, bands);
+    for (size_t band = 0u; band < count; ++band)
+        if (std::abs(DrawnBandOffset(bands[band])) > distanceDip)
+            return false;
+    return true;
+}
+
+// W5.5: the glide as Paint draws it at nowUs (TreeGlideGeometry). One sample of the bands per paint; each segment's offset is
+// the running sum of the drawn band offsets before it, in band order, rounded to device pixels (DrawnRowOffset, which
+// MakeCollapseGhost draws with). The collapse's picture moves with the rows below it.
+[[nodiscard]] TreeGlideGeometry SampleTreeGlide(const Detail::TreeLayoutTransition& glide,
+                                                const Detail::ListExtents& rows,
+                                                float contentTopDip,
+                                                double scrollDip,
+                                                float pixelsPerDip,
+                                                uint64_t nowUs) noexcept
+{
+    TreeGlideGeometry geometry;
+    geometry.bandCount = glide.recorder.SampleBands(nowUs, geometry.bands);
+    float sum          = 0.0f;
+    for (size_t band = 0u; band < geometry.bandCount; ++band)
+    {
+        Detail::LayoutBandSample& sample = geometry.bands[band];
+        sample.offset                    = DrawnBandOffset(sample);
+        sum += sample.offset;
+        geometry.offsetDip[band + 1u] = SnapToDevicePixels(sum, pixelsPerDip);
+        // M2: the band's clip top, and the largest of those before it: a band inside another's revealed range keeps its clip.
+        const float clipTop            = TreeRowTopDip(contentTopDip, rows, sample.from, scrollDip) + geometry.offsetDip[band];
+        geometry.clipTopDip[band + 1u] = band == 0u ? clipTop : (std::max)(geometry.clipTopDip[band], clipTop);
+        if (sample.kind != Detail::LayoutBandKind::Ghost || ! glide.ghost.bitmap)
+            continue;
+        geometry.ghostSegment      = band + 1u;
+        geometry.ghostClipTop      = geometry.clipTopDip[band + 1u];
+        geometry.ghostRowsBelowTop = TreeRowTopDip(contentTopDip, rows, sample.key, scrollDip) + geometry.offsetDip[band + 1u];
+        const D2D1_RECT_F& shot    = glide.ghost.rectDip;
+        const float top            = geometry.ghostRowsBelowTop + glide.ghostDeltaDip;
+        geometry.ghostDest         = Detail::LayoutRect{shot.left, top, shot.right, top + (shot.bottom - shot.top)};
+    }
+    return geometry;
+}
+
 struct TreeResolvedRowVisuals final
 {
     D2D1_COLOR_F fill      = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
@@ -44,11 +225,6 @@ struct TreeResolvedRowVisuals final
     bool showFocus         = false;
     bool usesRainbow       = false;
 };
-
-[[nodiscard]] float ClampScroll(float value, float extent) noexcept
-{
-    return extent <= 0.0f ? 0.0f : (std::clamp)(value, 0.0f, extent);
-}
 
 [[nodiscard]] float ResolveDensityScaledTreeMetricDip(float baseDip, float minimumDip, Density density) noexcept
 {
@@ -140,52 +316,6 @@ thread_local bool t_lookupProbeReached       = false;
 std::atomic<uint8_t> g_debugIdLookup{static_cast<uint8_t>(Tree::DebugIdLookup::Index)};
 std::atomic<size_t> g_debugIdLookupMismatches{0u};
 #endif
-
-// Exchanges two records member by member: no copy, no move, no allocation. Keep in step with TreeItemData.
-void SwapTreeItems(TreeItemData& first, TreeItemData& second) noexcept
-{
-    std::swap(first.id, second.id);
-    first.parentId.swap(second.parentId);
-    first.text.swap(second.text);
-    first.iconText.swap(second.iconText);
-    first.badgeText.swap(second.badgeText);
-    first.tooltipText.swap(second.tooltipText);
-    std::swap(first.depth, second.depth);
-    std::swap(first.hasChildren, second.hasChildren);
-    std::swap(first.expanded, second.expanded);
-    std::swap(first.badgeTone, second.badgeTone);
-    std::swap(first.badgeIsDot, second.badgeIsDot);
-}
-
-// A new empty record at the end. Growth swaps the records already there into fresh ones, so none is copied or moved.
-TreeItemData& AppendTreeRecord(std::vector<TreeItemData>& records)
-{
-    if (records.size() == records.capacity())
-    {
-        std::vector<TreeItemData> grown(0u);
-        grown.reserve((std::max<size_t>)(8u, records.capacity() * 2u));
-        for (TreeItemData& record : records)
-            SwapTreeItems(grown.emplace_back(), record);
-        records.swap(grown);
-    }
-    return records.emplace_back();
-}
-
-// Sorted (id, row) pairs of rows in visible order; a repeated id keeps each of its rows, its first row first.
-void BuildIdRowPairs(std::span<const uint64_t> orderedIds, std::vector<std::pair<uint64_t, size_t>>& pairs)
-{
-    pairs.clear();
-    pairs.reserve(orderedIds.size());
-    for (size_t row = 0u; row < orderedIds.size(); ++row)
-        pairs.emplace_back(orderedIds[row], row);
-    std::ranges::sort(pairs);
-}
-
-[[nodiscard]] std::optional<size_t> FindIndexedItem(std::span<const std::pair<uint64_t, size_t>> index, uint64_t id) noexcept
-{
-    const auto found = std::lower_bound(index.begin(), index.end(), id, [](const auto& entry, uint64_t value) { return entry.first < value; });
-    return found != index.end() && found->first == id ? std::optional(found->second) : std::nullopt;
-}
 
 // Whether two selections hold the same items, whatever their order: a model that only moved rows changes no selection.
 [[nodiscard]] bool SameSelectedItems(std::span<const uint64_t> first, std::span<const uint64_t> second)
@@ -449,9 +579,11 @@ void Tree::CancelRowPointerGesture(ControlHost* host) noexcept
     ClearReorderDrag();
     _singleClickInvokeItemId.reset();
     _rowGesture = RowPointerGestureKind::None;
-    if (releaseCapture && host && host->GetCapturedControl() == this)
+    // From a setter, a key or a model change too (no pointer event): whichever capture holds the gesture, a touch or pen
+    // contact's slot or the host's (W5.8).
+    if (releaseCapture && host)
     {
-        host->ReleaseMouseCapture();
+        ControlCaptureAccess::ReleaseCaptureOf(*host, *this);
     }
 }
 
@@ -598,6 +730,7 @@ std::optional<TreeDrop> Tree::ResolveReorderDrop(D2D1_POINT_2F point, size_t& ta
 void Tree::UpdateReorderDrop(ControlHost& host, D2D1_POINT_2F point) noexcept
 {
     const Failure::Scope outerFailureScope;
+    _reorderPointer = point;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     size_t targetIndex                 = 0u;
     const std::optional<TreeDrop> drop = ResolveReorderDrop(point, targetIndex);
@@ -643,8 +776,22 @@ void Tree::InvalidateTreeTextMeasurementCaches() const noexcept
 void Tree::PropagateHost(ControlHost* host) noexcept
 {
     if (GetHost() != host)
+    {
         InvalidateTreeTextMeasurementCaches();
+        // W5.5: a glide (and its ghost, a picture of the old host's device) does not follow the Tree to another host.
+        ClearTreeExpansionAnimation();
+        _lastPaintTranslation.reset();
+    }
     Control::PropagateHost(host);
+}
+
+void Tree::OnHidden() noexcept
+{
+    // W5.5 (round 2b): a hidden control is not ticked, so a glide in flight would hold its picture (a bitmap of the viewport's
+    // rows and its device context) until the tree is shown again. It lands now, as at reduced motion: shown again, the rows are
+    // at rest. The next paint rebuilds nothing for it.
+    ClearTreeExpansionAnimation();
+    Control::OnHidden();
 }
 
 void Tree::SetEmptyStateText(std::wstring text)
@@ -669,8 +816,14 @@ void Tree::SetModel(ITreeModel* model) noexcept
     if (lifetime.expired() || _modelRevision != revision)
         return;
     // Non-owning pointer assignment. Caller responsible for model lifetime.
-    _model                    = model;
-    _wheelDeltaRemainder      = 0.0f;
+    _model = model;
+    if (_scrollFeel)
+    {
+        _scrollFeel->vertical.Snap(_verticalScrollDip);
+        // W5.7 re-review L-g: a touch press made on the old model replays no tap on this one at its release; it may still pan.
+        if (_scrollFeel->pan.state == Detail::ScrollPan::State::Pending)
+            _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
+    }
     _verticalScrollbarHotPart = ScrollbarHotPart::None;
     _dragVerticalThumb        = false;
     _dragThumbOffsetDip       = 0.0f;
@@ -813,15 +966,38 @@ void Tree::NotifyDataChanged()
     }
     if (! modelGuard.IsCurrent())
         return;
+    // W10.1 scroll anchoring: rows inserted or removed above the viewport leave the rows in view where they were. The first
+    // row the last Paint drew is looked up once by id; when it moved, the offset moves by the distance between its old and
+    // new tops (so a scroll since that paint is kept). Not found: only the clamp, as before. Only at rest: a wheel spring,
+    // fling, bounce or pan owns the offset (its next frame would overwrite the move or stop on it), so then only the clamp.
+    // The tree's own expand and collapse clear the anchor before their delegate call (RequestExpandedState).
+    if (const std::optional<ScrollAnchor> anchor = std::exchange(_scrollAnchor, std::nullopt);
+        anchor && model && anchor->bindingRevision == _modelBindingRevision &&
+        (! _scrollFeel || _scrollFeel->vertical.GetPhase() == Detail::ScrollAxisMotion::Phase::Rest))
+    {
+        const std::optional<size_t> anchorIndex = LookupVisibleIndex(anchor->itemId);
+        if (! modelGuard.IsCurrent())
+            return;
+        if (anchorIndex)
+        {
+            if (*anchorIndex != anchor->visibleIndex)
+            {
+                const Detail::ListExtents rows = TreeRows(_rowHeightDip);
+                _verticalScrollDip             = Detail::ListOffsetForAnchor(
+                    rows,
+                    Detail::ListAnchor{static_cast<uint64_t>(*anchorIndex), _verticalScrollDip - rows.TopOf(static_cast<uint64_t>(anchor->visibleIndex))});
+            }
+            _scrollAnchor = ScrollAnchor{anchor->itemId, *anchorIndex, anchor->bindingRevision};
+        }
+    }
     ClampScrollOffset();
     if (! modelGuard.IsCurrent())
         return;
-    const float scrollableExtent = GetVerticalScrollableExtent();
+    const double scrollableExtent = GetVerticalScrollableExtent();
     if (! modelGuard.IsCurrent())
         return;
-    if (scrollableExtent <= 0.0f)
+    if (scrollableExtent <= 0.0)
     {
-        _wheelDeltaRemainder      = 0.0f;
         _verticalScrollbarHotPart = ScrollbarHotPart::None;
         _dragVerticalThumb        = false;
         _dragThumbOffsetDip       = 0.0f;
@@ -829,7 +1005,7 @@ void Tree::NotifyDataChanged()
 
     if (! modelGuard.IsCurrent())
         return;
-    if (_treeExpansionAnimation && (! model || _treeExpansionAnimation->afterCount != model->GetVisibleItemCount()))
+    if (_layoutTransition && ! _layoutTransition->toggling && (! model || _layoutTransition->rowCount != model->GetVisibleItemCount()))
     {
         if (! modelGuard.IsCurrent())
             return;
@@ -1195,25 +1371,30 @@ try
         return true;
     }
 
-    // The rows before the change: their ids and, for a collapse, whole records of the rows it takes away (W2.6).
-    constexpr size_t maximumAnimatedRows = 4096u;
-    ControlHost* const animationHost     = GetHost();
-    bool animate                         = animationHost && ! animationHost->GetTheme().reducedMotion && count <= maximumAnimatedRows;
-    std::optional<ExpansionRows> before;
-    if (animate)
+    // W5.5: no row is captured or copied. A collapse first renders its visible removed rows into one picture (its ghost),
+    // since the model no longer has them after the change; after the change the rows below glide by the rows it inserted or
+    // removed, on the shared recorder's band rule.
+    ControlHost* const animationHost = GetHost();
+    // Round 3 (finding 4): a Tree that is not shown starts no glide and makes no picture; shown again, its rows are at rest.
+    const bool animate = animationHost && ! animationHost->GetTheme().reducedMotion && IsShownInHost(*this);
+    Detail::TreeCollapsePicture picture; // adopted only when the collapse glides (M1)
+    if (animate && ! expanded)
     {
-        try
-        {
-            before.emplace();
-            animate = CaptureExpansionRows(item.id, ! expanded, before.value());
-        }
-        catch (const std::bad_alloc&)
-        {
-            Failure::FailAllocation();
-        }
+        static_cast<void>(MakeCollapseGhost(*animationHost, visibleIndex, item.depth, picture));
         if (! guard.IsCurrent())
             return false;
-        animate = animate && before && before->ids.size() == count;
+    }
+    // Round 5 (fourth review, finding 2): the row after the toggled one before the toggle. A glide follows the publication only
+    // when that row is where the toggle alone puts it: a delegate may move other rows in the same publication.
+    std::optional<uint64_t> nextIdBefore;
+    bool runEmptyBefore = true; // the toggled item showed no row of its own before the toggle
+    if ((animate || _layoutTransition) && visibleIndex + 1u < count)
+    {
+        TreeItemData nextBefore;
+        if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex + 1u, nextBefore); }) || ! guard.IsCurrent())
+            return false;
+        nextIdBefore   = nextBefore.id;
+        runEmptyBefore = nextBefore.depth <= item.depth;
     }
 
     const std::weak_ptr<int> selfLifetime = GetLifetimeToken();
@@ -1226,9 +1407,16 @@ try
     }
     if (selfLifetime.expired() || ! guard.IsCurrent())
         return false;
+    // The tree's own expand and collapse keep their behaviour from before W10.1: the publication they cause anchors nothing.
+    _scrollAnchor.reset();
     ITreeDelegate* const delegate       = _delegate;
     const uint64_t revisionBeforeToggle = _modelRevision;
-    const bool toggled                  = TryControlCallback([&] { delegate->OnTreeToggleExpanded(item.id, expanded); });
+    const double scrollBeforeToggle     = _verticalScrollDip; // round 3: a clamp by the publication is part of the change
+    if (_layoutTransition)
+        _layoutTransition->toggling = true;
+    const bool toggled = TryControlCallback([&] { delegate->OnTreeToggleExpanded(item.id, expanded); });
+    if (! selfLifetime.expired() && _layoutTransition)
+        _layoutTransition->toggling = false;
     // The delegate may have changed the rows without publishing them: an id index built before it no longer answers.
     if (! selfLifetime.expired() && guard.IsBindingCurrent())
         ForgetVisibleIdIndexBuiltAt(revisionBeforeToggle);
@@ -1236,54 +1424,78 @@ try
     {
         return false;
     }
-    // The rows after the change, ids only. They also answer lookups, the one below included, for a default-lookup model.
     const size_t afterCount = model->GetVisibleItemCount();
     if (! guard.IsCurrent())
         return false;
-    std::optional<ExpansionRows> after;
-    if (animate && afterCount <= maximumAnimatedRows)
-    {
-        try
-        {
-            after.emplace();
-            animate = CaptureExpansionRows(item.id, false, after.value());
-            if (animate && guard.IsCurrent() && after->ids.size() == afterCount && _modelLookupKind == ModelLookupKind::Default &&
-                ! (_visibleIdIndexCache.valid && _visibleIdIndexCache.revision == _modelRevision && _visibleIdIndexCache.rowCount == afterCount))
-                BuildVisibleIdIndex(after->ids);
-        }
-        catch (const std::bad_alloc&)
-        {
-            Failure::FailAllocation();
-        }
-        if (! guard.IsCurrent())
-            return false;
-        animate = animate && after && after->ids.size() == afterCount;
-    }
-    else
-        animate = false;
-    // A delegate usually publishes its edit with NotifyDataChanged before it returns: the rows then slide from the order
-    // captured before the callback to the order after it. A delegate that applies the edit later animates nothing.
+    // A delegate usually publishes its edit with NotifyDataChanged before it returns: the rows then glide from where they were
+    // drawn to the layout after it. A delegate that applies the edit later animates nothing.
+    std::optional<size_t> currentIndex;
     if (_modelRevision != revisionBeforeToggle)
     {
         // A published answer is the result: the request succeeded only when the item now has the requested state. A
         // refused toggle leaves its chevron where the model put it.
-        const auto currentIndex = LookupVisibleIndex(item.id);
+        currentIndex = LookupVisibleIndex(item.id);
         TreeItemData current;
-        if (! guard.IsCurrent() || ! currentIndex || ! TryControlCallback([&] { ReadTreeItem(*model, *currentIndex, current); }) || ! guard.IsCurrent())
-            return false;
-        if (current.id != item.id || ! current.hasChildren || current.expanded != expanded)
+        if (! guard.IsCurrent() || ! currentIndex || ! TryControlCallback([&] { ReadTreeItem(*model, *currentIndex, current); }) || ! guard.IsCurrent() ||
+            current.id != item.id || ! current.hasChildren || current.expanded != expanded)
         {
+            // M1: a refused or failed toggle changes nothing: no chevron turns (nor one for an item that is gone) and its
+            // picture goes with this call. A glide in flight goes on, unless the count moved (round 3: it cannot follow that).
             std::erase_if(_expanderAnimations, [&](const ExpanderAnimationState& animation) { return animation.itemId == item.id; });
+            if (afterCount != count)
+                ClearTreeExpansionAnimation();
             return false;
         }
     }
-    if (animate)
-        BeginTreeExpansionAnimation(item.id, expanded, before.value(), after.value());
-    else
+    // The rows glide only when the item kept its row and the count moved the way the toggle moves it; any other edit lands.
+    // A delegate that hid the Tree (or an ancestor) leaves nothing to glide either.
+    bool glides =
+        animate && currentIndex == std::optional<size_t>(visibleIndex) && (expanded ? afterCount > count : afterCount < count) && IsShownInHost(*this);
+    if (glides && expanded && nextIdBefore)
     {
-        ClearTreeExpansionAnimation();
-        std::erase_if(_expanderAnimations, [&](const ExpanderAnimationState& animation) { return animation.itemId == item.id; });
+        // Round 5 (fourth review, finding 2): an expansion inserted its rows only when the row after the item moved down by
+        // exactly their count (an accordion that also collapsed a folder below moved it by less): any other publication lands.
+        const size_t moved = visibleIndex + 1u + (afterCount - count);
+        TreeItemData nextAfter;
+        if (! TryControlCallback([&] { ReadTreeItem(*model, moved, nextAfter); }) || ! guard.IsCurrent())
+            return false;
+        glides = nextAfter.id == *nextIdBefore;
     }
+    if (glides)
+    {
+        BeginTreeExpansionAnimation(*animationHost, item.id, visibleIndex, count, afterCount, scrollBeforeToggle, &picture);
+        if (selfLifetime.expired() || ! guard.IsCurrent())
+            return false;
+    }
+    else if (_layoutTransition)
+    {
+        // Round 3 (finding 2): a toggle that changes no row leaves a glide in flight and its picture as they are: one that
+        // published nothing and kept the count (a delegate that applies the edit later), or a published toggle of an empty
+        // folder (it kept its row and the count, and the row after it is not nested in it). Round 4 (third review, finding 4):
+        // any other toggle may have changed the rows while keeping the count (an accordion that collapses another folder of as
+        // many rows), and the glide cannot follow that: the rows land, as for a count that moved.
+        bool keeps = afterCount == count;
+        if (keeps && _modelRevision != revisionBeforeToggle)
+        {
+            keeps = currentIndex == std::optional<size_t>(visibleIndex);
+            TreeItemData next;
+            if (keeps && visibleIndex + 1u < afterCount)
+            {
+                if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex + 1u, next); }) || ! guard.IsCurrent())
+                    return false;
+                keeps = next.depth <= item.depth;
+                // Round 5 (fourth review, finding 2): and only a toggle that changed no row: the item showed none of its own
+                // before (a collapse of a folder whose rows were shown always moves the count, unless the delegate opened
+                // another as tall) and the row after it is the one that was there.
+                keeps = keeps && runEmptyBefore && nextIdBefore == std::optional<uint64_t>(next.id);
+            }
+            else if (keeps)
+                keeps = ! nextIdBefore; // no row after it then either
+        }
+        if (! keeps)
+            ClearTreeExpansionAnimation();
+    }
+    // The chevron still turns, as before W5.5; only a refused toggle (above) or reduced motion stops it.
     RefreshAccessibilitySnapshot();
     return ! selfLifetime.expired() && guard.ResumeAfterCallback();
 }
@@ -1320,7 +1532,18 @@ TreeItemLayoutMetrics Tree::GetItemLayoutMetrics(const ControlHost& host, size_t
 #if DXUI_ENABLE_DIAGNOSTICS
 float Tree::DebugGetVerticalScrollDip() const noexcept
 {
+    return static_cast<float>(_verticalScrollDip);
+}
+
+double Tree::DebugGetVerticalScrollOffsetDip() const noexcept
+{
     return _verticalScrollDip;
+}
+
+void Tree::DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept
+{
+    _verticalScrollDip = verticalScrollDip;
+    ClampScrollOffset();
 }
 
 size_t Tree::DebugGetFirstVisibleIndex() const noexcept
@@ -1335,7 +1558,7 @@ std::optional<size_t> Tree::DebugGetSelectedVisibleIndex() const noexcept
 
 std::optional<uint64_t> Tree::DebugGetExpansionAnimationItemId() const noexcept
 {
-    return _treeExpansionAnimation && _treeExpansionAnimation->active ? std::optional<uint64_t>(_treeExpansionAnimation->itemId) : std::nullopt;
+    return HasActiveTreeExpansionAnimation() ? std::optional<uint64_t>(_layoutTransition->itemId) : std::nullopt;
 }
 
 float Tree::DebugGetExpansionProgress(uint64_t nowTickMs) const noexcept
@@ -1350,7 +1573,8 @@ float Tree::DebugGetExpanderProgress(uint64_t itemId, bool expanded, uint64_t no
 
 std::span<const TreeItemData> Tree::DebugGetExpansionRecords() const noexcept
 {
-    return _treeExpansionAnimation ? std::span<const TreeItemData>(_treeExpansionAnimation->removedItems) : std::span<const TreeItemData>();
+    // W5.5: no row record is kept (a collapse's removed rows are one picture), so this is always empty.
+    return std::span<const TreeItemData>();
 }
 
 void Tree::DebugSetIdLookup(DebugIdLookup mode) noexcept
@@ -1477,7 +1701,7 @@ void Tree::Paint(ControlHost& host) const
     // Transitions paint at the host's animation clock, the time of its latest tick.
     const uint64_t nowTickMs = host.GetAnimationTickMs();
     // Reduced motion schedules no frames, so it never paints a transition: the rows stand in their final places at once.
-    const bool animateTreeExpansion                 = ! theme.reducedMotion && HasActiveTreeExpansionAnimation();
+    const bool animateTreeExpansion                 = ! theme.reducedMotion && HasActiveTreeExpansionAnimation() && _layoutTransition->rowCount == itemCount;
     const std::optional<size_t> hoveredVisibleIndex = _hoveredVisibleIndex;
     // Whether this paint draws a row whose chevron still turns (W3.4): only those keep the Tree's ticks.
     bool paintedTurningChevron = false;
@@ -1487,66 +1711,60 @@ void Tree::Paint(ControlHost& host) const
             return animation.itemId == itemId && ElapsedTickMs(animation.startTickMs, nowTickMs) < _treeExpanderAnimationDurationMs;
         });
     };
-    TreeItemData item;
-    const VisibleSpan span =
-        ComputeVisibleSpan(static_cast<uint64_t>(itemCount), _rowHeightDip, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+    // One row record per thread, reused from paint to paint: its strings keep their storage, so a model that assigns into
+    // them (rather than replacing the record) lets a repaint allocate nothing (W5.6: FX11's whole-view frames).
+    thread_local TreeItemData paintItem;
+    TreeItemData& item = paintItem;
+    // Before each GetVisibleItem call every field goes back to its declared default, so a field the model leaves unset reads
+    // as its default, never as a value a row of this or another tree left there. Strings are cleared (their storage stays: a
+    // model that assigns allocates nothing). This must name every field of TreeItemData: a field added there is reset here.
+    const auto resetItem = [](TreeItemData& record) noexcept
+    {
+        record.id = 0u;
+        record.parentId.reset();
+        record.text.clear();
+        record.iconText.clear();
+        record.badgeText.clear();
+        record.tooltipText.clear();
+        record.depth       = 0u;
+        record.hasChildren = false;
+        record.expanded    = false;
+        record.badgeTone   = AdornmentTone::Accent;
+        record.badgeIsDot  = false;
+    };
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    const VisibleSpan span         = TreeVisibleSpan(rows, _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+    _scrollAnchor.reset(); // the first row read below becomes the anchor
     // Rows sit at whole-row positions offset by the scroll, so after a thumb drag the first and last visible rows straddle
     // the viewport's edges: the rows, and those an expansion moves, are clipped to it so none paints over the frame or
     // outside the tree. A wholly visible row, focus ring included, lies inside the viewport and is unchanged.
     auto* const dc = host.GetDeviceContext();
     if (dc)
     {
+        // W5.5: where a collapse's ghost, rendered at the change outside paint, is placed. In DIPs: under a translated subtree
+        // painted at device scale (W5.13) the context's world holds the pixel scale, which DipWorld takes back out.
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
+        world                  = PaintExtentAccess::DipWorld(host, world);
+        const bool translation = world._11 == 1.0f && world._12 == 0.0f && world._21 == 0.0f && world._22 == 1.0f;
+        _lastPaintTranslation  = translation ? std::optional(D2D1::Point2F(world._31, world._32)) : std::nullopt;
         dc->PushAxisAlignedClip(contentRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
-    for (uint64_t visibleIndex = span.beginIndex; visibleIndex < span.endIndex; ++visibleIndex)
+    // One row at its layout place moved by `offsetDip`, drawn with `rowAlpha`; false when the model call failed or retired the
+    // tree (the caller returns).
+    const auto paintRow = [&](uint64_t visibleIndex, float offsetDip, float rowAlpha) -> bool
     {
-        if (! TryControlCallback([&] { model->GetVisibleItem(static_cast<size_t>(visibleIndex), item); }))
-        {
-            if (dc)
-                dc->PopAxisAlignedClip();
-            return;
-        }
-        if (! guard.IsCurrent())
-        {
-            if (dc)
-                dc->PopAxisAlignedClip();
-            return;
-        }
-        float rowTopDip = contentRect.top + (static_cast<float>(visibleIndex) * _rowHeightDip) - _verticalScrollDip;
-        float rowAlpha  = 1.0f;
-
-        if (animateTreeExpansion)
-        {
-            const auto& animation        = _treeExpansionAnimation.value();
-            const float progress         = GetTreeExpansionProgress(nowTickMs);
-            const auto beforeIndex       = FindIndexedItem(animation.beforeIndex, item.id);
-            const auto afterParentIndex  = animation.afterParent;
-            const auto beforeParentIndex = animation.beforeParent;
-            if (beforeIndex.has_value())
-            {
-                const float beforeTopDip = contentRect.top + (static_cast<float>(beforeIndex.value()) * _rowHeightDip) - _verticalScrollDip;
-                rowTopDip                = Lerp(beforeTopDip, rowTopDip, progress);
-            }
-            else if (animation.toExpanded && beforeParentIndex.has_value() && afterParentIndex.has_value())
-            {
-                const float collapsedTopDip = contentRect.top + (static_cast<float>(beforeParentIndex.value() + 1u) * _rowHeightDip) - _verticalScrollDip;
-                rowTopDip                   = Lerp(collapsedTopDip, rowTopDip, progress);
-                rowAlpha                    = progress;
-            }
-        }
-
+        resetItem(item);
+        if (! TryControlCallback([&] { model->GetVisibleItem(static_cast<size_t>(visibleIndex), item); }) || ! guard.IsCurrent())
+            return false;
+        if (visibleIndex == span.beginIndex)
+            _scrollAnchor = ScrollAnchor{item.id, static_cast<size_t>(visibleIndex), _modelBindingRevision}; // W10.1: read anyway, kept
+        const float rowTopDip              = TreeRowTopDip(contentRect.top, rows, visibleIndex, _verticalScrollDip) + offsetDip;
         const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, item);
         if (! guard.IsCurrent())
-        {
-            if (dc)
-                dc->PopAxisAlignedClip();
-            return;
-        }
+            return false;
         if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
-        {
-            continue;
-        }
-
+            return true;
         const bool selected          = IsItemSelected(item.id);
         const bool current           = _focusedItemId && _focusedItemId.value() == item.id;
         const bool hovered           = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
@@ -1569,60 +1787,89 @@ void Tree::Paint(ControlHost& host) const
                     _typographyOverride,
                     _appearance.neutralDecorations,
                     g_treeNominalTextBox ? &nominal : nullptr);
-    }
-
-    if (animateTreeExpansion && _treeExpansionAnimation.has_value() && ! _treeExpansionAnimation->toExpanded)
+        return true;
+    };
+    // W5.5: the rows' glide on the shared recorder's bands. The rows between two bands' first rows form a segment that one
+    // offset moves (the sum of the bands before it, sampled once per paint); a segment shows the rows of the final layout that
+    // meet the viewport moved back by that offset, so a row that was below the viewport glides in and none pops. The rows a
+    // band moves are clipped at the bottom of the row before its first: revealed rows slide out from under that row, and a
+    // collapse's ghost slides in under it. Hit testing and UI Automation keep the final layout.
+    if (animateTreeExpansion && dc && _layoutTransition->ghostContext)
     {
-        const auto& animation        = _treeExpansionAnimation.value();
-        const auto beforeParentIndex = animation.beforeParent;
-        const auto afterParentIndex  = animation.afterParent;
-        if (beforeParentIndex.has_value() && afterParentIndex.has_value())
+        // A ghost made on another device (lost, recreated or replaced) cannot be drawn: it goes, the rows still glide.
+        wil::com_ptr_nothrow<ID2D1Device> frameDevice, ghostDevice;
+        dc->GetDevice(frameDevice.put());
+        _layoutTransition->ghostContext->GetDevice(ghostDevice.put());
+        if (frameDevice.get() != ghostDevice.get())
         {
-            const float progress             = GetTreeExpansionProgress(nowTickMs);
-            const size_t descendantCount     = animation.removedItems.size();
-            const float collapseTargetTopDip = contentRect.top + (static_cast<float>(afterParentIndex.value() + 1u) * _rowHeightDip) - _verticalScrollDip;
-            for (size_t offset = 0u; offset < descendantCount; ++offset)
+            _layoutTransition->ghost = Detail::PageSnapshot{};
+            _layoutTransition->ghostContext.reset();
+        }
+    }
+    const TreeGlideGeometry glide =
+        animateTreeExpansion
+            ? SampleTreeGlide(*_layoutTransition, rows, contentRect.top, _verticalScrollDip, host.DipsToPixels(1.0f), Detail::AnimationClockUs(nowTickMs))
+            : TreeGlideGeometry{};
+    // Round 3 (finding 5): the picture this paint draws, held for the paint. A row's model read below can end the glide (a
+    // toggle that lands it, which bumps no revision the guard checks); the paint then still draws what it sampled, and never
+    // reads the released glide.
+    const wil::com_ptr_nothrow<ID2D1Bitmap1> ghostBitmap = glide.ghostSegment != 0u ? _layoutTransition->ghost.bitmap : nullptr;
+    const size_t bandCount                               = glide.bandCount;
+    const float viewportDip                              = (std::max)(1.0f, contentRect.bottom - contentRect.top);
+    uint64_t segmentBegin                                = 0u;
+    bool painted                                         = true;
+    for (size_t segment = 0u; painted && segment <= bandCount; ++segment)
+    {
+        const uint64_t segmentEnd                  = segment < bandCount ? (std::min)(glide.bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
+        const Detail::LayoutBandSample* const band = segment > 0u ? &glide.bands[segment - 1u] : nullptr;
+        const float offsetDip                      = glide.offsetDip[segment];
+        bool clipped                               = false;
+        if (band && dc)
+        {
+            // M2: the largest clip top of this band and those before it (SampleTreeGlide).
+            const float clipTop = (std::max)(contentRect.top, glide.clipTopDip[segment]);
+            dc->PushAxisAlignedClip(D2D1::RectF(contentRect.left, clipTop, contentRect.right, contentRect.bottom), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            clipped = true;
+            if (glide.ghostSegment == segment)
             {
-                const size_t beforeIndex        = beforeParentIndex.value() + 1u + offset;
-                const TreeItemData& removedItem = animation.removedItems[offset];
-                if (FindIndexedItem(animation.afterIndex, removedItem.id).has_value())
-                {
-                    continue;
-                }
-
-                const float beforeTopDip = contentRect.top + (static_cast<float>(beforeIndex) * _rowHeightDip) - _verticalScrollDip;
-                const float rowTopDip    = Lerp(beforeTopDip, collapseTargetTopDip, progress);
-                if (rowTopDip + _rowHeightDip <= contentRect.top || rowTopDip >= contentRect.bottom)
-                    continue;
-                const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, removedItem);
-                if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
-                {
-                    continue;
-                }
-
-                const bool selected          = IsItemSelected(removedItem.id);
-                const bool current           = _focusedItemId && _focusedItemId.value() == removedItem.id;
-                const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
-                const float expanderProgress = theme.reducedMotion ? 0.0f : GetExpanderProgress(removedItem.id, false, nowTickMs);
-                paintedTurningChevron        = paintedTurningChevron || isTurning(removedItem.id);
-                const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, removedItem) : TreeItemLayoutMetrics{};
-                DrawTreeRow(host,
-                            theme,
-                            layout,
-                            removedItem,
-                            selected,
-                            current,
-                            false,
-                            HasFocus(),
-                            keyboardFocused,
-                            expanderProgress,
-                            1.0f - progress,
-                            GetFlowDirection(),
-                            _typographyOverride,
-                            _appearance.neutralDecorations,
-                            g_treeNominalTextBox ? &nominal : nullptr);
+                // The picture shows between the row above it and the rows below it: they neither overlap nor part.
+                const Detail::LayoutRect& at = glide.ghostDest;
+                const D2D1_RECT_F clip = D2D1::RectF(contentRect.left, clipTop, contentRect.right, (std::min)(contentRect.bottom, glide.ghostRowsBelowTop));
+                // The picture is at the host's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
+                const PaintExtentAccess::HostScaleScope hostScale(host);
+                if (clip.bottom > clip.top && ghostBitmap)
+                    PageTransitionAccess::DrawSnapshot(
+                        *dc, *ghostBitmap, D2D1::RectF(at.left, at.top, at.right, at.bottom), band->fraction * TreePictureOpacity(glide, segment - 1u), clip);
             }
         }
+        if (segmentEnd > segmentBegin)
+        {
+            const VisibleSpan shown = bandCount == 0u ? span : TreeVisibleSpan(rows, _verticalScrollDip - offsetDip, viewportDip);
+            const uint64_t first    = (std::max)(shown.beginIndex, segmentBegin);
+            const uint64_t end      = (std::min)(shown.endIndex, segmentEnd);
+            for (uint64_t visibleIndex = first; painted && visibleIndex < end; ++visibleIndex)
+            {
+                const float rowAlpha = TreeRowOpacity(glide, segment, visibleIndex); // M2: every band that encloses the row
+                if (rowAlpha > 0.0f)
+                    painted = paintRow(visibleIndex, offsetDip, rowAlpha);
+            }
+        }
+        if (clipped)
+            dc->PopAxisAlignedClip();
+        segmentBegin = segmentEnd;
+    }
+    if (! painted)
+    {
+        if (dc)
+            dc->PopAxisAlignedClip();
+        return;
+    }
+    if (_appearance.drawBackground && theme.scrollEdgeFadeDip > 0.0f && ! theme.highContrast) // none in High Contrast (W5.7)
+    {
+        // W5.7: the edges fade over rows scrolled past them, in the tree's own background (a tree that draws none has none).
+        const double fadeExtent = GetVerticalScrollableExtent();
+        if (guard.IsCurrent())
+            Detail::PaintScrollEdgeFades(host, contentRect, surfaceStyle.fill, theme.scrollEdgeFadeDip, _verticalScrollDip, fadeExtent);
     }
     if (dc)
     {
@@ -1664,10 +1911,10 @@ void Tree::Paint(ControlHost& host) const
         }
     }
 
-    const float scrollableExtent = GetVerticalScrollableExtent();
+    const double scrollableExtent = GetVerticalScrollableExtent();
     if (! guard.IsCurrent())
         return;
-    if (scrollableExtent > 0.0f)
+    if (scrollableExtent > 0.0)
     {
         const D2D1_RECT_F track                 = GetVerticalScrollbarRect();
         const bool trackHovered                 = _verticalScrollbarHotPart == ScrollbarHotPart::Track;
@@ -1695,9 +1942,16 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
             settleTickMs = (std::max)(settleTickMs, animation.startTickMs + _treeExpanderAnimationDurationMs);
     }
     if (HasActiveTreeExpansionAnimation())
-        settleTickMs = (std::max)(settleTickMs, _treeExpansionAnimation->startTickMs + _treeExpansionAnimationDurationMs);
+    {
+        // The spring's settle (572 ms for a 280 DIP band), not the landing: the glide lands at its first frame at rest, about 300
+        // ms after the toggle, and Tick then asks for nothing. The unseen-motion wake in the window host reads this value as the
+        // time the motion is over; the recorder offers no first-arrival time to report instead.
+        settleTickMs = (std::max)(settleTickMs, (_layoutTransition->recorder.SettleUs() + 999u) / 1'000u);
+    }
     if (_verticalScrollbarAnimation.active)
         settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+        settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
 }
 
 void Tree::RequestMotionTicks(ControlHost& host) const noexcept
@@ -1710,6 +1964,21 @@ void Tree::RequestMotionTicks(ControlHost& host) const noexcept
 
 bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
 {
+    bool scrollMoving = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // W5.7: the wheel spring, the fling and the bounce. An offset something else set lands the motion first.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return false;
+        const uint64_t nowUs = nowTickMs * 1'000u;
+        _scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return false;
+        scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
+    }
     if (host.GetTheme().reducedMotion)
     {
         ClearTreeExpansionAnimation();
@@ -1740,7 +2009,11 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
 
     if (HasActiveTreeExpansionAnimation())
     {
-        if (GetTreeExpansionProgress(nowTickMs) < 1.0f)
+        // W5.5: the glide lands at its settle instant, or as soon as every band is drawn at its place (a drawer does not
+        // overshoot: DrawnBandOffset); until then every frame repaints it (it moves pixels only).
+        const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+        if (_layoutTransition->recorder.Advance(nowUs, Detail::HostMotionPolicy(host)) &&
+            ! DrawnBandsAtRest(_layoutTransition->recorder, nowUs, host.PixelsToDip(0.5f)))
         {
             hasActiveAnimation = true;
         }
@@ -1751,23 +2024,23 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
         }
     }
 
-    if (needsFinalRepaint)
-    {
-        hasActiveAnimation = true;
-    }
-
     hasActiveAnimation = AdvanceScrollbarAnimation(host, _verticalScrollbarAnimation, nowTickMs) || hasActiveAnimation;
-    if (hasActiveAnimation)
+    if (hasActiveAnimation || needsFinalRepaint)
     {
-        // Expander, expansion and scrollbar transitions paint from the tick time, including their settling frame.
+        // Expander, expansion and scrollbar transitions paint from the tick time, including their settling frame. A motion
+        // that landed at this tick asks for that one repaint and no further tick (W5.5 gate: no tick after settle).
         Invalidate(host);
     }
-    return hasActiveAnimation;
+    return hasActiveAnimation || scrollMoving;
 }
 
 bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
+    if (ContinueScrollPan(host, point))
+    {
+        return true;
+    }
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     if (_dragVerticalThumb)
     {
@@ -1777,16 +2050,16 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         const D2D1_RECT_F thumb = GetVerticalThumbHitRect();
         if (! guard.IsCurrent())
             return false;
-        const float thumbHeight = (std::max)(0.0f, thumb.bottom - thumb.top);
-        const float available   = (std::max)(0.0f, (track.bottom - track.top) - thumbHeight);
-        const float extent      = GetVerticalScrollableExtent();
-        const float scrollStart = _verticalScrollDip;
+        const float thumbHeight  = (std::max)(0.0f, thumb.bottom - thumb.top);
+        const float available    = (std::max)(0.0f, (track.bottom - track.top) - thumbHeight);
+        const double extent      = GetVerticalScrollableExtent();
+        const double scrollStart = _verticalScrollDip;
         if (! guard.IsCurrent())
             return false;
-        if (available > 0.0f && extent > 0.0f)
+        if (available > 0.0f && extent > 0.0)
         {
             const float thumbTop = (std::clamp)(point.y - _dragThumbOffsetDip, track.top, track.bottom - thumbHeight);
-            _verticalScrollDip   = ((thumbTop - track.top) / available) * extent;
+            _verticalScrollDip   = (static_cast<double>(thumbTop - track.top) / static_cast<double>(available)) * extent;
             ClampScrollOffset();
             if (! guard.IsCurrent())
                 return false;
@@ -1869,7 +2142,7 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         else
         {
             // ControlHost::SetTooltip invalidates the host when it reports a change.
-            tooltipChanged   = host.SetTooltip(std::move(tooltipText), _hoveredRowTooltipOriginDip);
+            tooltipChanged   = host.SetTooltip(std::move(tooltipText), RenderEffectsAccess::MapPointOut(*this, _hoveredRowTooltipOriginDip));
             tooltipRepainted = tooltipChanged;
         }
     }
@@ -1917,6 +2190,10 @@ bool Tree::OnMouseLeave(ControlHost& host)
 bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    if (ArmScrollPan(host, point, rightButton, modifiers))
+    {
+        return true; // a touch or pen press on a row: a tap at its release, or a pan
+    }
     _singleClickInvokeItemId.reset();
     TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const ITreeModel* const model = _model;
@@ -1972,7 +2249,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
     if (hit.zone == HitZone::VerticalScrollbar)
     {
-        const float scrollStart = _verticalScrollDip;
+        const double scrollStart = _verticalScrollDip;
         if (hit.onScrollbarThumb)
         {
             const D2D1_RECT_F thumb = GetVerticalThumbHitRect();
@@ -1991,7 +2268,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
             if (! guard.IsCurrent())
                 return true;
             const float viewportDip = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-            const float extent      = GetVerticalScrollableExtent();
+            const float extent      = static_cast<float>(GetVerticalScrollableExtent());
             if (! guard.IsCurrent())
                 return true;
             const float pageStep = ComputeScrollbarPageStepDip(GetVerticalScrollbarRect(), ScrollbarOrientation::Vertical, viewportDip, viewportDip + extent);
@@ -2101,6 +2378,17 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
     return true;
 }
 
+bool Tree::OnMouseMiddleDown(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
+{
+    const Failure::Scope outerFailureScope;
+    // W5.7 re-review L-b: a middle press stops a moving list where it is drawn (armed as a press that never pans).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(ArmScrollPan(host, point, true, modifiers));
+    if (lifetime.expired())
+        return true;
+    return Control::OnMouseMiddleDown(host, point, modifiers);
+}
+
 bool Tree::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
@@ -2109,6 +2397,12 @@ bool Tree::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
     if (rightButton)
     {
         return OnMouseDown(host, point, rightButton, modifiers);
+    }
+    if (ArmScrollPan(host, point, rightButton, modifiers))
+    {
+        if (_scrollFeel)
+            _scrollFeel->pan.doubleClick = true; // a double tap replays as one
+        return true;
     }
 
     TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -2188,6 +2482,31 @@ bool Tree::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
 bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
 {
     const Failure::Scope outerFailureScope;
+    if (! rightButton && _scrollFeel && _scrollFeel->pan.IsActive())
+    {
+        const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
+        const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
+        const bool pressWasDoubleClick       = _scrollFeel->pan.doubleClick;
+        const std::weak_ptr<int> tapLifetime = GetLifetimeToken();
+        const int finished                   = FinishScrollPan(host, true);
+        if (finished == 1)
+        {
+            return true; // the pan ended: a fling, a bounce or rest; nothing was pressed
+        }
+        if (finished == 2)
+        {
+            // A tap: its press, deferred until now, is replayed at its own point and keys, then released as any press.
+            Detail::EnsureScrollFeel(_scrollFeel).pan.state = Detail::ScrollPan::State::ReplayingTap;
+            static_cast<void>(pressWasDoubleClick ? OnMouseDoubleClick(host, pressPoint, false, pressModifiers)
+                                                  : OnMouseDown(host, pressPoint, false, pressModifiers));
+            if (tapLifetime.expired())
+            {
+                return true;
+            }
+            if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
+                _scrollFeel->pan.Reset();
+        }
+    }
     TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     if (rightButton)
     {
@@ -2292,6 +2611,8 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
 
 void Tree::OnCaptureLost(ControlHost& host)
 {
+    // A cancelled contact: no tap, and a pan springs back from any overscroll without a fling.
+    static_cast<void>(FinishScrollPan(host, false));
     const auto lifetime      = GetLifetimeToken();
     const auto* originalHost = GetHost();
     if (HasReorderArmed())
@@ -2336,56 +2657,262 @@ bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta
     {
         return false;
     }
-    const float extent = GetVerticalScrollableExtent();
-    if (! guard.IsCurrent() || extent <= 0.0f)
+    const double extent = GetVerticalScrollableExtent();
+    if (! guard.IsCurrent() || extent <= 0.0)
         return false;
 
-    if ((wheelDelta > 0.0f && _verticalScrollDip <= 0.0f) || (wheelDelta < 0.0f && _verticalScrollDip >= extent))
-    {
-        _wheelDeltaRemainder = 0.0f;
-        return false;
-    }
     // The user's lines per notch; one page, as Page Down moves, for "one screen at a time".
     const D2D1_RECT_F contentRect = GetContentRect();
     if (! guard.IsCurrent())
         return false;
-    const size_t pageRows   = (std::max<size_t>)(1u, static_cast<size_t>(std::floor((std::max)(1.0f, contentRect.bottom - contentRect.top) / _rowHeightDip)));
+    const float viewportDip = (std::max)(1.0f, contentRect.bottom - contentRect.top);
+    // One page from the first row (W10.1): the rows are uniform, so a page holds the same rows wherever it starts.
+    const size_t pageRows   = static_cast<size_t>(Detail::ListPageTarget(TreeRows(_rowHeightDip), 0u, static_cast<double>(viewportDip), true));
     const size_t wheelLines = ResolveWheelScrollLineCount(pageRows);
     if (wheelLines == 0u)
     {
-        _wheelDeltaRemainder = 0.0f;
         return false;
     }
-    _wheelDeltaRemainder += wheelDelta;
-    const int wheelStepCount = static_cast<int>(_wheelDeltaRemainder / static_cast<float>(WHEEL_DELTA));
-    if (wheelStepCount == 0)
+    // W5.7: a notch retargets the spring toward the accumulated target; a fraction of a notch (a precision touchpad) moves at
+    // once by exactly its distance. At either end nothing moves, and an enclosing scroller may take the wheel.
+    Detail::ScrollFeel& feel = Detail::EnsureScrollFeel(_scrollFeel);
+    Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, _verticalScrollDip, extent, static_cast<double>(viewportDip));
+    const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+    if (! feel.vertical.Wheel(Detail::WheelScrollDip(wheelDelta, wheelLines, static_cast<double>(_rowHeightDip)),
+                              Detail::IsFractionalWheelDelta(wheelDelta),
+                              nowUs,
+                              MotionPolicy{host.GetTheme().reducedMotion}))
     {
-        return true;
+        return false;
     }
-
-    _wheelDeltaRemainder -= static_cast<float>(wheelStepCount * WHEEL_DELTA);
-    _verticalScrollDip -= static_cast<float>(wheelStepCount) * (_rowHeightDip * static_cast<float>(wheelLines));
-    ClampScrollOffset();
+    ApplyScrollMotion(host, nowUs);
     if (! guard.IsCurrent())
         return true;
     if (IsReorderDragging())
     {
         // Scrolling moves rows under a still pointer: the drop follows the row now beneath it.
         UpdateReorderDrop(host, point);
-        if (! guard.IsCurrent())
-            return true;
     }
-    // The rows on screen are the Tree's UI Automation rows: marked as this Tree's scroll (W8.3), so the repaint is a declared one
-    // and the next publication, at once, re-reads this one record instead of building the whole window.
-    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
-    const AttestedInvalidation declared(&host);
-    Invalidate(host);
     return true;
 }
 
+void Tree::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
+{
+    if (! _scrollFeel)
+        return;
+    Detail::ScrollFeel& feel = *_scrollFeel;
+    const double before      = _verticalScrollDip;
+    _verticalScrollDip       = feel.vertical.Value(nowUs);
+    feel.verticalDrawn       = _verticalScrollDip;
+    if (_verticalScrollDip != before)
+    {
+        // The rows on screen are the Tree's UI Automation rows: marked as this Tree's scroll (W8.3), so the repaint is a declared
+        // one and the next publication, at once, re-reads this one record instead of building the whole window.
+        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
+        {
+            const AttestedInvalidation declared(&host);
+            Invalidate(host);
+        }
+        if (IsReorderDragging())
+        {
+            // The spring moves rows under a still pointer at every frame: the drop indicator follows the row now beneath it
+            // (W5.7 review M4), as the release would resolve it there.
+            const std::weak_ptr<int> lifetime = GetLifetimeToken();
+            UpdateReorderDrop(host, _reorderPointer);
+            if (lifetime.expired())
+                return;
+        }
+    }
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
+    {
+        // Pixels only, no application code: tagged motion, held while the tree cannot be seen (W3.4).
+        RequestMotionTicks(host);
+    }
+}
+
+void Tree::SyncScrollMotion() noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (! _scrollFeel)
+        return;
+    const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const double extent = GetVerticalScrollableExtent();
+    if (! guard.IsCurrent())
+        return;
+    const D2D1_RECT_F viewport = GetContentRect();
+    if (! guard.IsCurrent() || ! _scrollFeel)
+        return;
+    Detail::SyncScrollAxis(
+        _scrollFeel->vertical, _scrollFeel->verticalDrawn, _verticalScrollDip, extent, static_cast<double>((std::max)(0.0f, viewport.bottom - viewport.top)));
+}
+
+bool Tree::ArmScrollPan(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (_scrollFeel && _scrollFeel->pan.state == Detail::ScrollPan::State::ReplayingTap)
+        return false;
+    const PointerDetails& details     = host.GetPointerDetails();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const uint64_t nowUs              = host.GetAnimationTickMs() * 1'000u;
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
+    {
+        if (ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+            return true; // one contact pans at a time: another press meanwhile is ignored (no pinch, W5.7)
+        // The capture that carried the pan ended without telling the tree: that pan is over, and the list rests in its range.
+        _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        _scrollFeel->vertical.Stop(nowUs);
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
+    }
+    bool mayPan = Detail::PressMayPan(details, rightButton, true);
+    if (mayPan)
+    {
+        const TreeModelQueryGuard guard(*this, lifetime, _model);
+        const double extent = GetVerticalScrollableExtent();
+        if (! guard.IsCurrent())
+            return false;
+        mayPan = extent > 0.0;
+        if (mayPan)
+        {
+            const HitInfo hit = HitTestPoint(host, MakePointDip(point));
+            if (! guard.IsCurrent())
+                return false;
+            mayPan = hit.zone == HitZone::Item || hit.zone == HitZone::Expander;
+        }
+    }
+    bool caught = false;
+    if (_scrollFeel && _scrollFeel->vertical.IsMoving())
+    {
+        // A press stops a moving list where it is drawn. A contact that may pan catches it: the content holds, overscroll
+        // included, a pan from there continues through the rubber band, and the press activates nothing. Any other press
+        // (the mouse, a scroll bar thumb) stops it in range and goes on as usual.
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        if (mayPan)
+            _scrollFeel->vertical.BeginPan(nowUs);
+        else
+            _scrollFeel->vertical.Stop(nowUs);
+        caught = mayPan;
+        ApplyScrollMotion(host, nowUs);
+        if (lifetime.expired())
+            return true;
+    }
+    if (! mayPan)
+        return false;
+    // The press waits for its release (a tap replays it) or becomes a pan past the slop, so a pan selects nothing.
+    Detail::ScrollPan& pan = Detail::EnsureScrollFeel(_scrollFeel).pan;
+    pan.Reset();
+    pan.state          = caught ? Detail::ScrollPan::State::PendingWithoutTap : Detail::ScrollPan::State::Pending;
+    pan.pointerId      = details.id;
+    pan.originX        = point.x;
+    pan.originY        = point.y;
+    pan.lastX          = point.x;
+    pan.lastY          = point.y;
+    pan.pressModifiers = modifiers;
+    return true;
+}
+
+bool Tree::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
+        return false;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_scrollFeel->pan.IsPending())
+    {
+        // The deferred press has no move. Past the slop sideways (the tree pans only vertically; a touch drag never reorders
+        // rows) it is no tap any more.
+        const Detail::ScrollPanAxis crossed = Detail::CrossedPanSlop(_scrollFeel->pan, point.x, point.y, true, true);
+        if (crossed == Detail::ScrollPanAxis::Horizontal)
+            _scrollFeel->pan.state = Detail::ScrollPan::State::PendingWithoutTap;
+        if (crossed != Detail::ScrollPanAxis::Vertical)
+            return true;
+        SyncScrollMotion();
+        if (lifetime.expired() || ! _scrollFeel)
+            return true;
+        Detail::ScrollPan& pan = _scrollFeel->pan;
+        pan.state              = Detail::ScrollPan::State::Panning;
+        pan.lastX              = point.x;
+        pan.lastY              = point.y;
+        _scrollFeel->vertical.BeginPan(host.GetAnimationTickMs() * 1'000u);
+        host.ClearTooltip();
+        return true;
+    }
+    const double delta     = static_cast<double>(point.y) - static_cast<double>(_scrollFeel->pan.lastY);
+    _scrollFeel->pan.lastX = point.x;
+    _scrollFeel->pan.lastY = point.y;
+    SyncScrollMotion();
+    if (lifetime.expired() || ! _scrollFeel)
+        return true;
+    _scrollFeel->vertical.PanBy(-delta, details.timeUs, ! host.GetTheme().reducedMotion);
+    ApplyScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
+    return true;
+}
+
+int Tree::FinishScrollPan(ControlHost& host, bool lifted) noexcept
+{
+    if (! _scrollFeel || ! _scrollFeel->pan.IsActive())
+        return 0;
+    const PointerDetails& details = host.GetPointerDetails();
+    if (lifted && (details.device == PointerDevice::Mouse || details.id != _scrollFeel->pan.pointerId))
+        return 0;
+    const Detail::ScrollPan::State state = _scrollFeel->pan.state;
+    _scrollFeel->pan.Reset();
+    // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
+    const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
+    const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
+    _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
+                                 nowUs,
+                                 policy,
+                                 lifted && state == Detail::ScrollPan::State::Panning,
+                                 policy.ShouldAnimate());
+    ApplyScrollMotion(host, nowUs);
+    return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
+}
 bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    bool handledKey = _multiSelect && ModifiersContainCtrl(modifiers) && ! ModifiersContainAlt(modifiers) && virtualKey == 'A';
+    switch (virtualKey)
+    {
+        case VK_UP:
+        case VK_DOWN:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_RETURN:
+        case VK_SPACE: handledKey = true; break;
+        default: break;
+    }
+    if (_scrollFeel && (_scrollFeel->pan.IsActive() || (handledKey && _scrollFeel->vertical.IsMoving())))
+    {
+        // W5.7: every key ends a pan (its contact moves nothing after it); a key that moves the selection or the view also
+        // stops a wheel spring or a fling, so it moves at once from where the content is drawn, inside the range. A modifier
+        // alone or any other key the tree does not handle leaves a spring or a fling alone.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        _scrollFeel->pan.Reset();
+        SyncScrollMotion();
+        if (lifetime.expired())
+            return true;
+        if (_scrollFeel)
+        {
+            const uint64_t nowUs = host.GetAnimationTickMs() * 1'000u;
+            _scrollFeel->vertical.Stop(nowUs);
+            ApplyScrollMotion(host, nowUs);
+            if (lifetime.expired())
+                return true;
+        }
+    }
     if (virtualKey == VK_ESCAPE && (_rowGesture != RowPointerGestureKind::None || _singleClickInvokeItemId.has_value()))
     {
         const auto lifetime      = GetLifetimeToken();
@@ -2415,20 +2942,8 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     }
 
     // Host navigation and modifier keys must leave an empty selection alone.
-    switch (virtualKey)
-    {
-        case VK_UP:
-        case VK_DOWN:
-        case VK_HOME:
-        case VK_END:
-        case VK_PRIOR:
-        case VK_NEXT:
-        case VK_LEFT:
-        case VK_RIGHT:
-        case VK_RETURN:
-        case VK_SPACE: break;
-        default: return false;
-    }
+    if (! handledKey)
+        return false;
 
     if (IsRightToLeft() && (virtualKey == VK_LEFT || virtualKey == VK_RIGHT))
     {
@@ -2489,10 +3004,13 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     const size_t itemCount = model->GetVisibleItemCount();
     if (! guard.IsCurrent())
         return true;
-    const size_t pageRows =
-        (std::max<size_t>)(1u, static_cast<size_t>(std::floor((std::max)(1.0f, GetContentRect().bottom - GetContentRect().top) / _rowHeightDip)));
+    // A page away (W10.1): at least one row, exactly floor(viewport / row height) rows, clamped to the list.
+    const double pageViewportDip = static_cast<double>((std::max)(1.0f, GetContentRect().bottom - GetContentRect().top));
     if (! guard.IsCurrent())
         return true;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    const auto pageTarget          = [&](bool forward) noexcept
+    { return static_cast<size_t>(Detail::ListPageTarget(rows, static_cast<uint64_t>(currentIndex.value()), pageViewportDip, forward)); };
 
     switch (virtualKey)
     {
@@ -2500,8 +3018,8 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         case VK_DOWN: return currentIndex.value() + 1u < itemCount ? selectAndInvalidate(currentIndex.value() + 1u) : true;
         case VK_HOME: return selectAndInvalidate(0u);
         case VK_END: return selectAndInvalidate(itemCount - 1u);
-        case VK_PRIOR: return selectAndInvalidate((currentIndex.value() > pageRows) ? (currentIndex.value() - pageRows) : 0u);
-        case VK_NEXT: return selectAndInvalidate((std::min)(itemCount - 1u, currentIndex.value() + pageRows));
+        case VK_PRIOR: return selectAndInvalidate(pageTarget(false));
+        case VK_NEXT: return selectAndInvalidate(pageTarget(true));
         case VK_LEFT:
             if (item.hasChildren && item.expanded)
             {
@@ -2650,7 +3168,7 @@ bool Tree::OnContextMenu(ControlHost& host, bool keyboardInvocation, D2D1_POINT_
         visibleIndex = FindFocusedVisibleIndex().value_or(0u);
         if (! guard.IsCurrent())
             return true;
-        const float previousScrollDip = _verticalScrollDip;
+        const double previousScrollDip = _verticalScrollDip;
         EnsureVisibleIndex(visibleIndex);
         if (! guard.IsCurrent())
             return true;
@@ -2664,7 +3182,7 @@ bool Tree::OnContextMenu(ControlHost& host, bool keyboardInvocation, D2D1_POINT_
         const D2D1_RECT_F contentRect = GetContentRect();
         if (! guard.IsCurrent())
             return true;
-        const float rowTop    = contentRect.top + (static_cast<float>(visibleIndex) * _rowHeightDip) - _verticalScrollDip;
+        const float rowTop    = TreeRowTopDip(contentRect.top, TreeRows(_rowHeightDip), visibleIndex, _verticalScrollDip);
         const float rowBottom = rowTop + _rowHeightDip;
         const float minX      = contentRect.left + 4.0f;
         const float maxX      = (std::max)(minX, contentRect.right - 4.0f);
@@ -2829,7 +3347,7 @@ std::wstring Tree::ResolveCachedTreeTooltipText(const ControlHost& host,
 TreeItemLayoutMetrics Tree::ComputeItemLayoutMetrics(const ControlHost& host, size_t visibleIndex, const TreeItemData& item) const noexcept
 {
     // Paint, input, tooltip and accessibility geometry share exactly one row layout.
-    const float rowTop = GetBounds().top + kTreeContentInsetDip + static_cast<float>(visibleIndex) * _rowHeightDip - _verticalScrollDip;
+    const float rowTop = TreeRowTopDip(GetBounds().top + kTreeContentInsetDip, TreeRows(_rowHeightDip), visibleIndex, _verticalScrollDip);
     return ComputeItemLayoutMetrics(host, rowTop, item);
 }
 
@@ -2961,23 +3479,22 @@ Tree::HitInfo Tree::HitTestPoint(const ControlHost& /*host*/, PointDip pointDip)
         return {};
     }
 
-    const float offsetDip = (point.y - contentRect.top) + _verticalScrollDip;
-    if (offsetDip < 0.0f)
+    // The row under the point is the list's ItemAt, the inverse of the TopOf that placed it, so paint and hit test agree at
+    // every row boundary (W10.1).
+    const double offsetDip         = static_cast<double>(point.y - contentRect.top) + _verticalScrollDip;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    if (offsetDip < 0.0 || offsetDip >= rows.Total())
     {
         return {};
     }
 
-    const size_t visibleIndex = static_cast<size_t>(offsetDip / _rowHeightDip);
-    if (visibleIndex >= itemCount)
-    {
-        return {};
-    }
+    const size_t visibleIndex = static_cast<size_t>(rows.ItemAt(offsetDip).index);
 
     TreeItemData item;
     if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex, item); }) || ! guard.IsCurrent())
         return {};
 
-    const float rowTop = contentRect.top + (static_cast<float>(visibleIndex) * _rowHeightDip) - _verticalScrollDip;
+    const float rowTop = TreeRowTopDip(contentRect.top, rows, visibleIndex, _verticalScrollDip);
     HitInfo hit;
     hit.zone         = HitZone::Item;
     hit.visibleIndex = visibleIndex;
@@ -3014,8 +3531,8 @@ size_t Tree::GetFirstVisibleItemIndex() const noexcept
         return 0u;
     }
 
-    const size_t firstVisibleIndex = static_cast<size_t>((std::max)(0.0f, _verticalScrollDip) / _rowHeightDip);
-    return (std::min)(firstVisibleIndex, itemCount - 1u);
+    // The row at the offset, the last one at or past the end (W10.1).
+    return static_cast<size_t>(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)).ItemAt((std::max)(0.0, _verticalScrollDip)).index);
 }
 
 std::optional<D2D1_RECT_F> Tree::GetVisibleItemHitRect(size_t visibleIndex) const noexcept
@@ -3039,7 +3556,7 @@ std::optional<D2D1_RECT_F> Tree::GetVisibleItemHitRect(size_t visibleIndex) cons
         return std::nullopt;
     }
 
-    const float rowTop = contentRect.top + (static_cast<float>(visibleIndex) * _rowHeightDip) - _verticalScrollDip;
+    const float rowTop = TreeRowTopDip(contentRect.top, TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)), visibleIndex, _verticalScrollDip);
     const D2D1_RECT_F rowRect =
         D2D1::RectF(contentRect.left + 2.0f, rowTop, (std::max)(contentRect.left + 2.0f, contentRect.right - 2.0f), rowTop + _rowHeightDip);
     return (rowRect.bottom >= contentRect.top && rowRect.top <= contentRect.bottom) ? std::optional<D2D1_RECT_F>{rowRect} : std::nullopt;
@@ -3080,47 +3597,47 @@ std::optional<size_t> Tree::FindVisibleItemAtPoint(D2D1_POINT_2F pointDip) const
         return std::nullopt;
     }
 
-    const float offsetDip = (pointDip.y - contentRect.top) + _verticalScrollDip;
-    if (offsetDip < 0.0f)
+    const double offsetDip         = static_cast<double>(pointDip.y - contentRect.top) + _verticalScrollDip;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    if (offsetDip < 0.0 || offsetDip >= rows.Total())
     {
         return std::nullopt;
     }
-
-    const size_t visibleIndex = static_cast<size_t>(offsetDip / _rowHeightDip);
-    return visibleIndex < itemCount ? std::optional<size_t>{visibleIndex} : std::nullopt;
+    return static_cast<size_t>(rows.ItemAt(offsetDip).index);
 }
 
-float Tree::GetVerticalScrollableExtent() const noexcept
+double Tree::GetVerticalScrollableExtent() const noexcept
 {
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const ITreeModel* const model = _model;
     if (! model)
     {
-        return 0.0f;
+        return 0.0;
     }
     const size_t itemCount = model->GetVisibleItemCount();
     if (! guard.IsCurrent())
     {
-        return 0.0f;
+        return 0.0;
     }
 
-    const D2D1_RECT_F bounds   = GetBounds();
+    const D2D1_RECT_F bounds = GetBounds();
+    // The inset is outside the viewport, not a padding that scrolls with the rows.
     const float viewportHeight = (std::max)(0.0f, (bounds.bottom - bounds.top) - (2.0f * kTreeContentInsetDip));
-    return (std::max)(0.0f, (static_cast<float>(itemCount) * _rowHeightDip) - viewportHeight);
+    return Detail::ListScrollableExtent(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)), static_cast<double>(viewportHeight));
 }
 
 D2D1_RECT_F Tree::GetContentRect() const noexcept
 {
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    D2D1_RECT_F contentRect  = GetBounds();
-    const float scrollExtent = GetVerticalScrollableExtent();
+    D2D1_RECT_F contentRect   = GetBounds();
+    const double scrollExtent = GetVerticalScrollableExtent();
     if (! guard.IsCurrent())
     {
         return D2D1_RECT_F{};
     }
-    if (IsRightToLeft() && scrollExtent > 0.0f)
+    if (IsRightToLeft() && scrollExtent > 0.0)
     {
         contentRect.left += kScrollbarThicknessDip + kTreeContentInsetDip;
     }
@@ -3130,7 +3647,7 @@ D2D1_RECT_F Tree::GetContentRect() const noexcept
     }
     contentRect.top += kTreeContentInsetDip;
     contentRect.bottom -= kTreeContentInsetDip;
-    contentRect.right -= ! IsRightToLeft() && scrollExtent > 0.0f ? (kScrollbarThicknessDip + kTreeContentInsetDip) : kTreeContentInsetDip;
+    contentRect.right -= ! IsRightToLeft() && scrollExtent > 0.0 ? (kScrollbarThicknessDip + kTreeContentInsetDip) : kTreeContentInsetDip;
     return contentRect;
 }
 
@@ -3138,8 +3655,8 @@ D2D1_RECT_F Tree::GetVerticalScrollbarRect() const noexcept
 {
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    const float scrollExtent = GetVerticalScrollableExtent();
-    if (! guard.IsCurrent() || scrollExtent <= 0.0f)
+    const double scrollExtent = GetVerticalScrollableExtent();
+    if (! guard.IsCurrent() || scrollExtent <= 0.0)
     {
         return D2D1::RectF();
     }
@@ -3169,9 +3686,14 @@ D2D1_RECT_F Tree::GetVerticalThumbRect() const noexcept
         return D2D1::RectF();
     }
     const float viewportHeight = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(itemCount) * _rowHeightDip);
-    const float extent         = GetVerticalScrollableExtent();
-    return guard.IsCurrent() ? ComputeScrollbarThumbRect(track, ScrollbarOrientation::Vertical, viewportHeight, totalHeight, _verticalScrollDip, extent)
+    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)).Total()));
+    const float extent         = static_cast<float>(GetVerticalScrollableExtent());
+    return guard.IsCurrent() ? ComputeScrollbarThumbRect(track,
+                                                         ScrollbarOrientation::Vertical,
+                                                         viewportHeight,
+                                                         totalHeight,
+                                                         static_cast<float>(std::clamp(_verticalScrollDip, 0.0, static_cast<double>(extent))),
+                                                         extent)
                              : D2D1::RectF();
 }
 
@@ -3195,9 +3717,14 @@ D2D1_RECT_F Tree::GetVerticalThumbHitRect() const noexcept
         return D2D1::RectF();
     }
     const float viewportHeight = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(itemCount) * _rowHeightDip);
-    const float extent         = GetVerticalScrollableExtent();
-    return guard.IsCurrent() ? ComputeScrollbarThumbHitRect(track, ScrollbarOrientation::Vertical, viewportHeight, totalHeight, _verticalScrollDip, extent)
+    const float totalHeight    = (std::max)(viewportHeight, static_cast<float>(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)).Total()));
+    const float extent         = static_cast<float>(GetVerticalScrollableExtent());
+    return guard.IsCurrent() ? ComputeScrollbarThumbHitRect(track,
+                                                            ScrollbarOrientation::Vertical,
+                                                            viewportHeight,
+                                                            totalHeight,
+                                                            static_cast<float>(std::clamp(_verticalScrollDip, 0.0, static_cast<double>(extent))),
+                                                            extent)
                              : D2D1::RectF();
 }
 
@@ -3211,9 +3738,9 @@ void Tree::ClampScrollOffset() noexcept
 {
     const Failure::Scope outerFailureScope;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
-    const float extent = GetVerticalScrollableExtent();
+    const double extent = GetVerticalScrollableExtent();
     if (guard.IsCurrent())
-        _verticalScrollDip = ClampScroll(_verticalScrollDip, extent);
+        _verticalScrollDip = Detail::ClampListOffset(_verticalScrollDip, extent);
 }
 
 void Tree::UpdateScrollbarHotState(const HitInfo& hit) noexcept
@@ -3385,17 +3912,9 @@ void Tree::EnsureVisibleIndex(size_t visibleIndex) noexcept
     const D2D1_RECT_F contentRect = GetContentRect();
     if (! guard.IsCurrent())
         return;
-    const float viewportHeight = (std::max)(1.0f, contentRect.bottom - contentRect.top);
-    const float rowTop         = static_cast<float>(visibleIndex) * _rowHeightDip;
-    const float rowBottom      = rowTop + _rowHeightDip;
-    if (rowTop < _verticalScrollDip)
-    {
-        _verticalScrollDip = rowTop;
-    }
-    else if (rowBottom > _verticalScrollDip + viewportHeight)
-    {
-        _verticalScrollDip = rowBottom - viewportHeight;
-    }
+    // The smallest movement that shows the whole row (W10.1); a row taller than the viewport shows its top.
+    const double viewportHeight = static_cast<double>((std::max)(1.0f, contentRect.bottom - contentRect.top));
+    _verticalScrollDip          = Detail::ListOffsetToReveal(TreeRows(_rowHeightDip), static_cast<uint64_t>(visibleIndex), _verticalScrollDip, viewportHeight);
     ClampScrollOffset();
 }
 
@@ -3431,7 +3950,7 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
 
     const std::optional<uint64_t> previousFocus   = _focusedItemId;
     const std::optional<uint64_t> previousPrimary = _selectedItemId;
-    const float previousScrollDip                 = _verticalScrollDip;
+    const double previousScrollDip                = _verticalScrollDip;
     std::vector<uint64_t> previousSelection       = GetSelectedItemIds();
     if (_multiSelect)
     {
@@ -3940,117 +4459,381 @@ float Tree::GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTick
     return ComputeExpanderProgress(itemId, expanded, nowTickMs);
 }
 
-bool Tree::CaptureExpansionRows(uint64_t itemId, bool keepDescendants, ExpansionRows& rows) const
+bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Detail::TreeCollapsePicture& picture)
 {
     const Failure::Scope outerFailureScope;
-#if DXUI_ENABLE_DIAGNOSTICS
-    ++_debugExpansionCaptureCount;
-#endif
+    // M1: the picture goes into `picture`; the glide in flight and its picture are left as they are until the collapse glides.
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc || ! _lastPaintTranslation)
+        return false;
     const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const ITreeModel* const model = _model;
-    rows.ids.clear();
-    rows.descendants.clear();
-    rows.itemRow.reset();
     if (! model)
-    {
-        return true;
-    }
-
-    const size_t itemCount = model->GetVisibleItemCount();
-    if (! guard.IsCurrent())
         return false;
-    rows.ids.reserve(itemCount);
-    // Each row is read once. A row that may be a descendant of the collapsing item is read straight into a new record,
-    // given back when it proves not to be one; any other row is read into `scratch` and only its id is kept.
-    TreeItemData scratch;
-    uint32_t itemDepth = 0u;
-    bool inDescendants = false;
-    for (size_t visibleIndex = 0u; visibleIndex < itemCount; ++visibleIndex)
+    const size_t itemCount = model->GetVisibleItemCount();
+    if (! guard.IsCurrent() || row + 1u >= itemCount)
+        return false;
+    const D2D1_RECT_F contentRect                    = GetContentRect();
+    const Detail::ListExtents rows                   = TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount));
+    const uint64_t nowUs                             = Detail::AnimationClockUs(host.GetAnimationTickMs());
+    const Detail::TreeLayoutTransition* const moving = _layoutTransition && _layoutTransition->rowCount == itemCount ? _layoutTransition.get() : nullptr;
+    // The glide in flight as Paint draws it now (SampleTreeGlide): the rows of a segment move by one offset, on whole device pixels.
+    const TreeGlideGeometry glide =
+        moving ? SampleTreeGlide(*moving, rows, contentRect.top, _verticalScrollDip, host.DipsToPixels(1.0f), nowUs) : TreeGlideGeometry{};
+    const auto segmentOf = [&](uint64_t index) noexcept
     {
-        const bool record = keepDescendants && inDescendants;
-        TreeItemData& row = record ? AppendTreeRecord(rows.descendants) : scratch;
-        if (! record)
-            row = {};
-        if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex, row); }) || ! guard.IsCurrent())
-            return false;
-        const uint64_t id    = row.id;
-        const uint32_t depth = row.depth;
-        rows.ids.push_back(id);
-        // Visible rows are in preorder: the item's descendants are the run after its first row that is nested deeper.
-        if (inDescendants && depth <= itemDepth)
+        size_t segment = 0u;
+        while (segment < glide.bandCount && glide.bands[segment].from <= index)
+            ++segment;
+        return segment;
+    };
+    // Where Paint draws a row now, moved by the offset of row `offsetIndex`'s segment.
+    const auto rowTop = [&](uint64_t index, uint64_t offsetIndex) noexcept
+    { return TreeRowTopDip(contentRect.top, rows, index, _verticalScrollDip) + glide.offsetDip[segmentOf(offsetIndex)]; };
+    // M2: below the toggled row as drawn and below the clip of every band that encloses the run (a collapse inside another
+    // band's revealed range keeps that band's clip). The bands that start after `row` are inside the run: their rows are drawn
+    // into the picture with their own clips; the enclosing bands' fades apply when the picture is drawn (Paint). Round 4 (third
+    // review, finding 3): every fade inside the run is drawn into the picture, the toggled folder's own expansion (a band at
+    // `row + 1`) included, so the picture holds the rows as they were drawn. Those bands merge into the collapse's (their keys
+    // fall in the removed range), and the Ghost band's fade starts at 1 (its fraction is relative to its start value), so no
+    // fade is applied twice and none is averaged.
+    const size_t runSegment = segmentOf(row + 1u);
+    const size_t innerBand  = segmentOf(row);
+    const float clipTop     = (std::max)((std::max)(contentRect.top, rowTop(row + 1u, row)), innerBand > 0u ? glide.clipTopDip[innerBand] : contentRect.top);
+    // H1: the removed rows the picture shows, and only they, are read and drawn. Rows are uniform and a segment's rows move by
+    // one offset, so the rows of a segment that meet the picture's clip [clipTop, viewport bottom) follow by index arithmetic
+    // (at most the viewport's rows and one per segment; at most kMaxBands + 1 segments), and nothing above or below it is read.
+    // Each of those rows is read once, in index order, until the first that is not nested deeper than `row`: the run's end
+    // within the viewport. That is enough to know the run's end where it matters:
+    // - inside the viewport: the first such row read is its end (every row read before it is deeper);
+    // - below the viewport: no row read ends it, and the picture runs to the viewport's bottom as before;
+    // - above the viewport (or between two segments' shown rows): the shown rows read may belong to a later run of deeper
+    //   rows. That cannot be decided without reading the rows above, so it is decided after the change instead: the delegate's
+    //   publication removes [row + 1, row + 1 + removed), and the picture is used only when every row drawn in it is one of
+    //   them (BeginTreeExpansionAnimation, TreeCollapsePicture::rowsEnd); otherwise the rows below glide without it, as a collapse whose run
+    //   ended above the viewport did before.
+    struct GhostRange final
+    {
+        size_t first = 0u, end = 0u;
+        size_t segment  = 0u;
+        float offsetDip = 0.0f;
+        float clipTop   = 0.0f; // M2: the segment's clip top, or the picture's when lower
+    };
+    struct GhostPaint final
+    {
+        const Tree* tree        = nullptr;
+        const ITreeModel* model = nullptr;
+        std::array<GhostRange, Detail::LayoutTransitionRecorder::kMaxBands + 1u> ranges{};
+        size_t rangeCount = 0u;
+        D2D1_RECT_F contentRect{};
+        const Detail::ListExtents* rows  = nullptr;
+        const TreeGlideGeometry* glide   = nullptr;
+        size_t innerBand                 = 0u; // the first band whose fades are drawn into the picture (round 4: from row + 1)
+        const TreeModelQueryGuard* guard = nullptr;
+        TreeItemData* item               = nullptr; // the record the paint reads each row into
+    };
+    // One row record for this collapse: the run's rows are read into it, then the picture's rows are drawn from it (the
+    // reads are done before the picture is painted), and nothing is copied. It lives for this call only, so a collapse
+    // allocates the same whatever ran before it on the thread (a record kept per thread grew on the first collapse only,
+    // which made FX11's first collapse in a process allocate more than the next).
+    TreeItemData scratch;
+    GhostPaint paint{this, model, {}, 0u, contentRect, &rows, &glide, innerBand, &guard, &scratch};
+    const double rowDip = rows.DefaultExtent();
+    size_t end          = itemCount; // the run's end, once a row read ends it
+    bool ended          = false;
+    for (size_t segment = runSegment; ! ended && segment <= glide.bandCount; ++segment)
+    {
+        const uint64_t segmentBegin = (std::max)(static_cast<uint64_t>(row) + 1u, segment == 0u ? 0u : glide.bands[segment - 1u].from);
+        const uint64_t segmentEnd   = segment < glide.bandCount ? (std::min)(glide.bands[segment].from, static_cast<uint64_t>(itemCount)) : itemCount;
+        const float offsetDip       = glide.offsetDip[segment];
+        const float segmentClip     = segment > 0u ? (std::max)(clipTop, glide.clipTopDip[segment]) : clipTop;
+        // The clip in content coordinates, moved back by the segment's offset: its rows [first, last) meet it.
+        const double top    = static_cast<double>(segmentClip - contentRect.top) + _verticalScrollDip - offsetDip;
+        const double bottom = static_cast<double>(contentRect.bottom - contentRect.top) + _verticalScrollDip - offsetDip;
+        if (segmentEnd <= segmentBegin || bottom <= 0.0 || rowDip <= 0.0)
+            continue;
+        const uint64_t first = (std::max)(segmentBegin, top > 0.0 ? static_cast<uint64_t>(std::floor(top / rowDip)) : 0u);
+        const uint64_t last  = (std::min)(segmentEnd, static_cast<uint64_t>(std::ceil(bottom / rowDip)));
+        if (last <= first)
+            continue;
+        GhostRange& range = paint.ranges[paint.rangeCount];
+        range             = GhostRange{static_cast<size_t>(first), static_cast<size_t>(first), segment, offsetDip, segmentClip};
+        for (size_t index = range.first; index < last; ++index)
         {
-            inDescendants = false;
-            if (record)
-                rows.descendants.pop_back();
+            if (! TryControlCallback([&] { ReadTreeItem(*model, index, scratch); }) || ! guard.IsCurrent())
+                return false;
+            if (scratch.depth <= depth)
+            {
+                ended = true;
+                end   = index;
+                break;
+            }
+            range.end = index + 1u;
         }
-        if (! rows.itemRow && id == itemId)
-        {
-            rows.itemRow  = visibleIndex;
-            itemDepth     = depth;
-            inDescendants = true;
-        }
+        if (range.end > range.first)
+            ++paint.rangeCount;
     }
-
+    if (paint.rangeCount == 0u)
+        return false;
+    const size_t rowsEnd = paint.ranges[paint.rangeCount - 1u].end;
+    if (! ended && rowsEnd == itemCount)
+    {
+        ended = true; // the run reaches the last row
+        end   = itemCount;
+    }
+    const float clipBottom = ended ? (std::min)(contentRect.bottom, rowTop(end, end - 1u)) : contentRect.bottom;
+    if (clipBottom <= clipTop)
+        return false;
+    // The removed rows the picture shows (paint.ranges) as Paint draws them now, at the fades of the bands inside the run (the
+    // Ghost band's opacity starts at 1 and fades the picture from there), at their places moved by the glide in flight (each
+    // range's segment offset, taken above).
+    const auto paintRows = [](ControlHost& paintHost, const void* context)
+    {
+        const auto& ghost                   = *static_cast<const GhostPaint*>(context);
+        const Tree& tree                    = *ghost.tree;
+        const ThemePalette& theme           = paintHost.GetTheme();
+        TreeItemData& item                  = *ghost.item;
+        ID2D1DeviceContext* const pictureDc = paintHost.GetDeviceContext();
+        for (size_t at = 0u; at < ghost.rangeCount; ++at)
+        {
+            // M2: a range's rows stay below its segment's clip, as Paint keeps them.
+            const GhostRange& range = ghost.ranges[at];
+            if (pictureDc)
+                pictureDc->PushAxisAlignedClip(D2D1::RectF(ghost.contentRect.left, range.clipTop, ghost.contentRect.right, ghost.contentRect.bottom),
+                                               D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            const auto popClip = wil::scope_exit([&]() noexcept
+            {
+                if (pictureDc)
+                    pictureDc->PopAxisAlignedClip();
+            });
+            for (size_t index = range.first; index < range.end; ++index)
+            {
+                // L4: a read is application code. Once it has published a change (which may end the glide in flight), replaced
+                // the model or retired the tree, nothing more is drawn: the picture then goes unused (below). The paint keeps no
+                // pointer into the glide: each range carries its offset, clip and segment, taken before it started.
+                if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }) || ! ghost.guard->IsCurrent())
+                    return;
+                const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) + range.offsetDip;
+                // M2: the fades of the bands inside the run, as Paint drew them; the enclosing bands' apply to the picture.
+                const float opacity = TreeRowOpacity(*ghost.glide, range.segment, index, ghost.innerBand);
+                if (opacity <= 0.0f)
+                    continue;
+                const TreeItemLayoutMetrics layout = tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, top, item);
+                const bool current                 = tree._focusedItemId && tree._focusedItemId.value() == item.id;
+                const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
+                DrawTreeRow(paintHost,
+                            theme,
+                            layout,
+                            item,
+                            tree.IsItemSelected(item.id),
+                            current,
+                            false,
+                            tree.HasFocus(),
+                            current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
+                            theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f)
+                                                : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
+                            opacity,
+                            tree.GetFlowDirection(),
+                            tree._typographyOverride,
+                            tree._appearance.neutralDecorations,
+                            g_treeNominalTextBox ? &nominal : nullptr);
+            }
+        }
+    };
+    const D2D1_MATRIX_3X2_F world = D2D1::Matrix3x2F::Translation(_lastPaintTranslation->x, _lastPaintTranslation->y);
+    Detail::PageSnapshot shot;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (_layoutTransition)
+        picture.context = _layoutTransition->ghostContext;
+    // The picture is drawn on its own context, never on the host's (W5.6's guard: RenderSnapshot swaps the host's paint context
+    // for its own and back), so a toggle made during a frame leaves that frame's drawing alone. Its rows' text goes through the
+    // host's layout table as a paint's does (a region paint of no rectangle: it starts no generation and counts no absence),
+    // not through DrawText, which a toggle outside any paint would otherwise take.
+    const TextLayoutPaintScope textScope(host, true);
+    const bool made = PageTransitionAccess::RenderSnapshot(*this,
+                                                           host,
+                                                           *dc,
+                                                           world,
+                                                           picture.context,
+                                                           D2D1::RectF(contentRect.left, clipTop, contentRect.right, clipBottom),
+                                                           0u,
+                                                           Detail::kPageSnapshotBudgetBytes,
+                                                           paintRows,
+                                                           &paint,
+                                                           shot,
+                                                           true);
+    if (lifetime.expired() || ! made || ! guard.IsCurrent()) // L4: a picture of rows the model has since changed is not used
+        return false;
+    picture.shot             = std::move(shot);
+    picture.contentTopDip    = static_cast<float>(picture.shot.rectDip.top - contentRect.top + _verticalScrollDip);
+    picture.contentBottomDip = static_cast<float>(clipBottom - contentRect.top + _verticalScrollDip);
+    picture.rowsEnd          = static_cast<uint64_t>(rowsEnd);
     return true;
 }
 
-void Tree::BeginTreeExpansionAnimation(uint64_t itemId, bool toExpanded, ExpansionRows& before, const ExpansionRows& after) noexcept
-try
+void Tree::BeginTreeExpansionAnimation(ControlHost& host,
+                                       uint64_t itemId,
+                                       size_t row,
+                                       size_t countBefore,
+                                       size_t countAfter,
+                                       double scrollBeforeDip,
+                                       Detail::TreeCollapsePicture* picture) noexcept
 {
-    ControlHost* const host = GetHost();
-    if (before.ids.empty() || after.ids.empty() || ! host || host->GetTheme().reducedMotion)
+    const bool inserted    = countAfter > countBefore;
+    const uint64_t changed = inserted ? countAfter - countBefore : countBefore - countAfter;
+    // Round 3 (finding 3): the offset the change scrolled the rows by (a collapse near the content's end clamps it). Every row
+    // moves by it on screen, so it is part of the change: the rows start from where they were drawn and glide by it too. A
+    // scroll of more than the viewport leaves nothing of the old picture in view: the change lands at once.
+    const double scrolledDip = _verticalScrollDip - scrollBeforeDip;
+    if (const D2D1_RECT_F viewport = GetContentRect(); std::abs(scrolledDip) > static_cast<double>((std::max)(1.0f, viewport.bottom - viewport.top)))
     {
         ClearTreeExpansionAnimation();
         return;
     }
-    if (before.ids == after.ids)
+    if (_layoutTransition && ! _layoutTransition->recorder.IsAtRest() && _layoutTransition->rowCount != countBefore)
+        _layoutTransition->recorder.Land(); // the model moved on unseen: what was gliding lands
+    if (! _layoutTransition)
+    {
+        try
+        {
+            _layoutTransition.reset(new Detail::TreeLayoutTransition());
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
+    Detail::TreeLayoutTransition& transition = *_layoutTransition;
+    // One picture at a time: an earlier one goes (the recorder no longer draws it), a collapse's own is adopted (M1). H1: only
+    // when every row drawn in it is one the change removed (MakeCollapseGhost read only the rows the viewport shows, so a run
+    // that ended above them is known only now); otherwise the rows below glide without it.
+    transition.ghost = Detail::PageSnapshot{};
+    if (! inserted && picture && picture->shot.bitmap && picture->rowsEnd <= static_cast<uint64_t>(row) + 1u + changed)
+    {
+        transition.ghost                 = std::move(picture->shot);
+        transition.ghostContext          = std::move(picture->context);
+        transition.ghostContentTopDip    = picture->contentTopDip;
+        transition.ghostContentBottomDip = picture->contentBottomDip;
+    }
+    const uint64_t nowUs           = Detail::AnimationClockUs(host.GetAnimationTickMs());
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip, static_cast<uint64_t>(countAfter));
+    // Uniform rows: the extent of the rows inserted or removed is their count times the row height (ListExtents, no walk).
+    const float extent = static_cast<float>(TreeRows(_rowHeightDip).TopOf(changed));
+    const bool ghost   = ! inserted && transition.ghost.bitmap;
+    // A collapse's picture shows the removed rows the viewport showed. Rows of the run below the viewport have no picture:
+    // the rows below start from the picture's bottom (the viewport's bottom edge, where they were hidden anyway) rather than
+    // from below those rows, so the picture and the rows below them never part.
+    float bandExtent = extent;
+    if (ghost)
+    {
+        const uint64_t below     = static_cast<uint64_t>(row) + 1u + changed; // the first row below, numbered before the change
+        const double belowBefore = TreeRows(_rowHeightDip, static_cast<uint64_t>(countBefore)).TopOf(below) +
+                                   DrawnRowOffset(transition.recorder, below, nowUs, host.DipsToPixels(1.0f));
+        const double hidden      = belowBefore - static_cast<double>(transition.ghostContentBottomDip);
+        bandExtent               = static_cast<float>((std::clamp)(static_cast<double>(extent) - hidden, 0.0, static_cast<double>(extent)));
+    }
+    // The rows are drawn on whole device pixels (Paint): the glide lands once its offset is within half a device pixel, past
+    // which no frame could show it move. The scroll is the change's shift: the recorder's shift band from row 0 holds no rows,
+    // and every row starts moved back by it (DrawnBandOffset keeps its sign). Round 4 (third review, finding 1): one call, so
+    // the shift never lands the band this change makes.
+    static_cast<void>(transition.recorder.ChangeBands(Detail::LayoutBandChange{.at             = static_cast<uint64_t>(row) + 1u,
+                                                                               .inserted       = inserted ? changed : 0u,
+                                                                               .removed        = inserted ? 0u : changed,
+                                                                               .extent         = bandExtent,
+                                                                               .ghost          = ghost,
+                                                                               .shift          = static_cast<float>(scrolledDip),
+                                                                               .settleDistance = host.PixelsToDip(0.5f)},
+                                                      nowUs,
+                                                      Detail::HostMotionPolicy(host)));
+    transition.itemId   = itemId;
+    transition.rowCount = countAfter;
+#if DXUI_ENABLE_DIAGNOSTICS
+    ++_debugExpansionCaptureCount;
+#endif
+    transition.ghostDeltaDip         = 0.0f;
+    const TreeGlideGeometry geometry = ghost ? SampleTreeGlide(transition, rows, 0.0f, 0.0, host.DipsToPixels(1.0f), nowUs) : TreeGlideGeometry{};
+    if (geometry.ghostSegment != 0u)
+    {
+        // In content coordinates (scroll 0): the picture keeps its distance to the rows below as Paint draws them now, so it
+        // starts exactly where it was made and then moves with them by whole device pixels. It was made at the scroll offset
+        // before the change: the scroll the change made (in the rows' offsets, the band above) moves it back there.
+        transition.ghostDeltaDip = transition.ghostContentTopDip + static_cast<float>(scrolledDip) - geometry.ghostRowsBelowTop;
+    }
+    else
+        transition.ghost = Detail::PageSnapshot{};
+    if (transition.recorder.IsAtRest())
     {
         ClearTreeExpansionAnimation();
         return;
     }
-
-    // Built in place: the state is never copied or moved, and its records arrive by swapping the capture's vector.
-    _treeExpansionAnimation.emplace();
-    TreeExpansionAnimationState& animation = _treeExpansionAnimation.value();
-    animation.itemId                       = itemId;
-    animation.toExpanded                   = toExpanded;
-    animation.active                       = true;
-    animation.startTickMs                  = host->GetAnimationTickMs();
-    animation.afterCount                   = after.ids.size();
-    BuildIdRowPairs(before.ids, animation.beforeIndex);
-    BuildIdRowPairs(after.ids, animation.afterIndex);
-    animation.beforeParent = before.itemRow;
-    animation.afterParent  = after.itemRow;
-    animation.removedItems.swap(before.descendants);
-    Detail::Work().lists.treeExpansionRecords += animation.removedItems.size();
-    // Every path that slides the rows asks for ticks, a UI Automation Expand included.
-    RequestMotionTicks(*host);
-}
-catch (const std::bad_alloc&)
-{
-    Failure::FailAllocation();
+    // Last: the request can run the application's code (an embedded host's invalidation callback).
+    RequestMotionTicks(host);
 }
 
 void Tree::ClearTreeExpansionAnimation() noexcept
 {
-    _treeExpansionAnimation.reset();
+    _layoutTransition.reset();
 }
 
 bool Tree::HasActiveTreeExpansionAnimation() const noexcept
 {
-    return _treeExpansionAnimation.has_value() && _treeExpansionAnimation->active;
+    return _layoutTransition && ! _layoutTransition->recorder.IsAtRest();
+}
+
+TreeGlideGeometry TreeTransitionAccess::Geometry(const Tree& tree, uint64_t nowUs) noexcept
+{
+    const ControlHost* const host = tree.GetHost();
+    if (! host || ! tree.HasActiveTreeExpansionAnimation())
+        return TreeGlideGeometry{};
+    const ITreeModel* const model = tree._model;
+    const uint64_t count          = model ? static_cast<uint64_t>(model->GetVisibleItemCount()) : 0u;
+    return SampleTreeGlide(
+        *tree._layoutTransition, TreeRows(tree._rowHeightDip, count), tree.GetContentRect().top, tree._verticalScrollDip, host->DipsToPixels(1.0f), nowUs);
+}
+
+size_t TreeTransitionAccess::HeldBytes(const Tree& tree) noexcept
+{
+    return tree._layoutTransition ? sizeof(Detail::TreeLayoutTransition) + tree._layoutTransition->recorder.HeapBytes() : 0u;
+}
+
+uint64_t TreeTransitionAccess::GhostBytes(const Tree& tree) noexcept
+{
+    return tree._layoutTransition ? tree._layoutTransition->ghost.Bytes() : 0u;
+}
+
+Detail::MotionSample TreeTransitionAccess::RowMotion(const Tree& tree, uint64_t index, uint64_t nowUs) noexcept
+{
+    Detail::MotionSample motion{};
+    if (! tree._layoutTransition)
+        return motion;
+    std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
+    const size_t count = tree._layoutTransition->recorder.SampleBands(nowUs, bands);
+    for (size_t band = 0u; band < count && bands[band].from <= index; ++band)
+    {
+        motion.value += bands[band].offset;
+        motion.velocity += bands[band].velocity;
+    }
+    return motion;
+}
+
+size_t TreeTransitionAccess::BandCount(const Tree& tree) noexcept
+{
+    return tree._layoutTransition ? tree._layoutTransition->recorder.BandCount() : 0u;
 }
 
 float Tree::GetTreeExpansionProgress(uint64_t nowTickMs) const noexcept
 {
-    if (! _treeExpansionAnimation)
-    {
+    if (! HasActiveTreeExpansionAnimation())
         return 1.0f;
-    }
-
-    const uint64_t elapsedMs = ElapsedTickMs(_treeExpansionAnimation->startTickMs, nowTickMs);
-    const float progress     = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_treeExpansionAnimationDurationMs), 0.0f, 1.0f);
-    return EvaluateEasing(EasingCurve::PointToPoint, progress);
+    // How far the rows have travelled: the band furthest from its rest decides (a spring's overshoot reads 1). Round 4: the
+    // shift band's extent is signed (a clamp's is negative), so its size is taken.
+    std::array<Detail::LayoutBandSample, Detail::LayoutTransitionRecorder::kMaxBands> bands{};
+    const size_t count = _layoutTransition->recorder.SampleBands(Detail::AnimationClockUs(nowTickMs), bands);
+    float progress     = 1.0f;
+    for (size_t index = 0u; index < count; ++index)
+        if (const float extent = std::fabs(bands[index].extent); extent > 0.0f)
+            progress = (std::min)(progress, std::clamp(1.0f - (std::fabs(bands[index].offset) / extent), 0.0f, 1.0f));
+    return progress;
 }
 
 std::optional<size_t> Tree::FindNextTypeaheadMatch(std::wstring_view prefix) const noexcept

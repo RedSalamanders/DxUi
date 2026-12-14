@@ -947,6 +947,14 @@ HRESULT FormPanel::ApplyLayout(const ControlHost& host) noexcept
     };
     if (! current(0, 0))
         return E_ABORT;
+    // W5.5: the fields' places before the pass, when the glide is on; every exit below commits (a pass that stopped lands).
+    const bool glide     = PaintExtentAccess::BeginLayoutGlide(*this, _layoutTransitionEnabled);
+    bool glideCompleted  = false;
+    const auto glideExit = wil::scope_exit([&]() noexcept
+    {
+        if (glide && ! lifetime.expired())
+            PaintExtentAccess::CommitLayoutGlide(*this, glideCompleted);
+    });
     for (size_t index = 0; index < count; ++index)
     {
         const auto record = _scratch[index];
@@ -972,9 +980,26 @@ HRESULT FormPanel::ApplyLayout(const ControlHost& host) noexcept
         if (FAILED(result))
             return result;
     }
-    _contentSize = content;
-    _overflow    = overflow || content.height > bounds.bottom - bounds.top;
+    _contentSize   = content;
+    _overflow      = overflow || content.height > bounds.bottom - bounds.top;
+    glideCompleted = true;
     return S_OK;
+}
+void FormPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    // Read by the next ApplyLayout, never painted: Affects::None. Turned off, a glide in flight lands and its block is released.
+    Assign(_layoutTransitionEnabled,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (! enabled)
+            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+    });
+}
+bool FormPanel::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
 }
 HRESULT FormPanel::PrepareIntrinsicLayout(const MeasureContext& context) noexcept
 {
@@ -982,6 +1007,8 @@ HRESULT FormPanel::PrepareIntrinsicLayout(const MeasureContext& context) noexcep
 }
 void FormPanel::OnBoundsChanged() noexcept
 {
+    if (_layoutTransitionEnabled) [[unlikely]]
+        PaintExtentAccess::LandLayoutGlideIfResized(*this); // W5.5
     ++_layoutRevision;
     RequestIntrinsicLayout();
 }

@@ -1,6 +1,6 @@
 # Gallery tiles at four display scales (G1)
 
-The first scaled gallery receipt of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md):
+The first scaled gallery receipt of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md):
 every one of the 84 gallery tiles in the five themes at 100, 125, 150 and 200% (1,680 tiles). Later items compare their
 captures with it instead of with images; the images themselves are not retained.
 

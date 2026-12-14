@@ -157,6 +157,10 @@ struct Definition
     // Nonzero: the embedded runner also counts, per step, the C++ allocations of at least this many bytes
     // ("cppLargeAllocations"), such as copies of a document of that size; 0 leaves that counter out of the receipt.
     size_t largeAllocationBytes = 0u;
+    // The fixture's models tally their own allocations (GridModelAllocationScope): the embedded runner then also reports, per
+    // step, "model.cellDataAllocations" and "model.treeItemAllocations", the parts of cppAllocations made inside its Grid
+    // and Tree models' callbacks (FX9).
+    bool countsModelAllocations = false;
     // Each step's frame repeats, within the same step, until the host needs no further preparation: one step is then one
     // action with every owner turn of cooperative preparation it causes (FX8's rich document). Honored by the embedded
     // runner; a fixture that sets it runs on the embedded host only.
@@ -231,6 +235,11 @@ struct StepRecord
     DxUi::Detail::WorkCounters work{};
     uint64_t cppAllocations      = 0u;
     uint64_t cppLargeAllocations = 0u; // of at least Definition::largeAllocationBytes; 0 where not counted
+    // Of cppAllocations, those made inside the fixture's Grid model's GetCellData and its Tree model's GetVisibleItem
+    // (Definition::countsModelAllocations; the models' GridModelAllocationScope, Embedded.Tests.PerformanceGridModels.h): the
+    // share that is application code, not the library's. 0 where not counted.
+    uint64_t modelCellDataAllocations = 0u;
+    uint64_t modelTreeItemAllocations = 0u;
 };
 
 // Process and host memory at one point of a run (the W0.3 fields). Absent parts are not measurable on that host or adapter.
@@ -359,6 +368,8 @@ template <typename Visitor> void ForEachCounter(const StepRecord& step, Visitor&
 {
     visit(std::string_view("cppAllocations"), step.cppAllocations);
     visit(std::string_view("cppLargeAllocations"), step.cppLargeAllocations);
+    visit(std::string_view("model.cellDataAllocations"), step.modelCellDataAllocations);
+    visit(std::string_view("model.treeItemAllocations"), step.modelTreeItemAllocations);
     visit(std::string_view("created"), DxUi::Detail::TotalCreated(step.work));
     visit(std::string_view("churn"), DxUi::Detail::Churn(step.work));
     DxUi::Detail::ForEachWorkCounter(step.work,
@@ -1029,7 +1040,8 @@ inline void WriteMemoryJson(std::ostream& output, const RunRecord& run)
     const auto hiddenSample = std::ranges::find(run.memory, std::string_view("hidden"), &MemorySample::at);
     if (hiddenSample != run.memory.end() && hiddenSample != run.memory.begin())
     {
-        const MemorySample& shown  = *(hiddenSample - 1);
+        // The shown state is the last phase's sample, not W10.1's "shown-trimmed" one that follows it.
+        const MemorySample& shown  = *(hiddenSample - ((hiddenSample - 1)->at == "shown-trimmed" ? 2 : 1));
         const MemorySample& hidden = *hiddenSample;
         output << ",\"hiddenResidencyDelta\":{\"privateBytes\":" << delta(hidden.privateBytes, shown.privateBytes)
                << ",\"workingSetBytes\":" << delta(hidden.workingSetBytes, shown.workingSetBytes);
@@ -1078,7 +1090,9 @@ inline void WritePhasesJson(std::ostream& output, const RunRecord& run)
             {
                 const bool counted = name == "cppAllocations"        ? run.cppAllocationsCounted
                                      : name == "cppLargeAllocations" ? run.cppAllocationsCounted && run.definition->largeAllocationBytes != 0u
-                                                                     : true;
+                                     : name == "model.cellDataAllocations" || name == "model.treeItemAllocations"
+                                         ? run.cppAllocationsCounted && run.definition->countsModelAllocations
+                                         : true;
                 if (counted)
                     names.emplace_back(name);
             });

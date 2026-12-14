@@ -1,0 +1,10 @@
+scale	theme	tile	width	height	pixelSha256
+100	dark	combobox-acrylic-open-over-text	213	220	28882eff09b7db9ccaf5086f5e05e212cb9ea78053422f1e98c93b3a6b84dfef
+100	dark	combobox-window-open	214	220	0f21fd0ecb4233b4049e7aa43189e4ea5e17cf09f878b7407c846628d6a63d28
+100	dark	menu-submenu-state-icon	660	210	7ad657dc6e4635b97f12b880641594796f9970534aaf3348629f4786533b2065
+100	high-contrast	combobox-acrylic-open-over-text	213	220	30f46a8220d327a4e2b8178fb40d6641cecf9c1258453f676159a2d18888e850
+100	high-contrast	combobox-window-open	214	220	55110c63906cffd7e2e7687df7c98926179fed70078e4d3da3c72f1b5bf9d582
+100	high-contrast	menu-submenu-state-icon	660	210	33564bb00226f0c59bdc4148e3518ced14d6c5345eab96ad37070088729662c3
+100	light	combobox-acrylic-open-over-text	213	220	780e4a23001b3843c41a2983eacd43167209e31b209e6ba1720341fb3636b819
+100	light	combobox-window-open	214	220	85e6d31d9a1b46807a7a54a401d580a0eafcf324d8c5f6a1165c814d0cc3db1f
+100	light	menu-submenu-state-icon	660	210	53dc834b78e568220b6b8fd2d39f93ea0e8554c6e40d07fdf3b65d5e86b2aee3

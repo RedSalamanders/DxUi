@@ -1,5 +1,5 @@
 #pragma once
-// W2.3 Reuse across edits (plan Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md): semantic geometry carries prepared
+// W2.3 Reuse across edits (plan Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md): semantic geometry carries prepared
 // objects of its published generation into the next one by content, and a fresh preparation of the same document gives
 // the same geometry and the same WARP pixels. Geometry-level tests on a WARP Direct2D device context, without a host.
 #include "Support.Tests.RichSemanticGeometry.h"

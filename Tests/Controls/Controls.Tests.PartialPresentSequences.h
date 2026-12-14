@@ -28,6 +28,11 @@ void TestPartialPresentWholeFrameReasonsCountOnce();
 // rectangle that meets a merged extent still gives the whole frame's pixels (verifier and presented image).
 void TestPartialPresentManyClipDependentDrawingsKeepRegionFrames();
 
+// W10.1 review M2: a Grid on a window host, the pointer moving from row to row (WM_MOUSEMOVE handed to the host, never the
+// real pointer). Each move presents one partial frame of at most the two rows concerned, every frame verified without a
+// mismatch, and the presented image equals a whole draw.
+void TestPartialPresentGridHoverRegionFrames();
+
 // A whole-frame requirement raised while a frame paints (a show delivered by a nested message) survives that frame: the next
 // frame is whole and counted under the show.
 void TestPartialPresentWholeFrameRequirementRaisedDuringAPaintSurvives();

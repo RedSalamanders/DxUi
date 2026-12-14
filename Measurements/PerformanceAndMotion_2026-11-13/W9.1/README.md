@@ -1,6 +1,6 @@
 # W9.1 size probes and G13 budget lines
 
-Plan item `W9.1` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W9.1` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [memory metrics and G13 budget lines](../../../Specs/Core/Core_PerformanceAndResources.md#g13-budget-lines).
 This README summarizes; the measured values are in the fixture receipts it links, which the fixture framework writes.
 

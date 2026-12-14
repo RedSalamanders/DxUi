@@ -1,6 +1,6 @@
 # W8.5 IME copies — document-sized allocations per TSF lock
 
-Plan item W8.5 of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md); behavior
+Plan item W8.5 of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md); behavior
 in [input and accessibility](../../../Specs/UI/UI_InputAndAccessibility.md) ("Shared input text") and the gate in
 [performance and resources](../../../Specs/Core/Core_PerformanceAndResources.md).
 

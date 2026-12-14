@@ -16,15 +16,16 @@
 
 // Frames and hosts: what one preparation, render or composition did.
 #define DXUI_WORK_COUNTERS_FRAME(X)                                                                                                                            \
-    X(frame, brushColorReuses)       /* Transition brushes a host served again by SetColor instead of creating a brush (W2.8). */                              \
-    X(frame, brushEvictions)         /* Keyed solid brushes ControlHost::TrimCaches released, unused by the last two frames, above the bound. */               \
-    X(frame, catchUpLayoutRepeats)   /* Layout passes a frame ran again because a catch-up Tick of shown motion left layout pending (W3.4); 0 expected. */     \
-    X(frame, clipDependentMerges)    /* Clip-dependent drawings a host merged into a recorded extent because all its extents were in use (W4.9). */            \
-    X(frame, clipPushesSkipped)      /* Inner clips a ScrollPanel did not push because the paint clip already lay inside its viewport (W4.10). */              \
-    X(frame, composites)             /* EmbeddedHost::Composite calls that drew the prepared surface. */                                                       \
-    X(frame, compositionDevices)     /* DirectComposition devices a thread's shared native device stack created (DCompositionCreateDevice2). */                \
-    X(frame, d2dDevices)             /* Direct2D devices a thread's shared native device stack created (ID2D1Factory1::CreateDevice). */                       \
-    X(frame, drawCalls)              /* Direct2D draw calls seen by a test executable's counting wrappers; 0 wherever none is installed. */                    \
+    X(frame, brushColorReuses)     /* Transition brushes a host served again by SetColor instead of creating a brush (W2.8). */                                \
+    X(frame, brushEvictions)       /* Keyed solid brushes ControlHost::TrimCaches released, unused by the last two frames, above the bound. */                 \
+    X(frame, catchUpLayoutRepeats) /* Layout passes a frame ran again because a catch-up Tick of shown motion left layout pending (W3.4); 0 expected. */       \
+    X(frame, clipDependentMerges)  /* Clip-dependent drawings a host merged into a recorded extent because all its extents were in use (W4.9). */              \
+    X(frame, clipPushesSkipped)    /* Inner clips a ScrollPanel did not push because the paint clip already lay inside its viewport (W4.10). */                \
+    X(frame, composites)           /* EmbeddedHost::Composite calls that drew the prepared surface. */                                                         \
+    X(frame, compositionDevices)   /* DirectComposition devices a thread's shared native device stack created (DCompositionCreateDevice2). */                  \
+    X(frame, d2dDevices)           /* Direct2D devices a thread's shared native device stack created (ID2D1Factory1::CreateDevice). */                         \
+    X(frame, drawCalls)            /* Direct2D draw calls seen by a test executable's counting wrappers; 0 wherever none is installed. */                      \
+    X(frame, effectHoverUpdates) /* Hover updates a tick ran at the resting mouse because a transform or clip effect moved (W5.3); 0 in a tick without one. */ \
     X(frame, fullVisualPreparations) /* Preparation passes that prepared every visible control's visual content, not only the pending ones. */                 \
     X(frame, hitRevisionMoves)       /* Moves of a host's pointer hit revision (ControlHost::AdvanceHitRevision): InvalidateHitTest and the named sites. */    \
     X(frame, hitTestReuses)          /* Pointer hit tests a host answered from the hit result of the same pointer event, client point and hit revision. */     \
@@ -32,9 +33,11 @@
     X(frame, inkEscapes)             /* Controls whose paint first drew text beyond their bounds plus reach (W4.10): their extent becomes unbounded. */        \
     X(frame, invalidations)          /* ControlHost::Invalidate requests (a native InvalidateRect or an embedded invalidation callback), changed or not. */    \
     X(frame, motionSeenRefreshes) /* Tests of whether every motion request's control can be seen, run because a revision that can change it moved (W3.4). */   \
-    X(frame, pacedFrames)         /* Native paced frames (W3.6): a paced-frame message or skip timer that sampled the compositor clock and ticked. */          \
-    X(frame, pacerDeferredPaints) /* WM_PAINT a paced native host validated and deferred to its next credit instead of rendering. */                           \
-    X(frame, pacerExcessUnits)    /* Frame-latency units absorbed while the credit was held: a kept credit's frame had queued (W3.6). */                       \
+    X(frame,                                                                                                                                                   \
+      motionSpringSettleSolves) /* Spring settle-instant solves (SpringSettleSeconds): one per spring retarget of an animated field, none per frame (W5.2). */ \
+    X(frame, pacedFrames)       /* Native paced frames (W3.6): a paced-frame message or skip timer that sampled the compositor clock and ticked. */            \
+    X(frame, pacerDeferredPaints)      /* WM_PAINT a paced native host validated and deferred to its next credit instead of rendering. */                      \
+    X(frame, pacerExcessUnits)         /* Frame-latency units absorbed while the credit was held: a kept credit's frame had queued (W3.6). */                  \
     X(frame, pacerInvariantViolations) /* Debug: pacer transitions that left a deferred paint or pending move without a wake (0). */                           \
     X(frame, pacerStaleFrames)         /* Paced-frame messages a native host ignored: their request was cancelled, replaced or belongs to an earlier chain. */ \
     X(frame, pacerStatsFallbacks)      /* Paced frames sampled at the current time because the compositor's frame statistics were unavailable. */              \
@@ -49,6 +52,7 @@
     X(frame, paintRegionRects)       /* Region rectangles embedded preparations repainted alone, each cleared and painted under its own clip (W4.10). */       \
     X(frame, pixelsPainted)          /* Device pixels inside the area a preparation or render cleared and repainted. */                                        \
     X(frame, plainLabelPreparations) /* Label::PrepareVisualContent calls on a Label with neither a typography override nor a mnemonic. */                     \
+    X(frame, pointerContactMessages) /* Client WM_POINTER* messages of a touch or pen contact a native host handled itself, never promoted (W5.8). */          \
     X(frame, pointerFlushesStale)    /* Posted pointer-move flushes a native host ignored: no move pending, or another flush's identity (W3.7). */             \
     X(frame, pointerMoveDispatches)  /* Native client pointer moves dispatched to the controls (hover, OnMouseMove), at once or after waiting (W3.7). */       \
     X(frame, pointerMoveOwedRenders) /* Renders a second move brought forward: the frame the previous move owed, rendered before it (W3.7). */                 \
@@ -62,6 +66,9 @@
     X(frame, presentsPartial)               /* Native presents made with dirty rectangles (Present1), the paint region of W4.10 (W4.9). */                     \
     X(frame, presentStatuses)               /* Native presents that returned a success status other than S_OK (W3.6: the credit is kept). */                   \
     X(frame, presentsWithoutCredit)         /* Native presents made while the paced host held no frame-latency credit; must stay 0 (W3.6). */                  \
+    X(frame, promotedMouseMessages)         /* Mouse messages a native host handled that Windows promoted from a touch or pen contact (W5.8: 0 on its own). */ \
+    X(frame, renderEffectLayers)            /* Layers a control's render effects pushed (W5.3): an opacity below 1, a rounded or rotated clip. */              \
+    X(frame, renderEffectSkips)             /* Paints a control's render effects skipped (W5.3): opacity 0 or a non-invertible transform. */                   \
     X(frame, renders)                       /* Native WindowHost render passes (BeginDraw to EndDraw). */                                                      \
     X(frame, shadowPasses)                  /* Shadow effect passes drawn (DrawShadowEffectPass): popups, cards and other elevated surfaces. */                \
     X(frame, showPaintsValidated)           /* WM_PAINTs at a show validated without a render: the frame presented for the show was current (W2.4). */         \
@@ -78,8 +85,10 @@
     X(frame, tooltipShowsDropped)      /* Pending tooltip shows a host dropped because it was hidden before they came due. */                                  \
     X(frame, tooltipTargetMarks)       /* Changes that marked a pending or shown supplemental tooltip's target for re-resolution at the next wake. */          \
     X(frame, tooltipTargetValidations) /* Wakes that resolved the supplemental tooltip's target again: marked, or at the tooltip's own deadline. */            \
-    X(frame, treeVisitsHitTest)        /* Controls a hit test examined: the root and each child a container offered to it. */                                  \
-    X(frame, treeVisitsPaint)          /* Controls a paint walk examined, visible or not. */                                                                   \
+    X(frame,                                                                                                                                                   \
+      transitionBrushFallbacks) /* Transition-brush degradations: requests served by the shared fallback (pool limit, none created) or lost notes (W5.4). */   \
+    X(frame, treeVisitsHitTest) /* Controls a hit test examined: the root and each child a container offered to it. */                                         \
+    X(frame, treeVisitsPaint)   /* Controls a paint walk examined, visible or not. */                                                                          \
     X(frame, treeVisitsPreparation)    /* Controls a host preparation pass (PreparePendingPageLayout) entered, visible or not (W6.3). */                       \
     X(frame, treeVisitsStatistics)     /* Controls an EmbeddedHost::GetStatistics retained-resource walk examined. */                                          \
     X(frame, treeVisitsTick)           /* Controls an animation tick walk examined, visible or not. */                                                         \
@@ -115,6 +124,10 @@
     X(text, lineMetricsHeapFallbacks)   /* Text measurements with more lines than the stack buffer, which read their line metrics into a heap buffer. */       \
     X(text, nativeTextInputStateCopies) /* Text-input states copied with their document (TryReadNativeTextInputState). */                                      \
     X(text, setTextRenderingParams)     /* ID2D1RenderTarget::SetTextRenderingParams calls a host made to bind or clear rendering parameters. */               \
+    X(text, textGlyphRunCaptures)       /* Layouts the host's text table created whose glyph runs it tried to capture, refusals included (W6.5). */            \
+    X(text, textGlyphRunDraws)          /* Host-drawn strings drawn from the glyph runs the host's text table captured, with DrawGlyphRun (W6.5). */           \
+    X(text, textGlyphRunRebuilds)       /* Layouts rebuilt for a retained string held as glyph runs, for a draw the runs cannot make (W6.5). */                \
+    X(text, textGlyphRunRefusals)       /* Captures the host's text table refused: the layout draws more than plain glyph runs on one line (W6.5). */          \
     X(text, textLayoutCacheBypasses)  /* Host-drawn strings the host's layout table did not serve, drawn through DrawText: no paint in progress, a box that is \
                                          \                                                                                                                     \
                                          not positive and finite, a string over 4,096 units, or the test seam. */                                              \
@@ -133,24 +146,36 @@
     X(popups, backdropBlurPasses)            /* Gaussian blur passes drawn over a popup's captured backdrop (Menu, ComboBox, transient surfaces). */           \
     X(popups, backdropCapturePixels)         /* Screen pixels copied by GDI backdrop captures. */                                                              \
     X(popups, backdropCaptures)              /* Synchronous GDI BitBlt captures of the screen behind a popup. */                                               \
+    X(popups, backdropPaddingCopies)         /* W5.12 (review N8): copy commands padding a pyramid build with the view's edge pixels. */                       \
+    X(popups, backdropPyramidBuilds)         /* W5.12: copies of one pane's read extent of the view's surface, downsampled into the backdrop pyramid. */       \
+    X(popups, backdropPyramidPixels)         /* Device pixels of the view's surface those pyramid builds copied. */                                            \
+    X(popups, backdropSurfaceBlurs)          /* W5.12: blur passes of one pane over its own pyramid (one per blurred pane drawn). */                           \
     X(popups, comboBoxItemWidthMeasurements) /* ComboBox popup text widths measured: one per item when its widths are stale, the no-matches text once. */      \
     X(popups, comboBoxPopupLayouts)          /* ComboBox popup placements computed: UpdatePopupLayout calls whose inputs changed since the last placement. */  \
     X(popups, comboBoxPopupRebuilds)         /* ComboBox::RebuildPopupItems calls: one filter of the items by the editable text. */                            \
+    X(popups, comboBoxPopupRowsRead)         /* W10.1: ComboBox popup rows read from its filtered list: drawn, hit, keyed, or compared by a search. */         \
     X(popups, menuPopupPaints)               /* MenuPopup content paints: one per render pass of a menu popup window. */                                       \
     X(popups, menuRowsPainted)               /* Menu rows those paints drew (each paint draws every row it finds visible). */
 
 // Lists: Grid and Tree.
 #define DXUI_WORK_COUNTERS_LISTS(X)                                                                                                                            \
-    X(lists, gridCollectOrderedGroups)  /* Grid collections of the model's groups (every GetGroup, sorted and sanitized). */                                   \
-    X(lists, gridColumnDescRebuilds)    /* Grid column-description cache fills: one GetColumn per column. */                                                   \
-    X(lists, gridGetColumnCalls)        /* IGridModel::GetColumn calls a Grid made, those of the cache fills included. */                                      \
-    X(lists, gridGroupLayoutRebuilds)   /* Grid group-layout cache fills: one collection and its collapsed-row prefix. */                                      \
-    X(lists, gridSelectionCopies)       /* Copies of a Grid's whole ordered selection (Ctrl+C, a Ctrl+Shift range, data-path verification). */                 \
-    X(lists, treeExpansionRecordCopies) /* Tree row records copied to start an expand or collapse animation (copy, not the model's read). */                   \
-    X(lists, treeExpansionRecords)      /* Whole Tree row records an expand or collapse animation keeps to draw rows the model no longer has. */               \
-    X(lists, treeIdIndexBuilds)         /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                         \
-    X(lists, treeItemReads)             /* ITreeModel::GetVisibleItem calls a Tree made outside Paint, ITreeModel's own FindVisibleItemById included. */       \
-    X(lists, treeModelLookups)          /* ITreeModel::FindVisibleItemById calls a Tree made. */
+    X(lists, gridCollectOrderedGroups) /* Grid collections of the model's groups (every GetGroup, sorted and sanitized). */                                    \
+    X(lists, gridColumnDescRebuilds)   /* Grid column-description cache fills: one GetColumn per column. */                                                    \
+    X(lists, gridGetColumnCalls)       /* IGridModel::GetColumn calls a Grid made, those of the cache fills included. */                                       \
+    X(lists, gridGroupWalks)           /* Grid walks over every ordered group: row extents for groups not the cached layout (W10.1). */                        \
+    X(lists, gridGroupLayoutRebuilds)  /* Grid group-layout cache fills: one collection and its collapsed-row prefix. */                                       \
+    X(lists, gridGroupsVisited)        /* Groups a Grid's visible-body walk (paint, hit test, metrics) stepped through, one per group (W5.7 review L-h). */    \
+    X(lists, gridPlaceholderCells)     /* Placeholder bars a Grid paint drew for the cells of rows its model has not got yet (W10.3). */                       \
+    X(lists, gridRowArrivals)          /* Grid::NotifyRowStatesChanged calls accepted: the current generation, on the owner thread (W10.3). */                 \
+    X(lists, gridRowExtentsBuilds)     /* Builds of a Grid's cached row extents (W10.1): groups, row count or a height changed. */                             \
+    X(lists, gridRowRequests)          /* IGridRowAvailability::RequestRows calls a Grid made, empty wants included (W10.3). */                                \
+    X(lists, gridRowRuns)              /* IGridRowAvailability::GetRowRun calls a Grid paint made (W10.3). */                                                  \
+    X(lists, gridSelectionCopies)      /* Copies of a Grid's whole ordered selection (Ctrl+C, a Ctrl+Shift range, data-path verification). */                  \
+    X(lists, gridStaleArrivals)        /* Grid::NotifyRowStatesChanged calls refused for another generation than the current one (W10.3). */                   \
+    X(lists, listExtentsSteps)         /* Search steps of the list extents (W10.1): binary-search halvings over exceptions and boundary corrections. */        \
+    X(lists, treeIdIndexBuilds)        /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                          \
+    X(lists, treeItemReads)            /* ITreeModel::GetVisibleItem calls a Tree made outside Paint, ITreeModel's own FindVisibleItemById included. */        \
+    X(lists, treeModelLookups)         /* ITreeModel::FindVisibleItemById calls a Tree made. */
 
 // Rich documents.
 #define DXUI_WORK_COUNTERS_RICH(X)                                                                                                                             \
@@ -168,8 +193,10 @@
     X(rich, hoveredTitleCalls)    /* RichTextEditor::HoveredTitle resolutions: the hover title under a point, for the host's tooltip. */                       \
     X(rich, hoverScanElements)    /* Semantic elements a pointer-hover lookup tested one by one; the prepared hover index adds none. */                        \
     X(rich, identityMapNodes)     /* Old Markdown nodes put into the pairing index of a gap out of source order (W7.1); a gap in order adds none. */           \
+    X(rich, imageDecodes)         /* RichImage::Decode, LoadFile, CreateSvg and CreatePbgra calls on this thread: the application's image work (W10.2). */     \
     X(rich, imageUploadBytes)     /* Pixel bytes rich-image preparation uploaded into Direct2D bitmaps (creation with pixels or CopyFromMemory). */            \
     X(rich, luminanceEvaluations) /* Relative-luminance evaluations (up to three std::pow each) that math and diagram contrast decisions ran (W7.7). */        \
+    X(rich, markdownAdvances)     /* MarkdownParser::Advance calls with a parse to advance on this thread: one per bounded step, wherever it runs (W10.2). */  \
     X(rich, markdownBlockUnitsScanned) /* Source units the Markdown block scanner stepped over; blocks shared with the previous parse add none. */             \
     X(rich, markdownBytesCopied)       /* Bytes a Markdown parse wrote into its publication beyond the blocks it rebuilt: index leaves, root, storage object,  \
                                           document-wide tables. */                                                                                             \
@@ -193,10 +220,12 @@
     X(rich, estimateSampleLayouts)           /* Sample layouts measuring line height and wrapping before any v0 chunk height is known (W7.3). */               \
     X(rich, otherDocumentFlattens)           /* Copies of such a whole non-empty other Document (a subset of otherDocumentBytesCopied). */                     \
     X(rich, preparationTurns)                /* RichTextEditor::PrepareContent calls: owner turns of cooperative rich-content preparation. */                  \
-    X(rich, semanticBlocksReused)            /* Top-level semantic blocks a SemanticBuilder took from its previous publication instead of building. */         \
-    X(rich, semanticBytesCopied) /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,          \
-    \                                                                                                                                                          \
-                                    the index root, shifted document-level objects and replaced slug tables. */                                                \
+    X(rich, scheduledWorkItems)   /* Markdown parse and semantic build work items an editor submitted to a borrowed scheduler and it accepted (W10.2). */      \
+    X(rich, semanticAdvances)     /* SemanticBuilder::Advance calls with a build to advance on this thread: one per bounded step, wherever it runs (W10.2). */ \
+    X(rich, semanticBlocksReused) /* Top-level semantic blocks a SemanticBuilder took from its previous publication instead of building. */                    \
+    X(rich, semanticBytesCopied)  /* Bytes a semantic build copied from the previous publication: index entries of shared blocks in re-chunked leaves,         \
+     \                                                                                                                                                         \
+                                     the index root, shifted document-level objects and replaced slug tables. */                                               \
     X(rich, semanticFullBuildAbbreviations) /* Full semantic builds because abbreviation definitions exist or were edited. */                                  \
     X(rich, semanticFullBuildCapacity)      /* Full semantic builds because an object, record or paragraph admission bound could change. */                    \
     X(rich, semanticFullBuildFootnotes)     /* Full semantic builds because the document has footnotes (document-wide numbering and footer). */                \
@@ -244,7 +273,9 @@
     X(memory, deviceTrims)              /* IDXGIDevice3::Trim calls DxUi made on its own native device stack (W9.2); never on an application's device. */      \
     X(memory, direct2dClears)           /* ID2D1Device::ClearResources calls: the native stack's unseen trim and GraphicsDevice::ClearCachedResources. */      \
     X(memory, immediateContextFlushes)  /* ClearState and Flush pairs DxUi issued on a D3D11 immediate context (native swap-chain retirement, W9.2). */        \
-    X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */
+    X(memory, pageSnapshotBytes)        /* Pixel bytes of the transition snapshots made (PageHost outgoing page and source, W5.6; Tree collapse, W5.5). */     \
+    X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */                                 \
+    X(memory, compositionLayerBytes)    /* Pixel bytes of the compositor layer surfaces made (width * height * 4 each; W5.9). */
 
 // Intrinsic layout: Control::Measure and its measure cache.
 #define DXUI_WORK_COUNTERS_LAYOUT(X)                                                                                                                           \

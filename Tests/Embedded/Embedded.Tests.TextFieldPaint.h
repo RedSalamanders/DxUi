@@ -599,8 +599,185 @@ __declspec(noinline) inline void TestTextFieldParity(GraphicsFixture& gpu)
     IncrementalParity::RunParityScript(TextFieldScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
 }
 
+// W5.12 (seeds 0x5EED108F and 0x5EED1043 of layout-scopes): a right-to-left TextField's horizontal scroll is the same
+// however often it was painted. Its scroll once grew by the caret padding at every paint (the caret at the end of a
+// right-anchored line never fits inside the padding), and a later left-to-right paint showed the text moved by what was
+// left of it. Only the fresh scene repaints the field while a Label beside it changes.
+inline void BuildRtlField(EmbeddedParity::EmbeddedParityScene& scene)
+{
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* field = root->AddChild<DxUi::TextField>(L"Value 1");
+    field->SetBounds(D2D1::RectF(24, 40, 216, 72));
+    auto* label = root->AddChild<DxUi::Label>(L"Beside");
+    label->SetBounds(D2D1::RectF(300, 40, 500, 70));
+    scene.slots[0] = root.get();
+    scene.slots[1] = field;
+    scene.slots[2] = label;
+    scene.SetRoot(std::move(root));
+}
+inline void StepRtlField(EmbeddedParity::EmbeddedParityScene& scene, IncrementalParity::Rng&, size_t step)
+{
+    if (step == 1u || step == 5u)
+    {
+        IncrementalParity::NoteStep(step == 1u ? "the field turns right-to-left" : "the field turns left-to-right");
+        scene.slots[1]->SetFlowDirection(step == 1u ? DxUi::FlowDirection::RightToLeft : DxUi::FlowDirection::LeftToRight);
+        return;
+    }
+    IncrementalParity::NoteStep("the Label beside the field changes (only the fresh scene repaints the field)");
+    static_cast<DxUi::Label*>(scene.slots[2])->SetText(std::format(L"Beside {}", step));
+}
+
+__declspec(noinline) inline void TestRtlTextFieldScrollIsPaintIndependent(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    using Script    = IncrementalParity::ParityScript<EmbeddedParity::EmbeddedParityScene>;
+    static constexpr std::array<uint64_t, 1u> seeds{0x05120001u};
+    IncrementalParity::RunParityScript(Script{"rtl-field-repaints", seeds, 5u, &BuildRtlField, &StepRtlField}, make, "embedded", EmbeddedParity::kReplay);
+    std::cout << "PASS W5.12 a right-to-left TextField's scroll does not depend on how often it was painted\n";
+}
+
+// W5.12 round 2: a right-to-left single-line field whose text is about three times its width. Wherever the caret is (the
+// logical start, the logical end, after typing at the end), the character beside the caret is drawn inside the field and
+// the caret is at that character's edge, and the scroll is the same after one whole paint and after six.
+[[nodiscard]] inline std::wstring LongHebrewText(size_t count)
+{
+    std::wstring text;
+    for (size_t index = 0u; index < count; ++index)
+        text.push_back(static_cast<wchar_t>(0x05D0u + index % 27u));
+    return text;
+}
+
+struct RtlCaretProbe
+{
+    float scrollAfterOne = 0.0f;
+    float scrollAfterSix = 0.0f;
+    D2D1_RECT_F viewport{};
+    D2D1_RECT_F caret{};
+    D2D1_RECT_F character{};
+};
+
+template <typename ReadScroll> inline void PaintSixTimes(EmbeddedParity::EmbeddedParityScene& scene, RtlCaretProbe& probe, ReadScroll&& readScroll)
+{
+    static_cast<void>(scene.Capture(true));
+    probe.scrollAfterOne = readScroll();
+    for (int paint = 0; paint < 5; ++paint)
+        static_cast<void>(scene.Capture(true));
+    probe.scrollAfterSix = readScroll();
+}
+
+inline void CheckRtlCaretProbe(const RtlCaretProbe& probe, bool caretAtCharacterRight, std::string_view what)
+{
+    const float edge = caretAtCharacterRight ? probe.character.right : probe.character.left;
+    std::cout << "  " << what << ": scroll " << probe.scrollAfterOne << " after one paint, " << probe.scrollAfterSix << " after six; viewport "
+              << probe.viewport.left << ".." << probe.viewport.right << "; character " << probe.character.left << ".." << probe.character.right << "; caret "
+              << probe.caret.left << "\n";
+    Check(probe.scrollAfterOne == probe.scrollAfterSix, std::format("W5.12 {}: the scroll does not depend on how often the field was painted", what).c_str());
+    Check(probe.character.left >= probe.viewport.left - 0.5f && probe.character.right <= probe.viewport.right + 0.5f,
+          std::format("W5.12 {}: the character beside the caret is drawn inside the field ({:.2f}..{:.2f} in {:.2f}..{:.2f})",
+                      what,
+                      probe.character.left,
+                      probe.character.right,
+                      probe.viewport.left,
+                      probe.viewport.right)
+              .c_str());
+    Check(std::abs(probe.caret.left - edge) <= 1.0f,
+          std::format("W5.12 {}: the caret ({:.2f}) is at the edge of the character beside it ({:.2f})", what, probe.caret.left, edge).c_str());
+}
+
+__declspec(noinline) inline void TestRtlLongTextFieldKeepsTheCaretInView(GraphicsFixture& gpu)
+{
+    EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* field = root->AddChild<DxUi::TextField>(LongHebrewText(90u));
+    field->SetBounds(D2D1::RectF(24, 40, 216, 72));
+    field->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+    scene.SetRoot(std::move(root));
+    DxUi::ControlHost& host = scene.Host();
+
+    const auto probeAt = [&](size_t caretIndex, size_t characterIndex)
+    {
+        RtlCaretProbe probe;
+        PaintSixTimes(scene,
+                      probe,
+                      [&]
+        {
+            DxUi::TextFieldDebugSingleLinePaintState state;
+            Check(field->DebugGetSingleLinePaintState(host, state), "W5.12: the field reports its paint state");
+            return state.horizontalScrollDip;
+        });
+        const auto viewport = field->TryGetTextInputViewportRect();
+        const auto caret    = field->TryGetTextInputCaretRect(host, caretIndex);
+        const auto ranges   = field->TryGetTextInputRangeRects(host, characterIndex, characterIndex + 1u);
+        Check(viewport.has_value() && caret.has_value() && ranges.has_value() && ! ranges->empty(), "W5.12: the field reports its caret geometry");
+        probe.viewport  = *viewport;
+        probe.caret     = *caret;
+        probe.character = ranges->front();
+        return probe;
+    };
+
+    const size_t length = field->GetText().size();
+    std::cout << "W5.12 right-to-left long field: " << length << " characters\n";
+
+    field->SetSelectionRange(0u, 0u);
+    CheckRtlCaretProbe(probeAt(0u, 0u), true, "caret at the logical start");
+    field->SetSelectionRange(length, length);
+    CheckRtlCaretProbe(probeAt(length, length - 1u), false, "caret at the logical end");
+    field->ReplaceSelectionAndNotify(L"ב");
+    Check(field->GetText().size() == length + 1u, "W5.12: one character was typed at the end");
+    CheckRtlCaretProbe(probeAt(length + 1u, length), false, "caret after typing at the end");
+    std::cout << "PASS W5.12 a right-to-left field wider than its text keeps the caret and its character in view\n";
+}
+
+__declspec(noinline) inline void TestRtlLongEditableComboBoxScrollIsPaintIndependent(GraphicsFixture& gpu)
+{
+    EmbeddedParity::EmbeddedParityScene scene(gpu.device.get());
+    scene.Host().SetTheme(IncrementalParity::ParityTheme(false));
+    auto root   = std::make_unique<DxUi::Panel>();
+    auto* combo = root->AddChild<DxUi::ComboBox>();
+    combo->SetEditable(true);
+    combo->SetText(LongHebrewText(90u));
+    combo->SetBounds(D2D1::RectF(24, 40, 216, 72));
+    combo->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+    scene.SetRoot(std::move(root));
+    DxUi::ControlHost& host = scene.Host();
+
+    const auto probeAt = [&](size_t caretIndex, size_t characterIndex)
+    {
+        RtlCaretProbe probe;
+        PaintSixTimes(scene,
+                      probe,
+                      [&]
+        {
+            DxUi::ComboBoxDebugEditablePaintState state;
+            Check(combo->DebugGetEditablePaintState(host, state), "W5.12: the editable ComboBox reports its paint state");
+            return state.horizontalScrollDip;
+        });
+        const auto viewport = combo->TryGetTextInputViewportRect();
+        const auto caret    = combo->TryGetTextInputCaretRect(host, caretIndex);
+        const auto ranges   = combo->TryGetTextInputRangeRects(host, characterIndex, characterIndex + 1u);
+        Check(viewport.has_value() && caret.has_value() && ranges.has_value() && ! ranges->empty(), "W5.12: the editable ComboBox reports its caret geometry");
+        probe.viewport  = *viewport;
+        probe.caret     = *caret;
+        probe.character = ranges->front();
+        return probe;
+    };
+
+    const size_t length = combo->GetText().size();
+    std::cout << "W5.12 right-to-left long editable ComboBox: " << length << " characters\n";
+    combo->SetEditableSelectionRange(0u, 0u);
+    CheckRtlCaretProbe(probeAt(0u, 0u), true, "ComboBox caret at the logical start");
+    combo->SetEditableSelectionRange(length, length);
+    CheckRtlCaretProbe(probeAt(length, length - 1u), false, "ComboBox caret at the logical end");
+    std::cout << "PASS W5.12 a right-to-left editable ComboBox's scroll does not depend on how often it was painted\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
+    TestRtlLongTextFieldKeepsTheCaretInView(gpu);
+    TestRtlLongEditableComboBoxScrollIsPaintIndependent(gpu);
+    TestRtlTextFieldScrollIsPaintIndependent(gpu);
     TestFx1TextFieldPaintGate();
     TestTextFieldCompositionStateCopies();
     TestTextFieldStaleLayoutIsNeverUsed(gpu);

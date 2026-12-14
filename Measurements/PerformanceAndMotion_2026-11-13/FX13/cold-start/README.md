@@ -1,7 +1,7 @@
 # FX13 cold start: launch to first presented frame
 
 Receipt-only real-time record of plan item `W0.4` (`FX13`, whole application) of the
-[performance and motion plan](../../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md). It is not part of the
+[performance and motion plan](../../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md). It is not part of the
 fixture definition and not part of the determinism gate; its numbers are wall-clock time of fresh processes on a shared
 machine and are **not a timing verdict**.
 

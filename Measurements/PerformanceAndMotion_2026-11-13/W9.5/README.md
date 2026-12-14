@@ -1,6 +1,6 @@
 # W9.5 heap retention: receipt
 
-Plan item `W9.5` of the [performance and motion plan](../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+Plan item `W9.5` of the [performance and motion plan](../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 Contract: [performance and resources, "Heap retention"](../../../Specs/Core/Core_PerformanceAndResources.md#heap-retention).
 
 - Hardware adapter: NVIDIA GeForce RTX 5080, driver 32.0.16.1714. WARP: "Microsoft Basic Render Driver".

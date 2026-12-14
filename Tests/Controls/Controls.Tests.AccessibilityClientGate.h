@@ -6,6 +6,8 @@ void TestAccessibilityClientGateFx6RequestedWindowKeepsBuilding();
 void TestAccessibilityClientGateHeldElementQueryReadsCurrentState();
 void TestAccessibilityClientGateResubscribedClientMissesNothing();
 void TestAccessibilityClientGateFx6EmbeddedEveryFrameBuildsNothing();
+// W5.3 part F (point 2): a measurement, run only when DXUI_MEASURE_EFFECT_UIA is set.
+void MeasureAccessibilityCostUnderAMovingEffect();
 void TestAccessibilityClientGateQueriedStateIsTheBaselineOfLaterEvents();
 void TestAccessibilityClientGateEmbeddedQueriedStateIsTheBaselineOfLaterEvents();
 void TestAccessibilityClientGateEmbeddedQueryBeforePrepareReadsCurrentValue();

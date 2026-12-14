@@ -3,6 +3,7 @@
 #endif
 
 #include "DxUi.Internal.h"
+#include "DxUi.ScrollMotion.h"
 #include "DxUi.TextEditHistory.h"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <typeinfo>
 
 #include "Support/Diagnostics.h"
+#include "Support/ListExtents.h"
 
 namespace DxUi
 {
@@ -94,9 +96,53 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
     return rect;
 }
 
+// The popup's rows on the shared list primitive (W10.1): every row has the popup's item height and the scroll position is
+// a whole row, the top of row _popupScrollIndex. A uniform row's top is one multiplication of its index (exact in double for
+// any count a ComboBox holds), so the float that a rectangle takes from it is the one the float product gave before.
+[[nodiscard]] Detail::ListExtents MakeComboPopupRows(size_t count, float itemHeightDip) noexcept
+{
+    return Detail::ListExtents(static_cast<uint64_t>(count), static_cast<double>(itemHeightDip));
+}
+
+// The extent of `rows` rows of the popup (its viewport or its content); defined past the count too.
+[[nodiscard]] double ComboPopupRowsExtent(const Detail::ListExtents& rows, size_t rowCount) noexcept
+{
+    return rows.TopOf(static_cast<uint64_t>(rowCount));
+}
+
+// The rows a popup of visibleCount rows shows at a whole-row scroll position.
+[[nodiscard]] Detail::ListExtents::Range ComboPopupShownRows(const Detail::ListExtents& rows, size_t scrollIndex, size_t visibleCount) noexcept
+{
+    return rows.ItemsIn(rows.TopOf(static_cast<uint64_t>(scrollIndex)), ComboPopupRowsExtent(rows, visibleCount));
+}
+
+// The scroll bar thumb's share of the track (the rows shown over all rows) and its position along the free track (the
+// scroll offset over the scrollable extent). For uniform rows each is the float quotient of the row counts it was before.
+struct ComboPopupThumbRatios
+{
+    float extent   = 0.0f;
+    float position = 0.0f;
+};
+[[nodiscard]] ComboPopupThumbRatios ComputeComboPopupThumbRatios(const Detail::ListExtents& rows, size_t scrollIndex, size_t visibleCount) noexcept
+{
+    const double viewport   = ComboPopupRowsExtent(rows, visibleCount);
+    const double total      = rows.Total();
+    const double scrollable = Detail::ListAlignedScrollableExtent(rows, viewport);
+    return ComboPopupThumbRatios{total > 0.0 ? static_cast<float>(viewport / total) : 0.0f,
+                                 scrollable > 0.0 ? static_cast<float>(rows.TopOf(static_cast<uint64_t>(scrollIndex)) / scrollable) : 0.0f};
+}
+
+// A whole-row position clamped to the list: the last is the row whose top is the scrollable extent.
+[[nodiscard]] size_t ClampComboPopupScrollIndex(const Detail::ListExtents& rows, uint64_t scrollIndex, size_t visibleCount) noexcept
+{
+    const double scrollable = Detail::ListAlignedScrollableExtent(rows, ComboPopupRowsExtent(rows, visibleCount));
+    const double offset     = Detail::ClampListOffset(rows.TopOf(scrollIndex), scrollable);
+    return static_cast<size_t>(Detail::SnapListOffset(rows, offset, Detail::ListSnap::AtOrBefore).index);
+}
+
 [[nodiscard]] float ComputeComboPopupHeightDip(size_t visibleRows, float itemHeightDip) noexcept
 {
-    return (kComboBoxPopupPaddingDip * 2.0f) + (itemHeightDip * static_cast<float>(visibleRows));
+    return (kComboBoxPopupPaddingDip * 2.0f) + static_cast<float>(ComboPopupRowsExtent(MakeComboPopupRows(visibleRows, itemHeightDip), visibleRows));
 }
 
 [[nodiscard]] size_t ComputeComboPopupRowsThatFit(float availableHeightDip, float itemHeightDip) noexcept
@@ -113,6 +159,12 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
 [[nodiscard]] float ResolveComboBoxItemHeightDip(const ThemePalette& theme) noexcept
 {
     return ResolveMenuItemHeightDip(theme);
+}
+
+// The popup's row height for a host that may be absent (the default menu row height then).
+[[nodiscard]] float ResolveComboPopupRowHeightDip(float minimumDip, const ControlHost* host) noexcept
+{
+    return std::max(minimumDip, host ? ResolveComboBoxItemHeightDip(host->GetTheme()) : kMenuItemHeightDip);
 }
 
 [[nodiscard]] float ResolveComboBoxDropButtonWidthDip(const ThemePalette& theme) noexcept
@@ -155,60 +207,10 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
     return D2D1::ColorF(color.r, color.g, color.b, (std::clamp)(alpha, 0.0f, 1.0f));
 }
 
-[[nodiscard]] ID2D1Bitmap1* EnsureComboBoxBackdropBitmap(ControlHost& host,
-                                                         const WindowHostBitmapCapture& capture,
-                                                         wil::com_ptr<ID2D1Bitmap1>& cachedBitmap,
-                                                         wil::com_ptr<ID2D1Device>& cachedDevice) noexcept
-{
-    if (capture.widthPx == 0u || capture.heightPx == 0u || capture.bgraPixels.empty())
-    {
-        return nullptr;
-    }
-
-    ID2D1DeviceContext* const d2dContext = host.GetDeviceContext();
-    if (! d2dContext)
-    {
-        return nullptr;
-    }
-
-    wil::com_ptr<ID2D1Device> device;
-    d2dContext->GetDevice(device.put());
-    if (! device)
-    {
-        return nullptr;
-    }
-
-    float dpiX = 0.0f;
-    float dpiY = 0.0f;
-    d2dContext->GetDpi(&dpiX, &dpiY);
-    if (cachedBitmap && cachedDevice.get() == device.get())
-    {
-        float bitmapDpiX = 0.0f;
-        float bitmapDpiY = 0.0f;
-        cachedBitmap->GetDpi(&bitmapDpiX, &bitmapDpiY);
-        if (bitmapDpiX == dpiX && bitmapDpiY == dpiY)
-            return cachedBitmap.get();
-    }
-
-    const D2D1_BITMAP_PROPERTIES1 bitmapProperties =
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
-
-    wil::com_ptr<ID2D1Bitmap1> bitmap;
-    const UINT32 pitch = static_cast<UINT32>(capture.widthPx * 4u);
-    const HRESULT hr =
-        CountedCreateBitmap(d2dContext, D2D1::SizeU(capture.widthPx, capture.heightPx), capture.bgraPixels.data(), pitch, &bitmapProperties, bitmap.put());
-    if (FAILED(hr) || ! bitmap)
-    {
-        Debug::Warning(L"DxUi::ComboBox: failed to create popup backdrop bitmap: 0x{:08X}", hr);
-        return nullptr;
-    }
-
-    cachedDevice = std::move(device);
-    cachedBitmap = std::move(bitmap);
-    return cachedBitmap.get();
-}
-
-[[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme, const ComboBoxVisualStyle& style) noexcept
+// `forceSolid`: the Solid material whatever the theme names (W5.12: the list's surface when its blur cannot be made).
+[[nodiscard]] ComboBoxPopupMaterialStyle ResolveComboBoxPopupMaterialStyle(const ThemePalette& theme,
+                                                                           const ComboBoxVisualStyle& style,
+                                                                           bool forceSolid = false) noexcept
 {
     const D2D1_COLOR_F highlightBase = ChooseContrastingTextColor(style.popupFill);
     ComboBoxPopupMaterialStyle material{
@@ -227,7 +229,8 @@ using ComboBoxPopupMaterialStyle = PopupMaterialStyle;
         .backdropBlurDip    = 0.0f,
     };
 
-    switch (theme.overlayMaterial)
+    // W5.12: High Contrast draws the solid themed fill, whatever material the theme names.
+    switch (theme.highContrast || forceSolid ? OverlayMaterial::Solid : theme.overlayMaterial)
     {
         case OverlayMaterial::Mica:
             material.baseFill    = WithAlpha(BlendColor(style.popupFill, theme.surfaceBackground, theme.dark ? 0.22f : 0.12f), theme.dark ? 0.70f : 0.76f);
@@ -689,7 +692,8 @@ void ComboBox::Paint(ControlHost& host) const
         {
             if (auto* brush = host.GetSolidBrush(style.splitStroke))
             {
-                dc->DrawLine(D2D1::Point2F(buttonRect.left, GetBounds().top + 3.0f), D2D1::Point2F(buttonRect.left, GetBounds().bottom - 3.0f), brush, 1.0f);
+                const float splitX = HairlineCenterDip(host, buttonRect.left);
+                dc->DrawLine(D2D1::Point2F(splitX, GetBounds().top + 3.0f), D2D1::Point2F(splitX, GetBounds().bottom - 3.0f), brush, HairlineWidthDip(host));
             }
         }
     }
@@ -782,9 +786,6 @@ void ComboBox::PaintOverlay(ControlHost& host) const
         ResolveComboBoxVisualStyle(theme, GetVariant(), IsEnabled(), IsHovered(), true, HasFocus(), host.IsKeyboardFocusVisible());
     const D2D1_RECT_F popup                   = SnapRectToPixel(host, GetPopupBounds());
     const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, style);
-    ID2D1Bitmap1* const backdrop              = _popupUsesBackdropBlur && material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f
-                                                    ? EnsureComboBoxBackdropBitmap(host, _popupBackdropCapture, _popupBackdropBitmap, _popupBackdropDevice)
-                                                    : nullptr;
     if (! _popupSurfaceCache && ! Detail::g_paintVerificationActive) // a verifier's reference paint keeps nothing
     {
         try
@@ -796,20 +797,30 @@ void ComboBox::PaintOverlay(ControlHost& host) const
             Failure::FailAllocation(sizeof(PopupSurfaceCache));
         }
     }
-    // Solid draws its retained shadow passes over the view. Blurred materials use a retained blur and shadow bitmap for clip parity.
+    // Solid draws its retained shadow passes over the view. Blurred materials blur the view's own surface behind the list in this
+    // paint pass (W5.12) and use a retained shadow bitmap for clip parity.
+    // When the blur cannot be made in this paint, the list is the Solid material's (rule of "Overlay backdrops").
     PopupSurfaceCache unused;
-    PaintPopupMaterialSurface(
-        host, _popupSurfaceCache ? *_popupSurfaceCache : unused, backdrop, popup, kComboBoxPopupCornerRadiusDip, material, PopupShadowTarget::OverContent);
+    const ComboBoxPopupMaterialStyle solidMaterial = ResolveComboBoxPopupMaterialStyle(theme, style, true);
+    PaintPopupMaterialSurface(host,
+                              _popupSurfaceCache ? *_popupSurfaceCache : unused,
+                              nullptr,
+                              popup,
+                              kComboBoxPopupCornerRadiusDip,
+                              material,
+                              PopupShadowTarget::OverContent,
+                              true,
+                              &solidMaterial);
     const std::optional<size_t> highlightedPopupIndex = GetHighlightedPopupIndex();
     const bool drawScrollbar                          = HasPopupScrollbar();
     const D2D1_RECT_F popupScrollbar                  = drawScrollbar ? GetPopupScrollbarRect() : D2D1::RectF();
     const float itemHeightDip                         = std::max(_minimumPopupItemHeightDip, ResolveComboBoxItemHeightDip(theme));
-    const float contentRight  = drawScrollbar ? std::max(popup.left + kComboBoxPopupPaddingDip, popupScrollbar.left - kComboBoxPopupPaddingDip)
-                                              : (popup.right - kComboBoxPopupPaddingDip);
-    float y                   = popup.top + kComboBoxPopupPaddingDip;
-    const size_t visibleCount = GetPopupVisibleItemCount();
-    const size_t endIndex     = std::min(GetPopupItemCount(), _popupScrollIndex + visibleCount);
-    for (size_t popupListIndex = _popupScrollIndex; popupListIndex < endIndex; ++popupListIndex)
+    const float contentRight                   = drawScrollbar ? std::max(popup.left + kComboBoxPopupPaddingDip, popupScrollbar.left - kComboBoxPopupPaddingDip)
+                                                               : (popup.right - kComboBoxPopupPaddingDip);
+    const float y                              = popup.top + kComboBoxPopupPaddingDip; // the no-matches row's top: it shows only with no row
+    const Detail::ListExtents rows             = MakeComboPopupRows(GetPopupItemCount(), itemHeightDip);
+    const Detail::ListExtents::Range shownRows = ComboPopupShownRows(rows, _popupScrollIndex, GetPopupVisibleItemCount());
+    for (size_t popupListIndex = static_cast<size_t>(shownRows.first); popupListIndex < static_cast<size_t>(shownRows.end); ++popupListIndex)
     {
         const std::optional<size_t> itemIndex = GetPopupItemIndexAt(popupListIndex);
         if (! itemIndex)
@@ -837,7 +848,6 @@ void ComboBox::PaintOverlay(ControlHost& host) const
                          highlighted ? style.popupActiveText : (selected ? style.popupSelectedText : style.popupText),
                          DWRITE_TEXT_ALIGNMENT_LEADING,
                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        y += itemHeightDip;
     }
 
     if (_editable && GetPopupItemCount() == 0u && ! _items.empty())
@@ -938,11 +948,14 @@ bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
             }
             else
             {
-                const float itemHeightDip   = std::max(_minimumPopupItemHeightDip, ResolveComboBoxItemHeightDip(host.GetTheme()));
-                const float viewportDip     = itemHeightDip * static_cast<float>(GetPopupVisibleItemCount());
-                const float totalContentDip = itemHeightDip * static_cast<float>(GetPopupItemCount());
+                const float itemHeightDip      = std::max(_minimumPopupItemHeightDip, ResolveComboBoxItemHeightDip(host.GetTheme()));
+                const Detail::ListExtents rows = MakeComboPopupRows(GetPopupItemCount(), itemHeightDip);
+                const float viewportDip        = static_cast<float>(ComboPopupRowsExtent(rows, GetPopupVisibleItemCount()));
+                const float totalContentDip    = static_cast<float>(rows.Total());
                 const float pageStepDip = ComputeScrollbarPageStepDip(GetPopupScrollbarRect(), ScrollbarOrientation::Vertical, viewportDip, totalContentDip);
-                const int pageItems     = std::max(1, static_cast<int>(std::lround(pageStepDip / std::max(1.0f, itemHeightDip))));
+                // The page in whole rows: the row boundary nearest the page step (a row is at least the compact menu row high).
+                const uint64_t pageRows = Detail::SnapListOffset(rows, static_cast<double>(pageStepDip), Detail::ListSnap::Nearest).index;
+                const int pageItems     = static_cast<int>(std::clamp<uint64_t>(pageRows, 1u, static_cast<uint64_t>((std::numeric_limits<int>::max)())));
                 ScrollPopupBy(point.y < thumb.top ? -pageItems : pageItems, &host);
             }
         }
@@ -1179,10 +1192,14 @@ bool ComboBox::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelD
         return false;
     }
 
-    const int deltaItems = wheelDelta > 0.0f ? -1 : (wheelDelta < 0.0f ? 1 : 0);
-    if (deltaItems != 0)
+    // W5.7: a notch scrolls the user's wheel lines in items (one screen at a time: the items the list shows). The list's
+    // position stays a whole item (left to W10.1); a precision touchpad's fractions move an item as soon as they add up to
+    // one item's share of a notch (W5.7 review point 14).
+    const size_t lines  = ResolveWheelScrollLineCount((std::max<size_t>)(1u, GetPopupVisibleItemCount()));
+    const int64_t items = Detail::TakeWheelLines(_popupWheelRemainder, wheelDelta, lines);
+    if (items != 0)
     {
-        ScrollPopupBy(deltaItems, &host);
+        ScrollPopupBy(static_cast<int>(items), &host);
         Invalidate(host);
     }
     return true;
@@ -1528,6 +1545,12 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         }
         return std::nullopt;
     };
+    // Page Up and Page Down move by the rows the popup shows, at least one, clamped to the list.
+    const auto pagePopupListIndex = [this, &host](size_t popupListIndex, bool forward) noexcept -> size_t
+    {
+        const Detail::ListExtents rows = MakeComboPopupRows(GetPopupItemCount(), ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, &host));
+        return static_cast<size_t>(Detail::ListPageTarget(rows, popupListIndex, ComboPopupRowsExtent(rows, GetPopupVisibleItemCount()), forward));
+    };
     const auto commitPopupListIndex = [this, &host, &lifetime, originalHost](size_t popupListIndex) -> bool
     {
         if (const std::optional<size_t> itemIndex = GetPopupItemIndexAt(popupListIndex))
@@ -1613,10 +1636,7 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             return _editable && _open;
         }
 
-        const size_t step                  = std::max<size_t>(1u, GetPopupVisibleItemCount());
-        const size_t currentPopupListIndex = resolvePopupAnchor().value_or(0u);
-        const size_t nextPopupListIndex    = currentPopupListIndex >= step ? (currentPopupListIndex - step) : 0u;
-        return commitPopupListIndex(nextPopupListIndex);
+        return commitPopupListIndex(pagePopupListIndex(resolvePopupAnchor().value_or(0u), false));
     }
     if (virtualKey == VK_NEXT && ! _items.empty())
     {
@@ -1626,10 +1646,7 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
             return _editable && _open;
         }
 
-        const size_t step                  = std::max<size_t>(1u, GetPopupVisibleItemCount());
-        const size_t currentPopupListIndex = resolvePopupAnchor().value_or(0u);
-        const size_t nextPopupListIndex    = std::min(currentPopupListIndex + step, popupItemCount - 1u);
-        return commitPopupListIndex(nextPopupListIndex);
+        return commitPopupListIndex(pagePopupListIndex(resolvePopupAnchor().value_or(0u), true));
     }
     if ((virtualKey == VK_HOME || virtualKey == VK_END) && ! _editable && ! _items.empty())
     {
@@ -2329,8 +2346,13 @@ float ComboBox::EnsureEditableCaretVisible(const ControlHost* host, float availa
     const D2D1_RECT_F textRect                      = GetEditableTextRect();
     const DWRITE_READING_DIRECTION readingDirection = ResolveReadingDirection(GetFlowDirection());
     const float heightDip                           = std::max(1.0f, textRect.bottom - textRect.top);
-    const wil::com_ptr<IDWriteTextLayout> layout =
-        GetOrCreateSingleLineLayout(host, Text(), std::max(1.0f, availableWidthDip + _editableHorizontalScrollDip), heightDip, readingDirection);
+    // W5.12, as TextField::EnsureCaretVisible: a right-to-left line is anchored at its layout's right edge, so measured in a
+    // layout as wide as the box plus the scroll the caret moved with the scroll (the scroll grew by the padding at every
+    // paint). It is measured in the layout the line has without scroll (as wide as the text and its margin), and scrolls at
+    // most what that layout is wider than the box, so Paint's layout is that same one.
+    const bool rightToLeft                       = readingDirection == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
+    const wil::com_ptr<IDWriteTextLayout> layout = GetOrCreateSingleLineLayout(
+        host, Text(), std::max(1.0f, rightToLeft ? availableWidthDip : availableWidthDip + _editableHorizontalScrollDip), heightDip, readingDirection);
     const float caretOffset = MeasureCaretOffsetDip(layout.get(), Text(), _caretIndex);
     const float padding     = 6.0f;
     if (caretOffset < _editableHorizontalScrollDip + padding)
@@ -2341,6 +2363,8 @@ float ComboBox::EnsureEditableCaretVisible(const ControlHost* host, float availa
     {
         _editableHorizontalScrollDip = std::max(0.0f, caretOffset - availableWidthDip + padding);
     }
+    if (rightToLeft && layout)
+        _editableHorizontalScrollDip = std::min(_editableHorizontalScrollDip, std::max(0.0f, layout->GetMaxWidth() - availableWidthDip));
     return caretOffset;
 }
 
@@ -2441,10 +2465,6 @@ void ComboBox::ResetPopupLayout() noexcept
     _popupLayoutCache.valid      = false; // the placement above is gone: the next UpdatePopupLayout computes it
     _dragPopupScrollbar          = false;
     _popupScrollbarDragOffsetDip = 0.0f;
-    _popupUsesBackdropBlur       = false;
-    _popupBackdropCapture        = {};
-    _popupBackdropBitmap.reset();
-    _popupBackdropDevice.reset();
     // A closed popup keeps nothing of its surface (W2.4).
     _popupSurfaceCache.reset();
 }
@@ -2457,14 +2477,14 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
     }
 
     RebuildPopupItems(&host);
-    _open = true;
+    _open                = true;
+    _popupWheelRemainder = 0.0f;
     // W4.10: the open popup makes the painted reach unbounded (GetPaintOverhang): the panels above extend again.
     PaintExtentAccess::ExtentChanged(*this);
     NoteHitTestChange(*this, HitRevisionSite::ComboBoxOpen); // the open popup covers what lies below it
     _activePopupIndex = (_selectedIndex && FindPopupListIndexForItem(_selectedIndex.value())) ? _selectedIndex : GetPopupItemIndexAt(0u);
     _hoveredPopupIndex.reset();
     EnsurePopupSelectionVisible(&host);
-    CapturePopupBackdrop(host);
 }
 
 bool ComboBox::RequestPopup(ControlHost& host)
@@ -2512,48 +2532,6 @@ void ComboBox::MaybeAutoOpenPopup(ControlHost& host) noexcept
     }
 }
 
-void ComboBox::CapturePopupBackdrop(ControlHost& host) noexcept
-{
-    _popupUsesBackdropBlur = false;
-    _popupBackdropCapture  = {};
-    _popupBackdropBitmap.reset();
-    _popupBackdropDevice.reset();
-
-    const ThemePalette& theme = host.GetTheme();
-    const ComboBoxVisualStyle style =
-        ResolveComboBoxVisualStyle(theme, GetVariant(), IsEnabled(), IsHovered(), true, HasFocus(), host.IsKeyboardFocusVisible());
-    const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, style);
-    if (material.backdropOpacity <= 0.0f || material.backdropBlurDip <= 0.0f)
-    {
-        return;
-    }
-
-    UpdatePopupLayout(&host);
-    D2D1_RECT_F popup = SnapRectToPixel(host, GetPopupBounds());
-    if (const auto* scrollParent = FindContainingScrollPanel(&host, *this))
-    {
-        const float scrollOffset = scrollParent->GetScrollOffset();
-        popup.top -= scrollOffset;
-        popup.bottom -= scrollOffset;
-    }
-    if (popup.right <= popup.left || popup.bottom <= popup.top)
-    {
-        return;
-    }
-
-    const POINT topLeft          = host.DipPointToScreenPoint(D2D1::Point2F(popup.left, popup.top));
-    const POINT bottomRight      = host.DipPointToScreenPoint(D2D1::Point2F(popup.right, popup.bottom));
-    const RECT popupRectPx       = {topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-    const auto backdropStartedAt = std::chrono::steady_clock::now();
-    _popupUsesBackdropBlur       = CaptureBackdropScreenRegion(popupRectPx, _popupBackdropCapture, L"ComboBox");
-    Debug::Perf::Emit(L"dxui.combo.backdrop_capture_us",
-                      theme.density == Density::Compact ? L"compact" : L"standard",
-                      Debug::Perf::ElapsedUs(backdropStartedAt),
-                      static_cast<uint64_t>(popupRectPx.right - popupRectPx.left),
-                      static_cast<uint64_t>(popupRectPx.bottom - popupRectPx.top),
-                      _popupUsesBackdropBlur ? S_OK : E_FAIL);
-}
-
 void ComboBox::UpdatePopupLayout(const ControlHost* host) const noexcept
 {
     const size_t renderRowCount = GetPopupRenderRowCount();
@@ -2576,14 +2554,14 @@ void ComboBox::UpdatePopupLayout(const ControlHost* host) const noexcept
         clientBounds = host->GetClientBoundsDip();
         if (const auto* scrollParent = FindContainingScrollPanel(host, *this))
         {
-            const D2D1_RECT_F scrollBounds  = scrollParent->GetBounds();
-            const D2D1_RECT_F visibleBounds = D2D1::RectF((std::max)(clientBounds.left, scrollBounds.left),
-                                                          (std::max)(clientBounds.top, scrollBounds.top),
-                                                          (std::min)(clientBounds.right, scrollBounds.right),
-                                                          (std::min)(clientBounds.bottom, scrollBounds.bottom));
-            const float scrollOffset        = scrollParent->GetScrollOffset();
-            clientBounds = D2D1::RectF(visibleBounds.left, visibleBounds.top + scrollOffset, visibleBounds.right, visibleBounds.bottom + scrollOffset);
+            const D2D1_RECT_F scrollBounds = RenderEffectsAccess::MapRectOut(*scrollParent, scrollParent->GetBounds());
+            clientBounds                   = D2D1::RectF((std::max)(clientBounds.left, scrollBounds.left),
+                                                         (std::max)(clientBounds.top, scrollBounds.top),
+                                                         (std::min)(clientBounds.right, scrollBounds.right),
+                                                         (std::min)(clientBounds.bottom, scrollBounds.bottom));
         }
+        // W5.3: the room the popup has, from where the ComboBox is shown, in its own coordinates (its popup is drawn there).
+        clientBounds = RenderEffectsAccess::MapRectIn(*this, clientBounds);
     }
     const bool clientUsable     = clientBounds.right > clientBounds.left && clientBounds.bottom > clientBounds.top;
     const float contentWidthDip = placed && clientUsable ? ComputePopupContentWidthDip(host) : 0.0f;
@@ -2973,16 +2951,17 @@ void ComboBox::EnsurePopupSelectionVisible(const ControlHost* host) noexcept
         return;
     }
 
-    if (popupListIndex.value() < _popupScrollIndex)
+    // The smallest movement that shows the row whole: a row above comes to the top, one below to the bottom. Rows are whole
+    // positions, so the offset is a row's top.
+    const ControlHost* resolvedHost = host ? host : GetHost();
+    const Detail::ListExtents rows  = MakeComboPopupRows(GetPopupItemCount(), ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, resolvedHost));
+    const double reveal             = Detail::ListOffsetToReveal(
+        rows, popupListIndex.value(), rows.TopOf(static_cast<uint64_t>(_popupScrollIndex)), ComboPopupRowsExtent(rows, visibleCount));
+    const bool above  = popupListIndex.value() < _popupScrollIndex;
+    _popupScrollIndex = static_cast<size_t>(Detail::SnapListOffset(rows, reveal, Detail::ListSnap::AtOrBefore).index);
+    if (above)
     {
-        _popupScrollIndex = popupListIndex.value();
         return;
-    }
-
-    const size_t visibleEnd = _popupScrollIndex + visibleCount;
-    if (popupListIndex.value() >= visibleEnd)
-    {
-        _popupScrollIndex = (popupListIndex.value() + 1u) - visibleCount;
     }
 
     UpdatePopupLayout(host);
@@ -2997,7 +2976,7 @@ void ComboBox::ScrollPopupBy(int deltaItems, const ControlHost* host) noexcept
         return;
     }
 
-    const size_t maxScrollIndex = GetPopupItemCount() - GetPopupVisibleItemCount();
+    // Whole rows (the wheel's lines, a page of the track): back stops at the first row, forward at the last position.
     if (deltaItems < 0)
     {
         const size_t amount = static_cast<size_t>(-deltaItems);
@@ -3005,7 +2984,10 @@ void ComboBox::ScrollPopupBy(int deltaItems, const ControlHost* host) noexcept
         return;
     }
 
-    _popupScrollIndex = std::min(maxScrollIndex, _popupScrollIndex + static_cast<size_t>(deltaItems));
+    const ControlHost* resolvedHost = host ? host : GetHost();
+    const Detail::ListExtents rows  = MakeComboPopupRows(GetPopupItemCount(), ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, resolvedHost));
+    _popupScrollIndex =
+        ClampComboPopupScrollIndex(rows, static_cast<uint64_t>(_popupScrollIndex) + static_cast<uint64_t>(deltaItems), GetPopupVisibleItemCount());
 }
 
 size_t ComboBox::GetPopupItemCount() const noexcept
@@ -3040,20 +3022,27 @@ std::optional<size_t> ComboBox::GetPopupItemIndexAt(size_t popupListIndex) const
         return std::nullopt;
     }
 
+    ++Detail::Work().popups.comboBoxPopupRowsRead;
     return _popupItemIndices[popupListIndex];
 }
 
 std::optional<size_t> ComboBox::FindPopupListIndexForItem(size_t itemIndex) const noexcept
 {
-    for (size_t popupListIndex = 0; popupListIndex < _popupItemIndices.size(); ++popupListIndex)
+    // RebuildPopupItems fills the rows in item order, so the rows are sorted: a binary search, not a scan (W10.1).
+    const auto found = std::lower_bound(_popupItemIndices.begin(),
+                                        _popupItemIndices.end(),
+                                        itemIndex,
+                                        [](size_t row, size_t item) noexcept
     {
-        if (_popupItemIndices[popupListIndex] == itemIndex)
-        {
-            return popupListIndex;
-        }
+        ++Detail::Work().popups.comboBoxPopupRowsRead;
+        return row < item;
+    });
+    if (found == _popupItemIndices.end() || *found != itemIndex)
+    {
+        return std::nullopt;
     }
 
-    return std::nullopt;
+    return static_cast<size_t>(found - _popupItemIndices.begin());
 }
 
 std::optional<size_t> ComboBox::FindTypeaheadMatch(std::wstring_view prefix) const noexcept
@@ -3106,11 +3095,15 @@ std::optional<size_t> ComboBox::HitTestPopupItem(D2D1_POINT_2F point) const noex
     {
         return std::nullopt;
     }
-    const ControlHost* host     = GetHost();
-    const float itemHeightDip   = std::max(_minimumPopupItemHeightDip, host ? ResolveComboBoxItemHeightDip(host->GetTheme()) : kMenuItemHeightDip);
-    const size_t visibleIndex   = static_cast<size_t>(offset / itemHeightDip);
-    const size_t popupListIndex = _popupScrollIndex + visibleIndex;
-    return popupListIndex < std::min(GetPopupItemCount(), _popupScrollIndex + GetPopupVisibleItemCount()) ? GetPopupItemIndexAt(popupListIndex) : std::nullopt;
+    // The row at the point among the rows shown; below the last shown row (the bottom padding, an unfilled popup) is none.
+    const Detail::ListExtents rows             = MakeComboPopupRows(GetPopupItemCount(), ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, GetHost()));
+    const Detail::ListExtents::Range shownRows = ComboPopupShownRows(rows, _popupScrollIndex, GetPopupVisibleItemCount());
+    const double position                      = shownRows.firstTop + static_cast<double>(offset);
+    if (shownRows.first == shownRows.end || position >= rows.TopOf(shownRows.end))
+    {
+        return std::nullopt;
+    }
+    return GetPopupItemIndexAt(static_cast<size_t>(rows.ItemAt(position).index));
 }
 
 D2D1_RECT_F ComboBox::GetPopupScrollbarRect() const noexcept
@@ -3139,13 +3132,13 @@ D2D1_RECT_F ComboBox::GetPopupScrollbarThumbRect() const noexcept
         return D2D1::RectF();
     }
 
-    const float trackHeight     = std::max(0.0f, track.bottom - track.top);
-    const float minThumb        = std::min(kScrollbarMinThumbDip, trackHeight);
-    const float thumbHeight     = std::clamp((static_cast<float>(visibleCount) / static_cast<float>(itemCount)) * trackHeight, minThumb, trackHeight);
-    const size_t maxScrollIndex = itemCount - visibleCount;
-    const float available       = std::max(0.0f, trackHeight - thumbHeight);
-    const float thumbTop =
-        track.top + ((maxScrollIndex == 0u) ? 0.0f : ((static_cast<float>(_popupScrollIndex) / static_cast<float>(maxScrollIndex)) * available));
+    const float trackHeight            = std::max(0.0f, track.bottom - track.top);
+    const float minThumb               = std::min(kScrollbarMinThumbDip, trackHeight);
+    const ComboPopupThumbRatios ratios = ComputeComboPopupThumbRatios(
+        MakeComboPopupRows(itemCount, ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, GetHost())), _popupScrollIndex, visibleCount);
+    const float thumbHeight = std::clamp(ratios.extent * trackHeight, minThumb, trackHeight);
+    const float available   = std::max(0.0f, trackHeight - thumbHeight);
+    const float thumbTop    = track.top + (ratios.position * available);
     return D2D1::RectF(track.left + 2.0f, thumbTop + 2.0f, track.right - 2.0f, thumbTop + thumbHeight - 2.0f);
 }
 
@@ -3164,13 +3157,13 @@ D2D1_RECT_F ComboBox::GetPopupScrollbarThumbHitRect() const noexcept
         return D2D1::RectF();
     }
 
-    const float trackHeight     = std::max(0.0f, track.bottom - track.top);
-    const float minThumb        = std::min(kScrollbarMinThumbDip, trackHeight);
-    const float thumbHeight     = std::clamp((static_cast<float>(visibleCount) / static_cast<float>(itemCount)) * trackHeight, minThumb, trackHeight);
-    const size_t maxScrollIndex = itemCount - visibleCount;
-    const float available       = std::max(0.0f, trackHeight - thumbHeight);
-    const float thumbTop =
-        track.top + ((maxScrollIndex == 0u) ? 0.0f : ((static_cast<float>(_popupScrollIndex) / static_cast<float>(maxScrollIndex)) * available));
+    const float trackHeight            = std::max(0.0f, track.bottom - track.top);
+    const float minThumb               = std::min(kScrollbarMinThumbDip, trackHeight);
+    const ComboPopupThumbRatios ratios = ComputeComboPopupThumbRatios(
+        MakeComboPopupRows(itemCount, ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, GetHost())), _popupScrollIndex, visibleCount);
+    const float thumbHeight = std::clamp(ratios.extent * trackHeight, minThumb, trackHeight);
+    const float available   = std::max(0.0f, trackHeight - thumbHeight);
+    const float thumbTop    = track.top + (ratios.position * available);
     return D2D1::RectF(track.left, thumbTop, track.right, thumbTop + thumbHeight);
 }
 
@@ -3182,9 +3175,11 @@ D2D1_RECT_F ComboBox::GetPopupItemRect(size_t popupListIndex, const ControlHost*
         return D2D1::RectF();
     }
 
-    const size_t visibleCount = GetPopupVisibleItemCount();
-    const size_t visibleEnd   = std::min(GetPopupItemCount(), _popupScrollIndex + visibleCount);
-    if (popupListIndex < _popupScrollIndex || popupListIndex >= visibleEnd)
+    const ControlHost* resolvedHost            = host ? host : GetHost();
+    const float itemHeightDip                  = ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, resolvedHost);
+    const Detail::ListExtents rows             = MakeComboPopupRows(GetPopupItemCount(), itemHeightDip);
+    const Detail::ListExtents::Range shownRows = ComboPopupShownRows(rows, _popupScrollIndex, GetPopupVisibleItemCount());
+    if (popupListIndex < shownRows.first || popupListIndex >= shownRows.end)
     {
         return D2D1::RectF();
     }
@@ -3192,12 +3187,10 @@ D2D1_RECT_F ComboBox::GetPopupItemRect(size_t popupListIndex, const ControlHost*
     const D2D1_RECT_F popup          = GetPopupBounds();
     const bool drawScrollbar         = HasPopupScrollbar();
     const D2D1_RECT_F popupScrollbar = drawScrollbar ? GetPopupScrollbarRect() : D2D1::RectF();
-    const ControlHost* resolvedHost  = host ? host : GetHost();
-    const float itemHeightDip =
-        std::max(_minimumPopupItemHeightDip, resolvedHost ? ResolveComboBoxItemHeightDip(resolvedHost->GetTheme()) : kMenuItemHeightDip);
-    const float contentRight   = drawScrollbar ? std::max(popup.left + kComboBoxPopupPaddingDip, popupScrollbar.left - kComboBoxPopupPaddingDip)
-                                               : (popup.right - kComboBoxPopupPaddingDip);
-    const float rowTop         = popup.top + kComboBoxPopupPaddingDip + (static_cast<float>(popupListIndex - _popupScrollIndex) * itemHeightDip);
+    const float contentRight         = drawScrollbar ? std::max(popup.left + kComboBoxPopupPaddingDip, popupScrollbar.left - kComboBoxPopupPaddingDip)
+                                                     : (popup.right - kComboBoxPopupPaddingDip);
+    // The row's top relative to the first row shown: exact in double, so its float is the float product it was before.
+    const float rowTop         = popup.top + kComboBoxPopupPaddingDip + static_cast<float>(rows.TopOf(popupListIndex) - shownRows.firstTop);
     const D2D1_RECT_F itemRect = D2D1::RectF(popup.left + kComboBoxPopupPaddingDip, rowTop, contentRight, rowTop + itemHeightDip);
     return resolvedHost ? SnapRectToPixel(*resolvedHost, itemRect) : itemRect;
 }
@@ -3236,7 +3229,11 @@ void ComboBox::DragPopupScrollbarThumb(D2D1_POINT_2F point) noexcept
 
     const float thumbTop = std::clamp(point.y - _popupScrollbarDragOffsetDip, track.top, track.bottom - thumbHeight);
     const float ratio    = (thumbTop - track.top) / available;
-    _popupScrollIndex    = std::min(maxScrollIndex, static_cast<size_t>(std::lround(ratio * static_cast<float>(maxScrollIndex))));
+    // The whole row nearest the thumb's share of the scrollable extent (a tie goes to the later row, as std::lround did).
+    const Detail::ListExtents rows = MakeComboPopupRows(itemCount, ResolveComboPopupRowHeightDip(_minimumPopupItemHeightDip, GetHost()));
+    const double scrollable        = Detail::ListAlignedScrollableExtent(rows, ComboPopupRowsExtent(rows, visibleCount));
+    const uint64_t nearest         = Detail::SnapListOffset(rows, static_cast<double>(ratio) * scrollable, Detail::ListSnap::Nearest).index;
+    _popupScrollIndex              = ClampComboPopupScrollIndex(rows, nearest, visibleCount);
 }
 
 D2D1_RECT_F ComboBox::GetPopupBounds() const noexcept

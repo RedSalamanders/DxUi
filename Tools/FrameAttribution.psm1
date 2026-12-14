@@ -7,7 +7,7 @@ Import-Module (Join-Path $PSScriptRoot 'FrameTiming.psm1') -Function Get-FrameTi
 
 $script:Method = 'dxui-frame-attribution-v1'
 $script:ModuleClasses = @('dxui','d2d1','dwrite','d3d11AndDriver','crt','system','other')
-# W0.7's decision rule: a full frame of FX12 at 4K (Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md).
+# W0.7's decision rule: a full frame of FX12 at 4K (Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md).
 $script:FullFrameBudgetMs = 4.0
 $script:W10EntryMs = 8.33
 # Frames after a scene rebuild that the settled statistics leave out.

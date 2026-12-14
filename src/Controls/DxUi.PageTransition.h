@@ -1,0 +1,101 @@
+#pragma once
+// PageHost transitions drawn from content (performance and motion plan W5.6; Specs/UI/UI_ControlsAndLayout.md, "Page
+// transitions"). Library-internal: nothing here is public API.
+#include <DxUi/DxUi.h>
+
+#include <cstdint>
+#include <optional>
+
+namespace DxUi
+{
+namespace Detail
+{
+// The three forms of a page transition (the plan's reduced-motion modes): Remove lands at once and makes no snapshot; Reduce
+// cross-fades the pages in place (no offset, no connected flight); Full slides them and flies the connected element. Today
+// theme.reducedMotion selects Remove and its absence Full; W5.14 owns the policy that will select Reduce.
+enum class PageTransitionMode : uint8_t
+{
+    Remove,
+    Reduce,
+    Full,
+};
+
+// Until W9.8 owns the figure (its snapshot cap replaces this constant): the pixel bytes one PageHost's snapshots may hold, the
+// outgoing page and the connected source together. An outgoing page that does not fit is painted live for its transition.
+inline constexpr uint64_t kPageSnapshotBudgetBytes = 16ull * 1024ull * 1024ull;
+
+// The control a PageHost leaves out of the page it paints now: the connected target while the incoming page paints (it is
+// drawn at the moving rectangle instead), the connected source while the outgoing page is painted or snapshotted. Panel::Paint
+// and Panel::PaintOverlay skip it; set only inside a PageHost's own paint.
+inline thread_local const Control* g_pageTransitionExcluded = nullptr;
+[[nodiscard]] inline bool IsExcludedByPageTransition(const Control& control) noexcept
+{
+    return g_pageTransitionExcluded == &control;
+}
+
+// A bitmap and the rectangle of its owner's coordinates its pixels cover (at the screen's sub-pixel phase when it was made).
+// W5.5: the Tree's collapse ghost is the same picture (PageTransitionAccess::RenderSnapshot).
+struct PageSnapshot
+{
+    wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
+    D2D1_RECT_F rectDip{};
+    [[nodiscard]] uint64_t Bytes() const noexcept
+    {
+        if (! bitmap)
+            return 0u;
+        const D2D1_SIZE_U size = bitmap->GetPixelSize();
+        return static_cast<uint64_t>(size.width) * size.height * 4u;
+    }
+};
+
+// The mode a transition that starts now on `host` takes.
+[[nodiscard]] PageTransitionMode ResolvePageTransitionMode(const ControlHost& host) noexcept;
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// Test seam (no public API): the mode the next transitions take whatever the theme says; nullopt restores the theme's.
+void SetPageTransitionModeForTest(std::optional<PageTransitionMode> mode) noexcept;
+// Test seam: the snapshot budget in bytes; nullopt restores kPageSnapshotBudgetBytes.
+void SetPageSnapshotBudgetForTest(std::optional<uint64_t> bytes) noexcept;
+// Test seam: a page painted live during a transition is painted under PushLayer(parameters, nullptr) even when opaque, as the
+// fading incoming page is (rule 2's reference on a ClearType host, where text inside a layer is grayscale).
+void SetPageLiveLayerForTest(bool always) noexcept;
+#endif
+} // namespace Detail
+
+struct PageTransitionAccess final
+{
+    // The pixel bytes of the snapshots the PageHost holds now (0 outside a transition).
+    [[nodiscard]] static uint64_t SnapshotBytes(const PageHost& pageHost) noexcept;
+    [[nodiscard]] static uint32_t SnapshotCount(const PageHost& pageHost) noexcept;
+    // Whether the PageHost holds the device context its snapshots are rendered on.
+    [[nodiscard]] static bool HoldsContext(const PageHost& pageHost) noexcept;
+    // Whether the transition's outgoing page is drawn from its snapshot (it is then neither painted nor ticked).
+    [[nodiscard]] static bool OutgoingFromSnapshot(const PageHost& pageHost) noexcept;
+    // The one snapshot mechanism (W5.6; W5.5 shares it): renders `paint` into a new bitmap that covers `rectDip` (the owner's
+    // coordinates under `world`, which must be a translation) at `dc`'s device scale and sub-pixel phase, on `context` (made
+    // from `dc`'s device when absent or of another device), premultiplied over transparent, with `dc`'s render modes (ClearType
+    // drawn grayscale). False, and nothing made, when it cannot be drawn: a transform that is not a translation, more bytes than
+    // `budget` leaves beside `heldBytes` (unless `reduceToFit`), a context or bitmap that cannot be made, or a paint that retired
+    // the owner. The bytes made are counted in WorkCounters memory.pageSnapshotBytes. `dc` need not be drawing: its device,
+    // DPI and modes are read, never its transform.
+    using SnapshotPaint = void (*)(ControlHost& host, const void* context);
+    [[nodiscard]] static bool RenderSnapshot(const Control& owner,
+                                             ControlHost& host,
+                                             ID2D1DeviceContext& dc,
+                                             const D2D1_MATRIX_3X2_F& world,
+                                             wil::com_ptr_nothrow<ID2D1DeviceContext>& context,
+                                             const D2D1_RECT_F& rectDip,
+                                             uint64_t heldBytes,
+                                             uint64_t budget,
+                                             SnapshotPaint paint,
+                                             const void* paintContext,
+                                             Detail::PageSnapshot& out,
+                                             bool clipToRect,
+                                             bool reduceToFit = false);
+    // A snapshot drawn at `destDip` with DrawBitmap opacity under `clip`: nearest neighbour while its pixels fall on whole device
+    // pixels one to one (the exact picture), linear while it is between pixels or scaled.
+    static void DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept;
+    // The implementation (DxUi.PageTransition.cpp): a member of the friend, so it reads the PageHost's pages and state.
+    struct Impl;
+};
+} // namespace DxUi

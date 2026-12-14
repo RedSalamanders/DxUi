@@ -126,7 +126,7 @@ Invoke-TestCase 'a README under a nested -OutputRoot links to the repository fro
     $receipt = Add-PerformanceFixtureProvenance -Receipt (New-NativeReceipt) -Provenance (New-Provenance) -Inputs @{}
     $text    = New-PerformanceFixtureReadme -Receipts @($receipt) -FileNames @('fx5-default-embedded-warp-x64-release.json') -RootPath '../../../..'
     Assert-True ($text.Contains('[performance fixtures](../../../../Specs/Testing/Testing_Validation.md#performance-fixtures)')) 'the framework link climbs four levels'
-    Assert-True ($text.Contains('[performance and motion plan](../../../../Specs/Plans/WIP/PerformanceAndMotion_2026-11-13.md)')) 'the plan link climbs four levels'
+    Assert-True ($text.Contains('[performance and motion plan](../../../../Specs/Plans/Done/PerformanceAndMotion_2026-11-13.md)')) 'the plan link climbs four levels'
     Assert-True (-not $text.Contains('](../../../Specs/')) 'no link keeps the default depth'
     # performance-fixtures.ps1 derives the root from the directory it writes, so Measurements/<plan>/<item>/<FX> gets four levels.
     $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
