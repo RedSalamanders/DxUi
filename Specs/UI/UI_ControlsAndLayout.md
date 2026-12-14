@@ -96,6 +96,8 @@ Hyperlink button underline width is prepared with the current text, content font
 host typography, flow and bounds before painting. Hover painting uses only the
 prepared width and creates no DirectWrite measuring layout. Text, font, bounds,
 flow and host typography/resource changes retire the measurement.
+The Hyperlink button text and its hover underline use the selection fill, except in a high-contrast theme, where they use
+the accent when its contrast against the window background is at least 4.5 to 1 and the text colour otherwise.
 
 Label mnemonic changes invalidate the owner only when the normalized mnemonic
 changes. Labels with a mnemonic or typography override prepare their DirectWrite

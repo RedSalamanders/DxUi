@@ -4700,7 +4700,7 @@ void Button::Paint(ControlHost& host) const
     if (_variant == ButtonVariant::Hyperlink)
     {
         const auto& theme     = host.GetTheme();
-        const D2D1_COLOR_F fg = IsEnabled() ? theme.selectionFill : theme.disabledText;
+        const D2D1_COLOR_F fg = ResolveHyperlinkInk(theme, IsEnabled());
         if (style.showFocus)
         {
             PaintFocusRing(host, GetBounds(), kButtonCornerRadiusDip, focusRingOpacity);

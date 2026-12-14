@@ -1038,6 +1038,83 @@ void TestButtonPreparedIconTextLayoutHidePreservesWarmSibling()
     fixture.join();
 }
 
+// The gallery's high-contrast colours with a chosen accent; returns the largest contrast ratio, read from the captured pixels,
+// between the background and any pixel of an enabled, resting Hyperlink button.
+[[nodiscard]] double HyperlinkInkContrastInHighContrast(uint32_t accentArgb)
+{
+    double best = 0.0;
+    std::jthread fixture([&]
+    {
+        const auto apartment = wil::CoInitializeEx(COINIT_APARTMENTTHREADED);
+        DxUi::TestSupport::ScopedWindowActivationBlocker blocker;
+        Require(blocker.Start(), "the high-contrast hyperlink fixture cannot activate or focus desktop windows");
+        AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+        auto& host = window.Host();
+        ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+        colors.backgroundArgb          = 0xFF000000u;
+        colors.textArgb                = 0xFFFFFFFFu;
+        colors.selectionBackgroundArgb = 0xFF003B80u;
+        colors.selectionTextArgb       = 0xFFFFFFFFu;
+        colors.accentArgb              = accentArgb;
+        colors.darkMode                = TRUE;
+        colors.darkBase                = TRUE;
+        colors.highContrast            = TRUE;
+        ThemePalette theme             = MakeThemePalette(colors);
+        theme.reducedMotion            = true;
+        host.SetTheme(theme);
+        auto root  = std::make_unique<Panel>();
+        auto* link = root->AddChild<Button>(L"Learn more");
+        link->SetVariant(ButtonVariant::Hyperlink);
+        link->SetBounds(D2D1::RectF(12.f, 12.f, 172.f, 40.f));
+        host.SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        host.Invalidate();
+        WindowHostBitmapCapture pixels;
+        Require(host.DebugCaptureBitmap(pixels) && pixels.widthPx > 0u && pixels.heightPx > 0u, "capture the resting hyperlink");
+        const auto luminanceAt = [&](UINT column, UINT row)
+        {
+            const size_t offset = (static_cast<size_t>(row) * pixels.widthPx + column) * 4u;
+            return Detail::RelativeLuminanceFromSrgb(
+                pixels.bgraPixels[offset + 2u] / 255.0, pixels.bgraPixels[offset + 1u] / 255.0, pixels.bgraPixels[offset] / 255.0);
+        };
+        const double background = luminanceAt(pixels.widthPx - 4u, pixels.heightPx - 4u);
+        const UINT left         = static_cast<UINT>(host.DipsToPixels(12.f));
+        const UINT top          = static_cast<UINT>(host.DipsToPixels(12.f));
+        const UINT right        = (std::min)(pixels.widthPx, static_cast<UINT>(host.DipsToPixels(172.f)));
+        const UINT bottom       = (std::min)(pixels.heightPx, static_cast<UINT>(host.DipsToPixels(40.f)));
+        for (UINT row = top; row < bottom; ++row)
+            for (UINT column = left; column < right; ++column)
+                best = (std::max)(best, Detail::ContrastRatioFromRelativeLuminance(luminanceAt(column, row), background));
+    });
+    Require(WaitForDxUiEventWithSentMessagesUntil(fixture.native_handle(), GetTickCount64() + 30000u) == WAIT_OBJECT_0,
+            "the high-contrast hyperlink fixture finishes including owner-thread cleanup");
+    fixture.join();
+    return best;
+}
+
+void TestHyperlinkInkReadsInHighContrast()
+{
+    const double contrast = HyperlinkInkContrastInHighContrast(0xFFFFFF00u);
+    Require(contrast >= 4.5, std::format("the Hyperlink ink reads on the window in high contrast (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestHyperlinkInkFallsBackToTextWhenTheAccentDoesNotRead()
+{
+    const double contrast = HyperlinkInkContrastInHighContrast(0xFF003B80u);
+    Require(contrast >= 4.5, std::format("the Hyperlink ink falls back to the text colour (best pixel contrast {:.2f} to 1)", contrast).c_str());
+}
+
+void TestHyperlinkInkOutsideHighContrastIsTheSelectionFill()
+{
+    for (const bool dark : {false, true})
+    {
+        const ThemePalette theme = MakeDefaultThemePalette(dark);
+        const auto same          = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
+        Require(same(ResolveHyperlinkInk(theme, true), theme.selectionFill), "an enabled Hyperlink outside high contrast keeps the selection fill");
+        Require(same(ResolveHyperlinkInk(theme, false), theme.disabledText), "a disabled Hyperlink keeps the disabled text colour");
+    }
+}
+
 void TestEmbeddedVisualSurfaceReleaseCanDetachHost()
 {
     const auto apartment = wil::CoInitializeEx(COINIT_MULTITHREADED);
@@ -3144,6 +3221,9 @@ void RunIntrinsicLayoutTests()
     DXUI_RUN_TEST(TestButtonContentFontSizeNativeGlyphPaintCacheAndGeneration);
     DXUI_RUN_TEST(TestButtonPreparedIconTextLayoutMatchesDrawTextW);
     DXUI_RUN_TEST(TestButtonPreparedIconTextLayoutHidePreservesWarmSibling);
+    DXUI_RUN_TEST(TestHyperlinkInkReadsInHighContrast);
+    DXUI_RUN_TEST(TestHyperlinkInkFallsBackToTextWhenTheAccentDoesNotRead);
+    DXUI_RUN_TEST(TestHyperlinkInkOutsideHighContrastIsTheSelectionFill);
     DXUI_RUN_TEST(TestEmbeddedVisualSurfaceReleaseCanDetachHost);
     DXUI_RUN_TEST(TestEmbeddedVisualCancellationCanReenterDetach);
     DXUI_RUN_TEST(TestEmbeddedVisualPreparationCanDetachHost);
