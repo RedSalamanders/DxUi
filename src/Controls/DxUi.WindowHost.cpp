@@ -7496,6 +7496,29 @@ void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) 
                    HasActiveTextInput() ? L"true" : L"false");
     PrepareForSwapChainResize();
     ReleaseFramePacerChain();
+    if (reason == L"hidden" && _swapChain && (_swapChainWidthPx > 1u || _swapChainHeightPx > 1u))
+    {
+        // W9.2: an immediate hide can leave the first flip's buffers charged to the retained device. The visual, target
+        // and pacer are detached. Retire the large buffers without presenting again or waiting for the compositor.
+        HRESULT shrink{};
+#if DXUI_ENABLE_DIAGNOSTICS
+        if (_debugSizeResourceFailureStage == 4u)
+        {
+            _debugSizeResourceFailureStage = 0u;
+            shrink                         = _debugSizeResourceFailure;
+        }
+        else
+#endif
+            shrink = _swapChain->ResizeBuffers(0u, 1u, 1u, DXGI_FORMAT_UNKNOWN, _swapChainFlags);
+        if (FAILED(shrink))
+        {
+#if DXUI_ENABLE_DIAGNOSTICS
+            ++_debugResizeFailureCount;
+#endif
+            // Always release the chain. A hidden host must not arm a retry or reset the device of a visible peer.
+            Debug::Warning(L"DxUi::ControlHost: shrinking the hidden swap chain before release failed: 0x{:08X}", shrink);
+        }
+    }
     _compositionContent = CompositionContent::None;
     _swapChain.reset();
     _swapChainWidthPx  = 0u;

@@ -1558,6 +1558,17 @@ void TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce()
             RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
             RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 0u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "show", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            for (const HRESULT failure : {DXGI_ERROR_INVALID_CALL, DXGI_ERROR_DEVICE_REMOVED})
+            {
+                auto& host          = application.Host();
+                const auto failures = host.DebugGetResizeFailureCount();
+                host.DebugSetNextSizeResourceFailureForTest(4u, failure);
+                RunTransition(application, "hide with refused shrink", [&] { ShowCommand(application, SW_HIDE); }, {1u, 0u, 0u, 2u, 0u}, mismatches);
+                Require(host.DebugGetResizeFailureCount() == failures + 1u && host.DebugGetSwapChainSizeForTest().cx == 0 &&
+                            host.DebugGetArmedRecoveryRetryDelayMs() == 0u && other.Host().DebugGetSwapChainSizeForTest().cx == 320,
+                        "a failed retirement resize leaves no hidden chain or retry and preserves the visible peer");
+                RunTransition(application, "show after refused shrink", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
+            }
             Require(mismatches == 0, "an unseen window beside a shown one releases its chain and flushes once, and trims nothing");
         });
     }

@@ -913,6 +913,9 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
 1. In `CompositionSwapChain` mode its visual's content is set to none and committed, so the visual no longer keeps the
    chain alive.
 2. It releases its chain, target and frame pacer, as a zero-size host does. Its Direct2D device context and brushes stay.
+   On a hide, after detaching the target and retiring the pacer, it asks DXGI to shrink larger buffers to 1x1 with the
+   original chain flags. This returns the full-size allocation when the first flip has yet to reach the compositor.
+   The host releases the chain even if the resize fails. It makes no extra present, compositor wait or recovery wake.
 3. It submits the chain's destruction with a `Flush` of the shared stack's immediate context after the release, on every
    path: Direct3D destroys a released object only at a flush, and the flush inside the release runs before the chain is
    released. When step 4 runs, its `Flush` is that flush and none is added.
