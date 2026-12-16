@@ -1,15 +1,15 @@
 # DxUi development guidance
 
-DxUi is an independent Windows C++ library. Five applications consume it through an exact `Dependencies/DxUi.lock.json`
-pin: RedTilde at API 5, and RedSalamander, RedXe, RedPrism and RedMonitor at API 4 (RedSalamander on the
-`maintenance/api4` line). Each consumer's adoption, ARM64/ASan qualification and release handoff remain its own. A
+DxUi is an independent Windows C++ library. RedTilde, RedSalamander, RedXe, RedPrism and RedMonitor each own an
+exact `Dependencies/DxUi.lock.json` pin. Read each application's lock for its revision and the
+[upgrade guide](docs/upgrade.md) for the adoption steps. Each consumer owns its ARM64/ASan qualification and release handoff. A
 library change never implicitly updates a consumer.
 This file is the repository-wide instruction source. Start with [Specs/README.md](Specs/README.md) and the owning
 domain contract before changing behavior. Read [README.md](README.md) for actual supported capabilities.
 The repository is public and its default branch is `main`. Use focused feature branches for later changes.
 `maintenance/api4` is the one maintenance branch: the API 4 line for consumers that have not moved to API 5. A
 ruleset forbids deleting or force-pushing any `maintenance/*` branch. Never delete it while a consumer's
-`Dependencies/DxUi.lock.json` pins a commit only it holds (`RedSalamander` does today). Land fixes on `main` first
+`Dependencies/DxUi.lock.json` pins a commit only it holds. Verify published locks before any branch lifecycle decision. Land fixes on `main` first
 and cherry-pick them unless they apply only to API 4, and never open a pull request from it into `main`.
 
 ## Boundaries

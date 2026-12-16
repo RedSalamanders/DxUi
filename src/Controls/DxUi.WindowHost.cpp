@@ -7520,6 +7520,7 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
         _frameEndWork |= reason == L"minimized" ? FrameEndWork::kReleaseMinimized : FrameEndWork::kReleaseHidden;
         return;
     }
+    SurfaceBackdropAccess::Release(*this); // W5.12: a native hide paints no more overlay frames until the next show.
     // Once per unseen spell: a host that has released stays released until it has a swap chain again, so a hide of a minimized
     // window, a show-minimized and a minimize-hide-restore sequence release and trim at most once.
     if (_releasedWhileUnseen)

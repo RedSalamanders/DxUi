@@ -71,6 +71,11 @@ is independent of the later editor work and the remaining platform/performance g
 
 ## Priority 0 — lifetime and failure boundaries
 
+- [ ] Requalify the [native Release failures](https://github.com/RedSalamanders/DxUi/actions/runs/49388895446)
+  after isolating first-paint tests from the desktop animation preference and splitting the ARM64 rich geometry
+  optimizer workload. Run the embedded catalog with animations disabled on the desktop, retain the separate
+  reduced-motion checks, then verify both architectures and extracted SDK consumption on one revision.
+
 <a id="d-l1"></a>
 ### D-L1 — embedded control lifetime
 
