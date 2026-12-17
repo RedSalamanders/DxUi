@@ -1,1 +1,0 @@
-- Hiding a window immediately after its first frame now returns its large graphics buffers on drivers that kept them allocated until device shutdown.

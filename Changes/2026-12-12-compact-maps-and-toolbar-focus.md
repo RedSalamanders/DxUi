@@ -1,1 +1,0 @@
-- Pack mind maps by branch size, shorten flowchart returns and align decisions. Keep editor scroll stable on toolbar focus changes and honor high contrast in recorded diagrams. Geometry, scroll and SVG regressions cover the new behavior.

@@ -1,1 +1,0 @@
-- Center matrices and arrays on the math axis and keep outer solid and dashed rules clear of cell text. Cover inline and display geometry with measured font metrics.

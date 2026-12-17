@@ -1,1 +1,0 @@
-- Draw continuous proofing waves across adjoining formatted text. A native pixel regression checks light, dark and high-contrast themes.
