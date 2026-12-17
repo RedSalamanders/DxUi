@@ -1524,6 +1524,26 @@ void TestNativeSurfaceBackdropReleasedWhenHidden()
         "  native surface backdrop scratch: %llu bytes shown, %llu hidden\n", static_cast<unsigned long long>(before), static_cast<unsigned long long>(hidden));
     Require(before != 0u && hidden == 0u, "L1: a hidden host releases the backdrop scratch");
     Require(SUCCEEDED(host.window.Host().SetNativePresentationVisible(true)), "the host is shown again");
+
+    // A real HWND hide does not call SetNativePresentationVisible.
+    const HWND hwnd = host.window.Hwnd();
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    host.window.PumpMessages();
+    Require(IsWindowVisible(hwnd) != FALSE, "the native backdrop window is shown");
+    const auto shown       = host.Capture("native frame with a blurred surface");
+    const auto nativeBytes = host.BackdropBytes();
+    ShowWindow(hwnd, SW_HIDE);
+    const auto hiddenBytes = host.BackdropBytes();
+    host.window.PumpMessages();
+    std::printf("  native SW_HIDE scratch: %llu bytes shown, %llu hidden\n",
+                static_cast<unsigned long long>(nativeBytes),
+                static_cast<unsigned long long>(hiddenBytes));
+    Require(IsWindowVisible(hwnd) == FALSE && nativeBytes != 0u && hiddenBytes == 0u && host.BackdropBytes() == 0u,
+            "a native SW_HIDE releases backdrop scratch and keeps it released");
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    host.window.PumpMessages();
+    const auto restored = host.Capture("blurred surface after a native show");
+    Require(host.BackdropBytes() != 0u && CountDifferingPixels(shown, restored) == 0u, "showing the native window rebuilds the same blurred surface");
 }
 
 void TestThroughputGraphBandsStayBelowHistoryLine()

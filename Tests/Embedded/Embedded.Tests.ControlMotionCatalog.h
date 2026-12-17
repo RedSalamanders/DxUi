@@ -377,7 +377,7 @@ inline bool TestSliderConstantColorsStayKeyedInFlight(GraphicsFixture& gpu)
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 Slider keyed graphics");
     Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.4 Slider keyed attach");
-    view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
+    view.Controls().SetTheme(MakeCatalogTheme(CatalogTheme::Light, false));
     auto root    = std::make_unique<DxUi::Panel>();
     auto* slider = root->AddChild<DxUi::Slider>();
     slider->SetBounds(D2D1::RectF(8.0f, 8.0f, 208.0f, 40.0f));
@@ -570,7 +570,9 @@ inline bool TestStateBeforeFirstPaintLands(GraphicsFixture& gpu)
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 first-paint graphics");
     Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.4 first-paint attach");
-    view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
+    // Both hosts must allow motion after painting, even on a desktop with animations disabled.
+    const auto theme = MakeCatalogTheme(CatalogTheme::Light, false);
+    view.Controls().SetTheme(theme);
     auto root          = std::make_unique<DxUi::Panel>();
     DxUi::Panel* panel = root.get();
     auto* toggle       = root->AddChild<DxUi::Toggle>(L"Bound");
@@ -606,7 +608,7 @@ inline bool TestStateBeforeFirstPaintLands(GraphicsFixture& gpu)
     std::shared_ptr<DxUi::GraphicsDevice> otherGraphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), otherGraphics), "W5.4 first-paint other graphics");
     Hr(other.Attach(std::move(otherGraphics), StoppedTestClock()), "W5.4 first-paint other attach");
-    other.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
+    other.Controls().SetTheme(theme);
     std::unique_ptr<DxUi::Control> taken = panel->TakeChild(0u);
     require(taken.get() == toggle, "the toggle leaves its host");
     other.Controls().SetRoot(std::move(taken));
@@ -641,7 +643,7 @@ inline bool TestOwnBlockStateBeforeFirstPaintLands(GraphicsFixture& gpu)
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 own-block first-paint graphics");
     Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.4 own-block first-paint attach");
-    view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
+    view.Controls().SetTheme(MakeCatalogTheme(CatalogTheme::Light, false));
     auto root       = std::make_unique<DxUi::Panel>();
     auto* slider    = root->AddChild<DxUi::Slider>();
     auto* bar       = root->AddChild<DxUi::ProgressBar>();

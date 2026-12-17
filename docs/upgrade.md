@@ -574,7 +574,7 @@ depend on it. This boundary does not remove existing declarations or change thei
 | Current consumer | Work to do |
 | --- | --- |
 | Already on API 5 | Supply an embedded clock and port the animation request where used. Forward `WM_SETTINGCHANGE` to `RefreshUserSettings` where required. Port Markdown and semantic consumers to the sequence and lifetime contracts, verify native presentation, then rebuild and qualify at an exact API 6 pin. |
-| Already on API 4 | Implement the API 5 host, checked-result and rebuild work above; select a reviewed exact API 5 pin and qualify the consumer. Then the API 6 port. |
+| Already on API 4 | Implement the API 5 host, checked-result and rebuild obligations above. RedSalamanders applications carry those changes into the API 6 port and qualify the combined change at a reviewed exact API 6 pin. Consumers that ship an intermediate API 5 version must qualify that pin separately. |
 | Still on API 3 | Also port the historical revision-4 Grid/Tree focus and selection, child/tab transfer and menu contracts below. Update the consumer's expected-revision guard together with its adapters and lock. |
 | API 2 or older | First apply the earlier interface/script renames in the [compatibility contract](../Specs/Build/Build_ToolchainAndConsumption.md#compatibility-and-the-consumer-interface), then the revision-4 and API 5 migrations. |
 

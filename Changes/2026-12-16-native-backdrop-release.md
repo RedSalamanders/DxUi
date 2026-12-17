@@ -1,0 +1,1 @@
+- Hiding or minimizing a native window now releases cached blur surfaces. Showing the window again rebuilds the backdrop.

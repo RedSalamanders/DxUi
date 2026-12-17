@@ -13,6 +13,7 @@
 #include <dwrite_2.h>
 #include <iostream>
 #include <limits>
+#include <span>
 #include <type_traits>
 #include <wil/resource.h>
 #include <wil/result.h>
@@ -390,73 +391,10 @@ template <typename Observe = std::nullptr_t> inline void ScriptColorTargetCapabi
     std::cout << "script color capability actualTarget=1 wicTarget=1 wicColorTarget=" << SUCCEEDED(wicCapability)
               << " unavailableCapability=1 absentTarget=1 paragraphs=3 coloredPixels=" << colored << " cancellationPreserved=1 checkedFailurePreserved=1\n";
 }
-template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe observe = nullptr)
+// Keep the raster matrix and block cases out of each observer specialization. Optimizing all these
+// loops in one function exhausted the ARM64 Release compiler heap (C1002).
+__declspec(noinline) inline void ScriptRasterMatrix(IDWriteFactory* factory, ID2D1Factory* drawing, IWICImagingFactory* imaging, const LayoutOptions& options)
 {
-    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE)
-        THROW_IF_FAILED(initialized);
-    const auto apartment      = wil::scope_exit([&]() noexcept
-    {
-        if (SUCCEEDED(initialized))
-            CoUninitialize();
-    });
-    const std::wstring source = L"<p>x<sup>abc</sup> and y<sub>def</sub></p>\n";
-    const auto document       = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
-    Check(document->Syntax()->Source() == source && document->Map().Display() == L"xabc and ydef\n",
-          "arbitrary HTML script content retains text and exact source");
-    const auto runs = document->Runs();
-    Check(std::ranges::any_of(runs, [](const auto& run) { return (run.flags & Superscript) && run.length == 3u; }) &&
-              std::ranges::any_of(runs, [](const auto& run) { return (run.flags & Subscript) && run.length == 3u; }),
-          "script styles retain exact independent ranges");
-    auto factory = Factory();
-    wil::com_ptr<ID2D1Factory> drawing;
-    THROW_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, drawing.put()));
-    wil::com_ptr<IWICImagingFactory> imaging;
-    THROW_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(imaging.put())));
-    wil::com_ptr<IWICBitmap> bitmap;
-    THROW_IF_FAILED(imaging->CreateBitmap(400u, 100u, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
-    wil::com_ptr<ID2D1RenderTarget> target;
-    THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(), target.put()));
-    wil::com_ptr<ID2D1SolidColorBrush> ink;
-    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), ink.put()));
-    LayoutOptions options;
-    options.widthDip = 400.f;
-    PreparedSemanticGeometry geometry;
-    geometry.Begin(factory.get(), document, options);
-    Complete(geometry);
-    target->BeginDraw();
-    target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-    if constexpr (! std::is_same_v<Observe, std::nullptr_t>)
-        observe(true);
-    geometry.Draw(target.get(), ink.get(), ink.get(), {}, 0.f, 100.f);
-    if constexpr (! std::is_same_v<Observe, std::nullptr_t>)
-        observe(false);
-    THROW_IF_FAILED(target->EndDraw());
-    std::vector<BYTE> pixels(400u * 100u * 4u);
-    THROW_IF_FAILED(bitmap->CopyPixels(nullptr, 1600u, static_cast<UINT>(pixels.size()), pixels.data()));
-    const auto top = [&](std::size_t start, std::size_t end)
-    {
-        const auto a = geometry.SourceCaret(start).x, b = geometry.SourceCaret(end).x;
-        const auto x1 = static_cast<unsigned>(std::ceil(std::min(a, b))), x2 = static_cast<unsigned>(std::floor(std::max(a, b)));
-        unsigned result = 100u;
-        for (unsigned y = 0u; y < 100u; ++y)
-            for (unsigned x = x1; x < x2 && x < 400u; ++x)
-            {
-                const auto offset = (static_cast<std::size_t>(y) * 400u + x) * 4u;
-                if (pixels[offset] < 180u && pixels[offset + 1u] < 180u && pixels[offset + 2u] < 180u)
-                    result = std::min(result, y);
-            }
-        return result;
-    };
-    const auto upper = source.find(L"abc"), lower = source.find(L"def");
-    const auto upperTop = top(upper, upper + 3u), lowerTop = top(lower, lower + 3u);
-    Check(upperTop < 100u && lowerTop < 100u && upperTop + 4u < lowerTop, "actual WIC pixels put arbitrary superscript glyphs above subscript glyphs");
-    for (auto position : {upper, upper + 1u, upper + 2u, lower, lower + 1u, lower + 2u})
-    {
-        const auto caret = geometry.SourceCaret(position);
-        const auto hit   = geometry.HitTestSource(caret.x + .1f, caret.y + caret.height * .5f);
-        Check(hit.position == position, "script glyph caret and hit testing retain each original source ACP");
-    }
     for (const auto mode : {0u, 1u})
         for (const auto direction : {DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT})
             for (const float dpi : {96.f, 120.f, 144.f, 192.f})
@@ -467,7 +405,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                     PreparedSemanticGeometry sampleGeometry;
                     auto sampleOptions             = options;
                     sampleOptions.readingDirection = direction;
-                    sampleGeometry.Begin(factory.get(), sample, sampleOptions);
+                    sampleGeometry.Begin(factory, sample, sampleOptions);
                     Complete(sampleGeometry);
                     std::array<std::vector<BYTE>, 2u> comparison{std::vector<BYTE>(640000u), std::vector<BYTE>(640000u)};
                     for (std::size_t pass = 0u; pass < comparison.size(); ++pass)
@@ -567,6 +505,90 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                               "fractionally translated glyphs and decorations stay within one device pixel of independent DirectWrite ink");
                     }
                 }
+}
+
+// Borrow the same offscreen surface, ink and layout settings throughout one invocation.
+struct HtmlBlockChecks
+{
+    IDWriteFactory* factory;
+    ID2D1RenderTarget* target;
+    ID2D1SolidColorBrush* ink;
+    IWICBitmap* bitmap;
+    std::span<BYTE> pixels;
+
+    void Disclosures(const LayoutOptions& options) const;
+    void Callouts(const LayoutOptions& options) const;
+    void PropertiesAndSourceCarets(const LayoutOptions& options) const;
+};
+
+template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe observe = nullptr)
+{
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE)
+        THROW_IF_FAILED(initialized);
+    const auto apartment      = wil::scope_exit([&]() noexcept
+    {
+        if (SUCCEEDED(initialized))
+            CoUninitialize();
+    });
+    const std::wstring source = L"<p>x<sup>abc</sup> and y<sub>def</sub></p>\n";
+    const auto document       = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
+    Check(document->Syntax()->Source() == source && document->Map().Display() == L"xabc and ydef\n",
+          "arbitrary HTML script content retains text and exact source");
+    const auto runs = document->Runs();
+    Check(std::ranges::any_of(runs, [](const auto& run) { return (run.flags & Superscript) && run.length == 3u; }) &&
+              std::ranges::any_of(runs, [](const auto& run) { return (run.flags & Subscript) && run.length == 3u; }),
+          "script styles retain exact independent ranges");
+    auto factory = Factory();
+    wil::com_ptr<ID2D1Factory> drawing;
+    THROW_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, drawing.put()));
+    wil::com_ptr<IWICImagingFactory> imaging;
+    THROW_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(imaging.put())));
+    wil::com_ptr<IWICBitmap> bitmap;
+    THROW_IF_FAILED(imaging->CreateBitmap(400u, 100u, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+    wil::com_ptr<ID2D1RenderTarget> target;
+    THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(), target.put()));
+    wil::com_ptr<ID2D1SolidColorBrush> ink;
+    THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), ink.put()));
+    LayoutOptions options;
+    options.widthDip = 400.f;
+    PreparedSemanticGeometry geometry;
+    geometry.Begin(factory.get(), document, options);
+    Complete(geometry);
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(D2D1::ColorF::White));
+    if constexpr (! std::is_same_v<Observe, std::nullptr_t>)
+        observe(true);
+    geometry.Draw(target.get(), ink.get(), ink.get(), {}, 0.f, 100.f);
+    if constexpr (! std::is_same_v<Observe, std::nullptr_t>)
+        observe(false);
+    THROW_IF_FAILED(target->EndDraw());
+    std::vector<BYTE> pixels(400u * 100u * 4u);
+    THROW_IF_FAILED(bitmap->CopyPixels(nullptr, 1600u, static_cast<UINT>(pixels.size()), pixels.data()));
+    const auto top = [&](std::size_t start, std::size_t end)
+    {
+        const auto a = geometry.SourceCaret(start).x, b = geometry.SourceCaret(end).x;
+        const auto x1 = static_cast<unsigned>(std::ceil(std::min(a, b))), x2 = static_cast<unsigned>(std::floor(std::max(a, b)));
+        unsigned result = 100u;
+        for (unsigned y = 0u; y < 100u; ++y)
+            for (unsigned x = x1; x < x2 && x < 400u; ++x)
+            {
+                const auto offset = (static_cast<std::size_t>(y) * 400u + x) * 4u;
+                if (pixels[offset] < 180u && pixels[offset + 1u] < 180u && pixels[offset + 2u] < 180u)
+                    result = std::min(result, y);
+            }
+        return result;
+    };
+    const auto upper = source.find(L"abc"), lower = source.find(L"def");
+    const auto upperTop = top(upper, upper + 3u), lowerTop = top(lower, lower + 3u);
+    Check(upperTop < 100u && lowerTop < 100u && upperTop + 4u < lowerTop, "actual WIC pixels put arbitrary superscript glyphs above subscript glyphs");
+    for (auto position : {upper, upper + 1u, upper + 2u, lower, lower + 1u, lower + 2u})
+    {
+        const auto caret = geometry.SourceCaret(position);
+        const auto hit   = geometry.HitTestSource(caret.x + .1f, caret.y + caret.height * .5f);
+        Check(hit.position == position, "script glyph caret and hit testing retain each original source ACP");
+    }
+    ScriptRasterMatrix(factory.get(), drawing.get(), imaging.get(), options);
     const std::wstring rtlSource = L"<p>אב <a href=\"local\"><sup><u>דהו</u></sup></a> ז</p>\n";
     const auto rtlDocument       = RichSemanticDocumentTests::Build(rtlSource, MarkdownProfile::RichMarkdown);
     Check(rtlDocument->Syntax()->Source() == rtlSource && rtlDocument->Map().Display() == L"אב דהו ז\n",
@@ -620,6 +642,14 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                                   rejectedElements[0u].reason == Detail::NativeFallbackReason::Unsupported;
     Check(rejected && geometry.Ready() && geometry.Generation() == previousGeneration,
           "a script color glyph without a compatible target rejects only its source-owned HTML leaf and preserves prior geometry");
+    const HtmlBlockChecks blocks{factory.get(), target.get(), ink.get(), bitmap.get(), pixels};
+    blocks.Disclosures(options);
+    blocks.Callouts(options);
+    blocks.PropertiesAndSourceCarets(options);
+}
+
+__declspec(noinline) inline void HtmlBlockChecks::Disclosures(const LayoutOptions& options) const
+{
     for (const auto profile : {MarkdownProfile::CommonMark0312, MarkdownProfile::RichMarkdown})
         for (const bool initiallyOpen : {false, true})
         {
@@ -642,8 +672,8 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                       (toggled->Map().Display().find(L"Body text") != std::wstring::npos) != initiallyOpen && initial->Syntax()->Source() == disclosureSource,
                   "view-state override reverses presentation without changing immutable source/publication");
             PreparedSemanticGeometry initialGeometry, toggledGeometry;
-            initialGeometry.Begin(factory.get(), initial, options);
-            toggledGeometry.Begin(factory.get(), toggled, options);
+            initialGeometry.Begin(factory, initial, options);
+            toggledGeometry.Begin(factory, toggled, options);
             Complete(initialGeometry);
             Complete(toggledGeometry);
             const auto initialIndex = static_cast<std::size_t>(summary - initial->Elements().begin());
@@ -660,7 +690,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
             {
                 target->BeginDraw();
                 target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-                (pass ? toggledGeometry : initialGeometry).Draw(target.get(), ink.get(), ink.get(), {}, 0.f, 100.f);
+                (pass ? toggledGeometry : initialGeometry).Draw(target, ink, ink, {}, 0.f, 100.f);
                 THROW_IF_FAILED(target->EndDraw());
                 THROW_IF_FAILED(bitmap->CopyPixels(nullptr, 1600u, static_cast<UINT>(pixels.size()), pixels.data()));
                 for (std::size_t byte = 0u; byte < pixels.size(); byte += 4u)
@@ -676,6 +706,10 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
             Check(restoredSummary != restored->Elements().end() && restoredSummary->disclosureExpanded == initiallyOpen,
                   "removing view overrides restores authored default even when syntax and native fallbacks are unchanged");
         }
+}
+
+__declspec(noinline) inline void HtmlBlockChecks::Callouts(const LayoutOptions& options) const
+{
     for (const auto& sample : {std::pair{std::wstring_view(L"> [!NOTE]\n> text **bold**\n"), std::wstring_view(L"NOTE")},
                                std::pair{std::wstring_view(L"> [!tip]+ Custom title\n> text **bold**\n"), std::wstring_view(L"Custom title")},
                                std::pair{std::wstring_view(L"> [!WARNING]\n>\n> separate body\n"), std::wstring_view(L"WARNING")}})
@@ -688,13 +722,13 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                   (display.find(L"body") != std::wstring::npos || display.find(L"text bold") != std::wstring::npos),
               "callout semantics project a source-owned title and retain the authored body/inline styles");
         PreparedSemanticGeometry calloutGeometry;
-        calloutGeometry.Begin(factory.get(), calloutDoc, options);
+        calloutGeometry.Begin(factory, calloutDoc, options);
         Complete(calloutGeometry);
         wil::com_ptr<ID2D1SolidColorBrush> accent;
         THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(1.f, 0.f, 0.f), accent.put()));
         target->BeginDraw();
         target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-        calloutGeometry.Draw(target.get(), ink.get(), ink.get(), {}, 0.f, 100.f, nullptr, 1.f, nullptr, nullptr, nullptr, accent.get());
+        calloutGeometry.Draw(target, ink, ink, {}, 0.f, 100.f, nullptr, 1.f, nullptr, nullptr, nullptr, accent.get());
         THROW_IF_FAILED(target->EndDraw());
         THROW_IF_FAILED(bitmap->CopyPixels(nullptr, 1600u, static_cast<UINT>(pixels.size()), pixels.data()));
         std::size_t accentPixels{};
@@ -734,6 +768,10 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                   ordinary->Syntax()->Source() == sourceText,
               "unknown or unsupported callout headings retain ordinary quote semantics and exact source");
     }
+}
+
+__declspec(noinline) inline void HtmlBlockChecks::PropertiesAndSourceCarets(const LayoutOptions& options) const
+{
     for (const std::wstring_view propertiesSource : {L"---\nname: \u03b2\ncount: 2\n---\n\nAfter\n", L"+++\nname = \"\u03b2\"\ncount = 2\n+++\n\nAfter\n"})
     {
         const auto syntax = RichSemanticDocumentTests::Parse(propertiesSource, MarkdownProfile::RichMarkdown);
@@ -753,7 +791,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
                   opened->Map().Display().find(L"+++") == std::wstring::npos && closed->Map().Display().find(L"name") == std::wstring::npos,
               "expanded validated properties show raw body text, hide fences, and preserve the held source publication");
         PreparedSemanticGeometry propertiesGeometry;
-        propertiesGeometry.Begin(factory.get(), opened, options);
+        propertiesGeometry.Begin(factory, opened, options);
         Complete(propertiesGeometry);
         const auto openHeader   = std::ranges::find(opened->Elements(), SemanticRole::Disclosure, &SemanticElement::role);
         const auto headerBounds = propertiesGeometry.ElementBounds(static_cast<std::size_t>(openHeader - opened->Elements().begin()));
@@ -772,8 +810,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
         {
             target->BeginDraw();
             target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-            propertiesGeometry.Draw(
-                target.get(), ink.get(), ink.get(), {}, 0.f, 100.f, nullptr, 1.f, nullptr, nullptr, nullptr, nullptr, pass ? dim.get() : nullptr);
+            propertiesGeometry.Draw(target, ink, ink, {}, 0.f, 100.f, nullptr, 1.f, nullptr, nullptr, nullptr, nullptr, pass ? dim.get() : nullptr);
             THROW_IF_FAILED(target->EndDraw());
             THROW_IF_FAILED(bitmap->CopyPixels(nullptr, 1600u, static_cast<UINT>(rendered[pass].size()), rendered[pass].data()));
         }
@@ -809,7 +846,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
         builder.Begin(syntax);
         const auto definition = RichSemanticDocumentTests::Complete(builder, *syntax);
         PreparedSemanticGeometry definitionGeometry;
-        definitionGeometry.Begin(factory.get(), definition, options);
+        definitionGeometry.Begin(factory, definition, options);
         Complete(definitionGeometry);
         const auto term = definitionSource.find(L"Term"), description = definitionSource.find(L"second description");
         const auto termCaret  = definitionGeometry.SourceCaret(term);
@@ -830,6 +867,7 @@ template <typename Observe = std::nullptr_t> inline void HtmlScripts(Observe obs
               "unsupported disclosure syntax remains an exact literal HTML leaf");
     }
 }
+
 inline void HtmlBlockAlignment()
 {
     const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);

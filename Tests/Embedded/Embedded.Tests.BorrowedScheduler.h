@@ -41,6 +41,7 @@
 #include <DxUi/Embedded.h>
 #include <DxUi/RichSemanticDocument.h>
 
+#include <intrin.h>
 #include <process.h>
 
 #include <algorithm>
@@ -593,8 +594,10 @@ inline void BeginThreadRecording()
             BorrowedSchedulerThreads::queryInformationThread =
                 reinterpret_cast<BorrowedSchedulerThreads::QueryInformationThread>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationThread")));
     Check(BorrowedSchedulerThreads::queryInformationThread != nullptr, "the thread recorder reads thread start addresses");
-    Check(_tls_used.AddressOfCallBacks != 0u && *static_cast<const volatile PIMAGE_TLS_CALLBACK*>(&dxuiBorrowedSchedulerThreadStart) != nullptr,
-          "the thread recorder's callback is registered");
+    // Keep the linker reference to the callback slot with one explicit load, independent of MSVC's /volatile mode (C4746).
+    static_assert(sizeof(dxuiBorrowedSchedulerThreadStart) == sizeof(__int64));
+    const auto callback = __iso_volatile_load64(reinterpret_cast<const volatile __int64*>(&dxuiBorrowedSchedulerThreadStart));
+    Check(_tls_used.AddressOfCallBacks != 0u && callback != 0, "the thread recorder's callback is registered");
     BorrowedSchedulerThreads::started.store(0u, std::memory_order_release);
     BorrowedSchedulerThreads::recording.store(true, std::memory_order_release);
 }
