@@ -333,8 +333,13 @@ and notification targets keep a module lifetime pin, so detach/uninstall must ha
 `BUSY` until those objects and active entries finish. The checked lifecycle result
 does not authorize unloading a module with retained provider state.
 
-Run `restore.ps1 [-Platform x64|ARM64]` for the product's standard pinned dependencies before building. The default
-target is x64. WIL and the vcpkg tool revision are pinned. The consumer-facing `vcpkg-install.ps1` retains its
+Run `./restore.ps1 -Platform <architecture> -Configuration <profile>` for the product's pinned
+dependencies before building. The defaults are x64 and Debug. Debug, Release and ASan Debug share the
+same WIL installation for a given platform.
+When dependency preparation or compilation fails, `build.ps1` prints a copyable
+`./restore.ps1` command for the selected platform and configuration alongside the original error.
+The command includes `-OutputRoot` or `-SourceRoot` when needed to restore the same dependency tree.
+WIL and the vcpkg tool revision are pinned. The consumer-facing `vcpkg-install.ps1` retains its
 `-Platform x64|ARM64|All` and managed output options.
 A normal product restore in PowerShell 7 with output under DxUi's `.build` uses the pinned CI engine for
 compiler selection, complete checkout, overlay generation and manifest arguments. Source-only consumers,

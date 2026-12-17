@@ -251,7 +251,7 @@ if ($Clean) {
             }
         }
         if (-not (Test-Path -LiteralPath $header -PathType Leaf)) {
-            throw "Restore dependencies first: vcpkg-install.ps1 -Platform $Platform -OutputRoot `"$output`""
+            throw "Pinned DxUi build input not found: $header"
         }
     }
 }
@@ -407,6 +407,18 @@ if ($ProductionOnly) { $sample = '' }
 if ($partialBuild -and 'DxUi.EmbeddedControls' -cnotin $selectedProjects) { $sample='' }
 Write-NativeBuildResult -Project DxUi -Platform $Platform -Configuration $Configuration -LogPath $log -Artifacts @($library) -Executable $sample -Duration $nativeEntryElapsed.Elapsed -RequireBuildSummary
 $buildCompleted=$true
+} catch {
+    if (-not $Clean) {
+        $command = "./restore.ps1 -Platform $Platform -Configuration '$Configuration'"
+        if ($SourceRoot) {
+            $command += " -SourceRoot '$($buildRoot.Replace("'","''"))'"
+        } elseif (-not $defaultBuildOutput) {
+            $command += " -OutputRoot '$([IO.Path]::GetFullPath($OutputRoot).Replace("'","''"))'"
+        }
+        Write-Host "If dependencies need to be restored, run this command from the tooling checkout root."
+        Write-Host "  $command"
+    }
+    throw
 } finally {
     try {
         if ($defaultBuildOutput -and -not $buildCompleted) { Remove-ScopedBuildReceipts $buildRoot $Platform $Configuration }
