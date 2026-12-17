@@ -1138,7 +1138,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     rotation and scale; harness gallery capture of a transformed and faded tile.
   - **Needs**: `W5.2`, `W4.6`. **Size**: M.
 - [x] **W5.4 Motion in every control.**
-  - **Delivered in part** (slice one; [fragment](../../../Changes/2026-12-07-control-motion.md), captures under
+  - **Delivered in part** (slice one; [fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-control-motion.md), captures under
     `Measurements/PerformanceAndMotion_2026-11-13/W5.4/frozen-progress/`): the `Button` family (hover and focus
     tint, press, disclosure chevron; the `Toggle` knob, its diameter and its track; the `Checkbox` mark, fill and
     dash; the `RadioButton` dot; the focus ring's fade), `Slider`, `ProgressBar`, `ThroughputGraph`,
@@ -1151,7 +1151,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     popup open and close; the rest use one of the six patterns of `W5.1`.
   - **Needs**: `W5.1`, `W5.2`, `W5.3`. **Size**: L.
 - [x] **W5.5 Layout transitions.**
-  - **Delivered in part** ([fragment](../../../Changes/2026-12-08-layout-transitions.md)): one private before/after
+  - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-layout-transitions.md)): one private before/after
     recorder; the `Tree`'s expand and collapse glide on it on `spring.spatial`, with no row record kept, no sort and
     no row cap; `StackPanel::SetLayoutTransitionEnabled(true)` (off by default) glides the children a layout moved,
     fades in and grows an added child and removes a child at once.
@@ -1162,7 +1162,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     both: O(n) allocation, not O(viewport). Panels, `TabControl` reorder and `Grid` rows jump.
   - **Needs**: `W5.1`, `W5.3`, `W5.6`. **Size**: M.
 - [x] **W5.6 Connected transitions.**
-  - **Delivered in part** ([fragment](../../../Changes/2026-12-07-connected-transitions.md), gallery tiles under
+  - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-connected-transitions.md), gallery tiles under
     `Measurements/PerformanceAndMotion_2026-11-13/W5.6/`): `PageHost` transitions are drawn from the pages' content:
     the outgoing page fades from one snapshot, the incoming page slides in live, and the connected element flies on
     `spring.spatial`, cross-fading into its live paint. No layer resource is created in a transition frame of `FX11`
@@ -1215,7 +1215,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
 - [ ] **W5.11 Compositor animations.** Moved to part 2 whole:
   see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
 - [x] **W5.12 Materials.**
-  - **Delivered in part** ([fragment](../../../Changes/2026-12-07-overlay-materials.md), evidence under
+  - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-overlay-materials.md), evidence under
     `Measurements/PerformanceAndMotion_2026-11-13/W5.12/`): overlay materials no longer read the screen. Popup windows
     take DWM's transient backdrop (`DWMSBT_TRANSIENTWINDOW`) at their tight bounds, with DWM's border and shadow, and
     draw the Solid material where DWM refuses a part of it; the `ComboBox` list and transient surfaces without a
@@ -1228,7 +1228,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     and cost problem; `SetSystemBackdrop` applied `DWMWA_SYSTEMBACKDROP_TYPE` to the host HWND only.
   - **Needs**: `W2.4`, `W4.3`, `W4.4`. **Size**: M.
 - [x] **W5.13 Crisp geometry in motion.**
-  - **Delivered in part** ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)): hairlines are 1 DIP rounded
+  - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-crisp-geometry.md)): hairlines are 1 DIP rounded
     to whole device pixels, drawn inside the pixel-snapped outline at full coverage; a pure translation moves its
     subtree by whole device pixels vertically; at 125, 150 and 175% a translated subtree is painted at device scale
     (the developer: "Keep it"); new `ControlHost::GetPaintScale()`.
@@ -1727,7 +1727,7 @@ Purpose: the same budgets at a thousand times the data, and a hardware-receipt d
 Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
 
 - [x] **W10.1 One virtualizer.**
-  - **Delivered in part** ([fragment](../../../Changes/2026-12-08-one-virtualizer.md), receipts and README under
+  - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-one-virtualizer.md), receipts and README under
     `Measurements/PerformanceAndMotion_2026-11-13/W10.1/`): the code of every round: a private list-extents
     primitive (`src/Support/ListExtents.h`) through which `Tree`, the `ComboBox` popup, `Grid` and the menu popup
     do their row arithmetic; a `Grid` hover frame allocates nothing of DxUi's own and a hover change repaints the two
@@ -1768,7 +1768,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
   - **Needs**: `W0.5`, `W7.2`, `W7.8`. **Size**: L.
 
 - [x] **W10.3 Asynchronous models.**
-  - **Delivered in part** ([fragment](../../../Changes/2026-12-11-async-models.md)), for the `Grid` only: the
+  - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-11-async-models.md)), for the `Grid` only: the
     optional `IGridRowAvailability` (`DXUI_HAS_ASYNC_MODELS`); pending and failed rows keep their identity and draw
     placeholders; the request and arrival protocol; every other reader of the model and UI Automation leave a pending
     row's content alone.
