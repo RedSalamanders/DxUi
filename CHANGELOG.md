@@ -4,6 +4,519 @@ Entries are generated from [Changes](Changes/README.md). Existing release notes 
 
 ## Unreleased
 
+- Hiding or minimizing a native window now releases cached blur surfaces. Showing the window again rebuilds the backdrop.
+- Hiding a window immediately after its first frame now returns its large graphics buffers on drivers that kept them allocated until device shutdown.
+- Give the embedded first-paint and slider fixtures an explicit motion policy on desktops with animations disabled. Split the rich-text geometry checks into smaller functions for the ARM64 Release compiler while keeping the pixel and caret assertions. Read the embedded thread recorder callback slot explicitly so ARM64 Debug retains the registration check without a volatile-mode warning.
+- Preserve Markdown formatting when deleting a keyboard selection and join lists consistently during rapid input. Add table insertion above and to the right and keep sparse columns safe when moving them.
+- Reduce crossings in cyclic flowcharts and state diagrams by ordering arrival ports from the actual lanes, shortening parallel routes and reserving room for the remaining bridge. Check F01–F04, grouped F03 and the state and class examples.
+- Draw marks that other themes draw in the selection colour in a colour that reads in high-contrast themes. In a
+  high-contrast theme whose selection colour is dark on the dark window, the Hyperlink button text, the ProgressBar
+  fill, the Slider touch halo, the busy glyph of a Grid row and header, the icon of an unselected List or Tree row
+  and the focus stroke (the border of a focused text field and combo box, the caret and the rectangle of the current
+  unselected row) were hard to see. A mark keeps the selection colour when it reaches 4.5 to 1 against the window
+  background, and otherwise takes the accent when that does, else the text colour. Light, Dark and Rainbow themes do
+  not change.
+- Give the grid touch-pan regression an explicit animated theme so it checks overscroll and capture cleanup on every runner.
+- Center matrices and arrays on the math axis and keep outer solid and dashed rules clear of cell text. Cover inline and display geometry with measured font metrics.
+- Let hosts select the active table row, column or table in Rich mode.
+  Preserve the reading position during a temporary read-only action.
+- Drag a TabControl tab to a new place in one move, committed at the drop.
+  - `SetOnTabReordered` now runs once per drag, at the drop, with the starting and final index, and not at all when
+    the tab is dropped where it started; before, it ran at every slot the tab passed.
+  - The strip previews the new order while the tabs, pages and selection keep theirs; Escape, a lost capture or a
+    change of the tabs or of the control cancels the drag.
+  - A drag repaints the header band only, schedules no tooltip, shows no hover and allocates nothing per move.
+  - Near the edge of an overflowing strip the strip scrolls at up to 600 DIP per second, mirrored in right-to-left.
+- Render Mermaid Timeline with ordered period columns, repeated dates, section
+  headings and wrapping event cards. Invalid or over-limit timelines retain the
+  original fence. Native and embedded regressions cover source recovery, layout
+  bounds, visible ink and the pinned Timeline example.
+  Enable large object files for the control tests so MSVC can compile the
+  expanded Markdown suite with AddressSanitizer.
+- Keep nested flowchart frames around their routes, make clear paths through
+  group boundaries straight, order shared ER ports by their opposite entity
+  and move crossing bridges away from nearby elbows and captions.
+- Add compositor layers to native hosts in composition presentation mode, library-internal (plan item W5.9, first
+  slice): a subtree can be held in a DirectComposition surface of its own above the main surface. Only a diagnostics
+  test seam promotes a subtree; no control uses the mechanism and there is no public API, so nothing an application
+  can notice changes. An embedded host or a host in `HwndSwapChain` mode never creates the layers' state, and without
+  it a panel's paint pays one null test. Promotion by the controls, compositor motion and its use by animations are
+  planned work (`Rendering_Win32Host.md`, "Compositor layers").
+- Separate Mermaid state and class arrows at shared nodes, straighten clear approaches and draw small bridges over crossing lines. Native geometry and pixel tests cover the upload, circuit breaker and document model diagrams.
+- Draw continuous proofing waves across adjoining formatted text. A native pixel regression checks light, dark and high-contrast themes.
+- Pack mind maps by branch size, shorten flowchart returns and align decisions. Keep editor scroll stable on toolbar focus changes and honor high contrast in recorded diagrams. Geometry, scroll and SVG regressions cover the new behavior.
+- Preserve intrinsic table words, use visible caret boundaries for graphical navigation and modifier deletion, and offer an opt-in code-block Copy action with clipboard confirmation and reduced-motion support.
+- Route long Mermaid connectors through measured clear corridors while keeping their authored endpoints and labels. Exercise F01–F04, grouped lifecycle and dense joins in native geometry tests.
+- Asynchronous Grid models, first slice (plan W10.3): a `Grid` model that also derives from the new optional
+  `IGridRowAvailability` (`DXUI_HAS_ASYNC_MODELS`, `ModelRowState`, `ModelRowRun`) reports which rows it has; the Grid
+  finds it once in `SetModel` and asks one `GetRowRun` per run of rows in a paint. A row that is not Ready keeps its
+  identity (ids, counts, groups and columns are read as always) but its `GetCellData` and `GetRowStyle` are never called
+  by the paint: it draws its fill, separators, selection, hover and focus, and in each cell a placeholder bar.
+  - The bar lies in the cell's content rectangle, 8 DIP high with a 4 DIP radius, 40 to 85 % of the content wide by a
+    hash of the row id and column (the same row always draws the same bars), from the leading edge of the column's
+    alignment, mirrored right to left; a checkbox column gets a 12 DIP rounded square. Its colour is the row's text
+    over the row's fill at 10 % (12 % dark, 25 % selected; `errorText` at 20 % for a failed row), an outline in High
+    Contrast. No bar shows before the pending episode is 150 ms old; data that arrives is never delayed.
+  - A pending row's bars pulse slowly (`curve.loop`, 2,000 ms): full, half and full opacity again from the instant they
+    show, every bar of the Grid in one phase. One step every 50 ms, not every frame, repaints only the rows showing
+    pulsing bars and reads and allocates nothing. A failed row's bars stay still; under reduced motion all do, and a
+    Grid resting on pending rows asks for no frame.
+  - The Grid asks `RequestRows` for the rows in view with one viewport of overscan each side when a pending row it
+    painted lies outside the last want, holds the request until a fast scroll has rested 50 ms, and sends an empty want
+    when hidden or removed from its host; nothing is sent to a replaced model. `Grid::NotifyRowStatesChanged` repaints
+    only the arrived rows in view and reads nothing; a stale generation (`GetRowRequestGeneration`), a model that is not
+    an availability, or a call from another thread is refused. `SetPendingStateText` and `SetFailedStateText` store the
+  accessible status texts.
+  - New counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`, `gridStaleArrivals`,
+    `gridPlaceholderCells`. A model that does not opt in makes the same calls as before. Not yet: the Tree, tokens and
+    documentation.
+  - The Grid's other readers leave a pending or failed row's content alone, one `GetRowRun` per run. Its identity stays
+    synchronous: hit testing, selection, ranges, select-all, keyboard navigation and focus are unchanged. The
+    animation probe skips pending rows, so a Grid resting on them asks for no frame beyond its pulse steps. A hovered
+    pending row draws hover but shows no tooltip, also when it arrives under the pointer; the next pointer move shows
+    it.
+  - A press on a pending row selects and focuses it and reads no cell (a pending cell is not a checkbox); a
+    double-click activates it; `ToggleCheckboxCell` and the checkbox key refuse it. Ctrl+C with any selected row
+    pending or failed is refused: the key stays unhandled, the clipboard keeps what it has, nothing is requested.
+  - `InspectFocusedCell` and `IsFocusedCellClipped` answer false for a pending row; `GetCellLayoutMetrics` gives the
+    metrics of an empty text cell; `GetVisibleWorkMetrics` counts its cells in the new `visiblePendingCellCount`; the
+    debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  - UI Automation reads no content of a pending or failed row either (the snapshot, a selected row out of view,
+    `GetItem` and a cell's actions), one `GetRowRun` per run. The row keeps its index, id and count; its Name is the
+    pending-state text ("Loading" by default), or for a failed row the failed-state text ("Unavailable" by
+    default); its cells have no Name, that text as ItemStatus, and no Toggle, Value or RangeValue pattern.
+  - Rows that change state in view publish again; only the focused row raises its Name change, when it arrives, fails,
+    or is pending again after a failure. No other row, no structure, focus or selection change; rows that become
+    pending by scrolling raise nothing.
+  - The Grid keeps its asynchronous-row state in one block allocated for a model that is an `IGridRowAvailability`:
+    a Grid without such a model grows by one pointer.
+- Fix the cursor over controls inside a `ScrollPanel`: a `TextField` there showed the arrow instead of the text cursor,
+  and a `Splitter` divider or a `Grid` column edge there showed no resize cursor. `ScrollPanel::ResolveCursorKind` now
+  answers what the child its pointer events go to answers (the captured child, an overlay child, or the child under the
+  pointer), at that child's own position, so nested panels and transformed children work too; its own scrollbar and
+  empty content keep the default cursor (`TestNativeCursorInsideScrollPanel`).
+- One virtualizer, first slice (plan W10.1): a private list-extents primitive (`src/Support/ListExtents.h`) holds the
+  vertical extents of a list of any length as one default extent and sparse exceptions, in `double` with 64-bit
+  indices; its memory follows the exceptions, never the row count, and every query (a row's top, the row at an offset,
+  the rows in a viewport with overscan, paging, bringing a row into view, scroll anchoring) costs a logarithm of the
+  exceptions. `Tree` now does all its row arithmetic through it with no change of pixels or behaviour: a million-row
+  tree scrolls, hit tests, pages and reveals reading only the rows in view and builds no id index when its model
+  answers lookups. New: when the application calls `Tree::NotifyDataChanged` after rows were inserted or removed
+  above the viewport, the rows in view stay where they were (the first row painted is looked up once by id and the
+  offset moves by the distance it moved), unless that row is gone, the tree's own expand or collapse made the change,
+  or a wheel spring, fling or pan is moving the list. New counter `lists.listExtentsSteps`. The primitive also snaps
+  an offset to an item boundary (at or before, nearest or at or after), aligns a scrollable extent to the next item
+  top and gives a resting offset, the rules the `Grid` keeps today. The `ComboBox` popup now places, hit tests, pages,
+  reveals and clamps its rows and its scroll bar thumb through the primitive with no change of pixels or behaviour,
+  and finds a row's place in its filtered list by a binary search instead of a scan: a paint, a hit test or a key
+  reads only the rows it shows, whatever the item count (new counter `popups.comboBoxPopupRowsRead`). `Grid` now
+  places, hit tests, pages, reveals, clamps and rests its rows and group headers vertically through the primitive with
+  no change of pixels or behaviour; it keeps the extents beside its cached group layout, rebuilds them only when the
+  groups, the row count or a height change (new counter `lists.gridRowExtentsBuilds`), and a paint, a hover, a key or
+  a scroll step of a million-row grid reads only the rows in view.
+  - The menu popup now places, hit tests, clamps, reveals and finds its first painted row through the primitive, over
+    rows of different heights and its padding, with no change of pixels or behaviour: its paint, hit test, reveal and
+    clamp read a few rows whatever the item count.
+  - A `Grid` hover change or paint no longer allocates the list of rows in view or the buffers of the cell it hands
+    `GetCellData`: both are reused (the cell itself stays on the caller's stack, so a model that destroys the grid
+    may still write it), so a hover frame over cells with no tooltip allocates nothing of DxUi's own, and a model
+    that assigns into the cell's strings allocates only while they grow. The reused buffers keep the largest
+    capacity a cell needed until the grid is hidden, leaves its host or gets a model; a hover over a cell that has
+    a tooltip (an explicit one, or a caption its row clips) hands the host the cell's text with its storage on every
+    move, changed or not, and may allocate.
+  - A change of the hovered `Grid` row repaints only the row left and the row entered: the controls beside the grid
+    are not repainted, with the same pixels as a whole repaint. The grid asks its model only for the cells of the rows
+    the repainted region meets: those two rows when rows lie on whole pixels, and at most one neighbour on each side
+    more when they lie between pixels (120 or 150 %, a fractional scroll offset). Multiline cell text is now clipped to
+    its row, so ink past the cell's insets (stacked marks) no longer reaches the neighbouring rows.
+- Glide moved items after a layout change from one shared recorder (plan item W5.5, first slice: the Tree). A `Tree`'s
+  expand and collapse now move its rows on `spring.spatial` instead of the 320 ms eased slide, and look different: on
+  an expand the new rows slide down as one block from under the parent row, clipped at its bottom edge and fading in,
+  with the rows below them, instead of spreading out from a stack under the parent; on a collapse one picture of the
+  leaving rows the viewport shows, made as the collapse starts, slides up under the parent and fades out while the rows
+  below follow it. The rows move like a drawer that stops at its place: the spring's overshoot is not drawn, and the
+  glide lands one frame after the first frame that draws them within half a device pixel of it, at the same time at
+  any row count (333 ms at 30 Hz, 300 ms and 18 frames at 60 Hz, 292 ms at 144 Hz, 283 to 288 ms at 240 Hz), with no
+  frame asked after that; a second toggle mid-glide continues the rows from where they are drawn, with their speed.
+  Row offsets are drawn on whole device pixels, so text does not blur while it moves.
+  - The glide no longer copies or keeps any row record, sorts nothing and has no row cap (the 4,096-row limit is gone):
+    it holds one 584-byte block whatever the model's size, plus the collapse's picture (354,432 bytes for a folder that
+    fills `FX11`'s tree at 100 %), counted with the page transition snapshots in
+    `EmbeddedStatistics::pageSnapshotBytes`. A `Tree` hidden mid-glide (itself or an ancestor) lands it at once and
+    releases the picture, instead of holding it until shown again; a toggle while the `Tree` is not shown (hidden,
+    under a hidden ancestor, or on the page a `PageHost` is leaving) starts no glide and makes no picture. No animated
+    frame allocates except to lay out a row new to the view (the host's table of transition brushes is sized at the
+    end of its first painted frame, not at the first fading one), and none measures or arranges.
+  - A fifth band of rows while four are in flight puts the earlier band nearest its rest at its layout at once, never
+    the band the change makes; the scroll a change makes has a band of its own beside them.
+  - A model that keeps the default lookup has its id index built from all visible rows on a toggle whose delegate
+    publishes the change (animated or not), from the `Tree`'s second lookup on; the collapse's picture has a budget of
+    its own, not shared with the page snapshots.
+  - A toggle that does not glide and changes no row (an empty folder, a delegate that loads the children later, a
+    refused toggle) leaves a glide in flight and its picture as they are; a published toggle that keeps the row count
+    but may have changed the rows (an accordion) lands it. A collapse of rows still fading in (its folder's own
+    expansion reversed, an inner folder's too) keeps the fade they show. A collapse near the end of the content, whose
+    scroll offset clamps, glides every row from where it was drawn, also beside four bands in flight and when a later
+    toggle scrolls the other way; a clamp larger than the viewport lands at once.
+  - Toggling the last child of a folder whose rows are still sliding in no longer makes the folder's rows jump by the
+    child's rows and lose their fade (and a collapse there no longer shows its picture at 0): two bands merge only when
+    they move the same rows, so two appends in a row keep the first one's place and fade too.
+  - A folder expanded again while its collapse still slides, whose delegate reloads fewer rows, no longer makes the rows
+    below jump up and shows the reloaded rows at the collapse picture's fade instead of at once: each band is drawn on
+    the side it started from.
+  - A toggle whose delegate also changes other rows (an accordion, a list that keeps one folder open) lands the glide
+    instead of sliding the wrong rows; it reads the row after the item once before and, on an expansion, once after.
+  - `Tree::DebugGetExpansionRecords` now always returns an empty span, and `Tree::DebugGetExpansionProgress` reports
+    how far the rows have travelled. A collapse requested at the very instant of the expand it reverses (before any
+    frame moved the rows) no longer animates, since the rows are already where the collapse leaves them.
+  - Fixed: a `Tree` asked for one more animation tick after any of its motions (chevron, expansion) had landed.
+  - New: `StackPanel::SetLayoutTransitionEnabled(true)` (off by default) glides the children an `ApplyLayout` moved from
+    where they were drawn on `spring.spatial`, fades in and grows an added child from 0.92, and removes a child at once;
+    hit testing, focus and UI Automation use the final layout at once. Nothing glides at the first layout, after a
+    size, DPI or flow direction change, under reduced motion or while hidden; off, nothing changes and nothing is held.
+    `FlexPanel` and `FormPanel` have the same two functions with the same contract (a wrapped child glides in X and in
+    Y; in a `FormPanel` the fields after a field that grows glide, by rows when it has columns).
+- Crisp geometry (plan item W5.13): hairlines sit on whole device pixels, and text keeps its pixel row while it slides.
+  - A control outline, a separator and the other 1 DIP borders are now 1 DIP rounded to whole device pixels, at least
+    one (one pixel at 100% and 125%, two at 150% and 175%), drawn inside the pixel-snapped outline at full coverage
+    instead of a 1 DIP stroke centred on the edge, which spread over two pixels at partial alpha. Every outline
+    therefore sits half a pixel further in than before, and an opaque fill under an opaque border stops under the
+    stroke so its corners show no fill colour outside the border. This covers `DrawRoundedRect` (buttons, text fields,
+    cards, check boxes, combo boxes, tooltips and the other rounded outlines), `Separator`, the tab shape and the
+    `TabControl` content border and header divider, the split `Button` and `ComboBox` dividers, the `Grid` outline,
+    header line and column and row separators, the theme preview swatches, the color picker field and hue strip, and
+    menu separators. The `Grid` paints inside its pixel-snapped bounds, with its outline drawn last.
+  - A shape whose border has its fill's colour is now its snapped rectangle alone, 1 DIP smaller than before (0.5 DIP
+    per side), so it is its stated size: the `ProgressBar` track (2 DIP, was 3), the `ComboBox` focus accent (3 DIP,
+    was 4), the `Tree` reorder marker (2 DIP, was 3), and the `CheckBox` and `RadioButton` hover pill and the toggle
+    row fill (inset 1 DIP from the bounds, was 0.5).
+  - Popup, menu and button rims follow the same rule: the overlay material's outer border, inner border and top rim,
+    the shared transient surface's border (2 DIP in high contrast) and inner rim, the `Button` chrome border and split
+    divider, the `Slider` tick marks and the menu slider thumb border. A border rectangle narrower or lower than two
+    border widths is filled with the border colour.
+  - A render transform that is a pure translation now moves its subtree by whole device pixels vertically in every
+    frame, so text no longer shimmers against its box while it slides; horizontal motion is unchanged and lands
+    exactly on its target. A rotation or a scale on its own is drawn as before. Hit testing and UI Automation follow
+    the drawn position. At 125%, 150% and 175% such a subtree is drawn at 96 DPI with the display scale in its
+    transform, so its text keeps its pixel row against its box in every frame too (before, it was one pixel off in
+    about a third of the frames of a slow slide). This holds at rest under a static translation too; where that
+    translation is whole DIPs the pixels are the same as before (colour emoji can differ by a few levels), and
+    elsewhere the text is drawn on its row and so differs from before. A translated control inside a scaled or rotated
+    ancestor is drawn as before, and without a render transform nothing changes. Inside such a subtree a rotated
+    control is drawn as before, but a scaled one is antialiased differently, its text above all (measured at 1.5:
+    up to 1,490 pixels by up to 169 levels a channel, no shape moved by a pixel); skew was not measured. An
+    application's paint code must take
+    the display scale from `ControlHost::GetPaintScale`, never from the device context's DPI (96 inside such a
+    subtree); the `Grid`'s icon delegate keeps getting a context at the surface's DPI. A `PageHost` transition inside
+    a sliding subtree now keeps its page's text on its row against its card too (before, it moved by a row in up to 35
+    of 40 frames at 175%).
+  - New `ControlHost::GetPaintScale()`: the device pixels per DIP of the surface being painted, exact also at an
+    embedded view's fractional DPI (141.3 / 96, where `GetDpi()` gives 141), and the same inside a translated subtree.
+    Paint code sizes bitmaps and snaps lines with it; `GetDpi`, `DipsToPixels` and `PixelsToDip` are unchanged.
+  - A `PageHost` transition that starts inside a translated subtree at 125%, 150% or 175% now draws its first frame
+    like the next ones: before, the frame that made the transition's pictures could show the incoming page enlarged
+    by the display scale, seen when a page change interrupted a running transition.
+  - Inside such a subtree a page a `PageHost` transition paints live keeps its size below a rotated parent (before,
+    it was drawn the display scale too small under a quarter turn) and its text on the row it has at rest.
+  - `DrawButtonChrome` called by an application's paint code without a host now draws its border on whole device
+    pixels inside a translated subtree too (before, it blurred over two pixels there at 125%, 150% and 175%).
+  - A render transform that is a pure translation now moves its subtree by exactly its value also when it is composed
+    about the control's centre: before, at 125%, 150% and 175% a move of one pixel landed up to 0.000023 pixels off
+    horizontally, so rounded corners, the caret and a toggle's knob differed by a level or two from the same control at
+    rest moved by that pixel.
+  - The `Grid` draws its outline on every paint, also one that a data change ends early; its row focus ring starts
+    inside the two-pixel outline at 150% and 175%, and its row fills stop on whole device pixels so they no longer
+    cover part of the separator above them.
+  - The `Grid`'s scrollbar thumbs stay inside its outline: each is kept one border width plus its inset from the
+    outline's outer edge, so a thumb is one border width narrower (or shorter) than before at every scale, 100% and
+    200% included.
+- Scrolling feel (plan W5.7): a wheel notch in `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` animates to an
+  accumulated target with the `SpringSpatial` spring instead of jumping (the exact sum of the notches however long the
+  wheel is held; in an embedded view the spring's frames publish UI Automation incrementally, the wake that starts it
+  included), and moves the user's wheel lines; a precision touchpad's fraction of a notch moves at once and
+  pixel-exact. `Grid` scrolls by pixel (keys still bring the focused row fully into view and land on a row). A touch
+  contact (and a pen without its barrel button) pans `ScrollPanel`, `Grid` and `Tree` once it moves 8 DIP along a
+  scrollable axis, taking the gesture from the child it pressed (no click), unless that child keeps its drag (a Slider
+  along its axis, a Splitter, a scroller that scrolls that way, text a pen selects); the release flings with a
+  least-squares velocity and exponential decay, and an overscroll shows an invertible rubber band that springs back; a
+  nested scroller at its bound hands the drag to the enclosing one, as the wheel does. `Grid` and `Tree` press a touch
+  row at its release, so a pan selects nothing; a sideways swipe is no tap, a touch drag never reorders `Tree` rows, and
+  a press that catches moving content activates nothing. A mouse press of any button (in a `RichTextEditor` too) or a
+  scroll bar press stops the motion; any key ends a pan inside the range, and a key the list handles also stops its
+  wheel spring or fling (a modifier alone does not); a scroller hidden, disabled or removed mid-pan or mid-bounce lands
+  inside its range at once, without asking the application's model, and what the application reads
+  (`ScrollPanel::GetScrollOffset`, its callback, `GridVisibleWorkMetrics`) stays inside the range while the rubber band
+  shows, while anchors (context menus, tooltips, caret and IME rectangles) follow the content as drawn; a grouped `Grid`
+  keeps its scroll extent, so a fling frame walks no group, and its body walk visits only the groups in view. `Grid` and
+  `Tree` keep their offsets in `double` (content beyond 2^24 DIP keeps exact row tops;
+  `GridVisibleWorkMetrics::verticalScrollOffsetDip`) and paint 16 DIP edge fades over scrolled content
+  (`ThemePalette::scrollEdgeFadeDip`, none in High Contrast). `ComboBox` lists scroll the user's wheel lines of items
+  per notch, a touchpad moving an item per line's share of a notch; menu popups keep one item per notch. Reduced motion
+  keeps every scroll immediate. `ScrollPanel` overrides `Tick` and advances its motion in `Panel::Tick`: a subclass that
+  overrides `Tick` must call its base class's `Tick` (either), or its wheel, fling and bounce never move the content.
+  `PointerDetails::timeUs` (additive) carries each pointer sample's time; a window host fills it from the pointer's
+  performance count and stamps any event without one, and the embedded host stamps it from the application's clock.
+- Overlay materials no longer read the screen (plan item W5.12). A context menu or MenuBar popup window now takes DWM's
+  transient backdrop (`DWMSBT_TRANSIENTWINDOW`) for every overlay material, with small rounded corners, and its window is
+  the menu surface's tight bounds: DWM draws its border and shadow, and no rectangle of backdrop shows around it. DWM's
+  backdrop and border follow the theme's light or dark mode, and a menu for which DWM refuses any part of this (the
+  backdrop, the corners, the frame or the light or dark mode) draws the Solid material instead of a nearly transparent
+  one. The
+  `ComboBox` list and a `PaintTransientSurface` whose backdrop holds no capture blur the view's own surface while they
+  paint, so content that changes behind an open list shows through it in the same frame instead of the picture taken when
+  it opened. Each list copies and blurs only what lies under it and its blur's reach, so the work of a frame is bounded by
+  the lists' own areas, and a list's picture never depends on another list; region frames under a blurred list equal whole
+  frames.
+  High Contrast draws the solid themed fill, and so does an overlay whose blur cannot be made in a paint. The memory the
+  blur keeps stays below about 37 MiB per view, whatever the size and shape of the lists, is kept while a list stays on
+  screen (also through frames that repaint other parts of the view), and is given back at the end of the frame that closes
+  the last list and when the window is minimised or hidden. DxUi makes no GDI
+  capture any more. Two visible changes for applications: `CaptureTransientSurfaceBackdrop` is kept so existing code
+  compiles, but it captures nothing (it returns a backdrop without a capture), so a transient surface no longer shows
+  anything from outside the view, such as the desktop behind the window; and a `TransientSurfaceBackdrop` without a
+  capture, which used to draw no backdrop at all, now blurs the view behind the surface. An application that fills the
+  capture fields itself keeps its picture. New design tokens `material-*` give each material's blur and backdrop opacity.
+  - Moving the pointer from one control to another inside the same `ScrollPanel` now repaints both at once; before, the
+    old control kept its hover colour until something else asked for a frame.
+  - A right-to-left `TextField` no longer moves its text a little further at every repaint, so the text no longer
+    shifts when the field turns left-to-right again or is moved into another panel.
+  - A hidden page of a `PageHost` is no longer drawn: before, its controls showed where the page had last been laid out.
+  - A right-to-left editable `ComboBox` with text wider than the box no longer moves its text at every repaint.
+  - A control whose edge lies exactly on the edge of a scaled `ScrollPanel`'s viewport is now repainted, and its
+    animations keep running: before, a faint line it draws along that edge could stay out of date.
+  - The shadow of a menu, a `ComboBox` list or a flyout drawn with an offset (inside a shifted panel, for example) now
+    lies under its surface: before, it was shifted by that offset a second time and showed beside the surface.
+- Move the controls' state changes onto the motion core (plan item W5.4, first slice): each moves under a shared design
+  token (spring.micro for hover, focus and press, spring.control for values and state, spring.spatial for a selection's
+  position), retargets in flight from the value and velocity it shows, asks for no frame at rest and lands at once
+  under reduced motion, before the control's first paint through the library's paint walk, while its own visibility
+  flag is off and while it is disabled (under a hidden ancestor a control still moves, unseen, and shows where the
+  host's clock puts it once shown). The motion lives in a block allocated on a control's first animated change and
+  freed by its next tick at rest, so a Button, Toggle, Checkbox or RadioButton is 80 bytes smaller at rest. A shared
+  motion probe counts every control's motion starts and landings and freezes paint at a chosen progress for tests and
+  captures, replacing the per-control progress probes (their public Debug readers remain and now say what they return).
+  In-between colours drawn inside a transition no longer add an entry to the host's brush cache, and the pool of
+  transition brushes returns to its rest size on the frame where the transition lands when that frame is whole or
+  nothing else is animating, and otherwise within a few frames, also when only regions repaint.
+  - Button family: a Button's hover and focus tint, press and disclosure chevron, a Toggle's knob position and diameter
+    and its track fill and border, a Checkbox's check mark, indicator fill and indeterminate dash and a RadioButton's
+    selected dot move; the focus ring fades with the focus. A caption button's hover wash now fades in and out, and a
+    toggled button's border fades in with hover and focus instead of appearing at once.
+  - Slider: the thumb's hover and press look, the touch halo and the value move. A press on the track eases the thumb
+    to the pointer, and from the first pointer move with the button held the thumb follows the pointer exactly; a
+    release without a move lets the jump finish. `SetValue` with the value the slider already has does nothing, so a
+    change handler that echoes the value keeps the keyboard motion. This is a change: that call used to stop a pending
+    thumb animation, and in this version no public call stops a running thumb motion. A touch press and its release
+    never show the hover look: the thumb goes between its rest and pressed sizes directly, and a mouse arriving while
+    it returns takes it on to the hover look from the size it shows, without a jump.
+  - ProgressBar: the determinate value now moves; the indeterminate sweep runs on the host's clock, in phase after
+    being held unseen, and stops when determinate, paused, hidden, disabled or under reduced motion.
+  - ThroughputGraph: the newest value and the current-value marker move; `SetTransitionDuration` is kept for source
+    compatibility and has no effect.
+  - PageIndicator: the selected dot moves between pages and its focus ring fades.
+  - TabControl: the selected tab's chrome moves between tabs, repainting only the header strip it crosses, and its
+    focus ring fades; a press on a tab of an unfocused tab control moves the chrome from the tab it showed.
+  - Splitter: hover, drag and the focus ring move on spring.micro; a subtle separator's handle fades in.
+  - NumericStepper: the step buttons' hover and press move on the Button family's spring.micro fields.
+  - ColorSwatch: hover, press and the focus border and ring move on spring.micro.
+  - ColorPicker: the focus ring fades on spring.micro.
+  - Rules that hold for all of them: a second change of a control retargets its motion instead of starting another; a
+    control at rest holds no motion state and asks for no frame or tick; reduced motion (`SPI_GETCLIENTAREAANIMATION`)
+    lands every change at once; in High Contrast the focus ring and the focus tint draw at once on the frame focus
+    arrives and leave on the frame it goes, with no fade; a state set before the control's first paint through the
+    library's paint walk lands at once, so nothing slides on the first frame.
+  - Changes an application can notice: a control whose `Paint` the application calls itself (it is not painted through
+    a `Panel` or the host's root) never animates, and every change of it lands at once; hover, focus and press
+    no longer take a fixed 140 ms but follow the spring.micro token (150 ms response), the disclosure chevron follows
+    spring.control instead of a fixed 240 ms, and a press, which used to snap, now eases.
+  - Public members that drive nothing now: `ThroughputGraph::SetTransitionDuration` has no effect.
+    `Button::DebugGetHoverAnimationProgress`, `DebugGetFocusAnimationProgress` and
+    `DebugGetDisclosureAnimationProgress`, and `Slider::DebugGetHoverAnimationProgress` and
+    `DebugGetPressAnimationProgress`, are read-only probes: they return the progress (0 to 1) the control's last
+    tick showed, the target at rest, and drive nothing. `EvaluateEasing` stays a pure public function; no control
+    except the `Tree` calls it any longer.
+  - The embedded test program's `--capture-control-motion=<directory>` option writes the catalog rows' pictures frozen
+    at progress 0, 0.5 and 1 (Light, Dark, High Contrast; both directions) as PNG files with a `tiles.tsv` of pixel
+    hashes; the evidence is under `Measurements/PerformanceAndMotion_2026-11-13/W5.4/frozen-progress`.
+- Draw `PageHost` page transitions from the pages' content instead of an accent rectangle (plan item W5.6): the outgoing
+  page fades out from one snapshot taken at the transition's first frame, the incoming page fades and slides in live, and
+  the control named by `SetPage`'s connected key flies from its old rectangle to its new one on `spring.spatial`, its old
+  picture cross-fading into its new live paint, so it is never shown twice. It flies only when both ends are drawn whole
+  and opaque in their pages (not cut by a scrolled viewport or a clip, not under a faded panel, not under a later
+  overlapping control); otherwise the page transition runs without it. No layer resource is created in any transition
+  frame (FX11's page slide at 30, 60, 144 and 240 Hz) and the transition allocates nothing after its first. A later
+  panel's visible children count as later controls (a floating button in a group panel left at empty bounds stops the
+  flight), and an element that reaches into the corner band of a rounded clip above it does not fly. A transition
+  frame repaints the `PageHost`'s bounds only, no longer the whole view, and only its landing frame repaints the whole
+  view. A `Tree` reuses its row record from paint to paint (a model that assigns into its
+  strings lets a repaint allocate nothing); before each `GetVisibleItem` call every field of the record is back at its
+  declared default (strings empty, no parent), so a model may set only the fields it uses and rely on the others being
+  defaults, never on values of an earlier row or another tree; and the frame schedule's list of due controls now grows together with its list of requests, so a wake allocates only when a
+  tick inside it adds a request beyond the most the schedule has held at once (bounded and amortised). The first frame equals
+  the live paint on WARP within 1 level on antialiased edges only. Text in a transition stays grayscale in a ClearType
+  window, as it was before (Direct2D draws text inside a layer grayscale). Snapshots take at most 16 MiB per `PageHost`
+  (until the W9.8 cap; up to twice that during the one paint that makes a retarget's composite, which is drawn from the
+  interrupted transition's snapshots): a larger page (a 4K page is 31.6 MiB) is painted live for its transition instead, and the bytes
+  held are reported in the new `EmbeddedStatistics::pageSnapshotBytes`. Nothing of a transition, its device context
+  included, is kept once it has ended. A `SetPage` during a transition continues from
+  what is shown, with the interrupted page's position and velocity (an element in flight then travels and fades with
+  that picture instead of flying on); on a view larger than the budget allows, the fading
+  content is then shown at a reduced resolution. A size, DPI, flow direction or device change during a transition lands it at once
+  on the incoming page, also between a retarget and its next paint, and hiding the `PageHost` lands it and releases its
+  snapshots. A connected transition now lasts until its flight lands (about 620 ms instead of 250 ms), and the pages
+  receive input again only then; until then a pointer inside the `PageHost` reaches nothing, neither the pages nor what
+  lies beneath it. At `SetPage` the outgoing page's input ends: a capture or touch or pen contact held inside it is
+  cancelled, a focus inside it is cleared (again, once, when a focus-lost handler puts it back), its scrollers' pans,
+  flings and wheel springs stop where they are drawn, and a tooltip of one of its controls ends at the next frame, so no
+  key, move, release or wheel turn reaches it while its picture leaves. The library sets no new focus: the application
+  sets it into the incoming page, and a focused source shows no focus ring from the first transition frame on. Its hover,
+  and a list, menu or popup not tied to the focus, stay until the next message or landing.
+- Keep a host-drawn string that draws only plain glyph runs on one line as the glyph runs captured from its layout, and
+  release the layout (plan item W6.5, the capture and draw of the Grid's W9.4 cells generalised to any render target):
+  about 434 B per retained string all-in against about 18 KB, so FX12's 1,014 strings hold 0.44 MB of heap instead of
+  18.2 MB on the hardware adapter and on WARP, and FX5's 34 strings 15 KB instead of 614 KB. Colour fonts, several lines,
+  trimming signs and strings first drawn rotated or mirrored keep their layouts; an entry held as runs that meets a
+  rotated draw rebuilds its layout once. WARP pixels equal DrawTextLayout byte for byte in Latin, right-to-left, CJK,
+  combining-mark and fallback-font text at 96, 144 and 192 DPI, and the W2.1 equivalence oracle stays exact. Glyph runs,
+  the Grid's included, now round the baseline as DirectWrite does under a transform whose translation is a fraction of a
+  DIP above 96 DPI (a pixel off before), and a scroll step's capture reuses released run storage instead of allocating.
+  The judged FX12 frame CPU comparison on a quiet machine remains open.
+- Every control can be turned, scaled, faded and clipped without changing its layout (plan W5.3, `DXUI_HAS_RENDER_EFFECTS`):
+  `Control::SetRenderTransform`, `SetOpacity` and `SetClip` (a rectangle or a rounded rectangle, `ClearClip`), with
+  getters that return the target, each at once or animated under a `PropertyMotion` and at once under reduced motion. The
+  transform applies to the subtree about the centre of the control's bounds; an opacity between 0 and 1 draws the subtree
+  as one group (a layer with no layer object, so nothing is created per frame); opacity 0 draws nothing (`PopupLayer` content inside is drawn at full opacity) but is still hit;
+  the clip limits hits. Hit testing goes through the inverse transform, the paint region and culling follow the
+  transformed extent, and UI Automation reports the box of the transformed bounds. A control without effects stores and
+  pays nothing; `sizeof(Control)` is unchanged. Pointer positions reach a control in its own coordinates, and what is
+  placed in the host from it is placed where the control is shown: context menus (from a right click or the keyboard),
+  tooltips, the caret and IME rectangles, the text extents of the TSF and embedded text services and the embedded text
+  hit test,
+  `ComboBox` popups and `MenuBar` menu anchors. UI Automation's text range rectangles and its text `RangeFromPoint` follow
+  a moved text control too. The caret, IME and text-service rectangles of a control inside a scrolled
+  `ScrollPanel` now follow its scroll offset as well.
+  A `ScrollPanel` hands its children pointer positions in their own coordinates, and an open `ComboBox` that is
+  transformed keeps its popup open for a click on the popup where it is drawn.
+  When a transform or clip moves a control under a resting mouse, hover follows it at the next tick in both hosts (the
+  mouse only, never with a button held or a capture, and no work in a tick without such a change). The wake for it is
+  asked only after the change is written, so an embedded application whose preparation callback destroys the control
+  no longer leaves the setter reading freed memory; a host that cannot tick keeps the hover for its next tick.
+  The mouse cursor is resolved where a transformed control is drawn, so a moved `TextField` or `Splitter` shows its own
+  cursor there.
+  Under a rotation or a skew, axis-aligned clips (a `ScrollPanel` viewport, text editors, `Grid`, `Tree`) and anchor
+  rectangles are the bounding box of the turned rectangle; clipping containers under rotation or skew are not supported.
+  - The text service's point query (`GetACPFromPoint`) and the rich text elements UI Automation exposes (the element
+    found at a point, and the bounding rectangles of a semantic element and of a code block's copy button) now follow
+    a transformed control too, as the extents and range rectangles already did. This includes a control inside a
+    scrolled `ScrollPanel` (the point query) and the rich text editor's annotation rectangles.
+- Native window hosts handle `WM_POINTER*` for touch and pen in their client area (plan W5.8): Windows no longer
+  promotes those contacts to mouse messages, each contact keeps its own capture, pen pressure, tilt, barrel and eraser
+  reach controls through the new `ControlHost::GetPointerDetails`, canceled contacts and a touch under a hovering pen
+  (palm rejection) end without a click, and a touch held still for 800 ms clicks the secondary button when it lifts in
+  place of Windows' press-and-hold, except on a control whose press is a held gesture (a Slider, a splitter, a
+  scrollbar thumb), where the lift is an ordinary release. Each contact's role and button are decided at its press; a
+  second contact's capture stays its own through nested message loops and the host's own capture release, and every
+  capture ends, each control told once, at cancel mode, deactivation and another window's capture; a removed control
+  is told and never reached again. One control serves one pointer at a time (a refused pointer stays refused until it
+  ends), the mouse never drives, presses or ends a primary contact's gesture in either host, a press whose contact
+  lifted in its handler's nested loop takes no capture and no slot in either host, and while a DxUi menu is open a
+  touch or pen contact on any window of the thread goes to the menu as the mouse would (a press outside it dismisses
+  it) and never reaches the controls behind it, while a contact's lift and leave on a window no DxUi host serves still
+  reach that window. The contact whose press opened a menu, in either host whatever window owns the menu, is held as a
+  mouse button would be: the menu stays open at its lift, which invokes and dismisses nothing even while another finger
+  holds a row, and that lift is not delivered to the application. While a control is still handling a mouse press (the
+  button is held), a touch or pen that presses is secondary, so the mouse's release still reaches its control (a press
+  on empty space holds nothing, and a window host forgets a held press at deactivation, at its own loss of capture and
+  when the mouse leaves without a capture); a mouse press whose handler opened a menu or a dialog no longer leaves later
+  touch and pen presses secondary once the menu or dialog has closed; a mouse `Cancel` or a reset
+  frees a consumed mouse press; and an embedded application must end every contact, and every handled mouse `Down`,
+  with its `Up` or `Cancel` (a `Down` or `Cancel` for that id, `Detach` or a reset recovers a host whose contact never
+  ended). The mouse wheel, touchpad, menu popups and non-client pointer messages
+  are unchanged. API
+  revision 6 source break: `PointerEvent::device` becomes `PointerEvent::pointer` (`PointerDetails`,
+  `DXUI_HAS_POINTER_DETAILS`), so embedded dispatch carries pointer identity and kind and routes up to 10 contacts by
+  id. Proven through a private pointer seam with synthetic messages (no injected input); real digitizer pressure, palm
+  cancellation, long-press timing and touch on an open menu on hardware remain manual checks.
+- Added animated assignment (performance and motion plan W5.2), library-internal: a control declares an animated field
+  (`Detail::AnimatedFloat`, 32 bytes, or `Detail::AnimatedColor`, 144 bytes) where it would declare the plain value,
+  assigns it with `Detail::AssignAnimated` (an equal target is no change and keeps the motion's velocity; a non-finite one
+  changes nothing at rest and lands a moving field; a changed one retargets it, routes one paint and asks the host for its
+  frames through the unseen-motion schedule, never a layout) and advances all its animated fields with one
+  `Detail::AdvanceAnimated` call in its `Tick`, which repaints once per frame while they move (no accessibility geometry
+  mark) and nothing once they land; a field moving into a looping or `steps` token restarts that curve from where it is,
+  and a `steps` field asks for a tick only at its jumps (the earliest of a control's jumps kept), tagged and held while
+  unseen on a class that states its motion, where a held control still wakes once to land a finite field beside a looping
+  one. Each field keeps its landing instant, so a frame of a moving field runs no spring settle solve. A stated class
+  folds its fields into its motion with `Detail::StateAnimatedMotion`, and a field never stalls when its control moves to
+  another host (one whose clock is behind asks for the next frame, which lands it). A control without an animated field
+  pays nothing.
+  Animated colors move as four premultiplied channels, so a fade from or to transparency shows no dark fringe, and a pair
+  whose sRGB midpoint lies more than the new token `motion.color.perceptualThreshold` (deltaE_OK 0.02) from its OKLab
+  midpoint moves in OKLab; the space is chosen when a color starts from rest (a second retarget at that instant chooses it
+  again for the rest color and the last target) and kept while it moves, a retarget in flight keeps the color and its rate
+  of change continuous, a looping or steps token moves the color as a whole, and a frame of a moving color solves no spring
+  settle bound. Under reduced motion an assignment lands at once. No control uses it yet (W5.4), `BlendColor` and its
+  static derivations are unchanged, and no public API changed.
+  - Validation: the Animation suite's animated-assignment tests (OKLab against Ottosson's published matrices to 2e-4;
+    every W5.4 color pair in Light, Dark and High Contrast against the threshold; exact premultiplied fades, retargeted in
+    flight and next to alpha 0, in OKLab near alpha 0 and with a hue change in flight; continuous retargets for springs,
+    timed curves and translucent colors; same-instant retargets; loops and steps as a whole, for colors and for scalars
+    entering them in flight; non-finite targets; 0 invalidations for a no-op; one paint per frame and no layout; no settle
+    solve per frame; reduced motion; steps deadlines on a plain and a stated class, two steps fields on one control, a
+    loop beside a finite field while unseen; host moves on both hosts and inside routing, to a host whose clock is behind
+    with nothing else asking for a tick; several animated brushes in one
+    paint and their overflow) and the Embedded suite's zero-allocation gate over FX11's schedule with painting, and its
+    check that an animated frame adds no accessibility mark.
+- Added the private motion core (performance and motion plan W5.1): `Detail::MotionValue` animates one scalar as a spring
+  in its three damping regimes or as a timed CSS curve (`cubic-bezier`, `steps` with every jump mode, repeat and
+  alternate), with C1-continuous retargeting (a timed retarget blends through a cubic Hermite segment whose carried
+  velocity is limited to `|v0 T| <= 3 |target - x0|`, so it never passes its target), in-flight token and spec changes
+  that continue from the current value and velocity (a velocity handed from a timed curve to a spring is limited to
+  `omega |target - x0|`), delays, stagger and a four-segment `Detail::MotionSequence`. Two changes at one instant give
+  exactly what the last one alone gives from the state before the first, whatever their kinds (the value keeps that state's
+  velocity before any limit, and whether it came from a timed curve, within its 24 bytes), except that a last change back
+  to the motion before the first continues from that instant's state instead of resuming it. Values
+  are pure functions of microseconds on the host's animation clock, land at the last instant they leave the settle
+  tolerance (an exact bound, not a closed-form estimate) and then need no frame, wake only at the jumps of a `steps`
+  curve, snap to their last finite target on non-finite input (a spring between very large finite values still samples
+  finite values), and land at once under reduced motion through
+  `MotionPolicy`. Design-system tokens gain a `motion` group (`spring.micro`,
+  `spring.control`, `spring.spatial`, `curve.page`, `curve.fade`, `curve.loop`, `curve.blink`, `stagger`) and the
+  guideline a motion section. `EvaluateEasing` now uses the core's Newton solver in place of the 14-step bisection; its
+  results change by at most 2e-4. No control uses the core yet (W5.4), and no public API changed.
+  - Validation: the Animation suite's motion tests (retarget |dx'| = 0 read on both sides of the instant, the timed
+    velocity limit and its overshoot bound, the timed-to-spring limit in the first microseconds of `curve.page`, in-flight
+    spec changes, same-instant pairs of every change kind where the limits bite, `Restart`, `RetargetUnlanded` and
+    `SampleUnlanded`, a settle bound checked by a dense sweep in every damping regime and within 20 microseconds of the last
+    crossing for the spring tokens, 30/60/144/240 Hz samples within 1e-5,
+    landing within t_s plus one frame, non-finite input, zero ticks after settling and under reduced motion on an embedded
+    host) and the Embedded suite's zero-allocation gate over FX11's schedule.
+- Add the borrowed work scheduler (W10.2, `DXUI_HAS_WORK_SCHEDULER`): an application lends `DxUi::IWorkScheduler` to a
+  host with `ControlHost::SetWorkScheduler`, exactly as it lends the device. A `RichTextEditor` then runs the first slice
+  of each request (its parse's and build's `Begin` and one cooperative budget) on the owner thread as before, also when the
+  request begins while an earlier one is away, and hands only what that slice leaves of its Markdown parse and semantic
+  build to `DxUi::WorkItem`s: a one-character edit submits nothing, a larger request takes one round trip for its parse
+  and one for its build. Results are published at the next preparation on the owner thread, only for the current request;
+  an edit withdraws, takes back or cancels an outstanding item. Content preparation still creates no thread, timer or wait
+  of its own. Waiting holds the whole host's frame: while an item is away the host presents no new frame (a window host
+  does not paint, an embedded view's `Prepare` returns `S_FALSE`) for as long as the scheduler takes, while the last frame
+  stays, text and keyboard input stay open and edits are accepted; an item never completed holds the frame until the
+  scheduler is replaced or removed, or an edit withdraws it with a request that fits its owner slice. The view requests no turn while it waits; the completion asks for one as that host's
+  cooperative continuation does (an embedded view's `requestPreparation`; a window host's continuation frame, with its
+  whole repaint and undeclared UI Automation invalidation). An embedded view also cancels a gesture captured over the
+  waiting editor. `PrepareInteraction` no longer closes text input for pending or waiting content, with or without a
+  scheduler, which restores the behaviour from before pull request 388. `SetWorkScheduler` is refused off the owner thread
+  once the host has one, may be called inside `Submit`, and resumes the Source view too. Disclosure states are dropped
+  when a running item's parser is replaced by a fresh one and no adoption succeeds on it (at a preparation start, or a
+  refused adoption of a read-only snapshot's syntax). The parser, builder and the application objects they
+  share are released on the owner thread, never on the scheduler's. DirectWrite text layout, painting and UI Automation
+  stay on the owner thread, and image decoding stays the application's. New counters `rich.scheduledWorkItems`,
+  `rich.imageDecodes`, `rich.markdownAdvances` and `rich.semanticAdvances`. `DxUi.EmbeddedTests.exe
+  --test-borrowed-scheduler` gates FX8 (at most one owner parse step and build step per request, 0 pixel differences
+  against cooperative preparation, no extra repaints or invalidations, no thread or pool work from the library), a truly
+  concurrent item, stale and cancelled results, edits in the middle of a request, teardown with items outstanding,
+  misbehaving, replaced and re-entrant schedulers, an editor moved between hosts, heading demotion and every completion
+  order. `ControlHost` gains two private data members.
 - Adopt the shared CI engine revision used by Project release. DxUi qualification retains its internal SDK artifacts and consumer smoke checks.
 - Improve long cyclic Mermaid routing, keep branch labels clear of other lines, and straighten eligible outer links in dense joins.
 - Give short Mermaid feedback arrows clear local routes and separate ports. Use straight returns where the attachments align.

@@ -1,1 +1,0 @@
-- Preserve intrinsic table words, use visible caret boundaries for graphical navigation and modifier deletion, and offer an opt-in code-block Copy action with clipboard confirmation and reduced-motion support.

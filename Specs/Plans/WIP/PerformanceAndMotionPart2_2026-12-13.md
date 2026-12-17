@@ -85,7 +85,7 @@ source file do not run at the same time.
   - **Needs**: the developer's agreement for each run; a quiet machine with a 120 Hz display. **Size**: M.
 
 - [ ] **W5.4 Motion in every control (rest).**
-  - **Part 1**: slice one ([fragment](../../../Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
+  - **Part 1**: slice one ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
     `ProgressBar`, `ThroughputGraph`,
     `PageIndicator` (`PageIndicator::SetPageCount` (`src/Controls/DxUi.Controls.cpp:6700`)), `TabControl` selection,
     `Splitter`, `NumericStepper`, `ColorSwatch` and the `ColorPicker` focus ring, with the shared motion probe and the
@@ -120,7 +120,7 @@ source file do not run at the same time.
   - **Part 1**: the shared before/after recorder, the `Tree`'s expand and collapse
     glide (`Tree::BeginTreeExpansionAnimation` (`src/Controls/DxUi.Tree.cpp:4674`)), and `StackPanel`'s opt-in
     `SetLayoutTransitionEnabled` (`src/Controls/DxUi.Controls.cpp:13002`) (off by default)
-    ([fragment](../../../Changes/2026-12-08-layout-transitions.md)).
+    ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-layout-transitions.md)).
   - **Why**: panels, `Grid` rows and `TabControl` reorder still jump.
   - **Change**:
     - [x] `FlexPanel` and `FormPanel` adopt the
@@ -141,7 +141,7 @@ source file do not run at the same time.
 - [ ] **W5.6 Connected transitions (rest).**
   - **Part 1**: `PageHost` (`PageHost::SetPage` (`src/Controls/DxUi.Controls.cpp:1979`)) transitions drawn from the
     pages' content, with the connected element's flight
-    ([fragment](../../../Changes/2026-12-07-connected-transitions.md)).
+    ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-connected-transitions.md)).
   - **Why**: what the item's gate still lacks (to confirm: part 1 left no record row for this item; the list below
     compares the gate with the fragment).
   - **Change**: none planned; the gate's open clauses are proved or stated as limits.
@@ -156,7 +156,7 @@ source file do not run at the same time.
 - [ ] **W5.12 Materials (rest).**
   - **Part 1**: overlay materials no longer read the screen: the DWM transient backdrop on popup windows, the view's
     own surface blurred under in-window lists, no GDI capture
-    ([fragment](../../../Changes/2026-12-07-overlay-materials.md)).
+    ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-overlay-materials.md)).
   - **Why**: the item's checks are not all run.
   - **Change**: the one failing random seed (`0x5EED103F`, a blurred combo box list, window host, replayed alone) is
     explained and not corrected (13 December 2026): Direct2D on WARP draws the same shadow effect, with the same
@@ -173,7 +173,7 @@ source file do not run at the same time.
 - [ ] **W5.13 Crisp geometry in motion (rest).**
   - **Part 1**: hairlines on whole device pixels, and the device-scale paint of translated subtrees (the developer:
     "Keep it") with the new `ControlHost::GetPaintScale()` (`src/Controls/DxUi.WindowHost.cpp:4167`)
-    ([fragment](../../../Changes/2026-12-08-crisp-geometry.md)).
+    ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-crisp-geometry.md)).
   - **Why**: several checks are open.
   - **Change**: write the gate's text. Explained in part 1 (13 December 2026) and named in the test with its
     measured bound, no product change: the 4-pixel difference of at most 2 levels on `TabControl` at 144 DPI is the
@@ -195,7 +195,7 @@ source file do not run at the same time.
 - [ ] **W10.1 One virtualizer (rest).**
   - **Part 1**: the code of every round (list extents for `Tree`, `ComboBox` popup, `Grid` and menu popup), the `FX9`
     receipts and their README under `Measurements/PerformanceAndMotion_2026-11-13/W10.1/`
-    ([fragment](../../../Changes/2026-12-08-one-virtualizer.md)).
+    ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-one-virtualizer.md)).
   - **Why**: the gate is measured in part only.
   - **Change**: none planned.
   - **Gate**: the memory series at the proof round; the `G6` judged run (0 missed frames on hardware; on screen, so
@@ -205,7 +205,7 @@ source file do not run at the same time.
 
 - [ ] **W10.3 Asynchronous models (rest).**
   - **Part 1**: for the `Grid`: pending and failed rows, placeholders, every reader and UI Automation
-    ([fragment](../../../Changes/2026-12-11-async-models.md)).
+    ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-11-async-models.md)).
   - **Why**: the `Tree` still answers synchronously, and the gate, documentation and review are open.
   - **Change**:
     - [x] The placeholders' slow pulse ("Slow pulse"): 20 steps a second over a 2,000 ms period. Measured in Release
@@ -482,7 +482,7 @@ source file do not run at the same time.
   - **Change**, in five slices:
     - [x] 1: one reorder at the drop, Escape and every change of the tabs or of the control cancel, the strip scrolls
       near its edge (`TabControl::TickDragAutoScroll` (`src/Controls/DxUi.Controls.cpp:11608`))
-      ([fragment](../../../Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag through the bounds
+      ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag through the bounds
       change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a drag (no test shows a
       jump); touch and pen reach the same handlers, and no test drives them.
     - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`).
