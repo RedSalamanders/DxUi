@@ -1206,7 +1206,206 @@ __declspec(noinline) inline void TestPopupShadowBakedInARegionFrameIsWhole(Graph
     Hr(readback->Unmap(), "clip probe unmap");
     std::cout << std::format("  a fill of another target under a pushed 8 x 8 clip: {} of {} pixels\n", filled, kSide * kSide);
     Check(filled == static_cast<size_t>(kSide) * kSide, "W5.12: a clip pushed on one target does not clip drawing into another target");
+
+    // The same probe under a LAYER pushed on the first target, in the forms the library pushes (SurfaceBackdropAccess::PushLayer
+    // and CountedPaintLayer): an opacity below 1 with no bounds (a render effect's opacity), an opacity below 1 under a content
+    // rectangle (a page that fades, PageTransition PaintLive and PaintElementAt), a geometric mask (a render effect's rounded
+    // clip, the blurred backdrop's rounded layer), both, and a layer object with a mask (the ID2D1RenderTarget form). The first
+    // target is filled blue inside the layer, then the target is switched, the second target cleared and filled red, the
+    // target switched back and the layer popped. Each form runs on a device context of its own.
+    wil::com_ptr_nothrow<ID2D1RoundedRectangleGeometry> layerMask;
+    Hr(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 8.0f, 8.0f), 2.0f, 2.0f), layerMask.put()), "layer probe mask");
+    const D2D1_RECT_F eight = D2D1::RectF(0.0f, 0.0f, 8.0f, 8.0f);
+    const D2D1_RECT_F side  = D2D1::RectF(0.0f, 0.0f, static_cast<float>(kSide), static_cast<float>(kSide));
+    struct LayerForm
+    {
+        const char* name;
+        D2D1_RECT_F contentBounds;
+        bool masked;
+        float opacity;
+        bool layerObject;
+    };
+    const LayerForm forms[] = {
+        {"opacity 0.5, no bounds", D2D1::InfiniteRect(), false, 0.5f, false},
+        {"opacity 0.5, content rectangle 8 x 8", eight, false, 0.5f, false},
+        {"rounded 8 x 8 mask, opacity 1", eight, true, 1.0f, false},
+        {"rounded 8 x 8 mask, opacity 0.5", eight, true, 0.5f, false},
+        {"layer object, rounded 8 x 8 mask", eight, true, 1.0f, true},
+    };
+    // Counts, in `source`: pixels of the whole red fill, pixels drawn at all, pixels holding any red; and the alpha at (2,2).
+    struct Counted
+    {
+        size_t full;
+        size_t drawn;
+        size_t red;
+        uint8_t alphaAt2;
+    };
+    const auto read = [&](ID2D1Bitmap1* source)
+    {
+        Counted result{};
+        Hr(readback->CopyFromBitmap(&origin, source, &all), "layer probe copy");
+        D2D1_MAPPED_RECT pixels{};
+        Hr(readback->Map(D2D1_MAP_OPTIONS_READ, &pixels), "layer probe map");
+        for (UINT row = 0u; row < kSide; ++row)
+            for (UINT column = 0u; column < kSide; ++column)
+            {
+                const uint8_t* const p = pixels.bits + static_cast<size_t>(row) * pixels.pitch + static_cast<size_t>(column) * 4u;
+                result.full += p[3] == 0xFFu && p[2] == 0xFFu && p[0] == 0u ? 1u : 0u;
+                result.drawn += p[3] != 0u ? 1u : 0u;
+                result.red += p[2] != 0u ? 1u : 0u;
+            }
+        result.alphaAt2 = pixels.bits[2u * static_cast<size_t>(pixels.pitch) + 2u * 4u + 3u];
+        Hr(readback->Unmap(), "layer probe unmap");
+        return result;
+    };
+    for (const LayerForm& form : forms)
+    {
+        wil::com_ptr_nothrow<ID2D1DeviceContext> dc;
+        Hr(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, dc.put()), "layer probe context");
+        dc->SetDpi(96.0f, 96.0f);
+        wil::com_ptr_nothrow<ID2D1SolidColorBrush> red, blue;
+        Hr(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.0f, 0.0f, 1.0f), red.put()), "layer probe red");
+        Hr(dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 1.0f, 1.0f), blue.put()), "layer probe blue");
+        wil::com_ptr_nothrow<ID2D1Layer> layer;
+        if (form.layerObject)
+            Hr(dc->CreateLayer(nullptr, layer.put()), "layer probe layer");
+        ID2D1Geometry* const geometry = form.masked ? layerMask.get() : nullptr;
+        // The other target starts transparent, so a fill that never reached it is not read from the form before.
+        dc->SetTarget(bake.get());
+        dc->BeginDraw();
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        Hr(dc->EndDraw(), "layer probe reset");
+        dc->SetTarget(surface.get());
+        dc->BeginDraw();
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        if (form.layerObject)
+            static_cast<ID2D1RenderTarget*>(dc.get())->PushLayer(D2D1::LayerParameters(form.contentBounds, geometry), layer.get());
+        else
+            dc->PushLayer(D2D1::LayerParameters1(form.contentBounds,
+                                                 geometry,
+                                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::Matrix3x2F::Identity(),
+                                                 form.opacity,
+                                                 nullptr,
+                                                 D2D1_LAYER_OPTIONS1_NONE),
+                          nullptr);
+        dc->FillRectangle(side, blue.get());
+        dc->SetTarget(bake.get());
+        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        dc->FillRectangle(side, red.get());
+        dc->SetTarget(surface.get());
+        dc->PopLayer();
+        const HRESULT endDraw = dc->EndDraw();
+        dc->SetTarget(nullptr);
+        const Counted baked = read(bake.get());
+        const Counted first = read(surface.get());
+        std::cout << std::format("  layer probe, {}: EndDraw 0x{:08X}; other target: {} of {} pixels hold the whole fill; first target: {} pixels "
+                                 "drawn, {} with red, alpha at (2,2) {}\n",
+                                 form.name,
+                                 static_cast<unsigned long>(endDraw),
+                                 baked.full,
+                                 kSide * kSide,
+                                 first.drawn,
+                                 first.red,
+                                 first.alphaAt2);
+    }
     std::cout << "PASS shadow baked in a region frame is whole\n";
+}
+
+// W5.12 review: can the retained shadow be baked while a layer the library pushed is open? The surface of the ComboBox list
+// (a blurred material over content, blurring the view's own surface) painted inside a panel at opacity 0.9 (a render effect's
+// layer) and inside the incoming page of a page transition frozen half-way (the page's fade layer).
+__declspec(noinline) inline void TestPopupShadowNotBakedUnderALibraryLayer(GraphicsFixture& gpu)
+{
+    constexpr UINT kWidth            = 420u;
+    constexpr UINT kHeight           = 300u;
+    const DxUi::ThemePalette acrylic = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+    const auto configure             = [&](DeclaredPopupSurfaceProbe& probe)
+    {
+        probe.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 260.0f));
+        probe.inner.material     = DxUi::ResolveMenuPopupMaterialForTest(acrylic);
+        probe.inner.shadowTarget = DxUi::PopupShadowTarget::OverContent;
+        probe.inner.liveBackdrop = true; // the ComboBox list
+    };
+    // A panel at `opacity` holding the surface: whether the frame baked the shadow.
+    const auto inPanel = [&](float opacity, WorkCounters& work)
+    {
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "layer bake graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "layer bake view");
+        view.Controls().SetTheme(acrylic);
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* group = root->AddChild<DxUi::Panel>();
+        group->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+        group->SetOpacity(opacity);
+        DeclaredPopupSurfaceProbe* const probe = group->AddChild<DeclaredPopupSurfaceProbe>();
+        configure(*probe);
+        view.Controls().SetRoot(std::move(root));
+        const WorkCounterScope scope;
+        Hr(view.Prepare(kWidth, kHeight, 96.0f), "layer bake frame");
+        work             = scope.Delta();
+        const bool baked = probe->inner.cache.shadowBitmap != nullptr;
+        view.Detach();
+        return baked;
+    };
+    WorkCounters opaqueWork{}, layerWork{};
+    const bool opaqueBaked = inPanel(1.0f, opaqueWork);
+    const bool layerBaked  = inPanel(0.9f, layerWork);
+    std::cout << std::format("  blurred list surface in a panel at opacity 1: {} layer(s), {} blur(s), shadow baked {}; at opacity 0.9: {} layer(s), "
+                             "{} blur(s), shadow baked {}\n",
+                             opaqueWork.frame.renderEffectLayers,
+                             opaqueWork.popups.backdropSurfaceBlurs,
+                             opaqueBaked,
+                             layerWork.frame.renderEffectLayers,
+                             layerWork.popups.backdropSurfaceBlurs,
+                             layerBaked);
+#if DXUI_ENABLE_DIAGNOSTICS
+    {
+        DxUi::ThemePalette theme = acrylic;
+        theme.reducedMotion      = false; // a page change animates
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "page bake graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "page bake view");
+        view.Controls().SetTheme(theme);
+        const auto makePage = [&](DeclaredPopupSurfaceProbe*& probe)
+        {
+            auto page = std::make_unique<DxUi::Panel>();
+            probe     = page->AddChild<DeclaredPopupSurfaceProbe>();
+            configure(*probe);
+            return page;
+        };
+        auto root                           = std::make_unique<DxUi::Panel>();
+        DxUi::PageHost* const pages         = root->AddChild<DxUi::PageHost>();
+        DeclaredPopupSurfaceProbe* outgoing = nullptr;
+        DeclaredPopupSurfaceProbe* incoming = nullptr;
+        pages->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+        pages->SetPage(makePage(outgoing));
+        view.Controls().SetRoot(std::move(root));
+        const auto frame = [&]()
+        {
+            view.Controls().Invalidate();
+            Hr(view.Prepare(kWidth, kHeight, 96.0f), "page bake frame");
+        };
+        frame();
+        const bool restBaked = outgoing->inner.cache.shadowBitmap != nullptr;
+        pages->SetPage(makePage(incoming));
+        Check(pages->HasActiveTransition(), "the page change starts a transition");
+        pages->DebugFreezeTransitionProgress(0.5f);
+        frame(); // the transition's first painted frame takes the outgoing page's snapshot
+        frame();
+        const size_t incomingPaints = incoming->paints;
+        const bool fadingBaked      = incoming->inner.cache.shadowBitmap != nullptr;
+        std::cout << std::format("  blurred list surface in a page at rest: shadow baked {}; in the incoming page frozen half-way: {} paint(s), shadow "
+                                 "baked {}\n",
+                                 restBaked,
+                                 incomingPaints,
+                                 fadingBaked);
+        view.Detach();
+    }
+#endif
+    std::cout << "PASS popup shadow under a library layer\n";
 }
 
 __declspec(noinline) inline void TestPopupBlurRegionFramesEqualWholeFrames(GraphicsFixture& gpu)
@@ -2920,6 +3119,7 @@ inline void Run(GraphicsFixture& gpu)
     TestPopupShadowRebakesWhenOnlyTheTargetGrows(gpu);
     TestPopupSurfacesInsideClipAndLayer(gpu);
     TestPopupShadowBakedInARegionFrameIsWhole(gpu);
+    TestPopupShadowNotBakedUnderALibraryLayer(gpu);
     TestComboBoxPopupSurface(gpu);
     TestOpenComboBoxDpiChangeCapturesNothing(gpu);
     TestPopupBackdropFollowsContent(gpu);
