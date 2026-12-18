@@ -186,18 +186,26 @@ source file do not run at the same time.
     `ID2D1Device::ClearResources` before the bake makes the seed pass. Dropping the backdrop cache, the popup
     surface cache or both changes nothing.
     Measured again on 18 December 2026 (receipt under `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.12/`):
-    - [ ] The check that was unproven, "no path bakes the retained shadow wrongly": shown for a clip, open for a
-      layer. `EnsurePopupShadowBitmap` (`src/Controls/DxUi.cpp:1105`) is reached only for a blurred surface, under
-      a world that is a translation, on the cached path. A region rectangle's clip can be pushed at that moment,
-      and Direct2D does not apply a clip pushed on one target to drawing into another: a fill of a second target
-      under a pushed 8 by 8 clip covers 4,096 of 4,096 pixels. `TestPopupShadowBakedInARegionFrameIsWhole` (the
-      popup surface tests of the suite `Embedded`) guards it on the embedded host: a shadow first baked in a
-      region frame whose rectangle lies far from the surface equals a fresh view's (0 pixels). The worker saw it
-      fail with a bake emptied under such a clip (no file kept). Run in Debug only so far.
-      Open since the review of 18 December 2026: a fading page is painted under a layer, not a clip
-      (`SurfaceBackdropAccess::PushLayer`, called from `src/Controls/DxUi.PageTransition.cpp`); nothing probes a
-      bake under a pushed layer, and whether a popup surface can be painted under one is not shown. What a render
-      effect pushes was not read. The window host's region frames are covered by the parity scripts only.
+    - [x] The check that was unproven: no path bakes the retained shadow wrongly. `EnsurePopupShadowBitmap`
+      (`src/Controls/DxUi.cpp:1105`) is reached only for a blurred surface, under a world that is a translation, on
+      the cached path. Two things can be pushed on the target at that moment.
+      A clip (a region rectangle's): Direct2D does not apply a clip pushed on one target to drawing into another
+      (a fill of a second target under a pushed 8 by 8 clip covers 4,096 of 4,096 pixels), and
+      `TestPopupShadowBakedInARegionFrameIsWhole` (the popup surface tests of the suite `Embedded`) guards it on
+      the embedded host: a shadow first baked in a region frame whose rectangle lies far from the surface equals a
+      fresh view's (0 pixels). The worker saw it fail with a bake emptied under such a clip (no file kept). The
+      window host's region frames are covered by the parity scripts only.
+      A layer (a fading page's, a render effect's, the live layer's; asked by the review of 18 December 2026): no
+      layer of the library reaches the bake, because the blur, and with it the bake, is refused while a layer the
+      library pushed is open (`SurfaceBackdropAccess::Prepare`); the list is then the Solid surface and draws its
+      two shadow passes at each paint. The menu popup, the other owner of a retained shadow, is the root of its own
+      popup window's host. `TestPopupShadowNotBakedUnderALibraryLayer` shows it for a panel at opacity 0.9 (1
+      layer, no blur, no bake; at opacity 1: no layer, 1 blur, a bake) and for the incoming page of a page change
+      frozen half-way. A layer pushed by application code is not seen by the library; measured, Direct2D leaves a
+      bake whole under one as well: under five forms of pushed layer (an opacity, a content rectangle, a rounded
+      mask, both, a layer object) the second target holds its whole fill (4,096 of 4,096 pixels), nothing of it
+      reaches the first target, and `EndDraw` succeeds. Run in Debug only so far (on the part 2 branch: the popup
+      surface tests end with exit code 0 and 31 passing lines).
     - [x] The seed: a named exception in the parity oracle ("Name the exception", decided by the developer on 18
       December 2026). A bake on a context of its own was no longer a choice: in Debug the seed fails unchanged (4
       pixels), with the bake on a second device context of the same device (1 pixel) and with
@@ -242,8 +250,8 @@ source file do not run at the same time.
       in the list of tests seen failing once under load. No loop over the 200 seeds is checked in.
     - [x] A short third review (18 December 2026, by reading). Its findings on the exception are corrected above:
       the rule refused a measured case, had no limit on two sides, its test missed several breaks, and only the
-      first exempted frame was printed. The bake under a layer is the open point above. The receipt now holds the
-      exception's runs.
+      first exempted frame was printed. The bake under a layer, the point it left open, is answered above. The
+      receipt now holds the exception's runs.
     - [x] The focus-taking menu suites: `Menu`, `MenuResources` and `MenuResourceScaling` passed on a desktop on 14
       December 2026 (see the checks owed); `MenuTextLayoutResources` is still owed there.
   - **Needs**: nothing. **Size**: S.
@@ -422,13 +430,34 @@ source file do not run at the same time.
   3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
   (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
   at once and pass alone: a pixel difference that depends on load is not explained.
-- [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ends the test program with a fast fail (`0xC0000409`, no
+- [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
   Measured on 18 December 2026 in Debug: it passes on the commit before (two runs) and fails on `main` and on this
-  branch; no other change under `src` lies between. The hosted CI passed, so it depends on the machine (two hardware
-  adapters here). While it fails, the `WindowHost` suite stops there and cannot run whole on this machine: the
-  proof of part 2 needs it corrected. Cause not known yet.
+  branch; no other change under `src` lies between.
+  - [x] Cause (a worker's traces, 18 December 2026): the process ends inside the `ResizeBuffers(0, 1, 1)` call of
+    that shrink when the hide is the one `DestroyWindow` sends to a shown window in `HwndSwapChain` mode; no
+    exception reaches a handler. It needs no random loop and happens on WARP and on the AMD adapter alike. A plain
+    hide of the same window shrinks without error, and so does the destruction of a window in composition mode. The
+    messages do not tell the two hides apart (same `WINDOWPOS` flags, styles and cloaking). Not known: which
+    module ends the process, and why the hosted CI passes (this machine runs Windows build 26300: a guess). An
+    application that destroys a shown `HwndSwapChain` host window without detaching first would meet it; not
+    tried on an application.
+  - [x] Corrected on this branch (`ControlHost::DiscardSizeDependentResources`): the hide of a window that is
+    being destroyed, or whose ancestor is, releases the chain without the shrink; a plain hide still shrinks. The
+    host learns of the destruction from a thread `WH_CBT` hook (`HCBT_DESTROYWND`), held while a native host of
+    the thread is attached. `TestFramePacingDestroyWindowReleasesWithoutShrink` shows both in both presentation
+    modes and destroys a shown window for real; the worker saw it fail without the correction. Run in Debug on the
+    part 2 branch: that test and the fuzz test pass (the fuzz test twice), and so do the two tests of the hidden
+    release that pull request 409 added (`TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce`,
+    `TestNativeSurfaceBackdropReleasedWhenHidden`). Not run in Release or under the sanitizer.
+  - [ ] To decide by the developer: the thread hook, a mechanism every application of the library then carries on
+    its UI thread. The other way seen: not to shrink inside the hide, and to shrink at the next message, which a
+    destroyed window never receives. Open with the hook: another hook of the chain that refuses the destruction
+    leaves the window noted, and its later hides then skip the shrink (to note it only once `CallNextHookEx` has
+    returned 0).
+  - [ ] The correction is on this branch only; `main` still has the fault. Whether it goes to `main` in a pull
+    request of its own is the developer's call.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
 - [ ] The embedded host delivers a pointer move twice.
