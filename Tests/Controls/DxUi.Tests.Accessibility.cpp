@@ -12655,7 +12655,7 @@ public:
 
 // A pending or failed Tree row is named, and given its ItemStatus, by the pending-state or failed-state text. Only the focused row
 // of a focused Tree raises its changes of state (pending to failed, failed to pending, failed to ready, and a ready row evicted back
-// to pending); a row that is not focused, or any row with the focus elsewhere, raises nothing.
+// to pending), by its Name change alone; a row that is not focused, or any row with the focus elsewhere, raises nothing.
 void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
 {
     const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
@@ -12709,14 +12709,14 @@ void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
         const auto names = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
             return event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId;
         });
+        // As the Grid's focused row: the Name change alone, so a screen reader speaks once (the ItemStatus keeps its value).
         const auto other = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
-            return ! (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
-                      (event.id == UIA_NamePropertyId || event.id == UIA_ItemStatusPropertyId));
+            return ! (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId);
         });
         const auto name =
             std::ranges::find_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) { return event.id == UIA_NamePropertyId; });
         Require(names == 1 && other == 0 && name != recorded.events.end() && name->oldValue == oldName && name->newValue == newName,
-                std::format("{} raises the focused row's Name (and ItemStatus) change alone (events:{})", what, recorded.Describe()).c_str());
+                std::format("{} raises the focused row's Name change alone (events:{})", what, recorded.Describe()).c_str());
     };
 
     change(1u, DxUi::ModelRowState::Failed);

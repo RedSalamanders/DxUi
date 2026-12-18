@@ -16164,7 +16164,10 @@ template <typename Connected>
             }
         };
         raise(UIA_NamePropertyId, previousItem.text, currentItem.text);
-        raise(UIA_ItemStatusPropertyId, previousItem.badgeText, currentItem.badgeText);
+        // W10.3: a change of state says so by the Name change alone, as the Grid's focused row, so a screen reader speaks once;
+        // the row's ItemStatus (the state text) keeps its value for a client that reads it.
+        if (! previousItem.notReady && ! currentItem.notReady)
+            raise(UIA_ItemStatusPropertyId, previousItem.badgeText, currentItem.badgeText);
     }
     return connected();
 }

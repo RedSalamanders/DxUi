@@ -317,7 +317,7 @@ Failed is still read with `GetVisibleItem` for its id, parent, depth and expansi
 navigated, expanded and reordered as any row; its text, icon, badge and tooltip are ignored and may be left empty, and
 the tree draws a pulsing placeholder in its text's place. Hovering it shows no tooltip, type-ahead skips it, and screen
 readers hear `Tree::SetPendingStateText` ("Loading") or `SetFailedStateText` ("Unavailable"); only the focused row
-announces its changes. Answer the tree's `RequestRows` with `Tree::NotifyRowStatesChanged(firstVisibleIndex, count,
+announces its changes, once, by its name. Answer the tree's `RequestRows` with `Tree::NotifyRowStatesChanged(firstVisibleIndex, count,
 generation)`, under the same rules as the grid's.
 
 When the user expands a node whose children you do not have yet, publish one child row of your own, report it Pending,

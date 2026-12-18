@@ -5,7 +5,8 @@
     the Grid's placeholder after the same 150 ms grace and pulses with it through the shared
     `PlaceholderPulseOpacity`; hovering it shows no tooltip and type-ahead skips it unread.
   - UI Automation names it, and gives its `ItemStatus`, by `Tree::SetPendingStateText` ("Loading") or
-    `SetFailedStateText` ("Unavailable"); only the focused row of a focused tree announces its changes of state.
+    `SetFailedStateText` ("Unavailable"); only the focused row of a focused tree announces its changes of state, by its
+    Name change alone, as the Grid's.
   - A node whose children are pending shows a pending child row the model publishes itself; the Tree keeps focus,
     selection and the rows in view by id when the model replaces it. A Tree whose model is not an availability
     allocates nothing and makes no extra call. Covered by the Tree and Accessibility suites; the fast-scroll held want

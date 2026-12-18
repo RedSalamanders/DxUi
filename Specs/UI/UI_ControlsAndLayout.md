@@ -2051,11 +2051,15 @@ call per row.
   fast scroll (the Grid's 50 ms rest).
 - **Arrivals.** `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)` is taken only on the thread that
   assigned the model and for the current generation (`GetRowRequestGeneration`, moved by `SetModel`, `SetDelegate` and
-  `NotifyDataChanged`); it repaints the Tree, drops its text-measurement caches and refreshes UI Automation, reading no row.
+  `NotifyDataChanged`); it reads no row and drops the Tree's text-measurement caches. As the Grid's, only an arrival that meets
+  the rows in view (laid from the scroll offset; during an expansion's glide, any arrival) repaints the Tree, with an
+  invalidation declared for UI Automation, and marks the Tree's name, so the next publication re-reads it from the
+  previous generation; an arrival out of view repaints and publishes nothing. The focused row of a focused Tree announces
+  its change of state by its Name change alone.
 - **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
   and treat the row as any row. Hovering it shows no tooltip. Type-ahead skips it without reading it.
   `GetItemLayoutMetrics` and `DebugGetRowVisualState` describe its structure alone (no icon, no badge). A collapse's
-  ghost draws it as its placeholder. The Tree has no copy command, so there is nothing to refuse.
+  ghost draws it as the live paint drew it at that instant: no bar within the grace, then the bar at the pulse's opacity. The Tree has no copy command, so there is nothing to refuse.
 - **Expanding a node whose children are pending.** The Tree invents no row. The model publishes one child row of its own,
   reports it Pending and replaces it, with `NotifyDataChanged`, when the children arrive; focus, selection and the first
   row in view are kept by id, as for any data change.
