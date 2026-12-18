@@ -2059,7 +2059,8 @@ call per row.
 - **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
   and treat the row as any row. Hovering it shows no tooltip. Type-ahead skips it without reading it.
   `GetItemLayoutMetrics` and `DebugGetRowVisualState` describe its structure alone (no icon, no badge). A collapse's
-  ghost draws it as the live paint drew it at that instant: no bar within the grace, then the bar at the pulse's opacity. The Tree has no copy command, so there is nothing to refuse.
+  ghost draws it as the live paint drew it at that instant: no bar within the grace, then the bar at the pulse's
+  opacity. The Tree has no copy command, so there is nothing to refuse.
 - **Expanding a node whose children are pending.** The Tree invents no row. The model publishes one child row of its own,
   reports it Pending and replaces it, with `NotifyDataChanged`, when the children arrive; focus, selection and the first
   row in view are kept by id, as for any data change.

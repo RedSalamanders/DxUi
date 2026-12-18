@@ -1690,8 +1690,9 @@ public:
 // and collapse, and reorder work as for any row, since its identity is known. Hovering it shows no tooltip; type-ahead skips
 // it without reading it; GetItemLayoutMetrics gives the metrics of a row with no icon and no badge. UI Automation names it,
 // and gives its ItemStatus, by the Tree's pending-state text (its failed-state text for a Failed row), and announces only the
-// focused row's changes of state, by its Name change alone. A node whose children are not there yet is the model's to show: it publishes one child row
-// of its own, reports it Pending, and replaces it when the children arrive; the Tree invents no row.
+// focused row's changes of state, by its Name change alone. A node whose children are not there yet is the model's to
+// show: it publishes one child row of its own, reports it Pending, and replaces it when the children arrive; the Tree invents
+// no row.
 class ITreeRowAvailability
 {
 public:
