@@ -273,21 +273,9 @@ private:
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-// W10.3: pending cells draw nothing until the pending episode is this old, then their placeholders; a want held while the
-// list moves fast is sent once it has rested this long.
-constexpr uint64_t kPlaceholderGraceMs = 150u;
-constexpr uint64_t kRowWantRestMs      = 50u;
-// W10.3 slice 1b: a pending row's bars pulse over the curve.loop period: their opacity dips by this much at mid-period (full,
-// half, full: 1 - depth * (1 - cos(2 pi phase)) / 2), in steps this long from the instant the episode was shown. A step changes
-// a bar by about a dozen 8-bit levels a second, so one repaint of the bars' rows per step, not per frame.
-constexpr float kPlaceholderPulseDepth     = 0.5f;
-constexpr uint64_t kPlaceholderPulseStepMs = 50u;
-
-// The pulse step `nowMs` falls in, counted from the origin (0 at or before it).
-[[nodiscard]] uint64_t PlaceholderPulseStep(uint64_t originMs, uint64_t nowMs) noexcept
-{
-    return nowMs > originMs ? (nowMs - originMs) / kPlaceholderPulseStepMs : 0u;
-}
+// W10.3: a want held while the list moves fast is sent once it has rested this long. The placeholders' grace and pulse are
+// shared with the Tree (DxUi.Internal.h, kPlaceholderGraceMs and PlaceholderPulseOpacity).
+constexpr uint64_t kRowWantRestMs = 50u;
 
 // What one paint learns of an availability model's rows: the run it was last told, the view, and the pending rows painted.
 struct RowAvailabilityPaint final
@@ -5024,8 +5012,13 @@ float Grid::PlaceholderOpacity(const ControlHost& host, bool failed) const noexc
     // A failed row's bars wait for nothing, and a bar shown before its episode is (a region paint past the grace) is at the origin.
     if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || host.GetTheme().reducedMotion)
         return 1.0f;
+    return PlaceholderPulseOpacity(_rowState->episodeStartMs, host.GetAnimationTickMs());
+}
+
+float PlaceholderPulseOpacity(uint64_t originMs, uint64_t nowMs) noexcept
+{
     const uint64_t periodMs = (std::max)(uint64_t{1u}, uint64_t{Detail::GetMotionSpec(Detail::MotionToken::CurveLoop).durationUs} / 1'000u);
-    const uint64_t stepMs   = PlaceholderPulseStep(_rowState->episodeStartMs, host.GetAnimationTickMs()) * kPlaceholderPulseStepMs;
+    const uint64_t stepMs   = PlaceholderPulseStep(originMs, nowMs) * kPlaceholderPulseStepMs;
     const double phase      = static_cast<double>(stepMs % periodMs) / static_cast<double>(periodMs);
     return 1.0f - kPlaceholderPulseDepth * static_cast<float>((1.0 - std::cos(2.0 * std::numbers::pi * phase)) * 0.5);
 }

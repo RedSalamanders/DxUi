@@ -2378,6 +2378,22 @@ struct GridPlaceholderVisualStyle final
 };
 [[nodiscard]] GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
     const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected, bool failed) noexcept;
+// W10.3, shared by the Grid and the Tree: pending placeholders draw nothing until the pending episode is kPlaceholderGraceMs
+// old. Slice 1b: a pending row's placeholders then pulse over the curve.loop period: their opacity dips by
+// kPlaceholderPulseDepth at mid-period (full, half, full: 1 - depth * (1 - cos(2 pi phase)) / 2), in steps of
+// kPlaceholderPulseStepMs from the instant the episode was shown. A step changes a bar by about a dozen 8-bit levels a
+// second, so one repaint of the bars' rows per step, not per frame.
+inline constexpr uint64_t kPlaceholderGraceMs     = 150u;
+inline constexpr float kPlaceholderPulseDepth     = 0.5f;
+inline constexpr uint64_t kPlaceholderPulseStepMs = 50u;
+// The pulse step `nowMs` falls in, counted from the origin (0 at or before it).
+[[nodiscard]] constexpr uint64_t PlaceholderPulseStep(uint64_t originMs, uint64_t nowMs) noexcept
+{
+    return nowMs > originMs ? (nowMs - originMs) / kPlaceholderPulseStepMs : 0u;
+}
+// The opacity of a pulsing placeholder at `nowMs` in an episode shown at `originMs` (the caller handles failed rows, episodes
+// not shown and reduced motion, which stay at full opacity).
+[[nodiscard]] float PlaceholderPulseOpacity(uint64_t originMs, uint64_t nowMs) noexcept;
 
 // Resolve `target` by walking the live tree under `root`; `target` is never dereferenced unless it is found there,
 // so a removed (possibly destroyed) control is a safe argument. Interactive also requires every ancestor to be

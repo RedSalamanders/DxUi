@@ -495,6 +495,73 @@ void DrawTreeRow(ControlHost& host,
     }
 }
 
+// W10.3: a row the model has not got (Pending) or could not get (Failed). Its structure is drawn as DrawTreeRow draws it (the
+// fill of its selection, hover and focus, its focus ring and its chevron); in its text rectangle, vertically centred, one pill
+// 8 DIP high and 60 % of the rectangle wide (at most 160 DIP), from the leading edge, when showBar. The Grid's placeholder
+// style: a tint of the row's fill, or an outline in High Contrast. No string, no content of the row.
+void DrawTreePlaceholderRow(ControlHost& host,
+                            const ThemePalette& theme,
+                            const TreeItemLayoutMetrics& layout,
+                            bool selected,
+                            bool current,
+                            bool hovered,
+                            bool focused,
+                            bool keyboardFocused,
+                            float expanderProgress,
+                            float alpha,
+                            FlowDirection flowDirection,
+                            bool neutralDecorations,
+                            bool failed,
+                            bool showBar,
+                            float barOpacity) noexcept
+{
+    const TransitionBrushScope transition(host, alpha < 1.0f);
+    const TreeResolvedRowVisuals rowVisuals =
+        ResolveTreeRowVisuals(theme, std::wstring_view{}, AdornmentTone::Accent, selected, current, focused, keyboardFocused, hovered, neutralDecorations);
+    const D2D1_COLOR_F fill        = WithAlpha(rowVisuals.fill, alpha);
+    const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+    if (fill.a > 0.0f)
+        DrawRoundedRect(host, layout.rowRect, fill, transparent, 4.0f);
+    if (rowVisuals.showFocus)
+    {
+        const D2D1_ROUNDED_RECT focusRect = D2D1::RoundedRect(InflateRect(layout.rowRect, -1.5f, -1.5f), 4.0f, 4.0f);
+        if (auto* dc = host.GetDeviceContext())
+            if (auto* brush = host.GetSolidBrush(WithAlpha(rowVisuals.focus, alpha)))
+                dc->DrawRoundedRectangle(&focusRect, brush, 1.0f);
+    }
+    if (layout.hasExpander)
+    {
+        const ChevronDirection collapsed = flowDirection == FlowDirection::RightToLeft ? ChevronDirection::Left : ChevronDirection::Right;
+        DrawDisclosureChevron(host, layout.expanderRect, expanderProgress, WithAlpha(rowVisuals.expander, alpha), collapsed);
+    }
+    if (! showBar)
+        return;
+    ++Detail::Work().lists.treePlaceholderRows;
+    const D2D1_COLOR_F opaqueFill = rowVisuals.fill.a >= 1.0f ? rowVisuals.fill : theme.surfaceBackground;
+    const GridPlaceholderVisualStyle style = ResolveGridPlaceholderVisualStyle(theme, opaqueFill, rowVisuals.text, selected, failed);
+    const float textWidth                  = layout.textRect.right - layout.textRect.left;
+    const float barWidth                   = (std::min)(160.0f, textWidth * 0.6f);
+    if (barWidth <= 0.0f)
+        return;
+    const float centre    = (layout.textRect.top + layout.textRect.bottom) * 0.5f;
+    const bool rightToLeft = flowDirection == FlowDirection::RightToLeft;
+    const float left       = rightToLeft ? layout.textRect.right - barWidth : layout.textRect.left;
+    const D2D1_RECT_F bar  = D2D1::RectF(left, centre - 4.0f, left + barWidth, centre + 4.0f);
+    DrawRoundedRect(host, bar, WithAlpha(style.fill, alpha * barOpacity), WithAlpha(style.outline, alpha * barOpacity), 4.0f);
+}
+
+// W10.3: the content of a row that is not Ready is never used: right after the model's GetVisibleItem, the Tree keeps its
+// identity and structure (id, parentId, depth, hasChildren, expanded) and drops the rest.
+void DropTreeRowContent(TreeItemData& item) noexcept
+{
+    item.text.clear();
+    item.iconText.clear();
+    item.badgeText.clear();
+    item.tooltipText.clear();
+    item.badgeTone  = AdornmentTone::Accent;
+    item.badgeIsDot = false;
+}
+
 } // namespace
 
 namespace Detail
@@ -1865,13 +1932,88 @@ void Tree::Paint(ControlHost& host) const
         _lastPaintTranslation  = translation ? std::optional(D2D1::Point2F(world._31, world._32)) : std::nullopt;
         dc->PushAxisAlignedClip(contentRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
+    // W10.3: the rows' states, one GetRowRun per run of rows in view that share one (none for a model that is not an
+    // availability), and what this paint learns of the pending rows.
+    ITreeRowAvailability* const availability = RowAvailability();
+    uint64_t runBegin = 0u, runEnd = 0u;
+    ModelRowState runState = ModelRowState::Ready;
+    const auto rowStateAt  = [&](uint64_t visibleIndex) noexcept -> ModelRowState
+    {
+        if (! availability)
+            return ModelRowState::Ready;
+        if (visibleIndex < runBegin || visibleIndex >= runEnd)
+        {
+            ++Detail::Work().lists.treeRowRuns;
+            const uint64_t maxCount = span.endIndex > visibleIndex ? span.endIndex - visibleIndex : 1u;
+            const ModelRowRun run   = availability->GetRowRun(static_cast<size_t>(visibleIndex), static_cast<size_t>(maxCount));
+            runBegin                = visibleIndex;
+            runEnd                  = visibleIndex + (std::max)(uint64_t{1u}, static_cast<uint64_t>(run.count));
+            runState                = run.state;
+        }
+        return runState;
+    };
+    const uint64_t nowMs = nowTickMs;
+    bool paintedPending  = false;
+    uint64_t pendingLow = 0u, pendingHigh = 0u;
+    const bool showBars = _rowState && (_rowState->episode == PendingEpisode::Shown ||
+                                        (_rowState->episode == PendingEpisode::Grace && nowMs - _rowState->episodeStartMs >= kPlaceholderGraceMs));
+    const float barOpacity = _rowState && _rowState->episode == PendingEpisode::Shown && ! theme.reducedMotion
+                                 ? PlaceholderPulseOpacity(_rowState->episodeStartMs, nowMs)
+                                 : 1.0f;
+    if (availability)
+        _rowState->placeholderRowRects.clear();
     // One row at its layout place moved by `offsetDip`, drawn with `rowAlpha`; false when the model call failed or retired the
     // tree (the caller returns).
     const auto paintRow = [&](uint64_t visibleIndex, float offsetDip, float rowAlpha) -> bool
     {
         resetItem(item);
+        const ModelRowState state = rowStateAt(visibleIndex);
+        if (! guard.IsCurrent())
+            return false;
         if (! TryControlCallback([&] { model->GetVisibleItem(static_cast<size_t>(visibleIndex), item); }) || ! guard.IsCurrent())
             return false;
+        if (state != ModelRowState::Ready)
+        {
+            DropTreeRowContent(item);
+            const float rowTopDip              = TreeRowTopDip(contentRect.top, rows, visibleIndex, _verticalScrollDip) + offsetDip;
+            const TreeItemLayoutMetrics layout = ComputeItemLayoutMetrics(host, contentRect, rowTopDip, item);
+            if (! guard.IsCurrent())
+                return false;
+            if (visibleIndex == span.beginIndex)
+                _scrollAnchor = ScrollAnchor{item.id, static_cast<size_t>(visibleIndex), _modelBindingRevision};
+            if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
+                return true;
+            const bool failed  = state == ModelRowState::Failed;
+            const bool current = _focusedItemId && _focusedItemId.value() == item.id;
+            if (! failed)
+            {
+                pendingLow     = paintedPending ? (std::min)(pendingLow, visibleIndex) : visibleIndex;
+                pendingHigh    = paintedPending ? (std::max)(pendingHigh, visibleIndex) : visibleIndex;
+                paintedPending = true;
+                if (showBars)
+                    _rowState->placeholderRowRects.push_back(D2D1::RectF(layout.rowRect.left,
+                                                                         (std::max)(layout.rowRect.top, contentRect.top),
+                                                                         layout.rowRect.right,
+                                                                         (std::min)(layout.rowRect.bottom, contentRect.bottom)));
+            }
+            DrawTreePlaceholderRow(host,
+                                   theme,
+                                   layout,
+                                   IsItemSelected(item.id),
+                                   current,
+                                   hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex),
+                                   HasFocus(),
+                                   current && HasFocus() && host.IsKeyboardFocusVisible(),
+                                   theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs),
+                                   rowAlpha,
+                                   GetFlowDirection(),
+                                   _appearance.neutralDecorations,
+                                   failed,
+                                   failed || showBars,
+                                   failed ? 1.0f : barOpacity);
+            return true;
+        }
+        ++Detail::Work().lists.treeRowContentReads;
         if (visibleIndex == span.beginIndex)
             _scrollAnchor = ScrollAnchor{item.id, static_cast<size_t>(visibleIndex), _modelBindingRevision}; // W10.1: read anyway, kept
         const float rowTopDip              = TreeRowTopDip(contentRect.top, rows, visibleIndex, _verticalScrollDip) + offsetDip;
@@ -1990,6 +2132,53 @@ void Tree::Paint(ControlHost& host) const
     {
         dc->PopAxisAlignedClip();
     }
+    if (availability)
+    {
+        // W10.3, as the Grid: the pending episode starts at the first paint that meets a pending row and ends at the first paint
+        // that meets none; the placeholders wait for its grace (one tick asked at its end) and show from the paint after it,
+        // whose instant is the pulse's origin. A shown episode with pulsing bars drawn asks its next pulse step (never every
+        // frame); none under reduced motion.
+        if (paintedPending && _rowState->episode == PendingEpisode::None)
+        {
+            _rowState->episode        = PendingEpisode::Grace;
+            _rowState->episodeStartMs = nowMs;
+        }
+        else if (paintedPending && showBars && _rowState->episode != PendingEpisode::Shown)
+        {
+            _rowState->episode        = PendingEpisode::Shown;
+            _rowState->episodeStartMs = nowMs;
+            _rowState->pulseDueMs     = 0u;
+        }
+        else if (! paintedPending)
+        {
+            _rowState->episode    = PendingEpisode::None;
+            _rowState->pulseDueMs = 0u;
+        }
+        if (_rowState->episode == PendingEpisode::Grace)
+        {
+            const uint64_t graceEndMs = _rowState->episodeStartMs + kPlaceholderGraceMs;
+            MotionScheduleAccess::RequestAt(host, *this, graceEndMs, false, graceEndMs);
+        }
+        if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && ! theme.reducedMotion)
+        {
+            if (_rowState->pulseDueMs == 0u)
+                _rowState->pulseDueMs = _rowState->episodeStartMs + (PlaceholderPulseStep(_rowState->episodeStartMs, nowMs) + 1u) * kPlaceholderPulseStepMs;
+            MotionScheduleAccess::RequestAt(host, *this, _rowState->pulseDueMs, false, 0u);
+        }
+        // The want: the rows in view with one viewport of rows before and after, asked when a pending row painted lies outside
+        // the last want (or that want's generation is gone).
+        const bool wantCurrent = _rowState->want.count != 0u && _rowState->want.generation == _modelRevision;
+        const uint64_t wantEnd = static_cast<uint64_t>(_rowState->want.first) + _rowState->want.count;
+        if (paintedPending && ! (wantCurrent && pendingLow >= _rowState->want.first && pendingHigh < wantEnd))
+        {
+            const uint64_t overscan = span.endIndex - span.beginIndex;
+            const uint64_t first    = span.beginIndex > overscan ? span.beginIndex - overscan : 0u;
+            const uint64_t end      = (std::min)(static_cast<uint64_t>(itemCount), span.endIndex + overscan);
+            SendRowWant(RowWant{static_cast<size_t>(first), static_cast<size_t>(end - first), _modelRevision});
+            if (! guard.IsCurrent())
+                return;
+        }
+    }
     // A turning chevron shown again (its row scrolled back or expanded into view) asks for the ticks it went without.
     if (std::exchange(_paintedTurningChevron, paintedTurningChevron) != paintedTurningChevron && paintedTurningChevron)
     {
@@ -2077,8 +2266,45 @@ void Tree::RequestMotionTicks(ControlHost& host) const noexcept
     MotionScheduleAccess::Request(host, *this, (std::max)(settleTickMs, host.GetAnimationTickMs()));
 }
 
+void Tree::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
+{
+    // The grace ends: the next paint draws every pending row's placeholder and shows the episode.
+    if (_rowState->episode == PendingEpisode::Grace)
+    {
+        const uint64_t due = _rowState->episodeStartMs + kPlaceholderGraceMs;
+        if (nowTickMs >= due)
+            Invalidate(host);
+        else
+            MotionScheduleAccess::RequestAt(host, *this, due, false, due);
+    }
+    // The pulse step comes due: the rows whose bars pulse are repainted alone, and their paint asks the next step. No model call,
+    // no row request; each invalidation is a declared one (nothing changed for a screen reader).
+    if (_rowState->pulseDueMs != 0u)
+    {
+        if (nowTickMs < _rowState->pulseDueMs)
+            MotionScheduleAccess::RequestAt(host, *this, _rowState->pulseDueMs, false, 0u);
+        else
+        {
+            _rowState->pulseDueMs = 0u;
+            if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
+                for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
+                {
+                    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+                    PaintExtentAccess::InvalidateInk(host, *this, rect);
+                }
+        }
+    }
+}
+
 bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
 {
+    if (RowAvailability())
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        AdvanceRowAvailability(host, nowTickMs);
+        if (lifetime.expired())
+            return false;
+    }
     bool scrollMoving = false;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
     {

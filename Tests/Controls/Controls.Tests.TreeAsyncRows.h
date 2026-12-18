@@ -156,7 +156,86 @@ inline void TestTreeAsyncRowsStateAndNotifications()
     Require(! fixture.tree->DebugHasRowAvailabilityState(), "a model that is not an availability releases the block");
 }
 
+// Paint: a pending row's content is never used, one GetRowRun covers a viewport of one state, one want is sent, and the
+// placeholders wait for the 150 ms grace, then pulse in 50 ms steps until no pending row is in view.
+inline void TestTreePendingRowsPaintPlaceholdersAndPulse()
+{
+    using namespace DxUi;
+    PendingTreeFixture fixture(100u);
+    const size_t rowsInView = [&] {
+        const std::optional<D2D1_RECT_F> top0 = fixture.tree->GetVisibleItemHitRect(0u);
+        Require(top0.has_value(), "the first row is on screen");
+        return static_cast<size_t>(std::ceil(296.0 / (top0->bottom - top0->top)));
+    }();
+    {
+        const Detail::WorkCounterScope work;
+        fixture.tree->Paint(fixture.host);
+        const auto lists = work.Delta().lists;
+        Require(lists.treeRowContentReads == 0u, "no pending row's content is used");
+        Require(lists.treeRowRuns == 1u && fixture.model.runCalls == 1u, std::format("a viewport of pending rows is one GetRowRun ({})", lists.treeRowRuns).c_str());
+        Require(lists.treePlaceholderRows == 0u, "within the grace no placeholder is drawn");
+        Require(fixture.model.requests.size() == 1u && fixture.model.requests[0].first == 0u &&
+                    fixture.model.requests[0].count >= rowsInView && fixture.model.requests[0].generation == fixture.tree->GetRowRequestGeneration(),
+                "the rows in view are asked once, with the current generation");
+    }
+    fixture.tree->Paint(fixture.host);
+    Require(fixture.model.requests.size() == 1u, "a repaint of the same view asks nothing again");
+    fixture.At(1'150u);
+    {
+        const Detail::WorkCounterScope work;
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(1'150u));
+        Require(work.Delta().frame.tickCalls >= 1u, "the schedule ticks the Tree at the end of the grace");
+        fixture.tree->Paint(fixture.host);
+        const auto lists = work.Delta().lists;
+        Require(lists.treePlaceholderRows >= rowsInView - 1u && lists.treePlaceholderRows <= rowsInView + 1u,
+                std::format("past the grace every pending row in view draws its placeholder ({} drawn)", lists.treePlaceholderRows).c_str());
+        Require(lists.treeRowContentReads == 0u, "and still no content is used");
+    }
+    // The pulse: 20 steps a second, each one tick and one repaint of the placeholders, no model call.
+    size_t steps = 0u;
+    for (uint64_t at = 1'200u; at <= 3'150u; at += 50u)
+    {
+        fixture.At(at);
+        const Detail::WorkCounterScope work;
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+        const auto delta = work.Delta();
+        Require(delta.lists.treeRowRuns == 0u && delta.lists.treeRowRequests == 0u, "a pulse tick asks the model nothing");
+        steps += delta.frame.tickCalls >= 1u ? 1u : 0u;
+        fixture.tree->Paint(fixture.host);
+    }
+    Require(steps == 40u, std::format("40 pulse steps in 2,000 ms ({})", steps).c_str());
+
+    // Every row arrives: the placeholders go, and the pulse asks no more ticks.
+    fixture.model.SetState(0u, 100u, ModelRowState::Ready);
+    Require(fixture.tree->NotifyRowStatesChanged(0u, 100u, fixture.tree->GetRowRequestGeneration()), "the arrival is taken");
+    {
+        const Detail::WorkCounterScope work;
+        fixture.tree->Paint(fixture.host);
+        Require(work.Delta().lists.treePlaceholderRows == 0u && work.Delta().lists.treeRowContentReads >= rowsInView - 1u,
+                "the arrived rows draw their content");
+    }
+    {
+        // The step the last pulsing paint asked is already in the schedule (the schedule withdraws no deadline; an early wake is
+        // harmless): it may wake the Tree once, which then repaints nothing and asks nothing more.
+        const Detail::WorkCounterScope work;
+        fixture.At(3'200u);
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(3'200u));
+        Require(work.Delta().frame.tickCalls <= 1u, "at most the step already asked wakes the Tree");
+        Require(work.Delta().lists.treeRowRuns == 0u && work.Delta().lists.treeRowRequests == 0u, "and it asks the model nothing");
+    }
+    {
+        const Detail::WorkCounterScope work;
+        for (uint64_t at = 3'250u; at <= 5'250u; at += 50u)
+        {
+            fixture.At(at);
+            static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+        }
+        Require(work.Delta().frame.tickCalls == 0u, std::format("no pending row in view: no tick ({})", work.Delta().frame.tickCalls).c_str());
+    }
+}
+
 inline void RunTreeAsyncRowsTests()
 {
     DXUI_RUN_TEST(TestTreeAsyncRowsStateAndNotifications);
+    DXUI_RUN_TEST(TestTreePendingRowsPaintPlaceholdersAndPulse);
 }
