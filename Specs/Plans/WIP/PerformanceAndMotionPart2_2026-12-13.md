@@ -371,7 +371,27 @@ source file do not run at the same time.
         the `Tree` and in the `Grid`: neither `NotifyRowStatesChanged` touches the tooltip, which stays until the
         pointer moves or 5,000 ms pass. The `Grid`'s keyboard inspection of the focused cell stays until the user
         dismisses it. Confirmed by reading (18 December 2026), not tested. To correct in both.
-    - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
+    - [x] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
+      Built on 18 December 2026 as a receipt-only variant `async` of `FX9` (new phases would have changed the
+      default run): the default scene over `Grid` and `Tree` models that are also row availabilities and deliver
+      each range asked for 6 steps later (50 ms at 120 Hz), on the owner thread, with the request's generation.
+      The gate is `TestFx9AsyncRowsGate` (suite `Embedded`; alone `--test-fx9-async-rows`); the receipt is
+      `Measurements/PerformanceAndMotionPart2_2026-12-13/FX9`, the definitions, numbers and negative controls are in
+      `Measurements/PerformanceAndMotionPart2_2026-12-13/W10.3/README.md`. No library code changed.
+      The two phrases are defined by no plan and no specification; they are measured as this task defined them.
+      "0 owner-thread waits": the `Grid` reads no cell and no row style of a row not delivered, no `Tree` step
+      reads the content of more rows than its model answered Ready, and every model call is on the owner thread.
+      "At most 1 re-request per arrival": a non-empty request that no Pending row outside the last want explains
+      is a re-request, and no step may hold more of them than arrivals.
+      Measured on WARP: `Grid` 135 requests (134 the scroll's, 0 re-requests, 1 empty at the final hide) and 134
+      arrivals; `Tree` 124 (123, 0, 1) and 122 arrivals; no arrival refused; 0 content reads of rows not delivered;
+      0 calls off the owner thread.
+      Run on the part 2 branch in Debug: the gate passes with the same counts (19 s). The worker ran it in Release
+      and under the sanitizer as well, with the same requests and arrivals.
+      Limits: with 0 re-requests the second clause is met without being exercised by the run (a scripted list
+      shows the check can fail); a model that answers from inside `RequestRows` passes both gates; the rows arrive
+      inside the 150 ms grace, so no placeholder is drawn in this run; `G6` and hardware are not measured; no
+      library counter of a blocked owner thread exists.
     - [x] The design system preview and the gallery captures of the
       placeholders (`Grid::PlaceholderOpacity` (`src/Controls/DxUi.Grid.cpp:5022`)) (light, dark and High Contrast, and
       a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
@@ -496,6 +516,10 @@ source file do not run at the same time.
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
   order of painting was there before part 1 (read at the parent of its merge). The design system preview draws a
   line under every column header. A correction changes the picture of every `Grid`.
+- [ ] In `FX9` on the embedded host every frame of the `Grid`'s scroll paints the whole view (1,280 by 720;
+  `frame.paintRegionFull` in 1,200 of 1,200 steps, in part 1's receipt of 2 December 2026 as in the `async` one), so
+  the `Tree` beside it, which does not change, is painted and its 26 rows read at every frame (31,200 content
+  reads). Read in the receipts; why the frames are whole was not looked at.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
 - [ ] The embedded host delivers a pointer move twice.
