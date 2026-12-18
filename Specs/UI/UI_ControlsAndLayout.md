@@ -2016,12 +2016,15 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   A Failed row's bars stay still. Under reduced motion every bar stays at full opacity and no step is asked. A Grid
   that is hidden, out of its host or in a window that is not seen asks no step.
 - **Requests.** When a pending row it painted lies outside its last want, the Grid calls `RequestRows` for the rows in
-  view with one viewport of overscan on each side; each want replaces every earlier one. While the list moves fast the
-  want is held until the scroll has rested 50 ms. A Grid hidden while it is still in its host sends one empty want (count 0).
-  Removed from its host, moved to another host or torn down with its host, it calls nothing on its model and forgets its
-  want; the model keeps the last want until the Grid asks again, which it does at its first paint in a host that meets a
-  pending row. Nothing is sent to a replaced model. Each want carries a generation, `GetRowRequestGeneration()`, which moves with
-  every model assignment and published data change.
+  view with one viewport of overscan on each side; each want replaces every earlier one. A want is one range in the
+  model's row order, from the first row in view to the last: the rows of a collapsed group that lies between two groups
+  in view are inside it although none is shown, so a want can be far larger than the view. The Grid does not ask again
+  for a pending row inside its last want; the model may load a want in the order it likes and answer in several calls.
+  While the list moves fast the want is held until the scroll has rested 50 ms. A Grid hidden while it is still in its
+  host sends one empty want (count 0). Removed from its host, moved to another host or torn down with its host, it
+  calls nothing on its model and forgets its want; the model keeps the last want until the Grid asks again, which it
+  does at its first paint in a host that meets a pending row. Nothing is sent to a replaced model. Each want carries a
+  generation, `GetRowRequestGeneration()`, which moves with every model assignment and published data change.
 - **Arrival.** The model answers later, never from inside `RequestRows`, with `Grid::NotifyRowStatesChanged(firstRow,
   count, generation)`: the Grid repaints only those of the rows in view, each repaint declared for UI Automation, and
   reads nothing. Every accepted arrival of at least one row marks the Grid's name, so the next publication re-reads it
@@ -2061,9 +2064,11 @@ call per row.
   step repaints only the pending rows' rectangles. A paint that meets no pending row ends the episode: the step already
   asked may wake the Tree once more, which then repaints and asks nothing.
 - **Wants.** When a pending row painted lies outside the last want (or its generation is gone), the Tree sends the rows in
-  view with one viewport of rows before and after. A hidden Tree sends one empty want; removed from its host, moved or torn down with it, it
-  calls nothing on its model and forgets its want (the model keeps the last one until the Tree asks again). There is no held want during a
-  fast scroll (the Grid's 50 ms rest).
+  view with one viewport of rows before and after. A want counts visible rows, so the children of a collapsed node are
+  never inside one (the Grid's want across a collapsed group has no counterpart here). A hidden Tree sends one empty
+  want; removed from its host, moved or torn down with it, it calls nothing on its model and forgets its want (the
+  model keeps the last one until the Tree asks again). There is no held want during a fast scroll (the Grid's 50 ms
+  rest).
 - **Arrivals.** `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)` is taken only on the thread that
   assigned the model and for the current generation (`GetRowRequestGeneration`, moved by `SetModel`, `SetDelegate` and
   `NotifyDataChanged`); it reads no row and drops the Tree's text-measurement caches. Every accepted arrival of at least

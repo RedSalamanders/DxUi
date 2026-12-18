@@ -297,7 +297,14 @@ grid.NotifyRowStatesChanged(firstRow, count, generation);
 ```
 
 The grid asks for the rows in view with one viewport of overscan on each side, waits until a fast scroll has rested 50
-ms, and sends an empty request when it is hidden. A control that leaves its host, moves to another host or is torn down with its host calls nothing on your model, which may already be gone, and asks again when it is painted in a host: a model that should stop loading when the control goes away is told so by your application. Answer with the generation of the grid's latest
+ms, and sends an empty request when it is hidden. A request is one range of your model's rows, from the first row in
+view to the last: when a collapsed group lies between two groups in view, its rows are inside the range although none
+is shown, so a request can be far larger than the view (three groups, the middle one collapsed with 50,000 rows, the
+view on the end of the first and the start of the third: about 50,000 rows are asked). Load a large request in the
+order you like and answer in several calls; the grid does not ask again for a pending row inside its latest request.
+A control that leaves its host, moves to another host or is torn down with its host calls nothing on your model, which
+may already be gone, and asks again when it is painted in a host: a model that should stop loading when the control
+goes away is told so by your application. Answer with the generation of the grid's latest
 request, which `GetRowRequestGeneration()` gives (it moves with every `SetModel` and published data change): an answer
 to an older request after the data changed, from another thread or for a model that is not an `IGridRowAvailability`
 returns false and does nothing, and the rows stay drawn as placeholders. `GetRowRun` and `RequestRows` run on the UI
@@ -323,7 +330,9 @@ readers hear `Tree::SetPendingStateText` ("Loading") or `SetFailedStateText` ("U
 announces its changes of state, once, by its name: its arrival, its failure, and a ready row that goes back to pending
 or fails. Answer the tree's `RequestRows` with
 `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)`, under the same rules as the grid's: answer with
-the generation of the tree's latest request, which `Tree::GetRowRequestGeneration()` gives. The tree sends one empty request when it is hidden and calls nothing on your model when it leaves its host, as the grid does.
+the generation of the tree's latest request, which `Tree::GetRowRequestGeneration()` gives. The tree sends one empty
+request when it is hidden and calls nothing on your model when it leaves its host, as the grid does. Its requests
+count visible rows, so the children of a collapsed node are never inside one.
 
 When the user expands a node whose children you do not have yet, publish one child row of your own, report it Pending,
 and replace it with the children (and `NotifyDataChanged`) when they arrive: the tree draws it as a placeholder and keeps

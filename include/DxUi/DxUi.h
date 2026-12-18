@@ -1534,7 +1534,12 @@ public:
     [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept = 0;
     // The rows the Grid wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer comes
     // later through Grid::NotifyRowStatesChanged, never from inside this call, with the generation of the Grid's latest
-    // want (Grid::GetRowRequestGeneration(): this generation unless the data changed since).
+    // want (Grid::GetRowRequestGeneration(): this generation unless the data changed since). A want is one range in the
+    // model's row order, from the first row in view to the last with one viewport on each side: the rows of a collapsed
+    // group between two groups in view are inside it, so it can be far larger than the view. The Grid does not ask again
+    // for a pending row inside its last want; the model may load a want in the order it likes and answer in several
+    // calls. Only a Grid hidden while in its host sends the empty want: removed from its host, moved or torn down with
+    // it, the Grid calls nothing, and asks again when it is painted in a host.
     virtual void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept = 0;
 };
 
@@ -1705,7 +1710,9 @@ public:
     [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstVisibleIndex, size_t maxCount) const noexcept = 0;
     // The visible rows the Tree wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer
     // comes later through Tree::NotifyRowStatesChanged, never from inside this call, with the generation of the Tree's
-    // latest want (Tree::GetRowRequestGeneration(): this generation unless the data changed since).
+    // latest want (Tree::GetRowRequestGeneration(): this generation unless the data changed since). Only a Tree hidden
+    // while in its host sends the empty want: removed from its host, moved or torn down with it, the Tree calls nothing,
+    // and asks again when it is painted in a host.
     virtual void RequestRows(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept = 0;
 };
 
