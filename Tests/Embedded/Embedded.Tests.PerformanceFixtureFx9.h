@@ -630,8 +630,10 @@ inline constexpr Definition kDefinition{
                   "Grid rows (20 frames); then each list is scrolled for 10 s of the "
                   "frozen fixture clock at 120 Hz, one wheel notch down per frame (1,200 frames each); a last phase focuses the Tree and presses 24 "
                   "navigation keys, one per frame. The models compute every row from its index and store "
-                  "none. G6 (missed frames) is a hardware timing verdict: not measured here; the receipt records the work of every scroll step and memory "
-                  "per row count.",
+                  "none. Variant async (W10.3) runs default's scene over the same rows behind row availabilities: each range the Grid or the Tree asks "
+                  "for (RequestRows) arrives 6 steps later, at the start of a step, through NotifyRowStatesChanged with its generation, and a row is "
+                  "Pending until then. G6 (missed frames) is a hardware timing verdict: not measured here; the receipt records the work of every scroll "
+                  "step and memory per row count.",
     .budgets    = kBudgets,
     .hosts      = kEmbedded,
     .variants   = kVariants,
