@@ -255,7 +255,29 @@ source file do not run at the same time.
       on the hardware adapter. Left open: with a viewport full of pending rows a step presents the whole window and
       costs more than a whole repaint (2.8 against 2.1 ms on WARP); the cause in the window host is not found.
     - [ ] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
-      children are pending, where the model publishes one row of its own ("Model publishes a row").
+      children are pending, where the model publishes one row of its own ("Model publishes a row"). Built on 18
+      December 2026, addressed by visible index as `ITreeModel` addresses rows, with the `Grid`'s pulse through one
+      shared helper; its own tests pass in Debug, nothing else is proven yet. Stated limits: a row's structure and
+      content come from one model call (`GetVisibleItem`), so the content of a row that is not ready is ignored, not
+      unread; the `Grid`'s held want during a fast scroll is not mirrored; a pulse step already asked can wake the
+      `Tree` once after the last pending row left; prepared accessibility rows are not consulted. A review by
+      reading (18 December 2026) found these, being corrected, each with a test seen failing first:
+      - [ ] A model replaced from inside a model call during paint: the end of `Tree::Paint` uses the row state
+        without asking whether the model is still the same (a null read after `SetModel(nullptr)`; a want with the
+        old model's span sent to a new one). Confirmed by reading.
+      - [ ] Every arrival marks the whole window's accessibility records for a rebuild, even for rows out of view;
+        the `Grid` marks its own name, and only for an arrived row in view. Confirmed by reading; cost not measured.
+      - [ ] The chevron of a row that is not ready does not keep the `Tree` ticking, so its turn can stay at its
+        first frame.
+      - [ ] The collapse ghost draws a pending row's bar at full strength during the 150 ms in which the live paint
+        shows none.
+      - [ ] The focused row's change of state raises a Name change and an ItemStatus change; the `Grid` raises the
+        Name change alone. To be made the `Grid`'s.
+      - [ ] Four checks of the new tests cannot fail (identity alone after a press; no content used; pulse per step
+        and not per frame; state changes outside the limit of item changes), and three cases have no test (the
+        empty want when hidden, a model switch, no pulse under reduced motion).
+      - [ ] A tooltip shown for a ready row may outlive the row's content when the model takes it back to pending
+        (read, not tested; the `Grid` reads the same).
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
     - [ ] The design system preview and the gallery captures of the
       placeholders (`Grid::PlaceholderOpacity` (`src/Controls/DxUi.Grid.cpp:5022`)) (light, dark and High Contrast, and
@@ -266,7 +288,8 @@ source file do not run at the same time.
       name when it changes between two publications and it was not ready in at least one of them (pending to
       failed, failed to pending, failed to ready, pending to ready); nothing else is raised. Not tested: a ready
       row that becomes pending or failed while focused.
-    - [ ] An independent review.
+    - [ ] An independent review. The `Tree`'s part was reviewed by reading on 18 December 2026 (the points above);
+      the `Grid`'s part, built in part 1, has had no review of its own.
   - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
     arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
   - **Needs**: nothing new. **Size**: M.
