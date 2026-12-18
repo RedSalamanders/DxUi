@@ -6905,6 +6905,38 @@ void TestGridRowArrivalRefusals()
     fixture.grid->SetModel(nullptr);
 }
 
+// The generation to answer with is the one of the control's latest request: a model that answers an older request after the
+// data changed is refused, and its rows stay drawn as placeholders (nothing is repainted); the same rows delivered under
+// GetRowRequestGeneration() draw.
+void TestGridAnswerUnderAnOlderGenerationLeavesPlaceholders()
+{
+    PendingGridWindow fixture(100u);
+    fixture.Paint();
+    const uint64_t requested = fixture.grid->GetRowRequestGeneration();
+    fixture.grid->NotifyDataChanged();
+    Require(fixture.grid->GetRowRequestGeneration() != requested, "the data change moves the generation");
+    fixture.Paint();
+    fixture.At(1'200u);
+    static_cast<void>(fixture.window.Host().DebugAnimationTickForTest(1'200u));
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        fixture.Paint();
+        Require(work.Delta().lists.gridPlaceholderCells > 0u, "past the grace the pending rows draw placeholders");
+    }
+    fixture.model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    const uint64_t invalidations = fixture.window.Host().DebugGetInvalidateCount();
+    Require(! fixture.grid->NotifyRowStatesChanged(0u, 100u, requested), "an answer under the generation of the earlier request is refused");
+    Require(fixture.window.Host().DebugGetInvalidateCount() == invalidations,
+            "and repaints nothing: the rows stay drawn as placeholders until another repaint");
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 100u, fixture.grid->GetRowRequestGeneration()),
+            "the same answer under GetRowRequestGeneration() is taken");
+    Require(fixture.window.Host().DebugGetInvalidateCount() != invalidations, "and repaints the rows in view");
+    fixture.model.ResetCounts();
+    const DxUi::Detail::WorkCounterScope work;
+    fixture.Paint();
+    Require(work.Delta().lists.gridPlaceholderCells == 0u && fixture.model.cellReads > 0u, "the delivered rows draw their content");
+}
+
 // Test 5: no bar before the pending episode is 150 ms old, the bar after; rows scrolled in later show theirs at once; data is
 // never delayed; the grace deadline keeps a request the Grid already holds.
 void TestGridPlaceholdersWaitForTheGrace()
@@ -8094,6 +8126,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
     DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridTooltipEndsWhenItsRowLeavesReady);
+    DXUI_RUN_TEST(TestGridAnswerUnderAnOlderGenerationLeavesPlaceholders);
     DXUI_RUN_TEST(TestGridInspectionEndsWhenTheFocusedRowLeavesReady);
     DXUI_RUN_TEST(TestGridPressOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridCopyIsRefusedWithAPendingRowSelected);

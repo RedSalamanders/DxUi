@@ -297,11 +297,11 @@ grid.NotifyRowStatesChanged(firstRow, count, generation);
 ```
 
 The grid asks for the rows in view with one viewport of overscan on each side, waits until a fast scroll has rested 50
-ms, and sends an empty request when it is hidden or leaves its host. Answer with the generation the request carried
-(`GetRowRequestGeneration()` gives the current one; it moves with every `SetModel` and published data change): an
-answer with another generation, from another thread or for a model that is not an `IGridRowAvailability` returns false
-and does nothing. `GetRowRun` and `RequestRows` run on the UI thread and must not block, throw or call back into the
-grid. A row you report Ready must stay readable until control returns to your message loop or you publish a change.
+ms, and sends an empty request when it is hidden or leaves its host. Answer with the generation of the grid's latest
+request, which `GetRowRequestGeneration()` gives (it moves with every `SetModel` and published data change): an answer
+to an older request after the data changed, from another thread or for a model that is not an `IGridRowAvailability`
+returns false and does nothing, and the rows stay drawn as placeholders. `GetRowRun` and `RequestRows` run on the UI
+thread and must not block, throw or call back into the grid. A row you report Ready must stay readable until control returns to your message loop or you publish a change.
 
 While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
 shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
@@ -321,7 +321,8 @@ the tree draws a pulsing placeholder in its text's place. Hovering it shows no t
 readers hear `Tree::SetPendingStateText` ("Loading") or `SetFailedStateText` ("Unavailable"); only the focused row
 announces its changes of state, once, by its name: its arrival, its failure, and a ready row that goes back to pending
 or fails. Answer the tree's `RequestRows` with
-`Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)`, under the same rules as the grid's.
+`Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)`, under the same rules as the grid's: answer with
+the generation of the tree's latest request, which `Tree::GetRowRequestGeneration()` gives.
 
 When the user expands a node whose children you do not have yet, publish one child row of your own, report it Pending,
 and replace it with the children (and `NotifyDataChanged`) when they arrive: the tree draws it as a placeholder and keeps

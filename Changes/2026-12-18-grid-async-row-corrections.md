@@ -11,3 +11,7 @@
   - A focused ready row that goes back to pending or fails announces it by its Name change alone, as its return does
     (`TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction`); the usage documentation now says so for both
     controls.
+  - The usage documentation tells a model to answer with the generation of the control's latest request
+    (`GetRowRequestGeneration()`), not the one an older request carried: an answer to an older request after the data
+    changed is refused and leaves its rows drawn as placeholders
+    (`TestGridAnswerUnderAnOlderGenerationLeavesPlaceholders`).
