@@ -12742,6 +12742,70 @@ void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
     Require(recorded.events.empty(), std::format("with the focus elsewhere a state change raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// An arrival of Tree rows costs UI Automation nothing when no arrived row is in view; one that meets the rows in view marks the
+// Tree's name, and the next publication re-reads it from the previous generation instead of building the whole window.
+void TestAccessibilityTreeArrivalMarksItsNameOnlyInView()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityTreeModel model;
+    model.states.assign(100u, DxUi::ModelRowState::Pending);
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* tree = root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const auto item = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        const auto fragment = GetProviderAtDipPoint(
+            window.Hwnd(), window.Host(), *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+        return simple;
+    };
+    Require(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId) == L"Loading", "row 3 is pending");
+    Require(! tree->GetVisibleItemHitRect(60u).has_value(), "row 60 is out of view");
+    window.PumpMessages(200u);
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        model.states[60u]     = DxUi::ModelRowState::Ready;
+        Require(tree->NotifyRowStatesChanged(60u, 1u, tree->GetRowRequestGeneration()), "row 60 arrives");
+        window.PumpMessages(200u);
+        const auto delta = work.Delta().accessibility;
+        Require(delta.mutations == 0u && delta.recordsMarked == 0u && DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() == builds,
+                std::format("an arrival out of view marks and refreshes nothing ({} mutations, {} marks)", delta.mutations, delta.recordsMarked).c_str());
+    }
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        model.states[3u]      = DxUi::ModelRowState::Ready;
+        Require(tree->NotifyRowStatesChanged(3u, 1u, tree->GetRowRequestGeneration()), "row 3 arrives");
+        window.PumpMessages(200u);
+        Require(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId) == L"Item 3", "the arrived row is named by its text");
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        Require(delta.recordsMarked == 1u && built == 0u && delta.incrementalPublications >= 1u,
+                std::format("an arrival in view marks the Tree's name and is published from the previous generation ({} marks, {} whole builds, {} "
+                            "incremental, {} undeclared invalidations)",
+                            delta.recordsMarked,
+                            built,
+                            delta.incrementalPublications,
+                            delta.undeclaredInvalidations)
+                    .c_str());
+    }
+}
+
 // Scrolling pending rows into view raises no Name, ItemStatus or structure change for them.
 void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
 {
@@ -12834,6 +12898,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
+    DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameOnlyInView);
     DXUI_RUN_TEST(TestAccessibilityFailedStateTextOutlivesAPlainModel);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);

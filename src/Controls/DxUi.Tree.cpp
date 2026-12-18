@@ -977,15 +977,26 @@ bool Tree::NotifyRowStatesChanged(size_t firstVisibleIndex, size_t count, uint64
         return false;
     }
     ++Detail::Work().lists.treeRowArrivals;
-    static_cast<void>(firstVisibleIndex); // the whole tree repaints: its rows are one short list of the viewport
     ControlHost* const host = GetHost();
     if (count == 0u || ! host)
         return true;
-    // The rows' content changed, not their identity: a repaint, and a fresh accessibility snapshot for their names. The
-    // measurement caches keyed by row text are dropped, since a row's text came or went.
+    // As the Grid (InvalidateArrivedRows): the rows' content changed, not their identity. An arrival that meets the rows in view
+    // (laid from the scroll offset, no model call; during a glide, which shows rows away from their places, any arrival) repaints
+    // the Tree and marks its name, so the next publication re-reads its rows' names from the previous generation; an arrival out
+    // of view costs nothing but the drop of the measurement caches keyed by row text, since a row's text came or went. The whole
+    // Tree repaints (it has no per-row invalidation), declared by the mark.
+    const D2D1_RECT_F contentRect = GetContentRect();
+    const VisibleSpan span        = TreeVisibleSpan(TreeRows(_rowHeightDip), _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+    const uint64_t first          = firstVisibleIndex;
+    const uint64_t end            = count > UINT64_MAX - first ? UINT64_MAX : first + count;
     InvalidateTreeTextMeasurementCaches();
-    Invalidate(*host);
-    RefreshAccessibilitySnapshot();
+    if (! HasActiveTreeExpansionAnimation() && (end <= span.beginIndex || first >= span.endIndex))
+        return true;
+    {
+        const AttestedInvalidation declared(host);
+        PaintExtentAccess::Invalidate(*host, *this);
+    }
+    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
     return true;
 }
 
