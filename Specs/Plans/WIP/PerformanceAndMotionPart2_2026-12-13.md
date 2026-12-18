@@ -383,17 +383,24 @@ source file do not run at the same time.
       - [ ] Still unable to fail: the check that a press reads a pending row's identity alone. Nothing observable
         was found that a press reading the row's content would change (the counter of content reads covers paint,
         tooltip and type-ahead only).
-      - [ ] The cost of an arrival for assistive technology. First correction (18 December 2026): an arrival marks
-        the `Tree`'s name, with a declared invalidation, only when it meets the rows in view; out of view it drops
-        the measurement caches and nothing else (`TestAccessibilityTreeArrivalMarksItsNameOnlyInView`: 1 mark, no
-        whole build). The `Grid`'s review then showed that this leaves rows out of view published with their old
-        state: the `Tree`'s record holds every visible row of the model, not the viewport's, and no mark means no
-        publication. The test asserts that stale state. To correct: every arrival marks the name (marks of one
-        publication are served together), and only an arrival in view repaints.
-      - [ ] A tooltip shown for a ready row outlives the row's content when the model takes it back to pending, in
-        the `Tree` and in the `Grid`: neither `NotifyRowStatesChanged` touches the tooltip, which stays until the
-        pointer moves or 5,000 ms pass. The `Grid`'s keyboard inspection of the focused cell stays until the user
-        dismisses it. Confirmed by reading (18 December 2026), not tested. To correct in both.
+      - [x] The cost of an arrival for assistive technology. First correction (18 December 2026): an arrival marked
+        the `Tree`'s name only when it met the rows in view. The `Grid`'s review then showed that this left rows
+        out of view published with their old state: the `Tree`'s record holds every visible row of the model, not
+        the viewport's, and no mark means no publication. Second correction, the same day: every arrival marks the
+        name, and only an arrival that meets the rows in view (or any arrival during a glide) repaints, with a
+        declared invalidation (`TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView`: a row that arrived
+        out of view is read with its text through the `Tree`'s child navigation, with 1 mark, no whole build and
+        no invalidation; before, it was still published as pending).
+      - [x] A tooltip shown for a ready row outlived the row's content when the model took it back to pending, in
+        the `Tree` and in the `Grid`, until the pointer moved or 5,000 ms passed; the `Grid`'s keyboard
+        inspection of the focused cell stayed until the user dismissed it. Corrected (18 December 2026): a notice
+        whose range holds the hovered row begins the tooltip's hide, and in the `Grid` a notice whose range holds
+        the focused row ends an open inspection; the tooltip comes back at the next pointer move
+        (`TestGridTooltipEndsWhenItsRowLeavesReady`, `TestGridInspectionEndsWhenTheFocusedRowLeavesReady`,
+        `TestTreeTooltipEndsWhenItsRowLeavesReady`, each seen failing first by its author). Stated limits: a
+        notice reads no row state, so one that names the hovered row hides its tooltip even when that row did not
+        change; to find the focused row the `Grid` asks its model for the row's index from its id
+        (`FindRowByStableId`), only while an inspection is open on the focused `Grid`.
     - [x] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
       Built on 18 December 2026 as a receipt-only variant `async` of `FX9` (new phases would have changed the
       default run): the default scene over `Grid` and `Tree` models that are also row availabilities and deliver
@@ -439,19 +446,29 @@ source file do not run at the same time.
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
       UI Automation name and its cells' status. Built in part 1 (13 December 2026). The focused row announces its
       name when it changes between two publications and it was not ready in at least one of them (pending to
-      failed, failed to pending, failed to ready, pending to ready); nothing else is raised. Not tested: a ready
-      row that becomes pending or failed while focused.
+      failed, failed to pending, failed to ready, pending to ready); nothing else is raised. A ready row that
+      becomes pending or failed while focused: tested for the `Grid` on 18 December 2026 (in the review below),
+      not for the `Tree`.
     - [ ] An independent review. The `Tree`'s part was reviewed by reading on 18 December 2026 (the points above).
       The `Grid`'s part, built in part 1, was reviewed by reading on the same day (nothing built or run). Sound by
       that reading: every reader of a cell is guarded by the row's state, the copy refusal, the thread and
       generation refusals, the end of the pulse, and a `Grid` with a plain model pays one null test per reader. Its
-      findings, each confirmed in the code by the conductor unless said otherwise, none corrected yet:
-      - [ ] An arrival in view costs a whole accessibility build: `Grid::InvalidateArrivedRows`
-        (`src/Controls/DxUi.Grid.cpp:6902`) invalidates each arrived row without declaring it, so the host notes an
-        undeclared invalidation and the name mark made after it never takes the incremental path. No `Grid` test
-        looks at the kind of publication.
-      - [ ] Rows the `Grid` publishes outside the view (selected rows, rows a client asked for) keep their old
-        state after an arrival, an eviction or a failure out of view: no mark, so no publication.
+      findings, each confirmed in the code by the conductor unless said otherwise. The ticked ones were corrected
+      on 18 December 2026, each with a test seen failing first by its author unless said otherwise (the conductor
+      read the failing lines in the author's logs); the author ran the suites `Tree`, `Grid` and `Accessibility`
+      whole in Debug and the new tests in Release and under the sanitizer:
+      - [x] An arrival in view cost a whole accessibility build: `Grid::InvalidateArrivedRows`
+        (`src/Controls/DxUi.Grid.cpp:6918`) invalidated each arrived row without declaring it, so the host noted an
+        undeclared invalidation and the name mark made after it never took the incremental path. Each repaint is now
+        declared (`TestAccessibilityGridArrivalInViewIsPublishedIncrementally`; before: 1 mark, 1 whole build, no
+        incremental publication, 3 undeclared invalidations).
+      - [x] Rows the `Grid` publishes outside the view (selected rows, rows a client asked for) kept their old
+        state after an arrival, an eviction or a failure out of view: no mark, so no publication. Every accepted
+        notice of at least one row now marks the `Grid`'s name, in view or not; out of view it still repaints
+        nothing (`TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow`). The cost, as the author states it
+        and not measured: one incremental publication of the `Grid`'s record per publication with a mark, which
+        reads again the ready cells of the rows in view, of the selected rows and of the rows a client asked for.
+        A narrower rule would need a model call from the notice.
       - [ ] A `Grid` that leaves its host with a want outstanding calls its model (`RequestRows` with a count of
         0), at a host teardown too (`Grid::PropagateHost`). The specification states that empty want; the header
         keeps the model's lifetime with the caller until the control is destroyed. An application that destroys
@@ -466,14 +483,30 @@ source file do not run at the same time.
       - [ ] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
         model order, plus the overscan, so a large collapsed group between two groups in view is asked whole. The
         specification promises the rows in view and one viewport on each side.
-      - [ ] A focused ready row that goes back to pending or fails announces its new name ("Loading",
+      - [x] A focused ready row that goes back to pending or fails announces its new name ("Loading",
         "Unavailable"), then its full name again when it returns: an eviction speaks twice for content that did
-        not change. Not tested for the `Grid`; the documentation names arrival and failure only.
-      - [ ] The documentation tells a model to answer "with the generation the request carried": a model that
-        answers an older request after the data changed is refused, and its rows stay drawn as placeholders until
-        another repaint. Read, not tested.
-      - [ ] Smaller, read and not tested: the accessibility's row state cursor trusts a run longer than it asked
-        for; a held want whose scroll offset no longer matches asks a wake already past until the next paint.
+        not change. Kept as it is (decided by the conductor: the name says what the screen shows), now tested for
+        the `Grid` (`TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction`: ready, pending, ready, failed,
+        ready, one Name change at each step; it passed at once) and stated in `docs/controls.md` for both controls
+        and in the accessibility specification.
+      - [x] The documentation told a model to answer "with the generation the request carried": a model that
+        answers an older request after the data changed is refused, and its rows stay drawn as placeholders. Shown
+        by `TestGridAnswerUnderAnOlderGenerationLeavesPlaceholders` (the answer under the older generation returns
+        false and repaints nothing; the same answer under `GetRowRequestGeneration()` draws the rows). The
+        behaviour is kept; `docs/controls.md` and the header comments now tell a model to answer with the
+        generation of the control's latest request, and the header says what a notice does.
+      - [x] The accessibility's row state cursor trusted a run longer than it asked for: under a model that
+        over-reports a run, a selected ready row far below the view was published as "Loading". It now cuts the run
+        to the count asked, as the paint's cursor does
+        (`TestAccessibilityGridRowStateCursorClampsAnOverReportedRun`).
+      - [ ] A held want whose scroll offset no longer matches asks a wake already past until the next paint
+        (`Grid::AdvanceRowAvailability`). Read again by the author of the corrections, not shown by a test (it
+        needs a fast scroll fixture), not changed.
+      - [ ] The pulse step's repaint is not declared (found on 18 December 2026, read in the code, not tested):
+        `Grid::AdvanceRowAvailability` and the `Tree`'s same step give their declaration
+        `ReportsOwnAccessibilityChanges(*this)`, which is false for both controls, while their comment says that
+        each invalidation is a declared one. By that reading each of the 20 pulse steps a second makes the next
+        publication a whole build while an assistive technology listens. To show with a test and to correct.
       - [x] The specification still said that the `Tree` has no asynchronous rows: corrected.
   - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
     arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
