@@ -372,9 +372,26 @@ source file do not run at the same time.
         pointer moves or 5,000 ms pass. The `Grid`'s keyboard inspection of the focused cell stays until the user
         dismisses it. Confirmed by reading (18 December 2026), not tested. To correct in both.
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
-    - [ ] The design system preview and the gallery captures of the
+    - [x] The design system preview and the gallery captures of the
       placeholders (`Grid::PlaceholderOpacity` (`src/Controls/DxUi.Grid.cpp:5022`)) (light, dark and High Contrast, and
       a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
+      Done on 18 December 2026. Two gallery tiles, `Grid / Rows still loading` and `Tree / Rows that load later`
+      (two ready rows, two pending rows, one failed row), captured by `gallery.ps1` in Release on WARP at 100, 150
+      and 200% in the light, dark and high-contrast themes; the receipt is
+      `Measurements/PerformanceAndMotionPart2_2026-12-13/W10.3/gallery-tiles`. The capture stops the host's clock
+      (first paint at 1,000 ms, picture at 1,150 ms, the first instant the bars show). The gallery's themes reduce
+      motion, so the pictures show the steady bar: the pulse's trough is not pictured and stays with the tests.
+      The worker's comparison of the whole sheet at 100% in five themes: 455 of 465 tiles identical to the base,
+      the 10 new ones missing there. Captured again on the part 2 branch with the same command: 18 of 18 tiles
+      identical to the receipt. The `Grid` and `Tree` design system previews show a pending and a failed
+      row (static; their colours follow `ResolveGridPlaceholderVisualStyle`, compared by reading). The published
+      gallery sheet under `docs` gains the two tiles at its next republication, not done here. Debug and the
+      sanitizer were not captured.
+      - [ ] Seen in the pictures (six looked at, at 200%): a failed row differs from a pending one by colour or
+        brightness only. Light: bar `EEC8C8` against `E3E3E3`. Dark: `4E4244` against `393A3C`, hard to tell
+        apart. High Contrast: outline `FFFFFF` against `707070`. The specification states exactly that
+        (`errorText` at 20 %, an `errorText` outline in High Contrast); the failed text of part 1 reaches UI
+        Automation, not the picture. To decide by the developer: whether a failed row shows more than a colour.
     - [x] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
       UI Automation name and its cells' status. Built in part 1 (13 December 2026). The focused row announces its
@@ -474,6 +491,11 @@ source file do not run at the same time.
     On a desktop of one scale the test is unchanged; not run on one.
   - [ ] The correction is on this branch only; `main` still has the fault. Whether it goes to `main` in a pull
     request of its own is the developer's call.
+- [ ] The `Grid` header's bottom line shows only beyond the last column: `Grid::Paint` draws the line over the
+  whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
+  the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
+  order of painting was there before part 1 (read at the parent of its merge). The design system preview draws a
+  line under every column header. A correction changes the picture of every `Grid`.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
 - [ ] The embedded host delivers a pointer move twice.
