@@ -1996,7 +1996,17 @@ void Grid::PropagateHost(ControlHost* host) noexcept
     if (GetHost() != host)
     {
         ReleaseCellTextResources();
-        CancelRowWant(); // W10.3: removed from its host (or moved), the Grid wants no rows until it paints again
+        // W10.3: removed from its host, moved, or torn down with it, the Grid forgets its request locally and calls nothing on its
+        // model (the application may have destroyed it already; only a hidden Grid sends the empty request). Put in a host and
+        // painted, it asks again for the rows in view.
+        if (_rowState)
+        {
+            _rowState->want         = {};
+            _rowState->deferredWant = {};
+            _rowState->episode      = PendingEpisode::None;
+            _rowState->pulseDueMs   = 0u;
+            _rowState->placeholderRowRects.clear();
+        }
     }
     Control::PropagateHost(host);
 }

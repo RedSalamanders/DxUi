@@ -6535,6 +6535,8 @@ public:
     }
     void RequestRows(size_t first, size_t count, uint64_t generation) noexcept override
     {
+        if (gone && lateRequests)
+            ++*lateRequests; // the application destroyed its model: no call may reach it now
         requests.push_back({first, count, generation});
     }
     void SetState(size_t first, size_t count, DxUi::ModelRowState state)
@@ -6555,6 +6557,8 @@ public:
     mutable std::set<size_t> rowsRead;
     std::vector<Request> requests;
     std::function<void(size_t)> onGetCellData;
+    bool gone                = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
+    uint64_t* lateRequests   = nullptr; // outlives the fixture, so a call during its teardown is seen
     bool spinners        = false;  // column 0 of every row is a spinner (W10.3 slice 2)
     bool tooltips        = false;  // every text cell has an explicit tooltip
     size_t columnCount   = 3u;     // columns past the third are text columns (the slice 1b measurement has six)
@@ -6996,7 +7000,7 @@ void TestGridPlaceholdersWaitForTheGrace()
     }
 }
 
-// Test 7: hidden, and removed from its host: an empty want is sent once; nothing is sent to a replaced model.
+// Test 7: hidden: one empty want, once; removed from its host, moved or torn down with it: nothing is called on the model; nothing is sent to a replaced model.
 void TestGridPendingWantIsCancelledWhenHiddenOrRemoved()
 {
     PendingGridWindow fixture(1'000u);
@@ -7012,9 +7016,49 @@ void TestGridPendingWantIsCancelledWhenHiddenOrRemoved()
     Require(fixture.model.requests.size() == 3u && fixture.model.requests.back().count > 0u, "shown again, the Grid wants its rows again");
     std::unique_ptr<DxUi::Control> removed = fixture.panel->TakeChild(0u);
     Require(removed.get() == fixture.grid, "the Grid is taken out of its host");
-    Require(fixture.model.requests.size() == 4u && fixture.model.requests.back().count == 0u, "removed from its host, the Grid sends an empty want");
+    Require(fixture.model.requests.size() == 3u, "removed from its host, the Grid calls nothing on its model (only a hidden one does)");
     removed.reset();
-    Require(fixture.model.requests.size() == 4u, "a destroyed Grid sends nothing");
+    Require(fixture.model.requests.size() == 3u, "a destroyed Grid sends nothing");
+
+    // Removed with a request outstanding, the Grid forgets it locally: put back in its host and painted, it asks again for the rows
+    // in view, with the current generation.
+    {
+        PendingGridWindow moved(1'000u);
+        moved.Paint();
+        Require(moved.model.requests.size() == 1u, "the shown Grid asks once");
+        std::unique_ptr<DxUi::Control> taken = moved.panel->TakeChild(0u);
+        Require(moved.model.requests.size() == 1u, "taken out of its host: nothing is sent");
+        moved.window.Host().SetRoot(std::move(taken)); // put back in a host: as its root
+        moved.Paint();
+        Require(moved.model.requests.size() == 2u && moved.model.requests.back().count > 0u &&
+                    moved.model.requests.back().generation == moved.grid->GetRowRequestGeneration(),
+                "attached again and painted, the Grid asks once more for the rows in view, with the current generation");
+    }
+
+    // The host torn down (Detach, then its destruction) with a request outstanding: the model, marked gone first, is not called.
+    {
+        uint64_t late = 0u;
+        {
+            PendingGridWindow torn(1'000u);
+            torn.model.lateRequests = &late;
+            torn.Paint();
+            Require(torn.model.requests.size() == 1u, "the shown Grid asks once");
+            torn.model.gone = true;
+            torn.window.Host().Detach();
+            Require(torn.model.requests.size() == 1u && late == 0u, "the host's Detach calls nothing on the model");
+        }
+        Require(late == 0u, "the host's destruction calls nothing on the model");
+    }
+    {
+        uint64_t late = 0u;
+        {
+            PendingGridWindow torn(1'000u);
+            torn.model.lateRequests = &late;
+            torn.Paint();
+            torn.model.gone = true;
+        }
+        Require(late == 0u, "a window that closes with a request outstanding calls nothing on the model");
+    }
 
     // A replaced model hears nothing more.
     PendingGridWindow replaced(1'000u);
