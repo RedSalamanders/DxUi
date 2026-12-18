@@ -487,8 +487,57 @@ inline void TestTreeChevronTurnsOnRowsNotReady()
     }
 }
 
+// Three cases of the wants and the pulse: a hidden Tree sends one empty want; a model switch drops the old model's want unsent
+// (the old model hears nothing more); under reduced motion the bars are drawn, steady, and ask for no tick.
+inline void TestTreePendingRowsHiddenSwitchedAndReducedMotion()
+{
+    using namespace DxUi;
+    {
+        PendingTreeFixture fixture(100u);
+        fixture.tree->Paint(fixture.host);
+        Require(fixture.model.requests.size() == 1u && fixture.model.requests[0].count != 0u, "the shown Tree asks for its rows");
+        fixture.tree->SetVisible(false);
+        Require(fixture.model.requests.size() == 2u && fixture.model.requests[1].count == 0u &&
+                    fixture.model.requests[1].generation == fixture.tree->GetRowRequestGeneration(),
+                std::format("hidden, it sends one empty want ({} wants)", fixture.model.requests.size()).c_str());
+        fixture.tree->SetVisible(true);
+        fixture.tree->Paint(fixture.host);
+        Require(fixture.model.requests.size() == 3u && fixture.model.requests[2].count != 0u, "shown again, its next paint asks again");
+    }
+    {
+        PendingTreeFixture fixture(100u);
+        fixture.tree->Paint(fixture.host);
+        Require(fixture.model.requests.size() == 1u, "the first model is asked");
+        PendingTreeModel next(100u, ModelRowState::Pending);
+        fixture.tree->SetModel(&next);
+        fixture.tree->SetVisible(false);
+        Require(fixture.model.requests.size() == 1u, "a model switch sends the old model nothing, not even an empty want");
+        Require(next.requests.empty(), "and the new model has no want to cancel");
+    }
+    {
+        PendingTreeFixture fixture(100u);
+        ThemePalette theme  = fixture.host.GetTheme();
+        theme.reducedMotion = true;
+        fixture.host.SetTheme(theme);
+        fixture.tree->Paint(fixture.host);
+        fixture.At(1'150u);
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(1'150u));
+        const Detail::WorkCounterScope work;
+        fixture.tree->Paint(fixture.host);
+        Require(work.Delta().lists.treePlaceholderRows > 0u, "under reduced motion the bars are drawn past the grace");
+        for (uint64_t at = 1'166u; at <= 1'500u; at += 16u)
+        {
+            fixture.At(at);
+            static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+            fixture.tree->Paint(fixture.host);
+        }
+        Require(work.Delta().frame.tickCalls == 0u, std::format("and they pulse not: no tick ({})", work.Delta().frame.tickCalls).c_str());
+    }
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreePendingRowsHiddenSwitchedAndReducedMotion);
     DXUI_RUN_TEST(TestTreeChevronTurnsOnRowsNotReady);
     DXUI_RUN_TEST(TestTreeModelReplacedDuringPaint);
     DXUI_RUN_TEST(TestTreeExpandWithPendingChildren);
