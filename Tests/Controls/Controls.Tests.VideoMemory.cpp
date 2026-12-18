@@ -555,6 +555,7 @@ void TestVideoMemoryRestoreToAnotherSize()
         OnCleanThread([&]
         {
             Application application(mode, true, SIZE{800, 600});
+            const UINT dpiBefore = GetDpiForWindow(application.Hwnd());
             application.Minimize();
             WINDOWPLACEMENT placement{};
             placement.length = sizeof(placement);
@@ -568,11 +569,15 @@ void TestVideoMemoryRestoreToAnotherSize()
             RECT client{};
             GetClientRect(application.Hwnd(), &client);
             const SIZE chain = application.Host().DebugGetSwapChainSizeForTest();
-            // What the system made of the asked placement: it may move a window it restores from off screen onto a monitor.
+            // What the system made of the asked placement. SetWindowPlacement brings a window placed off screen onto a monitor; on
+            // a desktop whose monitors have different scales that monitor can have another DPI than the one the window was made
+            // at, and the window is then scaled with it (seen: 960 x 690 asked at 144 DPI, 639 x 458 given at 96). The exact
+            // size is required where the DPI did not change; elsewhere the size must be another one than before the minimize.
             RECT outer{};
             GetWindowRect(application.Hwnd(), &outer);
+            const UINT dpiAfter = GetDpiForWindow(application.Hwnd());
             std::cout << std::format("  [VIDEO] {} restore to another size: asked ({},{})-({},{}), restored at ({},{})-({},{}), client {}x{}, "
-                                     "chain {}x{}, DPI {}\n",
+                                     "chain {}x{}, DPI {} then {}\n",
                                      ModeName(mode),
                                      placement.rcNormalPosition.left,
                                      placement.rcNormalPosition.top,
@@ -586,8 +591,13 @@ void TestVideoMemoryRestoreToAnotherSize()
                                      client.bottom,
                                      chain.cx,
                                      chain.cy,
-                                     GetDpiForWindow(application.Hwnd()));
-            Require(client.right == 960 && client.bottom == 690, "the window is restored at its new size");
+                                     dpiBefore,
+                                     dpiAfter);
+            if (dpiAfter == dpiBefore)
+                Require(client.right == 960 && client.bottom == 690, "the window is restored at its new size");
+            else
+                Require(client.right > 0 && client.bottom > 0 && (client.right != 800 || client.bottom != 600),
+                        "the window is restored at another size on a monitor of another DPI");
             Require(chain.cx == client.right && chain.cy == client.bottom, "the restored chain has the new client size");
             const PresentedWindowImage expected = application.ExpectedImage();
             RequireWholeFrameShown(application, expected, "the frame at the new size is whole");
