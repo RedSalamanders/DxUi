@@ -1558,6 +1558,10 @@ class PendingFolderGlideModel final : public DxUi::ITreeModel, public DxUi::ITre
 {
 public:
     static constexpr size_t kChildren = 6u, kTail = 40u;
+    // With content: the pending rows also carry a text, an icon, a badge and a tooltip, which the Tree must not use.
+    explicit PendingFolderGlideModel(bool withContent = false) noexcept : _withContent(withContent)
+    {
+    }
     void Bind(DxUi::Tree* tree) noexcept
     {
         _tree = tree;
@@ -1582,7 +1586,13 @@ public:
             item.id       = 100u + visibleIndex;
             item.parentId = 1u;
             item.depth    = 1u;
-            item.text     = L"Child";
+            item.text     = _withContent ? L"Secret child row" : L"Child";
+            if (_withContent)
+            {
+                item.iconText    = L"S";
+                item.badgeText   = L"Secret badge";
+                item.tooltipText = L"Secret tooltip";
+            }
             return;
         }
         const size_t tail = visibleIndex - 1u - (expanded ? kChildren : 0u);
@@ -1612,7 +1622,35 @@ public:
 
 private:
     DxUi::Tree* _tree = nullptr;
+    bool _withContent = false;
 };
+
+// W10.3: no pending row's content is used by the paint: past the grace, pending rows whose model also fills a text, an icon, a
+// badge and a tooltip draw exactly the pixels of pending rows with none (their placeholder bars are laid out without icon or
+// badge).
+inline void TestTreePendingRowsDrawNoContent()
+{
+    BasicGlideView<PendingFolderGlideModel> bare(96.0f, false);
+    BasicGlideView<PendingFolderGlideModel> filled(96.0f, true);
+    uint64_t bars = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        for (size_t frame = 0u; frame < 12u; ++frame)
+        {
+            static_cast<void>(bare.Advance(16u));
+            bare.Frame();
+            static_cast<void>(filled.Advance(16u));
+            filled.Frame();
+        }
+        bars = work.Delta().lists.treePlaceholderRows;
+    }
+    Check(bars > 0u, "W10.3: past the grace the pending rows draw their bars");
+    const D2D1_RECT_F bounds = bare.Tree().GetBounds();
+    const uint64_t bareHash  = HashRegion(bare.Pixels(), bare.Width(), bounds, 1.0f);
+    const uint64_t shownHash = HashRegion(filled.Pixels(), filled.Width(), bounds, 1.0f);
+    std::cout << "W10.3 pending rows with content hash " << std::hex << shownHash << ", without " << bareHash << std::dec << " (" << bars << " bars)\n";
+    Check(shownHash == bareHash, "W10.3: pending rows draw no content of theirs: the same pixels as rows with none");
+}
 
 // W10.3: a collapse's picture draws a pending row as the live paint drew it at that instant: within the 150 ms grace without a
 // placeholder bar, past it with the bar at the pulse's opacity of that instant.
@@ -2954,6 +2992,7 @@ inline int RunCorrection(std::wstring_view name)
     const std::pair<std::wstring_view, void (*)()> tests[]{
         {L"TestTreeLargeFolderCollapseReadsOnlyTheViewport", &TestTreeLargeFolderCollapseReadsOnlyTheViewport},
         {L"TestTreeCollapsePictureDrawsPendingRowsAsDrawn", &TestTreeCollapsePictureDrawsPendingRowsAsDrawn},
+        {L"TestTreePendingRowsDrawNoContent", &TestTreePendingRowsDrawNoContent},
         {L"TestTreeCollapsePictureIsTheRowsAsDrawn", &TestTreeCollapsePictureIsTheRowsAsDrawn},
         {L"TestTreeRefusedCollapseLeavesTheGlideInFlight", &TestTreeRefusedCollapseLeavesTheGlideInFlight},
         {L"TestTreeCollapseThatDoesNotGlideKeepsNoPicture", &TestTreeCollapseThatDoesNotGlideKeepsNoPicture},

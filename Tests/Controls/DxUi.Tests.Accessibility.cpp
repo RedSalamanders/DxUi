@@ -12662,6 +12662,7 @@ void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
     const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
     DxUi::DebugSetAccessibilitySystemListenersForTest(true);
     PendingAccessibilityTreeModel model;
+    model.states.assign(40u, DxUi::ModelRowState::Pending);
     AttachedHostWindow window;
     window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
     SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -12734,6 +12735,18 @@ void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
     change(2u, DxUi::ModelRowState::Ready);
     Require(recorded.events.empty(), std::format("a row that is not focused raises nothing (events:{})", recorded.Describe()).c_str());
     Require(ReadPendingStringProperty(*item(2u).get(), UIA_NamePropertyId) == L"Item 2", "and is named by its text once ready");
+    {
+        // More rows than the publication's limit of item changes (20) change state at once, none of them focused: they raise
+        // nothing and count for nothing, so the limit does not turn them into a structure change.
+        recorded.events.clear();
+        for (size_t row = 4u; row < 34u; ++row)
+            model.states[row] = DxUi::ModelRowState::Ready;
+        Require(tree->NotifyRowStatesChanged(4u, 30u, tree->GetRowRequestGeneration()), "thirty rows arrive");
+        window.PumpMessages(200u);
+        Require(ReadPendingStringProperty(*item(4u).get(), UIA_NamePropertyId) == L"Item 4", "an arrived row is named by its text");
+        Require(recorded.events.empty(),
+                std::format("thirty rows that are not focused raise nothing, no structure change either (events:{})", recorded.Describe()).c_str());
+    }
 
     window.Host().SetFocusControl(button, false);
     window.PumpMessages(200u);

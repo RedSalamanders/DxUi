@@ -218,10 +218,17 @@ inline void TestTreePendingRowsPaintPlaceholdersAndPulse()
                 std::format("past the grace every pending row in view draws its placeholder ({} drawn)", lists.treePlaceholderRows).c_str());
         Require(lists.treeRowContentReads == 0u, "and still no content is used");
     }
-    // The pulse: 20 steps a second, each one tick and one repaint of the placeholders, no model call.
-    size_t steps = 0u;
+    // The pulse: 20 steps a second, each one tick and one repaint of the placeholders, no model call; no tick between two steps
+    // (a frame halfway is offered and not taken).
+    size_t steps = 0u, ticksBetween = 0u;
     for (uint64_t at = 1'200u; at <= 3'150u; at += 50u)
     {
+        {
+            fixture.At(at - 25u);
+            const Detail::WorkCounterScope between;
+            static_cast<void>(fixture.host.DebugAnimationTickForTest(at - 25u));
+            ticksBetween += between.Delta().frame.tickCalls;
+        }
         fixture.At(at);
         const Detail::WorkCounterScope work;
         static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
@@ -231,6 +238,7 @@ inline void TestTreePendingRowsPaintPlaceholdersAndPulse()
         fixture.tree->Paint(fixture.host);
     }
     Require(steps == 40u, std::format("40 pulse steps in 2,000 ms ({})", steps).c_str());
+    Require(ticksBetween == 0u, std::format("and no tick between two steps ({})", ticksBetween).c_str());
 
     // Every row arrives: the placeholders go, and the pulse asks no more ticks.
     fixture.model.SetState(0u, 100u, ModelRowState::Ready);
