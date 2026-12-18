@@ -18,23 +18,9 @@
     {
       "file": "src/Controls/DxUi.Controls.cpp",
       "symbol": "PageHost",
-      "identifier": "_transition",
-      "kind": "T",
-      "reason": "later slice: PageHost page change (curve.page, W5.6): PageHost still holds the start tick and linear progress of the page transition"
-    },
-    {
-      "file": "src/Controls/DxUi.Controls.cpp",
-      "symbol": "PageHost",
       "identifier": "_transitionState",
       "kind": "T",
       "reason": "not a transition: the owner of the drawn-from-content page transition state of src/Controls/DxUi.PageTransition.cpp, which is the motion core"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "PageHost",
-      "identifier": "_transition",
-      "kind": "T",
-      "reason": "later slice: PageHost page change (curve.page, W5.6): PageHost still holds the start tick and linear progress of the page transition"
     },
     {
       "file": "include/DxUi/DxUi.h",

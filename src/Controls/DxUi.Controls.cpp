@@ -2039,6 +2039,8 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove;
     if (! animate)
     {
+        // W5.4 slice two: a page change on a host under "remove" (reduced motion) lands at once: one landing, no start.
+        const bool landsAtOnce = host && _currentPage && page;
         if (_outgoingPage)
         {
             Control* const outgoing = _outgoingPage.get();
@@ -2077,13 +2079,21 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         {
             return;
         }
+        if (ControlHost* const landedOn = GetHost(); landsAtOnce && landedOn)
+            Detail::NoteMotion(*this,
+                               nullptr,
+                               nullptr,
+                               Detail::MotionToken::CurvePage,
+                               Detail::AnimationClockUs(landedOn->GetAnimationTickMs()),
+                               true,
+                               Detail::MotionFieldKind::Value);
         RequestInvalidate();
         return;
     }
 
     // W5.6: a SetPage during a transition that has painted starts from what it shows (the next paint renders it into the
     // outgoing snapshot); one before any of it was painted replaces only the incoming page, which was never shown.
-    const bool interrupted     = _transition.active && _outgoingPage;
+    const bool interrupted     = HasActiveTransition() && _outgoingPage;
     const bool retarget        = interrupted && TransitionPainted();
     const bool replaceIncoming = interrupted && ! retarget;
     if (replaceIncoming)
@@ -2185,7 +2195,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing
     // W5.6: what the page at rest drew (its reach included) is repainted; from now on the PageHost draws inside its bounds
     // alone, so every cached extent of the host is stale.
-    if (! _transition.active)
+    if (! HasActiveTransition())
         RequestInvalidate();
     if (ownerLifetime.expired() || ! rolesUnchanged())
     {
@@ -2194,15 +2204,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     ++host->_paintTopologyRevision;
     if (! replaceIncoming)
         _outgoingPage = std::move(_currentPage);
-    _currentPage                      = std::move(page);
-    _transition.active                = true;
-    _transition.startTickMs           = host->GetAnimationTickMs();
-    _transition.linearProgress        = 0.0f;
-    _transition.hasConnectedAnimation = false;
-#if DXUI_ENABLE_DIAGNOSTICS
-    _transition.debugFrozen         = false;
-    _transition.debugFrozenProgress = 1.0f;
-#endif
+    _currentPage = std::move(page);
 
     const Control* source = nullptr;
     const Control* target = nullptr;
@@ -2228,11 +2230,6 @@ const Control* PageHost::GetPage() const noexcept
     return _currentPage.get();
 }
 
-bool PageHost::HasActiveTransition() const noexcept
-{
-    return _transition.active;
-}
-
 void PageHost::Paint(ControlHost& host) const
 {
     Control* const current = _currentPage.get();
@@ -2241,7 +2238,7 @@ void PageHost::Paint(ControlHost& host) const
         return;
     }
 
-    if (! _transition.active)
+    if (! HasActiveTransition())
     {
         // W5.12: a hidden page paints nothing, as a panel's hidden child. Hidden, it is not arranged at the page host's
         // bounds either, so what it would draw stands where it was, outside this control's extent.
@@ -2258,16 +2255,14 @@ void PageHost::Paint(ControlHost& host) const
     // children): it resumes when it paints again, instead of holding the incoming page at progress 0 and refusing
     // input until some other animation runs.
 #if DXUI_ENABLE_DIAGNOSTICS
-    if (! _transition.debugFrozen)
+    if (! PageTransitionAccess::ProgressFrozen(*this))
 #endif
     {
         host.RequestAnimation(*this);
     }
 
-    Debug::Perf::Scope transitionPaintPerf(L"dxui.animation.page_transition.paint");
-    transitionPaintPerf.SetValue0(static_cast<uint64_t>(_transition.linearProgress * 1000.0f));
-    transitionPaintPerf.SetValue1(_transition.hasConnectedAnimation ? 1u : 0u);
-    // W5.6: the outgoing page from its snapshot, the incoming page live, the connected element at its moving rectangle.
+    // W5.6: the outgoing page from its snapshot, the incoming page live, the connected element at its moving rectangle (its
+    // performance scope, dxui.animation.page_transition.paint, reads the motion core's progress there).
     PaintTransition(host);
 }
 
@@ -2279,7 +2274,7 @@ void PageHost::PaintOverlay(ControlHost& host) const
         return;
     }
 
-    if (! _transition.active)
+    if (! HasActiveTransition())
     {
         if (! current->IsVisible()) // W5.12: as Paint
             return;
@@ -2334,7 +2329,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     }
     if (Detail::ResolvePageTransitionMode(host) == Detail::PageTransitionMode::Remove)
     {
-        if (_transition.active)
+        if (HasActiveTransition())
         {
             if (! FinishTransition())
             {
@@ -2346,22 +2341,15 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         return keepTicking;
     }
 
-    if (! _transition.active)
+    if (! HasActiveTransition())
     {
         return keepTicking;
     }
 
 #if DXUI_ENABLE_DIAGNOSTICS
-    if (_transition.debugFrozen)
-    {
-        const float frozenProgress = ClampUnit(_transition.debugFrozenProgress);
-        if (_transition.linearProgress != frozenProgress)
-        {
-            _transition.linearProgress = frozenProgress;
-            Invalidate(host);
-        }
+    // The diagnostics seam's frozen progress: the frame stays where the seam put it (DebugFreezeTransitionProgress).
+    if (PageTransitionAccess::ProgressFrozen(*this))
         return keepTicking;
-    }
 #endif
 
     // W5.6: the transition ends when its last motion lands (curve.page for the pages, spring.spatial and curve.fade for the
@@ -2399,23 +2387,6 @@ PageHostDebugState PageHost::DebugGetTransitionState(uint64_t nowTickMs) const n
     const ThemePalette theme = GetHost() ? GetHost()->GetTheme() : MakeDefaultThemePalette(false);
     return ResolveDebugState(theme, nowTickMs);
 }
-
-void PageHost::DebugFreezeTransitionProgress(float linearProgress) noexcept
-{
-    if (! _transition.active)
-    {
-        return;
-    }
-
-    _transition.debugFrozen         = true;
-    _transition.debugFrozenProgress = ClampUnit(linearProgress);
-    _transition.linearProgress      = _transition.debugFrozenProgress;
-}
-
-void PageHost::DebugUnfreezeTransitionProgress() noexcept
-{
-    _transition.debugFrozen = false;
-}
 #endif
 
 Control* PageHost::HitTest(D2D1_POINT_2F point)
@@ -2428,7 +2399,7 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
 
     // Point 8: in transition a pointer inside the PageHost reaches nothing: the PageHost itself is the hit result, and it
     // ignores the input (nothing beneath receives it either).
-    if (_transition.active)
+    if (HasActiveTransition())
     {
         return this;
     }
@@ -2441,7 +2412,7 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
         Control* const hit = RenderEffectsAccess::HitTest(*page, point);
         if (ownerLifetime.expired())
             return nullptr;
-        if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
+        if (pageLifetime.expired() || _currentPage.get() != page || HasActiveTransition())
         {
             return this;
         }
@@ -2462,7 +2433,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
         return nullptr;
     }
 
-    if (_transition.active)
+    if (HasActiveTransition())
     {
         return this; // point 8: the PageHost itself, which ignores the input
     }
@@ -2475,7 +2446,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
         const Control* const hit = RenderEffectsAccess::HitTest(const_cast<Control&>(*page), point);
         if (ownerLifetime.expired())
             return nullptr;
-        if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
+        if (pageLifetime.expired() || _currentPage.get() != page || HasActiveTransition())
         {
             return this;
         }
@@ -2490,7 +2461,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
 
 Control* PageHost::HitTestOverlay(D2D1_POINT_2F point)
 {
-    if (_transition.active || ! IsVisible() || ! IsEnabled() || ! _currentPage)
+    if (HasActiveTransition() || ! IsVisible() || ! IsEnabled() || ! _currentPage)
     {
         return nullptr;
     }
@@ -2509,7 +2480,7 @@ Control* PageHost::HitTestOverlay(D2D1_POINT_2F point)
 
 const Control* PageHost::HitTestOverlay(D2D1_POINT_2F point) const
 {
-    if (_transition.active || ! IsVisible() || ! IsEnabled() || ! _currentPage)
+    if (HasActiveTransition() || ! IsVisible() || ! IsEnabled() || ! _currentPage)
     {
         return nullptr;
     }
@@ -2564,7 +2535,7 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
     // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device).
     if (! host)
     {
-        if (_transition.active && ! FinishTransition())
+        if (HasActiveTransition() && ! FinishTransition())
         {
             return;
         }
@@ -2639,7 +2610,7 @@ void PageHost::OnHidden() noexcept
 {
     // F6: a hidden PageHost is not ticked; its transition lands now and releases its snapshots, its context and its outgoing
     // page, so nothing of it is held while hidden. Shown again, it shows its page at rest.
-    if (_transition.active && ! FinishTransition())
+    if (HasActiveTransition() && ! FinishTransition())
         return;
     const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
     Control* const current                    = _currentPage.get();
@@ -3507,13 +3478,13 @@ void ControlHost::PublishPreparedContent() noexcept
 
 bool PageHost::FinishTransition() noexcept
 {
-    const bool wasActive = _transition.active;
+    const bool wasActive = HasActiveTransition();
     if (wasActive)
     {
         NoteHitTestChange(*this, HitRevisionSite::PageTransitionEnd); // the current page is hit again
     }
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
-    _transition.active                     = false;
+    DeactivateTransition();
     if (ControlHost* const host = GetHost(); host && wasActive)
     {
         // W5.6: the transition drew inside the PageHost's bounds alone; the page at rest reaches as far as it does: every cached
@@ -3523,13 +3494,6 @@ bool PageHost::FinishTransition() noexcept
         if (ownerLifetime.expired())
             return false;
     }
-    _transition.hasConnectedAnimation = false;
-    _transition.linearProgress        = 1.0f;
-    _transition.startTickMs           = 0u;
-#if DXUI_ENABLE_DIAGNOSTICS
-    _transition.debugFrozen         = false;
-    _transition.debugFrozenProgress = 1.0f;
-#endif
     ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     auto outgoing = std::move(_outgoingPage);
     auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite

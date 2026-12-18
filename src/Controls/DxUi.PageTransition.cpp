@@ -72,10 +72,15 @@ struct PageTransitionState
 {
     PageTransitionFrame current;
     PageTransitionFrame previous;
+    bool active           = false; // W5.4 slice two: a transition runs (PageHost::HasActiveTransition), from SetPage to its landing
     bool compositePending = false;
     bool landRequested    = false;
-    uint64_t lastTickUs   = 0u; // the instant of the transition's last tick (its start before any): what the debug state reads
-    float snapshotDpi     = 0.0f;
+    // W5.4 slice two: the diagnostics seam's frozen progress (PageHost::DebugFreezeTransitionProgress), a fraction of the
+    // transition's whole duration; a transition that starts unfreezes it.
+    bool debugFrozen          = false;
+    float debugFrozenProgress = 1.0f;
+    uint64_t lastTickUs       = 0u; // the instant of the transition's last tick (its start before any): what the debug state reads
+    float snapshotDpi         = 0.0f;
     D2D1_SIZE_F snapshotBoundsSize{};
     // The context snapshots are rendered on: made at a transition's first painted frame from the frame's device, released with
     // the snapshots when the transition ends (F2), on detach, or when the host's device changes.
@@ -400,16 +405,25 @@ struct PageTransitionAccess::Impl final
         return Detail::SampleFrame(frame, nowUs, PageHost::kIncomingOffsetXDip, PageHost::kOutgoingOffsetXDip);
     }
 
+    // W5.4 slice two: the share of the transition's whole duration (its start to the instant its last motion lands) elapsed at
+    // nowUs, read from its motions (the debug state's linearProgress and the paint's performance value); it drives no picture.
+    [[nodiscard]] static float LinearProgress(const PageTransitionFrame& frame, uint64_t nowUs) noexcept
+    {
+        const uint64_t span    = frame.endUs - frame.startUs;
+        const uint64_t elapsed = nowUs > frame.startUs ? nowUs - frame.startUs : 0u;
+        return span == 0u ? 1.0f : (std::min)(1.0f, static_cast<float>(static_cast<double>(elapsed) / static_cast<double>(span)));
+    }
+
     // The instant a transition's frame is drawn at: the host's animation clock, or the frozen progress of the diagnostics seam
     // as a fraction of the transition's whole duration (its start to the instant its last motion lands).
     [[nodiscard]] static uint64_t NowUs(const PageHost& owner, const ControlHost& host) noexcept
     {
 #if DXUI_ENABLE_DIAGNOSTICS
-        if (const PageTransitionState* const state = owner._transitionState.get(); state && owner._transition.debugFrozen)
+        if (const PageTransitionState* const state = owner._transitionState.get(); state && state->debugFrozen)
         {
             const PageTransitionFrame& frame = state->current;
             const double span                = static_cast<double>(frame.endUs - frame.startUs);
-            const double progress            = static_cast<double>((std::clamp)(owner._transition.debugFrozenProgress, 0.0f, 1.0f));
+            const double progress            = static_cast<double>((std::clamp)(state->debugFrozenProgress, 0.0f, 1.0f));
             return frame.startUs + static_cast<uint64_t>(std::llround(span * progress));
         }
 #else
@@ -1100,7 +1114,12 @@ bool PageTransitionAccess::HoldsContext(const PageHost& pageHost) noexcept
 
 bool PageTransitionAccess::OutgoingFromSnapshot(const PageHost& pageHost) noexcept
 {
-    return pageHost._transition.active && pageHost._transitionState && pageHost._transitionState->current.outgoing == OutgoingDraw::Snapshot;
+    return pageHost._transitionState && pageHost._transitionState->active && pageHost._transitionState->current.outgoing == OutgoingDraw::Snapshot;
+}
+
+bool PageTransitionAccess::ProgressFrozen(const PageHost& pageHost) noexcept
+{
+    return pageHost._transitionState && pageHost._transitionState->active && pageHost._transitionState->debugFrozen;
 }
 
 void PageHost::SwapHostPaintContext(ControlHost& host, wil::com_ptr_nothrow<ID2D1DeviceContext>& context, bool& clipBounded) noexcept
@@ -1133,6 +1152,9 @@ void PageHost::StartTransitionMotion(ControlHost& host, const Control* source, c
     if (! _transitionState)
         _transitionState.reset(new PageTransitionState{});
     PageTransitionState& state = *_transitionState;
+    state.active               = true;
+    state.debugFrozen          = false;
+    state.debugFrozenProgress  = 1.0f;
     const uint64_t nowUs       = Detail::AnimationClockUs(host.GetAnimationTickMs());
     const MotionPolicy policy{false};
     PageTransitionFrame next{};
@@ -1187,12 +1209,19 @@ void PageHost::StartTransitionMotion(ControlHost& host, const Control* source, c
         next.flightSettleUs = Detail::SettleOf(next.flight);
         next.fadeSettleUs   = Detail::SettleOf(next.fade);
     }
-    next.startUs                      = nowUs;
-    next.endUs                        = (std::max)({nowUs, next.pageSettleUs, next.carrySettleUs, next.flightSettleUs, next.fadeSettleUs});
-    state.current                     = std::move(next);
-    state.landRequested               = false;
-    state.lastTickUs                  = nowUs;
-    _transition.hasConnectedAnimation = state.current.hasFlight;
+    next.startUs        = nowUs;
+    next.endUs          = (std::max)({nowUs, next.pageSettleUs, next.carrySettleUs, next.flightSettleUs, next.fadeSettleUs});
+    state.current       = std::move(next);
+    state.landRequested = false;
+    state.lastTickUs    = nowUs;
+    // W5.4 slice two: the page change's starts, as every control's (Detail::MotionProbe): the page under curve.page, and the
+    // connected element's flight and cross-fade when it flies. A retarget's carried motion continues; it is no start.
+    Detail::NoteMotion(*this, &state.current.page, nullptr, Detail::MotionToken::CurvePage, nowUs, false, Detail::MotionFieldKind::Value);
+    if (state.current.hasFlight)
+    {
+        Detail::NoteMotion(*this, &state.current.flight, nullptr, Detail::MotionToken::SpringSpatial, nowUs, false, Detail::MotionFieldKind::Value);
+        Detail::NoteMotion(*this, &state.current.fade, nullptr, Detail::MotionToken::CurveFade, nowUs, false, Detail::MotionFieldKind::Value);
+    }
 }
 
 void PageHost::PaintTransition(ControlHost& host) const
@@ -1200,6 +1229,16 @@ void PageHost::PaintTransition(ControlHost& host) const
     PageTransitionState* const state = _transitionState.get();
     ID2D1DeviceContext* const dc     = host.GetDeviceContext();
     const Control* const current     = _currentPage.get();
+    // The paint's performance values: the share of the transition at its last tick (the frozen progress of the diagnostics
+    // seam while frozen) and whether the connected element flies.
+    Debug::Perf::Scope transitionPaintPerf(L"dxui.animation.page_transition.paint");
+    if (state)
+    {
+        const float linear =
+            state->debugFrozen ? (std::clamp)(state->debugFrozenProgress, 0.0f, 1.0f) : Impl::LinearProgress(state->current, state->lastTickUs);
+        transitionPaintPerf.SetValue0(static_cast<uint64_t>(linear * 1000.0f));
+        transitionPaintPerf.SetValue1(state->current.hasFlight ? 1u : 0u);
+    }
     if (! state || ! dc || ! current)
         return;
     // W5.13: the snapshots, their exact placement and the slide's snapping read the context's DPI: at the surface's. A page
@@ -1269,15 +1308,41 @@ bool PageHost::AdvanceTransitionMotion(ControlHost& host, uint64_t nowTickMs) no
     PageTransitionState* const state = _transitionState.get();
     if (! state || state->landRequested || Detail::ResolvePageTransitionMode(host) == PageTransitionMode::Remove)
         return false;
-    const PageTransitionFrame& frame  = state->current;
-    const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
-    state->lastTickUs                 = nowUs;
-    _transition.hasConnectedAnimation = frame.hasFlight; // F3: the first painted frame may have refused the flight
-    const uint64_t span               = frame.endUs - frame.startUs;
-    const uint64_t elapsed            = nowUs > frame.startUs ? nowUs - frame.startUs : 0u;
-    _transition.linearProgress        = span == 0u ? 1.0f : (std::min)(1.0f, static_cast<float>(static_cast<double>(elapsed) / static_cast<double>(span)));
+    const PageTransitionFrame& frame = state->current;
+    const uint64_t nowUs             = Detail::AnimationClockUs(nowTickMs);
+    state->lastTickUs                = nowUs;
     return nowUs < frame.endUs;
 }
+
+bool PageHost::HasActiveTransition() const noexcept
+{
+    return _transitionState && _transitionState->active;
+}
+
+void PageHost::DeactivateTransition() noexcept
+{
+    if (! _transitionState)
+        return;
+    _transitionState->active              = false;
+    _transitionState->debugFrozen         = false;
+    _transitionState->debugFrozenProgress = 1.0f;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void PageHost::DebugFreezeTransitionProgress(float linearProgress) noexcept
+{
+    if (! HasActiveTransition())
+        return;
+    _transitionState->debugFrozen         = true;
+    _transitionState->debugFrozenProgress = (std::clamp)(linearProgress, 0.0f, 1.0f);
+}
+
+void PageHost::DebugUnfreezeTransitionProgress() noexcept
+{
+    if (_transitionState)
+        _transitionState->debugFrozen = false;
+}
+#endif
 
 void PageHost::ReleaseTransitionSnapshots() noexcept
 {
@@ -1295,7 +1360,7 @@ void PageHost::RequestTransitionLanding() noexcept
 {
     // F7: a retarget's composite still pending (the next paint makes it) lands too: the retired page it would draw keeps its
     // old bounds, DPI and flow direction.
-    if (! _transition.active || ! _transitionState || (! TransitionPainted() && ! _transitionState->compositePending))
+    if (! HasActiveTransition() || (! TransitionPainted() && ! _transitionState->compositePending))
         return;
     _transitionState->landRequested = true;
     if (ControlHost* const host = GetHost())
@@ -1308,20 +1373,21 @@ void PageHost::RequestTransitionLanding() noexcept
 PageHostDebugState PageHost::ResolveDebugState(const ThemePalette& /*theme*/, uint64_t /*nowTickMs*/) const noexcept
 {
     PageHostDebugState state{};
-    state.active                                = _transition.active;
-    state.hasConnectedAnimation                 = _transition.hasConnectedAnimation;
-    state.startTickMs                           = _transition.startTickMs;
     const PageTransitionState* const transition = _transitionState.get();
-    const ControlHost* const host               = GetHost();
-    if (! _transition.active || ! transition || ! host)
+    if (! transition || ! transition->active)
         return state;
-    state.hasConnectedAnimation      = transition->current.hasFlight; // F3: decided at the first painted frame
+    // W5.4 slice two: the start and the connected element's flight are the motion core's (the start tick is the animation tick
+    // SetPage started the motions at; F3: the flight is decided at the first painted frame).
     const PageTransitionFrame& frame = transition->current;
-    const uint64_t nowUs             = _transition.debugFrozen ? Impl::NowUs(*this, *host) : transition->lastTickUs;
+    state.active                     = true;
+    state.hasConnectedAnimation      = frame.hasFlight;
+    state.startTickMs                = frame.startUs / 1'000u;
+    const ControlHost* const host    = GetHost();
+    if (! host)
+        return state;
+    const uint64_t nowUs             = transition->debugFrozen ? Impl::NowUs(*this, *host) : transition->lastTickUs;
     const Detail::FrameSample sample = Impl::Sample(frame, nowUs);
-    const uint64_t span              = frame.endUs - frame.startUs;
-    const uint64_t elapsed           = nowUs > frame.startUs ? nowUs - frame.startUs : 0u;
-    state.linearProgress             = span == 0u ? 1.0f : (std::min)(1.0f, static_cast<float>(static_cast<double>(elapsed) / static_cast<double>(span)));
+    state.linearProgress             = Impl::LinearProgress(frame, nowUs);
     state.easedPageProgress          = sample.progress;
     state.easedConnectedProgress     = sample.flight ? sample.flightProgress : 1.0f;
     state.connectedFadeProgress      = sample.flight ? sample.fade : 1.0f;

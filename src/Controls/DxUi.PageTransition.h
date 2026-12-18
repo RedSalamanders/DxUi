@@ -71,6 +71,9 @@ struct PageTransitionAccess final
     [[nodiscard]] static bool HoldsContext(const PageHost& pageHost) noexcept;
     // Whether the transition's outgoing page is drawn from its snapshot (it is then neither painted nor ticked).
     [[nodiscard]] static bool OutgoingFromSnapshot(const PageHost& pageHost) noexcept;
+    // Whether the running transition is held at the diagnostics seam's frozen progress (PageHost::DebugFreezeTransitionProgress):
+    // it then neither advances nor asks for frames.
+    [[nodiscard]] static bool ProgressFrozen(const PageHost& pageHost) noexcept;
     // The one snapshot mechanism (W5.6; W5.5 shares it): renders `paint` into a new bitmap that covers `rectDip` (the owner's
     // coordinates under `world`, which must be a translation) at `dc`'s device scale and sub-pixel phase, on `context` (made
     // from `dc`'s device when absent or of another device), premultiplied over transparent, with `dc`'s render modes (ClearType

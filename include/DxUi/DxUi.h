@@ -2664,20 +2664,12 @@ protected:
 
 private:
     friend class ControlHost;
-    struct TransitionState final
-    {
-        bool active                = false;
-        bool hasConnectedAnimation = false;
-        uint64_t startTickMs       = 0u;
-        float linearProgress       = 1.0f;
-        // Keep test-only transition state in the layout for all builds so
-        // DxUi static-library consumers cannot diverge on PageHost storage.
-        bool debugFrozen          = false;
-        float debugFrozenProgress = 1.0f;
-    };
 
     void SyncChildBounds() noexcept;
     [[nodiscard]] bool FinishTransition() noexcept;
+    // W5.4 slice two: whether a transition runs, and its end, are kept with its motions in the motion core
+    // (src/Controls/DxUi.PageTransition.cpp), which owns its start, progress and frozen diagnostics progress.
+    void DeactivateTransition() noexcept;
     [[nodiscard]] PageHostDebugState ResolveDebugState(const ThemePalette& theme, uint64_t nowTickMs) const noexcept;
     // W5.6 (src/Controls/DxUi.PageTransition.cpp): the motions of a transition that starts now, the frame drawn from them, the
     // snapshots it draws from and the end of a transition that can no longer be drawn from them (size, DPI, device, detach).
@@ -2706,7 +2698,6 @@ private:
     friend struct RetainedCacheAccess;
     friend struct PageTransitionAccess;
     bool _childBoundsPending = false;
-    TransitionState _transition;
     std::unique_ptr<Detail::PageTransitionState, Detail::PageTransitionStateDeleter> _transitionState;
 };
 

@@ -353,6 +353,13 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `NumericStepper`: each step button's hover and press (its field's focus is the `TextField`'s): `spring.micro`.
   - `ColorSwatch`: hover, press, focus border and ring: `spring.micro`.
   - `ColorPicker`: its focus ring: `spring.micro`.
+- The animations moved by the second slice of W5.4, each with its own catalog test beside the rows:
+  - `PageHost` page change: `curve.page` ("Page transitions"). The transition, whether it runs, its start, its progress and
+    the diagnostics seam's frozen progress are held with its motions in the motion core; the `PageHost` keeps no start tick
+    or progress of its own. `SetPage` on a host with motion makes one start on the `PageHost` under `curve.page` (and, when
+    the connected element flies, one under `spring.spatial` and one under `curve.fade`); under reduced motion it makes no
+    start and one landing, and asks for no tick. The pictures are those of "Page transitions" at every instant
+    (`Embedded.Tests.PageTransitions.h`, `TestPageChangeIsOneCurvePageMotion`).
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

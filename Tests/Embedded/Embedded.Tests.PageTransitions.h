@@ -17,9 +17,11 @@
 // - TestSnapshotBudgetBothSides (rule 5), TestSizeDpiAndDeviceChangesLand (rule 8), TestPageTransitionParity (rule 10).
 // - TestFx11SlideKeepsTextRowsOnTheBorderRows (W5.13): in every frame of a slow FX11 slide, at 100, 125, 150 and 175%, the text's first
 //   ink row is as far under its box's border row as at rest (the slide is horizontal: its rows cannot move).
+// - TestPageChangeIsOneCurvePageMotion (W5.4 slice two): the control motion catalog's gate for the page change.
 // Built with DXUI_W56_BEFORE defined, it compiles against the library before W5.6 (only the checks that read W5.6's state are
 // left out): how each test was seen failing on the old code.
 #if ! defined(DXUI_W56_BEFORE)
+#include "Controls/DxUi.AnimatedAssignment.h"
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.PageTransition.h"
 #endif
@@ -1363,6 +1365,93 @@ inline void TestOutgoingInputEndsAtSetPage(GraphicsFixture& gpu)
     }
     std::cout << "PASS W5.6 input end: the outgoing page's focus and capture end at SetPage\n";
 }
+
+// ---- W5.4 slice two: the page change is one curve.page motion of the motion core ---------------------------------------------
+
+// The control motion catalog's gate for the PageHost's page change (its motion is a raw MotionValue of the motion core, which the
+// catalog's rows, built on animated scalars, do not read; Support.Tests.ControlMotionRows.h): SetPage makes exactly one start on
+// the PageHost, under curve.page; at every frame of FX11's 30, 60, 144 and 240 Hz the page's progress is where curve.page puts
+// it at that instant (a reference started at the same instant), so it does not depend on the frame rate; once the transition has
+// ended (the frame that lands it, and the one after, which sees it landed), nothing ticks; under reduced motion ("remove") the
+// change makes no start and one landing and asks for no tick. TestSlideFramesAllocateNothing proves the frames allocate nothing.
+inline void TestPageChangeIsOneCurvePageMotion(GraphicsFixture& gpu)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    using DxUi::Detail::MotionToken;
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+    const auto require                        = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  page change: " << what << '\n';
+            held = false;
+        }
+    };
+
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    view.Advance(16u);
+    size_t index = 1u;
+    for (const unsigned rate : Fx11::kRates)
+    {
+        probe.Clear();
+        view.Change(index++, false);
+        const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*view.pages);
+        require(probe.CountFor(*view.pages) == 1u, "SetPage makes exactly one start on the PageHost");
+        require(started && started->token == MotionToken::CurvePage && started->kind == DxUi::Detail::MotionFieldKind::Value,
+                "under curve.page, of the motion core's MotionValue");
+        if (! started)
+            break;
+        DxUi::Detail::MotionValue reference(0.0f, MotionToken::CurvePage);
+        reference.Retarget(1.0f, started->nowUs, DxUi::MotionPolicy{false});
+
+        const uint64_t startMs = view.clockMs;
+        float worst            = 0.0f;
+        size_t frames          = 0u;
+        for (size_t step = 1u; view.pages->HasActiveTransition() && Fx11::FrameTimeMs(rate, step) <= 3'000u; ++step)
+        {
+            view.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
+            static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            view.Frame();
+            if (! view.pages->HasActiveTransition())
+                break;
+            const uint64_t nowUs                 = DxUi::Detail::AnimationClockUs(view.view.Controls().GetAnimationTickMs());
+            const DxUi::PageHostDebugState state = view.State();
+            worst                                = (std::max)(worst, std::fabs(state.easedPageProgress - reference.SampleAt(nowUs).value));
+            ++frames;
+        }
+        require(! view.pages->HasActiveTransition(), "the transition lands");
+        require(frames >= 2u, "the motion spans frames");
+        require(worst <= 1e-5f, "G14: every frame's page progress is where curve.page puts it, whatever the rate");
+        view.Advance(16u); // the frame after the landing one sees it landed
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t step = 0u; step < 10u; ++step)
+            view.Advance(16u);
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, "0 ticks once the transition has landed");
+        std::cout << "  PageHost page change @" << rate << " Hz: " << frames << " frames, |progress - curve.page| <= " << worst << '\n';
+    }
+
+    // Reduced motion ("remove"): the change lands at once, with no start and no tick.
+    {
+        PageView reduced(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f), kWidth, kHeight, 96.0f, true);
+        reduced.Advance(16u);
+        probe.Clear();
+        reduced.Change(1u, false);
+        require(probe.CountFor(*reduced.pages) == 0u, "reduced motion: no start");
+        require(probe.CountFor(*reduced.pages, true) == 1u, "reduced motion: one landing");
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t step = 0u; step < 10u; ++step)
+            reduced.Advance(16u);
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, "reduced motion: 0 ticks");
+    }
+
+    DxUi::Detail::InstallMotionProbe(previous);
+    Check(held,
+          "W5.4: a page change makes one curve.page start on the PageHost, follows curve.page at every rate, rests untouched once "
+          "landed and lands at once under reduced motion");
+    std::cout << "PASS W5.4 page change: one curve.page motion of the motion core\n";
+}
 #endif
 
 inline void RunAll(GraphicsFixture& gpu)
@@ -1407,6 +1496,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestPanelChildOverElementDoesNotFly", [&] { TestPanelChildOverElementDoesNotFly(gpu); });
     run("TestRefocusAtSetPageIsClearedAgain", [&] { TestRefocusAtSetPageIsClearedAgain(gpu); });
     run("TestRoundedClipCornerZoneDoesNotFly", [&] { TestRoundedClipCornerZoneDoesNotFly(gpu); });
+    run("TestPageChangeIsOneCurvePageMotion", [&] { TestPageChangeIsOneCurvePageMotion(gpu); });
 #endif
 }
 } // namespace PageTransitionTests
