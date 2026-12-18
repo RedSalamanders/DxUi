@@ -93,7 +93,11 @@ source file do not run at the same time.
   - **Why**: the state changes users notice most should move through the motion core; the rows below still use their
     own patterns or snap.
   - **Change**: the allocation proof on the window host. Slices two and three: the item does not name them, so these
-    are the rows of its catalog that slice one does not cover (to confirm the grouping):
+    are the rows of its catalog that slice one does not cover. Grouping (18 December 2026, read from
+    `Tools/MotionCoreAllowList.json`): slice two moves onto the motion core the animations that exist today with a
+    pattern of their own, which the allow list names "later slice" (scrollbar hot color, `Tree` expander chevron,
+    `Grid` sort glyph, spinner and marquee, the `MenuPopup` slider item, the caret, and the start tick and linear
+    progress `PageHost` still holds); slice three gives motion to the rows that snap today (every other row below).
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
@@ -104,8 +108,8 @@ source file do not run at the same time.
     - `MenuPopup` open and close, row highlight and slider item; `MenuBar` item highlight.
     - `TooltipLayer` (`TooltipLayer::SetTooltip` (`src/Controls/DxUi.Controls.cpp:14775`)) show and hide (`curve.fade`,
       with the tooltip state machine).
-    - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` (clock owned by `W3.2`; to confirm
-      whether it is still owed).
+    - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` (clock owned by `W3.2`):
+      still owed, the allow list keeps `kDefaultCaretBlinkTimeMs` of the window host as a later slice.
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
     - `TagPicker` hover, press and selection (`spring.micro`).
     - Popup elevation: the item's text names a cross-fade of two cached nine-slice shadows (`W4.4`), which was closed
