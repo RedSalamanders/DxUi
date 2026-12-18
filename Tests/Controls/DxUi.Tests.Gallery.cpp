@@ -1,5 +1,7 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.LayoutTransition.h"
 #include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PreparedFlowchart.h"
 
@@ -952,6 +954,7 @@ struct GalleryScene
     RichTextEditor* presentationEditor = nullptr;
     RichTextEditor* svgEditor          = nullptr; // its picture is completed by the harness after the first preparation (W7.7)
     PageHost* pageHost                 = nullptr; // W5.6: captured in a transition frozen at progress 0.5
+    StackPanel* glideStack             = nullptr; // W5.5: captured half way through a layout glide (CaptureThemeSection)
     D2D1_RECT_F pageHostContent{};
     size_t presentationLinkOffset  = 0u;
     size_t presentationMatchOffset = 0u;
@@ -1747,6 +1750,23 @@ void AddComboItems(ComboBox& combo)
         tree->SetBounds(tile.content);
         tree->SetModel(scene.placeholderTreeModel.get());
     }
+    {
+        // W5.5: a StackPanel with its layout transition on, four items; the capture takes the first item out and freezes the
+        // glide half way (CaptureThemeSection): the three others half way up to their new places, the removed item's picture at
+        // half its opacity under them. Last on the sheet, so no earlier tile moves.
+        const Tile tile = flow.Next(*scene.root, L"StackPanel / Mid glide", 1u, 160.0f);
+        auto* stack     = scene.root->AddChild<StackPanel>();
+        stack->SetBounds(tile.content);
+        stack->SetGap(6);
+        stack->SetLayoutTransitionEnabled(true);
+        for (int i = 0; i < 4; ++i)
+        {
+            auto* item = stack->AddChild<Button>(std::format(L"Item {}", i + 1));
+            stack->SetChildExtent(item, 22);
+        }
+        stack->ApplyLayout();
+        scene.glideStack = stack;
+    }
     if (flow.rowHeight > 0.0f)
     {
         flow.NewRow();
@@ -1791,6 +1811,9 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
     ResizeClientArea(window, DipsToPixelsCeil(window.Host(), kGalleryWidthDip), DipsToPixelsCeil(window.Host(), scene.heightDip));
     window.Host().SetTheme(theme.palette);
     window.Host().SetRoot(std::move(scene.root));
+    // W5.5: the StackPanel tile's pass in its host, which its glide starts from (the scene's own pass ran before the host).
+    if (scene.glideStack)
+        scene.glideStack->ApplyLayout();
 
     // A full sheet can take longer than an animation tick under ASAN. Bound queue
     // settling by time; the explicit redraw below establishes the captured frame.
@@ -1870,6 +1893,19 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         scene.pageHost->SetPage(BuildGalleryTransitionPage(scene.pageHostContent, true), L"hero");
         Require(scene.pageHost->HasActiveTransition(), "gallery PageHost tile starts its transition");
         scene.pageHost->DebugFreezeTransitionProgress(0.5f);
+    }
+    // W5.5: the StackPanel tile shows its layout glide frozen half way: its first item is taken out (and destroyed) and the
+    // panel laid out again, so the three others glide up by an item and a gap and the removed item's picture fades out. The
+    // gallery's themes reduce motion: the diagnostics seam glides anyway and holds every sample at 0.5, for this capture only.
+    Detail::SetLayoutGlideFrozenForTest(0.5f);
+    const auto restoreLayoutGlide = wil::scope_exit([]() noexcept { Detail::SetLayoutGlideFrozenForTest(std::nullopt); });
+    if (scene.glideStack)
+    {
+        Require(! scene.glideStack->GetChildren().empty(), "gallery StackPanel tile has items");
+        scene.glideStack->TakeChild(0u).reset();
+        static_cast<void>(scene.glideStack->CompactChildren());
+        scene.glideStack->ApplyLayout();
+        Require(PaintExtentAccess::LayoutGlidePictureBytes(*scene.glideStack) > 0u, "gallery StackPanel tile keeps the removed item's picture");
     }
 
     if (scene.hasPlaceholderTiles)

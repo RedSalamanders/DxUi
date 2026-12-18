@@ -1943,6 +1943,37 @@ inline void TestStackRemovedChildRegionFramesMatchWholeFrames(GraphicsFixture& g
     Check(failures.empty(), "W5.5 test 29: during the fade region frames equal whole frames");
 }
 
+// ---- 30. The gallery's seam: a glide frozen half way under reduced motion ---------------------------------------------------
+// Detail::SetLayoutGlideFrozenForTest(0.5) (diagnostics builds; the gallery tile "StackPanel / Mid glide"): under reduced motion
+// the removal glides anyway, the moved children are drawn half way (24 of 48 DIP), the removed child's picture at half its
+// opacity, and frames later nothing has moved and no frame is asked.
+inline void TestStackGlideFrozenSeam(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true, 96.0f, true);
+    DxUi::Detail::SetLayoutGlideFrozenForTest(0.5f);
+    const float redCenter = view.CenterY(0);
+    TakeOut(*view.stack, view.children[0]).reset();
+    view.children.erase(view.children.begin());
+    view.stack->ApplyLayout();
+    view.Frame();
+    std::vector<uint8_t> px = view.Pixels();
+    const float strength    = Strength(view.PixelAt(px, 120.0f, redCenter), view.PixelAt(px, 300.0f, 300.0f), kRed);
+    const float greenDy     = view.DrawnDy(0);
+    const float blueDy      = view.DrawnDy(1);
+    for (size_t frame = 0u; frame < 5u; ++frame)
+        view.Advance(16u);
+    px                       = view.Pixels();
+    const float laterGreenDy = view.DrawnDy(0);
+    const float laterRed     = Strength(view.PixelAt(px, 120.0f, redCenter), view.PixelAt(px, 300.0f, 300.0f), kRed);
+    const bool asked         = view.TickRequested();
+    DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt);
+    std::cout << "W5.5 test 30 (seam): green drawn " << greenDy << " DIP from its layout, blue " << blueDy << "; the picture's strength " << strength
+              << "; five frames later green " << laterGreenDy << ", picture " << laterRed << ", tick asked " << asked << "\n";
+    Check(greenDy == 24.0f && blueDy == 24.0f && std::fabs(strength - 0.5f) <= 0.02f, "W5.5 test 30: the seam draws the glide half way under reduced motion");
+    Check(laterGreenDy == greenDy && laterRed == strength && ! asked, "W5.5 test 30: the frozen glide neither advances nor asks for frames");
+    view.stack->SetLayoutTransitionEnabled(false);
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -1973,6 +2004,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackRemovedChildAllocatesNothingPerFrame", &TestStackRemovedChildAllocatesNothingPerFrame},
     {L"TestFlexAndFormRemovedChildFadesOut", &TestFlexAndFormRemovedChildFadesOut},
     {L"TestStackRemovedChildRegionFramesMatchWholeFrames", &TestStackRemovedChildRegionFramesMatchWholeFrames},
+    {L"TestStackGlideFrozenSeam", &TestStackGlideFrozenSeam},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

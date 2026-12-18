@@ -12,13 +12,37 @@ namespace DxUi::Detail
 {
 namespace
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+thread_local float t_layoutGlideFrozen = -1.0f;
+#endif
+} // namespace
+
+float LayoutGlideFrozenProgress() noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    return t_layoutGlideFrozen;
+#else
+    return -1.0f;
+#endif
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void SetLayoutGlideFrozenForTest(std::optional<float> progress) noexcept
+{
+    t_layoutGlideFrozen = progress ? std::clamp(*progress, 0.0f, 1.0f) : -1.0f;
+}
+#endif
+
+namespace
+{
 // A motion at nowUs with no settle solve: its target once the recorder's settle instant passed, its start value during a
-// stagger delay, the probe's frozen progress for a harness capture (MotionProbe), else its closed form.
+// stagger delay, the probe's or the layout glide seam's frozen progress for a harness capture (MotionProbe,
+// SetLayoutGlideFrozenForTest), else its closed form.
 [[nodiscard]] MotionSample SampleLayoutMotion(const MotionValue& motion, uint64_t settleUs, uint64_t nowUs) noexcept
 {
     if (motion.IsAtRest() || nowUs >= settleUs)
         return MotionSample{motion.Target(), 0.0f};
-    if (const float frozen = FrozenMotionProgress(); frozen >= 0.0f)
+    if (const float frozen = (std::max)(FrozenMotionProgress(), LayoutGlideFrozenProgress()); frozen >= 0.0f)
     {
         const float start = motion.SampleUnlanded(motion.StartUs()).value;
         return MotionSample{start + frozen * (motion.Target() - start), 0.0f};

@@ -28,6 +28,13 @@ namespace
 {
     return visual.dx == 0.0f && visual.dy == 0.0f && visual.opacity == 1.0f && visual.scale == 1.0f;
 }
+
+// The host's motion policy, except under the layout glide seam (Detail::SetLayoutGlideFrozenForTest), which glides whatever the
+// theme's reduced motion says.
+[[nodiscard]] MotionPolicy GlidePolicy(const ControlHost& host) noexcept
+{
+    return MotionPolicy{host.GetTheme().reducedMotion && Detail::LayoutGlideFrozenProgress() < 0.0f};
+}
 } // namespace
 
 auto Control::SideState::LayoutGlide::Find(const Control& child) const noexcept -> const Entry*
@@ -199,7 +206,7 @@ bool PaintExtentAccess::LayoutGlideShows(const Panel& panel, const Control& chil
 const PaintExtentAccess::LayoutGlide* PaintExtentAccess::PaintedLayoutGlide(const ControlHost& host, const Panel& panel) noexcept
 {
     const LayoutGlide* const glide = panel._sideState ? panel._sideState->layoutGlide.get() : nullptr;
-    if (! glide || glide->recorder.IsAtRest() || host.GetTheme().reducedMotion)
+    if (! glide || glide->recorder.IsAtRest() || ! GlidePolicy(host).ShouldAnimate())
         return nullptr;
     return glide;
 }
@@ -236,7 +243,7 @@ void PaintExtentAccess::CaptureRemovedChild(Panel& panel, const Control& child) 
     // Only a child the last pass showed, of a panel laid out and painted with the glide on, while motion is allowed: otherwise
     // it disappears at once, as before.
     if (! glide || ! host || ! glide->laidOut || ! glide->painted || ! panel._visible || ! LayoutGlideShows(panel, child) ||
-        ! Detail::HostMotionPolicy(*host).ShouldAnimate())
+        ! GlidePolicy(*host).ShouldAnimate())
         return;
     const LayoutGlide::Entry* const entry = glide->Find(child);
     ID2D1DeviceContext* const dc          = host->GetDeviceContext();
@@ -376,7 +383,7 @@ bool PaintExtentAccess::BeginLayoutGlide(Panel& panel, bool enabled) noexcept
     const bool sameSize       = glide.laidOut && bounds.right - bounds.left == glide.bounds.right - glide.bounds.left &&
                                 bounds.bottom - bounds.top == glide.bounds.bottom - glide.bounds.top;
     glide.animate = sameSize && glide.pixelScale == PixelScale(*host) && glide.rightToLeft == panel.IsRightToLeft() && glide.density == panel.GetDensity() &&
-                    Detail::HostMotionPolicy(*host).ShouldAnimate();
+                    GlidePolicy(*host).ShouldAnimate();
     if (! glide.animate)
     {
         glide.recorder.Land(); // a change that does not glide leaves nothing moving at a stale place
@@ -467,7 +474,7 @@ void PaintExtentAccess::CommitLayoutGlide(Panel& panel, bool completed) noexcept
     glide->density     = panel.GetDensity();
     glide->laidOut     = true;
     if (glide->animate)
-        glide->recorder.CommitChange(Detail::HostMotionPolicy(*host));
+        glide->recorder.CommitChange(GlidePolicy(*host));
     glide->shownUs = glide->changeUs;
     // A picture whose ghost did not start (or no longer fades) goes.
     const D2D1_RECT_F& panelBounds = panel._bounds;
@@ -530,6 +537,8 @@ bool PaintExtentAccess::TickLayoutGlide(Panel& panel, ControlHost& host, uint64_
     LayoutGlide* const glide = panel._sideState ? panel._sideState->layoutGlide.get() : nullptr;
     if (! glide || glide->recorder.IsAtRest())
         return false;
+    if (Detail::LayoutGlideFrozenProgress() >= 0.0f)
+        return false; // the seam holds the glide where it is: no advance, no landing, no frame asked
     // The frame on screen shows the glide at shownUs: where the moving children are drawn there and where they are drawn now
     // join the region (a child that lands is drawn at its layout).
     // A child is drawn away from its layout when its sample (whole device pixels for a translation) is not the identity: one
@@ -551,7 +560,7 @@ bool PaintExtentAccess::TickLayoutGlide(Panel& panel, ControlHost& host, uint64_
     if (! glide->pictures.empty())
         if (ID2D1DeviceContext* const dc = host.GetDeviceContext(); ! dc || ! SameDevice(*dc, glide->pictureContext))
             static_cast<void>(DropPictures(*glide, [](const LayoutGlide::Picture& picture) noexcept { return ! picture.pending; }));
-    bool again     = glide->recorder.Advance(nowUs, Detail::HostMotionPolicy(host));
+    bool again     = glide->recorder.Advance(nowUs, GlidePolicy(host));
     glide->shownUs = nowUs;
     // Lands once every child is drawn at its layout and none moves fast enough to leave it within a frame (as the Tree lands
     // its bands within half a device pixel): the spring's tail below half a pixel would only repaint the same pixels.

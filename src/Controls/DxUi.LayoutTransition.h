@@ -40,11 +40,22 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace DxUi::Detail
 {
+// The progress the layout glide seam freezes the recorder's samples at; below 0, none (always, without DXUI_ENABLE_DIAGNOSTICS).
+[[nodiscard]] float LayoutGlideFrozenProgress() noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Test seam (no public API; W5.5's gallery tile of a panel mid-glide): while a progress in [0, 1] is set on this thread, the
+// panels' layout glides animate whatever the theme's reduced motion says, every motion this recorder samples reads
+// start + progress * (target - start) (as the motion probe's frozen progress does: a moved child half way at 0.5, a removed
+// child's picture at half its opacity), and a panel's glide neither advances, lands nor asks for frames. nullopt restores.
+void SetLayoutGlideFrozenForTest(std::optional<float> progress) noexcept;
+#endif
+
 struct LayoutRect
 {
     float left   = 0.0f;
