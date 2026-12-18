@@ -462,6 +462,16 @@ source file do not run at the same time.
     destroyed window never receives. Open with the hook: another hook of the chain that refuses the destruction
     leaves the window noted, and its later hides then skip the shrink (to note it only once `CallNextHookEx` has
     returned 0).
+  - [x] The fast fail hid a second failure of the suite on this machine: `TestVideoMemoryRestoreToAnotherSize`
+    (`Tests/Controls/Controls.Tests.VideoMemory.cpp`, from pull request 409) required a client of 960 by 690 and
+    got 639 by 458, alone too, with and without the correction. Cause, from a line the test now prints: the window
+    is made off screen at 144 DPI; the restore brings it on screen at (0,0), on a monitor at 96 DPI, and the system
+    scales it by the ratio of the two. A test fault, not a library fault: the chain had the client's size. Corrected
+    in the test on this branch: the exact size is required where the DPI did not change; elsewhere the size must
+    be another one than before the minimize; the chain must have the client's size in both cases. Run in Debug on
+    the part 2 branch: the test passes alone (two runs), and the whole suite `WindowHost` passes ("All DxUi tests
+    passed.", no failure line). Before the correction, the 210 tests registered after it passed when run by name.
+    On a desktop of one scale the test is unchanged; not run on one.
   - [ ] The correction is on this branch only; `main` still has the fault. Whether it goes to `main` in a pull
     request of its own is the developer's call.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
