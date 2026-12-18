@@ -364,7 +364,8 @@ struct Findings
 // is rigid at 125% and 175% and at 150% differs from the unmoved one shifted from the move of 58 pixels down (the top edge reaches
 // device row 256) in exactly the four pixels 646 to 649 of row 198, with its fill in the same four; the Checkbox indicator's
 // stroke differs in a few pixels from a move of 4, 10 and 20 pixels; a glyph run in grayscale is rigid at every move with the pixel
-// scale in the world and is not with the move in DIPs. The two ways agree on every stroke. The levels are those of this test's
+// scale in the world and is not with the move in DIPs. The two ways agree on the tab's stroke at every move; on the Checkbox
+// indicator's they differ at 175% in 3 of the 131 moves (57 to 121, 11 pixels). The levels are those of this test's
 // colors on a transparent target (the library's own test blends a translucent theme border onto its background and names at most
 // 2 levels); a later change of Direct2D that moves a bound is meant to be seen here. The hardware adapter is printed, not asserted:
 // on the Radeon of 18 December 2026 every stroke is rigid.

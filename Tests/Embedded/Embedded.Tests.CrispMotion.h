@@ -1308,7 +1308,9 @@ struct RigidException final
 // chrome: its top-right corner (untransformed pixels 646 to 649, 198), 4 pixels by up to 2 levels. Its primitive is the
 // prepared border's DrawGeometry (PrepareTopRoundedAttachedRect: tab 364, 132 - 436, 160 DIP, centre line 364.667, 132.667 -
 // 435.333, 159.333 DIP, radius 4.333, 1.333 DIP wide; its top-right arc starts at 431.00001 DIP, device 646.5, and its top edge
-// lies on row 198 + k). Direct2D alone (WARP, the same geometries, one draw per frame) reproduces both: the indicator's stroke
+// lies on row 198 + k). Direct2D alone (WARP, the same geometries, one draw per frame; part 1's probe, which is not checked in:
+// the checked-in one, Controls.Tests.Direct2DAlone.cpp, draws other colours and its indicator at another place at 150%, so
+// it finds other levels and 10 px there) reproduces both: the indicator's stroke
 // differs from 4, 31 and 20 px down on, the chrome's stroke alone in 3 pixels and with its fill in these 4 pixels by these
 // levels at every move from 58 px down to 120 (none below), against the chrome drawn at 144 DPI and against it drawn at device
 // scale unmoved; the fills alone are identical under every move. The first such move puts the chrome's top edge on device row
