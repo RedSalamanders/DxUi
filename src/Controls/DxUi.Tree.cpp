@@ -4969,6 +4969,13 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         const ThemePalette& theme           = paintHost.GetTheme();
         TreeItemData& item                  = *ghost.item;
         ID2D1DeviceContext* const pictureDc = paintHost.GetDeviceContext();
+        // W10.3: a pending row as Paint drew it at this instant: no bar within the episode's grace, then the pulse's opacity.
+        const auto* const rowState = tree._rowState.get();
+        const uint64_t nowMs       = paintHost.GetAnimationTickMs();
+        const bool showBars        = rowState && (rowState->episode == PendingEpisode::Shown ||
+                                                  (rowState->episode == PendingEpisode::Grace && nowMs - rowState->episodeStartMs >= kPlaceholderGraceMs));
+        const float barOpacity =
+            rowState && rowState->episode == PendingEpisode::Shown && ! theme.reducedMotion ? PlaceholderPulseOpacity(rowState->episodeStartMs, nowMs) : 1.0f;
         for (size_t at = 0u; at < ghost.rangeCount; ++at)
         {
             // M2: a range's rows stay below its segment's clip, as Paint keeps them.
@@ -5016,8 +5023,8 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                                            tree.GetFlowDirection(),
                                            tree._appearance.neutralDecorations,
                                            state == ModelRowState::Failed,
-                                           true,
-                                           1.0f);
+                                           state == ModelRowState::Failed || showBars,
+                                           state == ModelRowState::Failed ? 1.0f : barOpacity);
                     continue;
                 }
                 const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};

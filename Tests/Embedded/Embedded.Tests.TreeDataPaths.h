@@ -1552,6 +1552,106 @@ inline void TestTreeCollapsePictureIsTheRowsAsDrawn()
     Check(shown == rest, "W5.5 H1 c: the collapse's first frame draws exactly the rows that were drawn");
 }
 
+// W10.3: an expanded folder (row 0) whose six children the model has not got (pending), above forty ready rows. Its toggle
+// publishes at once.
+class PendingFolderGlideModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate, public DxUi::ITreeRowAvailability
+{
+public:
+    static constexpr size_t kChildren = 6u, kTail = 40u;
+    void Bind(DxUi::Tree* tree) noexcept
+    {
+        _tree = tree;
+    }
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 1u + (expanded ? kChildren : 0u) + kTail;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item = {};
+        if (visibleIndex == 0u)
+        {
+            item.id          = 1u;
+            item.text        = L"Folder";
+            item.hasChildren = true;
+            item.expanded    = expanded;
+            return;
+        }
+        if (expanded && visibleIndex <= kChildren)
+        {
+            item.id       = 100u + visibleIndex;
+            item.parentId = 1u;
+            item.depth    = 1u;
+            item.text     = L"Child";
+            return;
+        }
+        const size_t tail = visibleIndex - 1u - (expanded ? kChildren : 0u);
+        item.id           = 1'000u + tail;
+        item.text         = std::format(L"Row {}", tail);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        const size_t count = GetVisibleItemCount();
+        if (maxCount == 0u || first >= count)
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        const bool pending = expanded && first >= 1u && first <= kChildren;
+        const size_t end   = pending ? kChildren + 1u : (expanded && first == 0u ? 1u : count);
+        return {pending ? DxUi::ModelRowState::Pending : DxUi::ModelRowState::Ready, (std::min)(maxCount, end - first)};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+    void OnTreeToggleExpanded(uint64_t itemId, bool value) override
+    {
+        if (itemId != 1u || ! _tree)
+            return;
+        expanded = value;
+        _tree->NotifyDataChanged();
+    }
+    bool expanded = true;
+
+private:
+    DxUi::Tree* _tree = nullptr;
+};
+
+// W10.3: a collapse's picture draws a pending row as the live paint drew it at that instant: within the 150 ms grace without a
+// placeholder bar, past it with the bar at the pulse's opacity of that instant.
+inline void TestTreeCollapsePictureDrawsPendingRowsAsDrawn()
+{
+    for (const bool pastGrace : {false, true})
+    {
+        BasicGlideView<PendingFolderGlideModel> glide(96.0f);
+        uint64_t barsAtRest = 0u;
+        if (pastGrace)
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            for (size_t frame = 0u; frame < 12u; ++frame)
+            {
+                static_cast<void>(glide.Advance(16u));
+                glide.Frame();
+            }
+            barsAtRest = work.Delta().lists.treePlaceholderRows;
+            Check(barsAtRest > 0u, "W10.3: past the grace the pending rows draw their bars");
+        }
+        const std::optional<D2D1_RECT_F> folderRow = glide.Tree().GetVisibleItemHitRect(0u);
+        Check(folderRow.has_value(), "W10.3: the folder's row is shown");
+        const D2D1_RECT_F bounds = glide.Tree().GetBounds();
+        const D2D1_RECT_F below  = D2D1::RectF(bounds.left, folderRow->bottom, bounds.right - 16.0f, bounds.bottom - 4.0f);
+        const uint64_t rest      = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
+        const DxUi::Detail::WorkCounterScope work;
+        Check(glide.Tree().RequestExpandedState(0u, false), "W10.3: the folder collapses");
+        glide.Frame();
+        Check(glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u, "W10.3: the collapse glides on its picture");
+        const uint64_t shown = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
+        std::cout << "W10.3 collapse " << (pastGrace ? "past" : "within") << " the grace: " << work.Delta().lists.treePlaceholderRows
+                  << " bars in the picture (" << barsAtRest << " at rest), rows below the folder hash " << std::hex << rest << " at rest, " << shown
+                  << " at the collapse's instant" << std::dec << "\n";
+        Check(shown == rest,
+              pastGrace ? "W10.3: past the grace the picture draws the pending rows' bars as drawn"
+                        : "W10.3: within the grace the picture draws no placeholder bar, as the live paint");
+    }
+}
+
 // The largest difference of one colour channel between two frames over `rect` (DIPs at 96 DPI), and how many pixels differ.
 struct RegionDifference
 {
@@ -2853,6 +2953,7 @@ inline int RunCorrection(std::wstring_view name)
 {
     const std::pair<std::wstring_view, void (*)()> tests[]{
         {L"TestTreeLargeFolderCollapseReadsOnlyTheViewport", &TestTreeLargeFolderCollapseReadsOnlyTheViewport},
+        {L"TestTreeCollapsePictureDrawsPendingRowsAsDrawn", &TestTreeCollapsePictureDrawsPendingRowsAsDrawn},
         {L"TestTreeCollapsePictureIsTheRowsAsDrawn", &TestTreeCollapsePictureIsTheRowsAsDrawn},
         {L"TestTreeRefusedCollapseLeavesTheGlideInFlight", &TestTreeRefusedCollapseLeavesTheGlideInFlight},
         {L"TestTreeCollapseThatDoesNotGlideKeepsNoPicture", &TestTreeCollapseThatDoesNotGlideKeepsNoPicture},
