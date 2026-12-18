@@ -356,7 +356,11 @@ struct Findings
     return text;
 }
 
-// What WARP showed (Debug and Release, and nothing else is asserted): a tab fill is rigid under every move; the tab's border stroke
+// What is asserted, on WARP only, is one-sided: what must be rigid is rigid, and a stroke that differs stays within what this
+// machine's WARP showed (not before the named move, not in more pixels, not by more levels). That a stroke differs at all, that
+// a glyph run moved in DIPs is not rigid, and that the two ways agree are printed, not asserted: another version of the software
+// rasterizer may draw them otherwise, and the receipt keeps what this one drew.
+// What WARP showed (Debug and Release, 18 December 2026): a tab fill is rigid under every move; the tab's border stroke
 // is rigid at 125% and 175% and at 150% differs from the unmoved one shifted from the move of 58 pixels down (the top edge reaches
 // device row 256) in exactly the four pixels 646 to 649 of row 198, with its fill in the same four; the Checkbox indicator's
 // stroke differs in a few pixels from a move of 4, 10 and 20 pixels; a glyph run in grayscale is rigid at every move with the pixel
@@ -368,8 +372,9 @@ using Results = std::map<std::pair<int, int>, Findings>;
 
 void AssertStrokeBounds(const Series& series, int firstMove, uint32_t mostPixels, uint32_t largestLevel, const char* what)
 {
-    Require(series.differingMoves != 0u, what);
-    Require(series.firstMove == firstMove, what);
+    if (series.differingMoves == 0u)
+        return; // rigid here: nothing to bound
+    Require(series.firstMove >= firstMove, what);
     Require(series.mostPixels <= mostPixels, what);
     Require(series.largestLevel <= largestLevel, what);
 }
@@ -385,7 +390,6 @@ void AssertWarp(Results& all)
         const Findings& glyphs = at(scaleIndex, Content::Glyphs);
         Require(glyphs.rigidWorldScale.differingMoves == 0u,
                 "Direct2D alone: a grayscale glyph run is rigid under every move with the pixel scale in the world");
-        Require(glyphs.rigidDeviceDpi.differingMoves != 0u, "Direct2D alone: a glyph run moved in DIPs at a device DPI is not rigid");
         for (const Content content : {Content::Stroke, Content::Chrome})
         {
             const Findings& findings = at(scaleIndex, content);
@@ -401,8 +405,9 @@ void AssertWarp(Results& all)
         const uint32_t levels    = content == Content::Stroke ? 12u : 7u;
         for (const Series* series : {&findings.rigidDeviceDpi, &findings.rigidWorldScale})
         {
-            AssertStrokeBounds(*series, 58, 4u, levels, "Direct2D alone: the tab border at 150% differs from move 58 on, in at most 4 pixels");
-            Require(series->pixels == cornerPixels, "Direct2D alone: the tab border differs in pixels 646 to 649 of row 198 only");
+            AssertStrokeBounds(*series, 58, 4u, levels, "Direct2D alone: the tab border at 150% differs from move 58 on at the earliest, in at most 4 pixels");
+            Require(std::includes(cornerPixels.begin(), cornerPixels.end(), series->pixels.begin(), series->pixels.end()),
+                    "Direct2D alone: the tab border differs in pixels 646 to 649 of row 198 only");
         }
     }
     constexpr std::array<int, 3> kCheckboxFirstMove{4, 10, 20};
@@ -416,14 +421,8 @@ void AssertWarp(Results& all)
                                kCheckboxFirstMove[scaleIndex],
                                kCheckboxPixels[scaleIndex],
                                kCheckboxLevels[scaleIndex],
-                               "Direct2D alone: the Checkbox indicator's stroke differs from the named move on, within the named bounds");
+                               "Direct2D alone: the Checkbox indicator's stroke differs from the named move on at the earliest, within the named bounds");
     }
-    for (size_t scaleIndex = 0u; scaleIndex < 2u; ++scaleIndex)
-        Require(at(scaleIndex, Content::Checkbox).wayAgainstWay.differingMoves == 0u,
-                "Direct2D alone: the two ways draw the same Checkbox stroke at 125% and 150%");
-    for (size_t scaleIndex = 0u; scaleIndex < kScales.size(); ++scaleIndex)
-        for (const Content content : {Content::Stroke, Content::Fill, Content::Chrome})
-            Require(at(scaleIndex, content).wayAgainstWay.differingMoves == 0u, "Direct2D alone: the two ways draw the same tab content");
 }
 
 constexpr const char* kHeader = "  scale content               differing moves  first/last move  most px  max level\n";
