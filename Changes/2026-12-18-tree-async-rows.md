@@ -13,3 +13,5 @@
     of the Grid is not mirrored.
   - Every accepted arrival marks the Tree's name, since its UI Automation record holds every visible row of the model:
     a row that changes state out of view is published with its new state, without a repaint and without a whole build.
+  - A notice whose range holds the hovered row begins its tooltip's hide, so a tooltip no longer outlives the row's
+    content.

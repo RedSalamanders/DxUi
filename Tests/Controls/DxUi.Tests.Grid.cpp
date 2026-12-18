@@ -7230,6 +7230,75 @@ void TestGridHoverOfAPendingRowReadsNoCell()
     Require(host.HasTooltip() && host.GetTooltipText() == L"Tooltip of row 3", "the next pointer move shows the arrived row's tooltip");
 }
 
+// A hovered row's tooltip does not outlive the row's content: a notice whose range holds the hovered row begins the tooltip's
+// hide, one whose range does not leaves the tooltip alone. Neither reads the model.
+void TestGridTooltipEndsWhenItsRowLeavesReady()
+{
+    PendingGridWindow fixture(100u);
+    fixture.model.tooltips = true;
+    fixture.model.SetState(0u, 6u, DxUi::ModelRowState::Ready);
+    auto& host = fixture.window.Host();
+    fixture.Paint();
+    const auto pointInRow = [](size_t row, float x) { return D2D1::Point2F(x, 24.0f + 24.0f * static_cast<float>(row) + 10.0f); };
+    static_cast<void>(fixture.grid->OnMouseMove(host, pointInRow(3u, 10.0f), 0u));
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Tooltip of row 3", "the ready hovered row shows its tooltip");
+    const auto advance = [&](uint64_t ms)
+    {
+        fixture.At(fixture.nowMs + ms);
+        static_cast<void>(host.DebugAnimationTickForTest(fixture.nowMs));
+    };
+
+    // Rows 4 and 10 go back to pending: the hovered row 3 is not in the range, and its tooltip stays.
+    fixture.model.SetState(4u, 1u, DxUi::ModelRowState::Pending);
+    fixture.model.SetState(10u, 1u, DxUi::ModelRowState::Failed);
+    fixture.model.ResetCounts();
+    Require(fixture.grid->NotifyRowStatesChanged(4u, 1u, fixture.grid->GetRowRequestGeneration()) &&
+                fixture.grid->NotifyRowStatesChanged(10u, 1u, fixture.grid->GetRowRequestGeneration()),
+            "the notices are accepted");
+    Require(fixture.model.runCalls == 0u && fixture.model.cellReads == 0u, "a notice reads nothing from the model");
+    advance(300u);
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Tooltip of row 3", "a notice that does not hold the hovered row keeps its tooltip");
+
+    // The hovered row goes back to pending: its tooltip hides.
+    fixture.model.SetState(3u, 1u, DxUi::ModelRowState::Pending);
+    Require(fixture.grid->NotifyRowStatesChanged(2u, 3u, fixture.grid->GetRowRequestGeneration()), "rows 2 to 4 change state");
+    Require(fixture.model.runCalls == 0u && fixture.model.cellReads == 0u, "the notice reads nothing from the model");
+    advance(300u);
+    Require(! host.HasTooltip(), "the tooltip of a hovered row that left Ready hides");
+
+    // Ready again: nothing pops up by itself; the next pointer move shows it.
+    fixture.model.SetState(3u, 1u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(3u, 1u, fixture.grid->GetRowRequestGeneration()), "row 3 arrives again");
+    advance(300u);
+    Require(! host.HasTooltip(), "a row that becomes ready under the resting pointer pops nothing up");
+    static_cast<void>(fixture.grid->OnMouseMove(host, pointInRow(3u, 12.0f), 0u));
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Tooltip of row 3", "the next pointer move shows the tooltip");
+}
+
+// A keyboard inspection of the focused cell does not outlive the row's content: a notice whose range holds the focused row
+// clears it, one whose range does not leaves it alone.
+void TestGridInspectionEndsWhenTheFocusedRowLeavesReady()
+{
+    PendingGridWindow fixture(100u);
+    fixture.model.SetState(0u, 6u, DxUi::ModelRowState::Ready);
+    auto& host = fixture.window.Host();
+    fixture.Paint();
+    host.SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(2u, 0u) && fixture.grid->GetFocusedRowId() == 1002u, "row 2 is focused");
+    Require(fixture.grid->InspectFocusedCell() && host.IsTooltipInspectionActive(), "the focused cell is inspected");
+
+    fixture.model.SetState(4u, 2u, DxUi::ModelRowState::Pending);
+    fixture.model.ResetCounts();
+    Require(fixture.grid->NotifyRowStatesChanged(4u, 2u, fixture.grid->GetRowRequestGeneration()), "rows 4 and 5 go back to pending");
+    Require(fixture.model.runCalls == 0u && fixture.model.cellReads == 0u, "the notice reads no row of the model");
+    Require(host.IsTooltipInspectionActive(), "a notice that does not hold the focused row keeps the inspection");
+
+    fixture.model.SetState(2u, 1u, DxUi::ModelRowState::Failed);
+    Require(fixture.grid->NotifyRowStatesChanged(1u, 2u, fixture.grid->GetRowRequestGeneration()), "rows 1 and 2 change state");
+    Require(fixture.model.runCalls == 0u && fixture.model.cellReads == 0u, "the notice reads no row of the model");
+    Require(! host.IsTooltipInspectionActive() && ! host.HasTooltip(), "the inspection of a focused row that left Ready is cleared");
+}
+
 // Step 3: a press on a pending row selects and focuses it and reads no cell; a double-click activates the row; no checkbox of a
 // pending row toggles, by pointer, key or call.
 void TestGridPressOfAPendingRowReadsNoCell()
@@ -8024,6 +8093,8 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
     DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
+    DXUI_RUN_TEST(TestGridTooltipEndsWhenItsRowLeavesReady);
+    DXUI_RUN_TEST(TestGridInspectionEndsWhenTheFocusedRowLeavesReady);
     DXUI_RUN_TEST(TestGridPressOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridCopyIsRefusedWithAPendingRowSelected);
     DXUI_RUN_TEST(TestGridInspectionAndMetricsOfPendingRowsReadNoContent);

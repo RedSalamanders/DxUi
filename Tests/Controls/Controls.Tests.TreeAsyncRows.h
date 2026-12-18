@@ -535,8 +535,64 @@ inline void TestTreePendingRowsHiddenSwitchedAndReducedMotion()
     }
 }
 
+// A hovered row's tooltip does not outlive the row's content: a notice whose range holds the hovered row begins the tooltip's
+// hide, one whose range does not leaves the tooltip alone; a row that becomes ready again shows its tooltip at the next move.
+// On a shown, non-activating window, whose host ticks its tooltip, at a frozen clock.
+inline void TestTreeTooltipEndsWhenItsRowLeavesReady()
+{
+    using namespace DxUi;
+    PendingTreeModel model(10u, ModelRowState::Ready);
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Panel>();
+    auto* tree = root->AddChild<Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 300.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    uint64_t nowMs = 1'000u;
+    window.Host().DebugSetAnimationClockForTest(nowMs);
+    const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    auto& host                = window.Host();
+    const auto pointInRow     = [&](size_t row, float dx)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        return D2D1::Point2F(rect->left + 60.0f + dx, (rect->top + rect->bottom) * 0.5f);
+    };
+    const auto advance = [&](uint64_t ms)
+    {
+        nowMs += ms;
+        host.DebugSetAnimationClockForTest(nowMs);
+        static_cast<void>(host.DebugAnimationTickForTest(nowMs));
+    };
+    static_cast<void>(tree->OnMouseMove(host, pointInRow(3u, 0.0f), 0u));
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Secret tooltip 103", "the ready hovered row shows its tooltip");
+
+    model.SetState(4u, 2u, ModelRowState::Pending);
+    const size_t reads = model.reads;
+    model.runCalls     = 0u;
+    Require(tree->NotifyRowStatesChanged(4u, 2u, tree->GetRowRequestGeneration()), "rows 4 and 5 go back to pending");
+    Require(model.reads == reads && model.runCalls == 0u, "the notice reads nothing from the model");
+    advance(300u);
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Secret tooltip 103", "a notice that does not hold the hovered row keeps its tooltip");
+
+    model.SetState(3u, 1u, ModelRowState::Failed);
+    Require(tree->NotifyRowStatesChanged(2u, 2u, tree->GetRowRequestGeneration()), "rows 2 and 3 change state");
+    Require(model.reads == reads && model.runCalls == 0u, "the notice reads nothing from the model");
+    advance(300u);
+    Require(! host.HasTooltip(), "the tooltip of a hovered row that left Ready hides");
+
+    model.SetState(3u, 1u, ModelRowState::Ready);
+    Require(tree->NotifyRowStatesChanged(3u, 1u, tree->GetRowRequestGeneration()), "row 3 is ready again");
+    advance(300u);
+    Require(! host.HasTooltip(), "a row that becomes ready under the resting pointer pops nothing up");
+    static_cast<void>(tree->OnMouseMove(host, pointInRow(3u, 2.0f), 0u));
+    Require(host.HasTooltip() && host.GetTooltipText() == L"Secret tooltip 103", "the next pointer move shows the tooltip");
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreeTooltipEndsWhenItsRowLeavesReady);
     DXUI_RUN_TEST(TestTreePendingRowsHiddenSwitchedAndReducedMotion);
     DXUI_RUN_TEST(TestTreeChevronTurnsOnRowsNotReady);
     DXUI_RUN_TEST(TestTreeModelReplacedDuringPaint);

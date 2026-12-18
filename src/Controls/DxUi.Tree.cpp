@@ -991,6 +991,10 @@ bool Tree::NotifyRowStatesChanged(size_t firstVisibleIndex, size_t count, uint64
     const uint64_t first          = firstVisibleIndex;
     const uint64_t end            = count > UINT64_MAX - first ? UINT64_MAX : first + count;
     InvalidateTreeTextMeasurementCaches();
+    // A tooltip does not outlive its row's content: the hovered row's tooltip begins its hide when that row is in the notified
+    // range (no row read); a row that is ready again shows its tooltip at the next pointer move.
+    if (_hoveredVisibleIndex && _hoveredVisibleIndex.value() >= first && _hoveredVisibleIndex.value() < end)
+        static_cast<void>(host->BeginTooltipHideDelay());
     NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
     if (! HasActiveTreeExpansionAnimation() && (end <= span.beginIndex || first >= span.endIndex))
         return true;

@@ -2078,6 +2078,22 @@ bool Grid::NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t genera
     try
     {
         Failure::Scope failureScope;
+        // A tooltip does not outlive its row's content: the hovered row's tooltip begins its hide, and a keyboard inspection
+        // of the focused cell ends, when that row is in the notified range. No row state or content is read; a row that is
+        // ready again shows its tooltip at the next pointer move.
+        const auto inRange = [&](size_t row) noexcept { return row >= firstRow && row - firstRow < count; };
+        if (_hoveredRow && inRange(*_hoveredRow))
+            static_cast<void>(host->BeginTooltipHideDelay());
+        if (host->IsTooltipInspectionActive() && host->GetFocusControl() == this && _currentRowId && _model)
+        {
+            // Only while an inspection is open: the focused row's index from its id (an identity lookup, no content).
+            const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+            const std::optional<size_t> focusedRow = _model->FindRowByStableId(*_currentRowId);
+            if (! guard.IsCurrent())
+                return true;
+            if (focusedRow && inRange(*focusedRow))
+                static_cast<void>(host->ClearTooltip());
+        }
         InvalidateArrivedRows(*host, firstRow, count);
     }
     catch (const std::bad_alloc&)

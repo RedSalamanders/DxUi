@@ -2022,13 +2022,15 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   the one that assigned the model (refused with `ERROR_INVALID_THREAD_ID` and reported). The same call reports rows
   that failed or went back to pending.
 - **Interaction.** A hovered pending row draws hover but shows no tooltip, also when it arrives under the pointer (the
-  next pointer move shows it). A press on it selects and focuses it and reads no cell, so it is never a checkbox press;
-  a double-click activates it; `ToggleCheckboxCell` and the checkbox key refuse it. Ctrl+C with any selected row
-  pending or failed is refused: the key stays unhandled, the clipboard keeps what it has, and nothing is requested.
-  `InspectFocusedCell` and `IsFocusedCellClipped` answer false for it, `GetCellLayoutMetrics` gives the metrics of an
-  empty text cell, and `GetVisibleWorkMetrics` counts its cells in `visiblePendingCellCount` (and in
-  `visibleCellCount`, in no other count). The animation probe skips pending rows, so a Grid resting on them asks for no
-  frame beyond its pulse steps. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  next pointer move shows it). A tooltip does not outlive its row's content: a notice whose range holds the hovered row
+  begins the tooltip's hide, and one whose range holds the focused row of a focused Grid ends a keyboard inspection
+  (`InspectFocusedCell`); a notice whose range holds neither leaves them. A press on it selects and focuses it and
+  reads no cell, so it is never a checkbox press; a double-click activates it; `ToggleCheckboxCell` and the checkbox
+  key refuse it. Ctrl+C with any selected row pending or failed is refused: the key stays unhandled, the clipboard
+  keeps what it has, and nothing is requested. `InspectFocusedCell` and `IsFocusedCellClipped` answer false for it,
+  `GetCellLayoutMetrics` gives the metrics of an empty text cell, and `GetVisibleWorkMetrics` counts its cells in
+  `visiblePendingCellCount` (and in `visibleCellCount`, in no other count). The animation probe skips pending rows, so
+  a Grid resting on them asks for no frame beyond its pulse steps. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
 - **Cost.** The asynchronous-row state lives in one block allocated only for a model that is an `IGridRowAvailability`:
   any other Grid grows by one pointer. Work counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`,
   `gridStaleArrivals` and `gridPlaceholderCells` count the work.
@@ -2061,7 +2063,9 @@ call per row.
   glide, any arrival) repaints the Tree, with an invalidation declared for UI Automation; an arrival out of view repaints
   nothing. The focused row of a focused Tree announces its change of state by its Name change alone.
 - **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
-  and treat the row as any row. Hovering it shows no tooltip. Type-ahead skips it without reading it.
+  and treat the row as any row. Hovering it shows no tooltip; a notice whose range holds the hovered row begins the
+  tooltip's hide, and the row, ready again, shows its tooltip at the next pointer move. Type-ahead skips it without
+  reading it.
   `GetItemLayoutMetrics` and `DebugGetRowVisualState` describe its structure alone (no icon, no badge). A collapse's
   ghost draws it as the live paint drew it at that instant: no bar within the grace, then the bar at the pulse's
   opacity. The Tree has no copy command, so there is nothing to refuse.
