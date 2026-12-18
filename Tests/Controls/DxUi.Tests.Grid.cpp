@@ -6557,12 +6557,12 @@ public:
     mutable std::set<size_t> rowsRead;
     std::vector<Request> requests;
     std::function<void(size_t)> onGetCellData;
-    bool gone                = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
-    uint64_t* lateRequests   = nullptr; // outlives the fixture, so a call during its teardown is seen
-    bool spinners        = false;  // column 0 of every row is a spinner (W10.3 slice 2)
-    bool tooltips        = false;  // every text cell has an explicit tooltip
-    size_t columnCount   = 3u;     // columns past the third are text columns (the slice 1b measurement has six)
-    float columnWidthDip = 150.0f; // the width of the text columns
+    bool gone              = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
+    uint64_t* lateRequests = nullptr; // outlives the fixture, so a call during its teardown is seen
+    bool spinners          = false;   // column 0 of every row is a spinner (W10.3 slice 2)
+    bool tooltips          = false;   // every text cell has an explicit tooltip
+    size_t columnCount     = 3u;      // columns past the third are text columns (the slice 1b measurement has six)
+    float columnWidthDip   = 150.0f;  // the width of the text columns
 
 private:
     std::vector<DxUi::ModelRowState> _states;

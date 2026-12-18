@@ -75,8 +75,8 @@ public:
     std::vector<Request> requests;
     mutable size_t reads    = 0u;
     mutable size_t runCalls = 0u;
-    bool gone                = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
-    uint64_t* lateRequests   = nullptr; // outlives the fixture, so a call during its teardown is seen
+    bool gone               = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
+    uint64_t* lateRequests  = nullptr; // outlives the fixture, so a call during its teardown is seen
     mutable std::optional<size_t> replaceAfterReads;
     std::function<void()> replace;
 };
