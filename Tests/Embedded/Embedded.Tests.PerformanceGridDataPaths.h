@@ -16,6 +16,8 @@
 //   its lean model allocates nothing of DxUi's own (Release).
 // - TestFx9GridHoverRepaintsOnlyItsRows (W10.1 slice E; alone: --test-grid-hover-rows): the same hover change repaints a
 //   region, leaves the Tree unasked and asks the Grid's model for the two rows concerned and the hovered cell only.
+// - TestFx9AsyncRowsGate (W10.3; alone: --test-fx9-async-rows): FX9's async variant, whose models delay every range: 0
+//   owner-thread waits and at most 1 re-request per arrival, for the Grid and the Tree.
 // - --test-grid-data-paths [variant]: that gate alone, also for the receipt-only grouped-full variant (200,000 rows in 10,000
 //   groups), with its run time.
 // - --fx3-frame-hashes <variant> <output>: one FNV-1a hash of the prepared surface per FX3 step, in phase order: the pixel
@@ -28,6 +30,7 @@
 #include <cstdio>
 #include <fstream>
 #include <span>
+#include <tuple>
 
 namespace GridDataPathTests
 {
@@ -377,6 +380,137 @@ __declspec(noinline) inline void TestFx9GridHoverRepaintsOnlyItsRows()
     Check(work.text.gridCellGlyphRunCaptures == 0u && work.text.gridCellLayoutDraws == 0u,
           "a whole frame after the hover region paints finds every visible cell's glyph runs retained");
     std::cout << "PASS W10.1 FX9 Grid hover repaints only its rows\n";
+}
+
+// W10.3 (rest), the FX9 gate (alone: --test-fx9-async-rows): every phase of FX9's receipt-only variant async, whose Grid and
+// Tree models deliver each range they are asked for Fx9::kAsyncDelaySteps steps later (Fx9::DelayedRows); the grid and tree
+// phases scroll each list for 10 s at 120 Hz as the default variant does.
+// - "0 owner-thread waits" is defined by neither plan nor the specifications. Measured as what the words say: a list never
+//   needs a row its model does not have yet, so a model backed by I/O never has to block the owner thread to answer. The Grid
+//   reads no GetCellData and no GetRowStyle of a row not delivered (the model counts them), no Tree step uses the content of
+//   more rows (lists.treeRowContentReads) than its model answered Ready in that step, and every model call is made on the
+//   owner thread.
+// - "At most 1 re-request per arrival". A non-empty request is the scroll's when, since the list's previous request, its
+//   model answered Pending for a row outside the last want or the last want is not of the current generation (the rule of a
+//   new want: UI_ControlsAndLayout.md, "Requests"); any other non-empty request is a re-request. Gate: in no step do the
+//   re-requests exceed the arrivals the list accepted in that step, so over the run requests <= arrivals + the scroll's
+//   requests + empty wants.
+inline void TestFx9AsyncRowsGate()
+{
+    // The model's classification on a list of its own, so the re-request clause can be seen to fail: a second request with
+    // no Pending row outside the want answered since the first, in a step with no arrival, is one re-request over the step's
+    // arrivals; a Pending row outside the want explains the next one.
+    {
+        struct ScriptedList
+        {
+            uint64_t generation = 7u;
+            [[nodiscard]] uint64_t GetRowRequestGeneration() const noexcept
+            {
+                return generation;
+            }
+            bool NotifyRowStatesChanged(size_t, size_t, uint64_t arrived) const noexcept
+            {
+                return arrived == generation;
+            }
+        };
+        Fx9::AsyncRowTally tally;
+        ScriptedList list;
+        Fx9::DelayedRows<ScriptedList> rows(tally);
+        rows.Bind(&list);
+        rows.BeginStep();
+        Check(rows.Run(10u, 5u).state == DxUi::ModelRowState::Pending, "a row not asked for is Pending");
+        rows.Request(0u, 30u, 7u);
+        static_cast<void>(rows.Run(10u, 5u));
+        rows.Request(0u, 30u, 7u);
+        Check(tally.explainedRequests == 1u && tally.reRequests == 1u && tally.reRequestsOverArrivals == 1u,
+              "a request with no Pending row outside the want since the last one is a re-request");
+        for (size_t step = 0u; step < Fx9::kAsyncDelaySteps; ++step)
+            rows.BeginStep();
+        const DxUi::ModelRowRun arrived = rows.Run(10u, 50u);
+        Check(tally.arrivals == 2u && arrived.state == DxUi::ModelRowState::Ready && arrived.count == 20u,
+              "both ranges arrive kAsyncDelaySteps steps after they were asked, and their rows are Ready");
+        list.generation = 8u;
+        static_cast<void>(rows.Run(35u, 1u)); // Pending, past the want
+        rows.Request(30u, 10u, 8u);
+        Check(tally.explainedRequests == 2u && tally.reRequests == 1u, "a Pending row outside the want explains the next request");
+    }
+
+    const Variant& variant = *Fx9::kDefinition.FindVariant("async");
+    const RunRecord run    = RunEmbedded(Fx9::kDefinition, variant);
+    const auto total       = [&](std::string_view counter)
+    {
+        uint64_t sum = 0u;
+        for (const PhaseRecord& phase : run.phases)
+            sum += Summarize(phase, counter).total;
+        return sum;
+    };
+    const Fx9::AsyncRowTally& grid = Fx9::g_fx9AsyncGridRows;
+    const Fx9::AsyncRowTally& tree = Fx9::g_fx9AsyncTreeRows;
+    // Tree steps whose content reads exceed the rows answered Ready in the step.
+    uint64_t treeStepsOverReady = 0u;
+    size_t flat                 = 0u;
+    for (const PhaseRecord& phase : run.phases)
+        for (const StepRecord& step : phase.steps)
+            treeStepsOverReady += flat < tree.readyRowsByStep.size() && step.work.lists.treeRowContentReads > tree.readyRowsByStep[flat++] ? 1u : 0u;
+    Check(flat == tree.readyRowsByStep.size(), "the Tree's ready rows are recorded for every step of the run");
+
+    const auto report = [](const char* list, const Fx9::AsyncRowTally& tally)
+    {
+        std::cout << "W10.3 FX9@async " << list << ": " << tally.requests << " requests (" << tally.explainedRequests << " the scroll's, " << tally.reRequests
+                  << " re-requests, " << tally.emptyRequests << " empty), " << tally.arrivals << " arrivals accepted, " << tally.refusedArrivals
+                  << " refused, re-requests over a step's arrivals " << tally.reRequestsOverArrivals << "; " << tally.pendingRowsAnswered
+                  << " rows answered Pending, " << tally.pendingContentReads << " content reads of rows not delivered, " << tally.offThreadCalls
+                  << " calls off the owner thread\n";
+    };
+    report("Grid", grid);
+    report("Tree", tree);
+    for (const std::string_view phase : {std::string_view("grid"), std::string_view("tree")})
+    {
+        const PhaseRecord& record   = run.Phase(phase);
+        const uint64_t gridRequests = Summarize(record, "lists.gridRowRequests").total;
+        const uint64_t gridArrivals = Summarize(record, "lists.gridRowArrivals").total;
+        const uint64_t gridBars     = Summarize(record, "lists.gridPlaceholderCells").total;
+        const uint64_t treeRequests = Summarize(record, "lists.treeRowRequests").total;
+        const uint64_t treeArrivals = Summarize(record, "lists.treeRowArrivals").total;
+        const uint64_t treeBars     = Summarize(record, "lists.treePlaceholderRows").total;
+        const uint64_t treeContent  = Summarize(record, "lists.treeRowContentReads").total;
+        std::cout << "W10.3 FX9@async phase " << phase << ": Grid " << gridRequests << " requests, " << gridArrivals << " arrivals, " << gridBars
+                  << " placeholder cells; Tree " << treeRequests << " requests, " << treeArrivals << " arrivals, " << treeBars << " placeholder rows, "
+                  << treeContent << " content reads\n";
+    }
+    std::cout << "W10.3 FX9@async Tree steps whose content reads exceed the rows answered Ready: " << treeStepsOverReady << "\n";
+
+    // The library's own counts agree with the models'. The steps' counters miss one want of each list: the empty one its hide
+    // sends when the runner hides the view after the last phase, outside every counted step.
+    const uint64_t gridRequests = total("lists.gridRowRequests");
+    const uint64_t treeRequests = total("lists.treeRowRequests");
+    std::cout << "W10.3 FX9@async counted in the steps: Grid " << gridRequests << " requests, Tree " << treeRequests << " requests\n";
+    Check(grid.emptyRequests == 1u && tree.emptyRequests == 1u, "each list sends one empty want, at the hide after the last phase");
+    Check(grid.requests == gridRequests + 1u && grid.arrivals == total("lists.gridRowArrivals") && grid.refusedArrivals == total("lists.gridStaleArrivals"),
+          "the Grid's request and arrival counters agree with its model's tally");
+    Check(tree.requests == treeRequests + 1u && tree.arrivals == total("lists.treeRowArrivals") && tree.refusedArrivals == total("lists.treeStaleArrivals"),
+          "the Tree's request and arrival counters agree with its model's tally");
+    // Each scroll meets rows that are not there yet, asks for them and gets them.
+    for (const auto& [phase, requests, arrivals] :
+         {std::tuple{"grid", "lists.gridRowRequests", "lists.gridRowArrivals"}, std::tuple{"tree", "lists.treeRowRequests", "lists.treeRowArrivals"}})
+        Check(Summarize(run.Phase(phase), requests).total != 0u && Summarize(run.Phase(phase), arrivals).total != 0u,
+              "each scroll phase of FX9@async requests rows and receives them");
+    Check(grid.pendingRowsAnswered != 0u && tree.pendingRowsAnswered != 0u, "both lists meet rows their models do not have yet");
+
+    // 0 owner-thread waits.
+    Check(grid.pendingContentReads == 0u, "FX9@async: the Grid reads no cell or row style of a row its model has not delivered");
+    Check(treeStepsOverReady == 0u, "FX9@async: no Tree step uses the content of more rows than its model answered Ready");
+    Check(grid.offThreadCalls == 0u && tree.offThreadCalls == 0u, "FX9@async: every model call is made on the owner thread");
+    // At most 1 re-request per arrival.
+    for (const Fx9::AsyncRowTally* tally : {&grid, &tree})
+    {
+        Check(tally->refusedArrivals == 0u, "FX9@async: every arrival carries the generation of its request and is accepted");
+        Check(tally->reRequestsOverArrivals == 0u && tally->reRequests <= tally->arrivals,
+              "FX9@async: at most one re-request per arrival, in every step and over the run");
+        Check(tally->requests <= tally->arrivals + tally->explainedRequests + tally->emptyRequests,
+              "FX9@async: requests <= arrivals + the scroll's requests + empty wants");
+    }
+    std::cout << "PASS W10.3 FX9 asynchronous rows gate\n";
 }
 
 [[nodiscard]] inline const Variant* FindFx3Variant(const wchar_t* text)
