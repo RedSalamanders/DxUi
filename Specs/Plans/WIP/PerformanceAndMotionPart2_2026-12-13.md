@@ -505,26 +505,38 @@ source file do not run at the same time.
         and not measured: one incremental publication of the `Grid`'s record per publication with a mark, which
         reads again the ready cells of the rows in view, of the selected rows and of the rows a client asked for.
         A narrower rule would need a model call from the notice.
-      - [ ] A `Grid` that leaves its host with a want outstanding calls its model (`RequestRows` with a count of
-        0), at a host teardown too (`Grid::PropagateHost`). The specification states that empty want; the header
-        keeps the model's lifetime with the caller until the control is destroyed. An application that destroys
-        its model before its window is then called on freed memory, the kind of call part 1 removed from the
-        `Grid`'s pointer leave. The `Tree` sends its empty want from `Tree::OnHidden` only, not at a removal
-        (read in the code on 18 December 2026; the review's finding named both controls, and no test shows it yet).
-        Decided by the developer on 18 December 2026: the empty want is sent only when the control is hidden. A
-        removal, a move to another host and a host teardown call nothing, and the model keeps the last want until
-        the control asks again. To do: the `Grid` change; tests for both controls (a removal and a teardown with
-        a want outstanding reach no model; attached again, the control asks again); the specification,
-        `docs/controls.md` and the header comments.
-      - [ ] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
+      - [x] A `Grid` that left its host with a want outstanding called its model (`RequestRows` with a count of
+        0), at a host teardown too (`Grid::PropagateHost`). The specification stated that empty want; the header
+        keeps the model's lifetime with the caller until the control is destroyed. An application that destroyed
+        its model before its window was then called on freed memory, the kind of call part 1 removed from the
+        `Grid`'s pointer leave. The `Tree` sent its empty want from `Tree::OnHidden` only, not at a removal.
+        Decided by the developer on 18 December 2026 ("Only when hidden"): the empty want is sent only when the
+        control is hidden. A removal, a move to another host and a host teardown call nothing, and the model keeps
+        the last want until the control asks again.
+        - Done: `Grid::PropagateHost` forgets the want, the held want, the placeholder episode, the pulse and the
+          placeholder rectangles, and calls nothing. `Tree::PropagateHost`, which reset nothing, does the same: a
+          `Tree` taken out of its host and put back never asked again, because the want it kept covered the rows in
+          view, and its pulse wake pointed at rectangles of the earlier layout.
+        - Tests, run by the author of the change: a removal reaches no model (the `Grid`'s check failed before the
+          change; the `Tree`'s passed already); a host `Detach`, a host destruction and a window that closes with
+          a want outstanding reach no model that the test marked gone (they pass with the change; the `Grid`'s
+          were not run apart on the earlier code); attached again and painted, the control sends one new want with
+          the current generation (the `Tree`'s check failed before the change). A hidden control still sends one
+          empty want, once (existing tests, unchanged).
+        - Not tested apart: a move to another host. It takes the same path as the removal.
+        - The specification, `docs/controls.md` and the header comments of both `RequestRows` say it.
+      - [x] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
         model order, plus the overscan, so a large collapsed group between two groups in view is asked whole. The
         specification promises the rows in view and one viewport on each side. Decided by the developer on 18
         December 2026 ("Yes, keep one range"): the request stays one range and the code does not change; a request
-        of several ranges would change the `RequestRows` contract. To do: the specification and
-        `docs/controls.md` state the limit (the range runs from the first to the last row in view in model order,
-        so the rows of a collapsed group between two groups in view are inside it) and tell a model that it may
-        load a large request in the order it likes. Written once the "only when hidden" change has landed, which
-        edits the same paragraphs.
+        of several ranges would change the `RequestRows` contract. Written on 18 December 2026: the
+        specification (the `Grid`'s Requests paragraph), `docs/controls.md` (with an example) and the header
+        comment of `IGridRowAvailability::RequestRows` state the limit (the range runs from the first to the last
+        row in view in model order, so the rows of a collapsed group between two groups in view are inside it) and
+        tell a model that it may load a want in the order it likes and answer in several calls. They also state
+        what the condition that sends a want does: the `Grid` does not ask again for a pending row inside its last
+        want (read in the code; no test of its own). The `Tree`'s paragraph says that its wants count visible rows,
+        so the children of a collapsed node are never inside one.
       - [x] A focused ready row that goes back to pending or fails announces its new name ("Loading",
         "Unavailable"), then its full name again when it returns: an eviction speaks twice for content that did
         not change. Kept as it is (decided by the conductor: the name says what the screen shows), now tested for
@@ -544,11 +556,17 @@ source file do not run at the same time.
       - [ ] A held want whose scroll offset no longer matches asks a wake already past until the next paint
         (`Grid::AdvanceRowAvailability`). Read again by the author of the corrections, not shown by a test (it
         needs a fast scroll fixture), not changed.
-      - [ ] The pulse step's repaint is not declared (found on 18 December 2026, read in the code, not tested):
-        `Grid::AdvanceRowAvailability` and the `Tree`'s same step give their declaration
+      - [x] The pulse step's repaint was not declared (found on 18 December 2026 by reading the code):
+        `Grid::AdvanceRowAvailability` and the `Tree`'s same step gave their declaration
         `ReportsOwnAccessibilityChanges(*this)`, which is false for both controls, while their comment says that
-        each invalidation is a declared one. By that reading each of the 20 pulse steps a second makes the next
-        publication a whole build while an assistive technology listens. To show with a test and to correct.
+        each invalidation is a declared one. Corrected: both steps declare their repaint.
+        `TestAccessibilityGridPulseStepIsADeclaredRepaint` and `TestAccessibilityTreePulseStepIsADeclaredRepaint`
+        run two pulse steps while a client listens, with a publication after each: before the correction 6
+        undeclared invalidations per step in the `Grid` and 14 in the `Tree`; after it, none. The whole build
+        expected from the reading was not seen: the tests counted 0 whole builds before the correction too, so the
+        correction makes the code agree with its comment and its counter, and no saving was measured.
+      - [ ] `Grid::InvalidateHoverRows` gives the same declaration (`ReportsOwnAccessibilityChanges(*this)`) for
+        a hover move over rows. Read, not tested, not changed. To show with a test of the same kind, then decide.
       - [x] The specification still said that the `Tree` has no asynchronous rows: corrected.
   - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
     arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
