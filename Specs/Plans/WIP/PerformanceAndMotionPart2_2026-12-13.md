@@ -194,18 +194,28 @@ source file do not run at the same time.
       pixels. `TestPopupShadowBakedInARegionFrameIsWhole` (the popup surface tests of the suite `Embedded`) guards
       it: a shadow first baked in a region frame whose rectangle lies far from the surface equals a fresh view's
       (0 pixels). It was seen failing with a bake emptied under such a clip. Run in Debug only so far.
-    - [ ] The seed, to decide by the developer: a named exception in the parity oracle, or nothing (a stated
-      limit). A bake on a context of its own is no longer a choice: in Debug the seed fails unchanged (4 pixels),
-      with the bake on a second device context of the same device (1 pixel) and with
+    - [x] The seed: a named exception in the parity oracle ("Name the exception", decided by the developer on 18
+      December 2026). A bake on a context of its own was no longer a choice: in Debug the seed fails unchanged (4
+      pixels), with the bake on a second device context of the same device (1 pixel) and with
       `ID2D1Device::ClearResources` first (12 pixels), so part 1's note that `ClearResources` makes it pass is not
       reproduced. In Release it passes unchanged and with the second context, and fails with `ClearResources`. Every
       difference is one level, in the window's first pixel column, at step 29 of the script `combo-popup-acrylic`
       on the window host on WARP, and the pixels move when unrelated code changes. The bake alone costs, in Release
       (median of 31 on a loaded machine, indicative): on WARP 372 µs, 531 with a second context, 796 after
       `ClearResources`; on the hardware adapter 187, 291 and 342. What `ClearResources` discards that the next
-      frame rebuilds was not identified. An exception can be narrow: that script, WARP, the shadow outside the
-      surface, at most 1 level on at most about 128 pixels; the oracle's list of known differences exists and is
-      empty today.
+      frame rebuilds was not identified.
+      The exception (`kWarpRetainedPopupShadowTail` in `Tests/Support/Support.Tests.IncrementalParity.h`) applies
+      only when the scene declares it (the window host scene, attached on WARP) and the script declares it and
+      names its open surface (`combo-popup-acrylic` alone), and then only when every differing pixel is at most 1
+      level apart in each channel, outside the open list's surface, no further than 96 DIP past its right and
+      bottom edges (the retained bitmap starts at the target's origin), and at most 128 pixels differ. It is
+      printed as a known difference, never hidden; controls and UI Automation are still compared; a difference it
+      does not cover says which condition failed. `TestParityShadowTailExemptionIsNarrow` (suite `Rendering`)
+      shows on synthetic frames that the same difference fails at two levels, on the surface, out of reach, on 129
+      pixels, without the declaration and without an open surface. Measured in Debug on the merged branch: the
+      seed replayed alone three times passes, each time with 1 pixel at (0,373), one level, 4 pixels above the
+      open surface (0,377)-(660,475); the script's two checked-in seeds show no difference and no exemption; the
+      embedded host declares nothing. The 96 DIP reach is a choice, not a measurement of the shadow's extent.
   - **Gate**:
     - [x] The 200 window seeds in Debug, run (18 December 2026: seeds `0x5EED1000` to `0x5EED10C7`, WARP, every
       window parity script but the three negative controls, four runners at once): 197 pass. `0x5EED103F` fails as
