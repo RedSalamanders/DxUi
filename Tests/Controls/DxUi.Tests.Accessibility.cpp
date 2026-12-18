@@ -12552,6 +12552,41 @@ void TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow()
     Require(recorded.events.empty(), std::format("with the focus elsewhere an arrival raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// An arrival of Grid rows in view declares its repaint and marks the Grid's name: the next publication re-reads the Grid from the
+// previous generation instead of building the whole window, and names the arrived rows by their cells.
+void TestAccessibilityGridArrivalInViewIsPublishedIncrementally()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "row 1 is pending");
+    fixture.window.PumpMessages(200u);
+    const DxUi::Detail::WorkCounterScope work;
+    const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+    model.SetState(0u, 3u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 3u, fixture.grid->GetRowRequestGeneration()), "rows 0 to 2 arrive");
+    fixture.window.PumpMessages(200u);
+    for (size_t row = 0u; row < 3u; ++row)
+    {
+        const std::optional<std::wstring> name = ReadPendingStringProperty(*fixture.Row(row).get(), UIA_NamePropertyId);
+        Require(name.has_value() && name->find(std::format(L"Row {} 0", row)) != std::wstring::npos,
+                std::format("arrived row {} is named by its cells", row).c_str());
+    }
+    const auto delta     = work.Delta().accessibility;
+    const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+    Require(built == 0u && delta.undeclaredInvalidations == 0u && delta.incrementalPublications >= 1u,
+            std::format("an arrival in view is published from the previous generation ({} marks, {} whole builds, {} incremental, {} undeclared "
+                        "invalidations)",
+                        delta.recordsMarked,
+                        built,
+                        delta.incrementalPublications,
+                        delta.undeclaredInvalidations)
+                .c_str());
+}
+
 // A failed-state text set on a Grid whose model is no availability is kept through a model change, as the pending-state text
 // is, and names the failed rows of the availability assigned later.
 void TestAccessibilityFailedStateTextOutlivesAPlainModel()
@@ -12909,6 +12944,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityOnDemandPendingGridCellReadsNothing);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
+    DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameOnlyInView);

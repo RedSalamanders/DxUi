@@ -6929,6 +6929,9 @@ void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t coun
         const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
         if (IsNonEmptyRect(visibleItemRect))
         {
+            // Declared: the name mark made below covers what this repaint changes for UI Automation, so the next publication
+            // stays incremental (one attestation covers one invalidation).
+            const AttestedInvalidation declared(&host);
             PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
             rowInView = true;
         }
