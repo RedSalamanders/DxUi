@@ -274,8 +274,89 @@ inline void TestTreePendingRowsOtherReaders()
     }
 }
 
+// Expanding row 0 publishes one pending child row of the model's own (id 900); the children (901 to 903) replace it later.
+class ExpandingPendingTreeDelegate final : public DxUi::ITreeDelegate
+{
+public:
+    void OnTreeToggleExpanded(uint64_t itemId, bool expanded) override
+    {
+        if (itemId != 100u || ! expanded || ! fixture)
+            return;
+        auto& rows          = fixture->model.rows;
+        rows[0].expanded    = true;
+        rows.insert(rows.begin() + 1, PendingTreeModel::Row{.id = 900u, .depth = 1u, .state = DxUi::ModelRowState::Pending});
+        ++expansions;
+        fixture->tree->NotifyDataChanged();
+    }
+    PendingTreeFixture* fixture = nullptr;
+    size_t expansions           = 0u;
+};
+
+inline void TestTreeExpandWithPendingChildren()
+{
+    using namespace DxUi;
+    PendingTreeFixture fixture(40u, ModelRowState::Ready);
+    fixture.model.rows[0].hasChildren = true;
+    ExpandingPendingTreeDelegate delegate;
+    delegate.fixture = &fixture;
+    fixture.tree->SetDelegate(&delegate);
+    fixture.tree->NotifyDataChanged();
+    fixture.tree->Paint(fixture.host);
+    Require(fixture.model.requests.empty(), "a Tree of ready rows asks for nothing");
+
+    Require(fixture.tree->RequestExpandedState(0u, true) && delegate.expansions == 1u, "the expand reaches the model");
+    Require(fixture.model.rows.size() == 41u && fixture.model.rows[1].id == 900u, "the model published its pending child");
+    const auto asksRow1 = [&] {
+        return std::ranges::count_if(fixture.model.requests, [&](const PendingTreeModel::Request& request) {
+            return request.first <= 1u && request.first + request.count > 1u && request.generation == fixture.tree->GetRowRequestGeneration();
+        });
+    };
+    // The rows' glide lands first (the clock is frozen otherwise), then two paints of the expanded rows.
+    for (uint64_t at = 1'050u; at <= 2'000u; at += 50u)
+    {
+        fixture.At(at);
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+    }
+    fixture.tree->Paint(fixture.host);
+    fixture.tree->Paint(fixture.host);
+    Require(asksRow1() == 1, std::format("the Tree asks for the pending child once ({} wants)", fixture.model.requests.size()).c_str());
+    fixture.At(2'200u);
+    static_cast<void>(fixture.host.DebugAnimationTickForTest(2'200u));
+    {
+        const Detail::WorkCounterScope work;
+        fixture.tree->Paint(fixture.host);
+        Require(work.Delta().lists.treePlaceholderRows == 1u, std::format("the pending child draws one placeholder ({})", work.Delta().lists.treePlaceholderRows).c_str());
+    }
+
+    // The focus, the selection and the first row in view, all below the pending child.
+    const std::optional<D2D1_RECT_F> top0 = fixture.tree->GetVisibleItemHitRect(0u);
+    const std::optional<D2D1_RECT_F> top1 = fixture.tree->GetVisibleItemHitRect(1u);
+    Require(top0.has_value() && top1.has_value(), "the first rows are in view");
+    fixture.tree->SetSelectedItemId(110u);
+    fixture.tree->SetFocusedItemId(110u);
+    fixture.tree->DebugSetVerticalScrollOffset(5.0 * (top1->top - top0->top));
+    fixture.tree->Paint(fixture.host);
+    const uint64_t firstIdBefore = fixture.model.rows[fixture.tree->GetFirstVisibleItemIndex()].id;
+
+    // The children arrive: the model replaces its pending row with three ready ones and publishes the change.
+    auto& rows = fixture.model.rows;
+    rows.erase(rows.begin() + 1);
+    for (uint64_t child = 0u; child < 3u; ++child)
+        rows.insert(rows.begin() + 1 + static_cast<ptrdiff_t>(child), PendingTreeModel::Row{.id = 901u + child, .depth = 1u});
+    fixture.tree->NotifyDataChanged();
+    fixture.tree->Paint(fixture.host);
+    Require(fixture.tree->GetSelectedItemId() == 110u && fixture.tree->GetFocusedItemId() == 110u, "focus and selection stay on their item");
+    Require(fixture.model.rows[fixture.tree->GetFirstVisibleItemIndex()].id == firstIdBefore, "the first row in view stays in view");
+    {
+        const Detail::WorkCounterScope work;
+        fixture.tree->Paint(fixture.host);
+        Require(work.Delta().lists.treePlaceholderRows == 0u, "no placeholder is left");
+    }
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreeExpandWithPendingChildren);
     DXUI_RUN_TEST(TestTreePendingRowsOtherReaders);
     DXUI_RUN_TEST(TestTreeAsyncRowsStateAndNotifications);
     DXUI_RUN_TEST(TestTreePendingRowsPaintPlaceholdersAndPulse);
