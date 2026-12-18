@@ -56,9 +56,12 @@ constexpr uint64_t kClockStartMs = 1'000'000u;
 
 struct NativeParityScene final
 {
-    static constexpr uint32_t kKnownDifferences = kNoKnownDifference;
+    // The window is attached on WARP, where the tail of a retained popup shadow differs by one level (W5.12): exempted
+    // only for a script that declares it too and names its open surface (ParityKnownDifference).
+    static constexpr bool kForceWarp            = true;
+    static constexpr uint32_t kKnownDifferences = kForceWarp ? kWarpRetainedPopupShadowTail : kNoKnownDifference;
     static constexpr bool kCrossStepCapture     = false;
-    AttachedHostWindow window{WindowHost::PresentationMode::HwndSwapChain, true};
+    AttachedHostWindow window{WindowHost::PresentationMode::HwndSwapChain, kForceWarp};
     std::array<Control*, kParitySlots> slots{};
     std::vector<std::shared_ptr<void>> models;
     bool dragging  = false;
@@ -273,6 +276,77 @@ void TestNativeIncrementalParityRichObjectsDetectsAWrongCarry()
     std::cout << "  native wrong-carry negative control: " << difference << '\n';
     Require(difference.starts_with("step 4 ") && difference.find("inside the first formula") != std::string::npos,
             "a formula carried under a wrong key differs from a fresh preparation at the edit inside it");
+}
+
+// W5.12: the one known difference the oracle exempts (kWarpRetainedPopupShadowTail) is narrow. On two synthetic frames with an
+// open surface at (20,20)-(40,40): a few pixels of the shadow's tail one level apart are exempted and reported; the same
+// difference fails when it is two levels, on the surface, beyond the shadow's reach, on too many pixels, not declared, or
+// without an open surface; and an exempted pixel difference hides no difference of the controls.
+void TestParityShadowTailExemptionIsNarrow()
+{
+    constexpr UINT kSide = 160u;
+    const auto frame     = []
+    {
+        ParityFrame made;
+        made.widthPx  = kSide;
+        made.heightPx = kSide;
+        made.dpi      = 96.0f;
+        made.bgra.assign(size_t{kSide} * kSide * 4u, uint8_t{0x80});
+        return made;
+    };
+    const auto touch = [](ParityFrame& made, UINT x, UINT y, int levels)
+    { made.bgra[(size_t{y} * kSide + x) * 4u + 1u] = static_cast<uint8_t>(0x80 + levels); };
+    const D2D1_RECT_F surface = D2D1::RectF(20.0f, 20.0f, 40.0f, 40.0f);
+    const ParityFrame fresh   = frame();
+    const auto compare        = [&](const ParityFrame& incremental, uint32_t declared, const D2D1_RECT_F* open, std::string& known)
+    { return FirstDifference(incremental, fresh, 0u, declared, &known, open); };
+    {
+        ParityFrame tail = frame();
+        for (UINT y = 60u; y < 64u; ++y)
+            touch(tail, 0u, y, 1);
+        std::string known;
+        const std::string difference = compare(tail, kWarpRetainedPopupShadowTail, &surface, known);
+        Require(difference.empty() && known.find("4 BGRA pixels differ by one level") != std::string::npos,
+                std::format("four tail pixels one level apart are exempted and reported: [{}] [{}]", difference, known).c_str());
+        std::cout << "  exempted: " << known << '\n';
+        std::string none;
+        Require(compare(tail, kNoKnownDifference, &surface, none).find("4 BGRA pixels differ") == 0u && none.empty(), "not declared: the tail fails");
+        Require(compare(tail, kWarpRetainedPopupShadowTail, nullptr, none).find("no open surface") != std::string::npos && none.empty(),
+                "no open surface: the tail fails");
+        ParityFrame moved = tail;
+        moved.controls.push_back({"root", "Panel", D2D1::RectF(0.0f, 0.0f, 1.0f, 1.0f), true, true, false, false});
+        ParityFrame freshWithControl = fresh;
+        freshWithControl.controls.push_back({"root", "Panel", D2D1::RectF(0.0f, 0.0f, 2.0f, 1.0f), true, true, false, false});
+        std::string exempted;
+        const std::string controls = FirstDifference(moved, freshWithControl, 0u, kWarpRetainedPopupShadowTail, &exempted, &surface);
+        Require(controls.find("control root") == 0u, std::format("an exempted pixel difference hides no control difference: [{}]", controls).c_str());
+    }
+    const auto fails = [&](const char* what, const char* reason, const auto& change)
+    {
+        ParityFrame incremental = frame();
+        change(incremental);
+        std::string known;
+        const std::string difference = compare(incremental, kWarpRetainedPopupShadowTail, &surface, known);
+        Require(known.empty() && difference.find(reason) != std::string::npos, std::format("{}: [{}] [{}]", what, difference, known).c_str());
+    };
+    fails("two levels fail", "more than one level", [&](ParityFrame& made) { touch(made, 0u, 60u, 2); });
+    fails("a pixel of the surface fails", "on the open surface", [&](ParityFrame& made) { touch(made, 30u, 30u, 1); });
+    fails("a pixel right of the shadow's reach fails", "beyond the shadow's reach", [&](ParityFrame& made) { touch(made, 140u, 30u, 1); });
+    fails("a pixel below the shadow's reach fails", "beyond the shadow's reach", [&](ParityFrame& made) { touch(made, 0u, 140u, 1); });
+    fails("more pixels than the limit fail",
+          "too many pixels differ",
+          [&](ParityFrame& made)
+    {
+        for (UINT y = 0u; y < 129u; ++y)
+            touch(made, 0u, y, 1);
+    });
+    fails("the limit and one pixel two levels apart fail",
+          "more than one level",
+          [&](ParityFrame& made)
+    {
+        for (UINT y = 0u; y < 100u; ++y)
+            touch(made, 0u, y, y == 99u ? 2 : 1);
+    });
 }
 
 // W2.2: the ComboBox popup's retained widths and placement against a fresh measurement, on the window host (where the
@@ -1097,7 +1171,8 @@ template <const PerformanceFixtures::Definition& Fixture> void RunFixtureParity(
             boundsOnlyA.uia         = boundsOnlyB.uia;
             Fail(std::format("bounds oracle, {} {}, step {} ({}): {}", Fixture.id, variantName, step, g_lastStep, FirstDifference(boundsOnlyA, boundsOnlyB)));
         }
-        if (std::string difference = FirstDifference(a, b, 0u, NativeParityScene::kKnownDifferences); ! difference.empty())
+        // No script here, so no known difference is declared by both the scene and a script: none is exempted.
+        if (std::string difference = FirstDifference(a, b); ! difference.empty())
         {
             Fail(std::format("incremental-versus-fresh oracle, {} {}, step {} ({}): {}", Fixture.id, variantName, step, g_lastStep, difference));
         }
@@ -1195,6 +1270,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityRichObjectsDetectsAWrongCarry);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichChunks);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichChunksDetectsAWrongOffset);
+    DXUI_RUN_TEST(TestParityShadowTailExemptionIsNarrow);
     DXUI_RUN_TEST(TestNativeIncrementalParityComboPopup);
     DXUI_RUN_TEST(TestFx10LiveResizeArrangesEveryBodyChild);
     DXUI_RUN_TEST(TestNativeIncrementalParityFx10LiveResize);
