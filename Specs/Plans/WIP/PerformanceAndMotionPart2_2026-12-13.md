@@ -186,14 +186,18 @@ source file do not run at the same time.
     `ID2D1Device::ClearResources` before the bake makes the seed pass. Dropping the backdrop cache, the popup
     surface cache or both changes nothing.
     Measured again on 18 December 2026 (receipt under `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.12/`):
-    - [x] The check that was unproven: no path bakes the retained shadow wrongly.
-      `EnsurePopupShadowBitmap` (`src/Controls/DxUi.cpp:1105`) is reached only for a blurred surface, under a world
-      that is a translation, on the cached path. A clip that is not the bake's own can be pushed at that moment (a
-      region rectangle's, a page transition's, a render effect's), and Direct2D does not apply a clip pushed on one
-      target to drawing into another: a fill of a second target under a pushed 8 by 8 clip covers 4,096 of 4,096
-      pixels. `TestPopupShadowBakedInARegionFrameIsWhole` (the popup surface tests of the suite `Embedded`) guards
-      it: a shadow first baked in a region frame whose rectangle lies far from the surface equals a fresh view's
-      (0 pixels). It was seen failing with a bake emptied under such a clip. Run in Debug only so far.
+    - [ ] The check that was unproven, "no path bakes the retained shadow wrongly": shown for a clip, open for a
+      layer. `EnsurePopupShadowBitmap` (`src/Controls/DxUi.cpp:1105`) is reached only for a blurred surface, under
+      a world that is a translation, on the cached path. A region rectangle's clip can be pushed at that moment,
+      and Direct2D does not apply a clip pushed on one target to drawing into another: a fill of a second target
+      under a pushed 8 by 8 clip covers 4,096 of 4,096 pixels. `TestPopupShadowBakedInARegionFrameIsWhole` (the
+      popup surface tests of the suite `Embedded`) guards it on the embedded host: a shadow first baked in a
+      region frame whose rectangle lies far from the surface equals a fresh view's (0 pixels). The worker saw it
+      fail with a bake emptied under such a clip (no file kept). Run in Debug only so far.
+      Open since the review of 18 December 2026: a fading page is painted under a layer, not a clip
+      (`SurfaceBackdropAccess::PushLayer`, called from `src/Controls/DxUi.PageTransition.cpp`); nothing probes a
+      bake under a pushed layer, and whether a popup surface can be painted under one is not shown. What a render
+      effect pushes was not read. The window host's region frames are covered by the parity scripts only.
     - [x] The seed: a named exception in the parity oracle ("Name the exception", decided by the developer on 18
       December 2026). A bake on a context of its own was no longer a choice: in Debug the seed fails unchanged (4
       pixels), with the bake on a second device context of the same device (1 pixel) and with
@@ -206,23 +210,40 @@ source file do not run at the same time.
       frame rebuilds was not identified.
       The exception (`kWarpRetainedPopupShadowTail` in `Tests/Support/Support.Tests.IncrementalParity.h`) applies
       only when the scene declares it (the window host scene, attached on WARP) and the script declares it and
-      names its open surface (`combo-popup-acrylic` alone), and then only when every differing pixel is at most 1
-      level apart in each channel, outside the open list's surface, no further than 96 DIP past its right and
-      bottom edges (the retained bitmap starts at the target's origin), and at most 128 pixels differ. It is
-      printed as a known difference, never hidden; controls and UI Automation are still compared; a difference it
-      does not cover says which condition failed. `TestParityShadowTailExemptionIsNarrow` (suite `Rendering`)
-      shows on synthetic frames that the same difference fails at two levels, on the surface, out of reach, on 129
-      pixels, without the declaration and without an open surface. Measured in Debug on the merged branch: the
-      seed replayed alone three times passes, each time with 1 pixel at (0,373), one level, 4 pixels above the
-      open surface (0,377)-(660,475); the script's two checked-in seeds show no difference and no exemption; the
-      embedded host declares nothing. The 96 DIP reach is a choice, not a measurement of the shadow's extent.
+      names its open surface with its corner radius (`combo-popup-acrylic` alone), and then only when every
+      differing pixel is at most 1 level apart in each channel, has its centre outside the rounded surface, lies no
+      further than 40 DIP from the surface's bounding rectangle on any side (three standard deviations of the
+      list's widest shadow blur, 12 DIP, and its 4 DIP offset), and at most 128 pixels differ. Every exempted frame
+      is counted and printed as a known difference; controls and UI Automation are still compared; a difference it
+      does not cover says which condition failed and at which pixel. What it can still hide: a fault of the window
+      host alone that leaves at most 128 pixels one level off within 40 DIP of the open list, in that script; the
+      embedded host runs the same script with no exception.
+      The first form of the rule, written the same day, was wrong and was corrected after the review: it took the
+      surface's bounding rectangle, so it refused the 4 pixels measured above (two of them lie in the list's
+      rounded bottom-left corner), and it accepted everything from the window's origin to 96 DIP past the list.
+      `TestParityShadowTailExemptionIsNarrow` (suite `Rendering`) shows the rule on synthetic frames at 96 and 192
+      DPI: one-level pixels next to each edge, in each rounded corner and at the reach on each side are exempted,
+      and 128 of them; the same difference fails on each edge and inside each corner of the surface, one pixel
+      beyond the reach on each side, at two levels, on 129 pixels, without the declaration and without an open
+      surface; a control difference still fails under an exempted one. That both the scene and the script must
+      declare it is checked at compile time.
+      Measured in Debug on the part 2 branch (receipt `named-exception-debug.txt`): the seed replayed alone three
+      times passes, each time with the known difference in 3 of 41 frames, first at step 29: 1 pixel at (0,373),
+      one level, 4 pixels above the open surface (0,377)-(660,475); the script's two checked-in seeds show no
+      difference and no exemption; the embedded host's combo popup tests pass and declare nothing. By arithmetic
+      the 4 pixels of the other build (column 0, rows 473 to 477) are outside the rounded surface; the 12 pixels
+      of the `ClearResources` build are not listed one by one, so they are not placed. Not run in Release or
+      under the sanitizer.
   - **Gate**:
     - [x] The 200 window seeds in Debug, run (18 December 2026: seeds `0x5EED1000` to `0x5EED10C7`, WARP, every
       window parity script but the three negative controls, four runners at once): 197 pass. `0x5EED103F` fails as
       above, also alone. `0x5EED102F` (`render-effects`, step 18, 2 pixels of one level) and `0x5EED1070`
       (`render-effects`, step 22, 985 pixels) failed once under that load and pass alone, not explained: they are
       in the list of tests seen failing once under load. No loop over the 200 seeds is checked in.
-    - [ ] A short third review.
+    - [x] A short third review (18 December 2026, by reading). Its findings on the exception are corrected above:
+      the rule refused a measured case, had no limit on two sides, its test missed several breaks, and only the
+      first exempted frame was printed. The bake under a layer is the open point above. The receipt now holds the
+      exception's runs.
     - [x] The focus-taking menu suites: `Menu`, `MenuResources` and `MenuResourceScaling` passed on a desktop on 14
       December 2026 (see the checks owed); `MenuTextLayoutResources` is still owed there.
   - **Needs**: nothing. **Size**: S.
@@ -237,19 +258,22 @@ source file do not run at the same time.
     stroke of the selected tab's border where its top-right arc meets the top edge. Direct2D alone reproduces it at
     every move from 58 device pixels down, where the border's top edge reaches device row 256: a position that is
     whole pixels only up to float rounding is rounded differently past a power of two (consistent with every
-    measurement, not proven as the mechanism). The `Checkbox` indicator corner under a slide is the same stroke
-    fault. A difference outside the named bounds now fails the test.
+    measurement, not proven as the mechanism). The `Checkbox` indicator corner under a slide is taken to be the
+    same stroke fault (part 1's probe, which is not checked in). A difference outside the named bounds now fails
+    the test.
     The test without the library, "Direct2D alone", exists since 18 December 2026
     (`TestDirect2DAloneDeviceDpiAgainstWorldScaleOnWarp` and `...OnHardware`, suite `Rendering`; receipt under
     `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/`). On a bare device context it draws the selected
     tab's border and fill, a `Checkbox` indicator border and a grayscale glyph run, each moved down by 0 to 130
     whole device pixels, and compares each with itself unmoved, shifted by the move: what the library test
     measures (`CompareRigid`). It draws both ways: DPI `s * 96` with the move in DIPs, and 96 DPI under the world
-    `[s 0 0 s 0 k]`. What it shows (Debug, run again on the merged branch):
+    `[s 0 0 s 0 k]`. What it shows (the receipt is the Release run; in Debug on the merged branch the test passed
+    and its tables were not kept):
     - On WARP the named difference is the rasterizer's own. At 150% the tab's border stroke differs from a move of
       58 pixels on (73 of 131 moves), in exactly the pixels 646 to 649 of row 198 that the library test names; at
-      125% and 175% it never does, and the fill alone never does. The two ways draw the same pixels, so the paint
-      at device scale is not the origin.
+      125% and 175% it never does, and the fill alone never does. For the tab the two ways draw the same pixels at
+      every move, so the paint at device scale is not the origin; for the `Checkbox` indicator they differ at 175%
+      in 3 of the 131 moves (57 to 121, 11 pixels).
     - On the hardware adapter the test picks on this machine (AMD Radeon), no stroke differs at any move: the
       named differences are WARP's there. Not measured on the RTX 5080.
     - A grayscale glyph run is rigid at every move with the pixel scale in the world, and is not with the move in
@@ -266,7 +290,13 @@ source file do not run at the same time.
     Corrected on 18 December 2026: this plan first asked to compare the two ways with each other, which says
     nothing about the cause (part 1 had measured them identical for a stroke). Widening the device-scale paint to
     `ScrollPanel` content is NOT decided: the developer wants numbers first.
-  - **Gate**: gallery captures; a short review. Known and told, kept as stated limits: inside a sliding parent a
+  - **Gate**: gallery captures. The short review is done (18 December 2026, by reading): a test comment said the
+    two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
+    test: it would not notice that WARP stops producing the named differences while the library test keeps their
+    names; it does not assert that a glyph run moved in DIPs is not rigid, nor that the two ways agree; it writes
+    out the library's geometry by hand and uses no library object, so a change of the library's tab or indicator
+    geometry goes unnoticed; it draws single primitives over every move from 0 to 130, where the library test
+    slides a themed scene to three places. Known and told, kept as stated limits: inside a sliding parent a
     scaled control is antialiased differently; application paint code written before this change draws wrongly under
     a translated ancestor in three cases.
   - **Needs**: nothing. **Size**: S.
