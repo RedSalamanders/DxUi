@@ -1533,7 +1533,8 @@ public:
 
     [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept = 0;
     // The rows the Grid wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer comes
-    // later through Grid::NotifyRowStatesChanged with this generation, never from inside this call.
+    // later through Grid::NotifyRowStatesChanged, never from inside this call, with the generation of the Grid's latest
+    // want (Grid::GetRowRequestGeneration(): this generation unless the data changed since).
     virtual void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept = 0;
 };
 
@@ -1703,7 +1704,8 @@ public:
 
     [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstVisibleIndex, size_t maxCount) const noexcept = 0;
     // The visible rows the Tree wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer
-    // comes later through Tree::NotifyRowStatesChanged with this generation, never from inside this call.
+    // comes later through Tree::NotifyRowStatesChanged, never from inside this call, with the generation of the Tree's
+    // latest want (Tree::GetRowRequestGeneration(): this generation unless the data changed since).
     virtual void RequestRows(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept = 0;
 };
 
@@ -6288,9 +6290,12 @@ public:
         return _model;
     }
     // W10.3, for a model that is also an ITreeRowAvailability (found once by SetModel). Visible rows [firstVisibleIndex,
-    // firstVisibleIndex + count) changed state (arrived, failed, or evicted back to pending) for `generation`: repaints the
-    // tree and reads nothing. False, with nothing done, for another generation, a model that is not an ITreeRowAvailability,
-    // or a call from another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
+    // firstVisibleIndex + count) changed state (arrived, failed, or evicted back to pending) for `generation`, the Tree's
+    // latest (GetRowRequestGeneration()): marks the Tree's UI Automation record, repaints the tree when the range meets the
+    // rows in view (or during an expansion glide), begins the hide of the hovered row's tooltip when that row is in the
+    // range, and calls nothing on the model. False, with nothing done, for another generation, a model that is not an
+    // ITreeRowAvailability, or a call from another thread than the one that assigned the model (refused with
+    // ERROR_INVALID_THREAD_ID and reported).
     bool NotifyRowStatesChanged(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept;
     // The generation the Tree's row requests carry now: it moves with every model assignment, delegate assignment and published
     // data change.
@@ -6801,9 +6806,12 @@ public:
         return _modelAssignment;
     }
     // W10.3, for a model that is also an IGridRowAvailability (found once by SetModel). Rows [firstRow, firstRow + count)
-    // changed state (arrived, failed, or evicted back to pending) for `generation`: repaints those of them in view and reads
-    // nothing. False, with nothing done, for another generation, a model that is not an IGridRowAvailability, or a call from
-    // another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
+    // changed state (arrived, failed, or evicted back to pending) for `generation`, the Grid's latest
+    // (GetRowRequestGeneration()): marks the Grid's UI Automation record, repaints those of them in view, begins the hide of
+    // the hovered row's tooltip and ends a keyboard inspection of the focused row when that row is among them. It reads no
+    // row's state or content; it may ask the model for the row count, the groups and, while an inspection is open, the
+    // focused row's index. False, with nothing done, for another generation, a model that is not an IGridRowAvailability,
+    // or a call from another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
     bool NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t generation) noexcept;
     // The generation the Grid's row requests carry now: it moves with every model assignment and published data change.
     [[nodiscard]] uint64_t GetRowRequestGeneration() const noexcept
