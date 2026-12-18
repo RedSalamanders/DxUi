@@ -2226,9 +2226,9 @@ The bounded math parser supports one `\over`, `\atop`, `\choose`, `\brace` or `\
 
 The bounded retained-geometry component is functionally qualified:
 PreparedDocumentLayout stages immutable projection clones and DirectWrite chunks
-jointly. Geometry chunks target 1,024 source units at physical-line boundaries;
-127 chunk slots plus one optional whole-layout compatibility slot cap published
-layouts at 128, with bounded compaction before further chunk allocation.
+jointly. Geometry chunks ordinarily target 1,024 source units at physical-line boundaries.
+At larger source lengths, the target grows enough for compact plans to fit the same 127 chunk
+slots. One optional whole-layout compatibility slot keeps the published layout cap at 128.
 Source edits make geometry unavailable immediately while retaining old chunks
 for owner-thread reuse. Full retirement discards the active graph. Options,
 factory identity, source identity/change interval and mode govern reuse; equal
@@ -2891,9 +2891,13 @@ In Rich view, a Backspace at that boundary can arrive before preparation for a
 preceding grapheme deletion. When the source change is a tracked deletion confined
 to the heading's first body line, the editor preserves the structural Backspace.
 It validates the retained heading against the source change and applies the
-marker edits to the exact current revision. A deletion that empties the title
-followed by Backspace leaves an ordinary editing line. Explicit source editing
-and source fallback continue to use their visible source ranges. A Ctrl word deletion can reuse the
+marker edits to the exact current revision. Erasing all visible ATX title
+content removes its opening and closing heading markers in the same edit.
+Preserve the enclosing prefix and physical line ending. Delete at a plain
+paragraph's end can join the following ATX sibling and preserve its authored
+inline formatting. Undo restores the original direction of the selection.
+Explicit source editing and source fallback use their visible source ranges.
+A Ctrl word deletion can reuse the
 retained inline ownership after an exact tracked visible erasure. It is a single edit and removes
 formatting delimiters when their visible body becomes empty.
 

@@ -4,6 +4,7 @@
 #include <array>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace DxUi::RichText
 {
@@ -347,6 +348,55 @@ private:
     friend class MarkdownParser;
     friend struct Detail::MarkdownSyntaxAccess;
 };
+
+enum class YamlMetadataKind : std::uint8_t
+{
+    Mapping,
+    Sequence,
+    String,
+    Integer,
+    Real,
+    Boolean,
+    Null,
+    Tagged,
+};
+struct YamlMetadataNode
+{
+    YamlMetadataKind kind{};
+    MarkdownRange source;
+    std::wstring scalar;
+    // Mapping children alternate key and value. Aliases refer to the original
+    // node and can form cycles. There is no recursive expansion.
+    std::vector<std::size_t> children = std::vector<std::size_t>(0u);
+};
+class YamlFrontMatter
+{
+public:
+    [[nodiscard]] MarkdownRange Source() const noexcept
+    {
+        return _source;
+    }
+    [[nodiscard]] const YamlMetadataNode* Root() const noexcept
+    {
+        return Node(0u);
+    }
+    [[nodiscard]] const YamlMetadataNode* Node(std::size_t index) const noexcept
+    {
+        return index < _nodes.size() ? &_nodes[index] : nullptr;
+    }
+    [[nodiscard]] const YamlMetadataNode* Member(const YamlMetadataNode* mapping, std::wstring_view key) const noexcept;
+
+private:
+    friend SourceResult TryReadYamlFrontMatter(const MarkdownSyntax& syntax, std::optional<YamlFrontMatter>& output);
+    MarkdownRange _source;
+    std::vector<YamlMetadataNode> _nodes = std::vector<YamlMetadataNode>(0u);
+};
+// Read the complete leading YAML already admitted by the Markdown parser.
+// No YAML block clears output. A malformed or refused block preserves output.
+// Source ranges refer to the exact syntax snapshot, including UTF-16 offsets
+// after non-ASCII text. A collection with an implicit start uses the YAML body
+// range. Scalars have decoded text and their YAML core type.
+[[nodiscard]] SourceResult TryReadYamlFrontMatter(const MarkdownSyntax& syntax, std::optional<YamlFrontMatter>& output);
 
 enum class MarkdownPreparationStatus
 {

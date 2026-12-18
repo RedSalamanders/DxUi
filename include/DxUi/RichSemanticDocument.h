@@ -2,6 +2,7 @@
 #include <DxUi/RichAccessibilityText.h>
 #include <DxUi/RichMarkdown.h>
 #include <DxUi/RichSemantic.h>
+#include <DxUi/RichTextPresentation.h>
 #include <optional>
 
 namespace DxUi::RichText
@@ -275,6 +276,7 @@ public:
     // Changed immutable labels retire pending/published semantics. Held documents
     // remain immutable; source and the next Begin request are otherwise unchanged.
     void SetAccessibilityLabels(std::shared_ptr<const AccessibilityLabels> labels) noexcept;
+    void SetPaperHeading(std::shared_ptr<const PaperHeading> paperHeading) noexcept;
     void SetSoftBreakPolicy(SoftBreakPolicy policy);
     [[nodiscard]] SourceResult TrySetSoftBreakPolicy(SoftBreakPolicy policy);
     const std::shared_ptr<const AccessibilityLabels>& AccessibilityLabelSet() const noexcept
@@ -309,6 +311,7 @@ private:
     std::unique_ptr<Preparation> _next;
     std::shared_ptr<const SemanticDocument> _published;
     std::shared_ptr<const AccessibilityLabels> _labels;
+    std::shared_ptr<const PaperHeading> _paperHeading;
     SoftBreakPolicy _softBreakPolicy = SoftBreakPolicy::Space;
     friend struct Detail::SemanticExtensionAccess;
 };

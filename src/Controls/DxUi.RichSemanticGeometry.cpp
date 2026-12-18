@@ -6,6 +6,7 @@
 #include "DxUi.RichCodeLayoutCache.h"
 #include "DxUi.RichImageResources.h"
 #include "DxUi.RichLayoutOptions.h"
+#include "DxUi.RichPageFlow.h"
 #include "DxUi.SemanticExtensions.h"
 #include "DxUi.TextWindow.h"
 #include "Support/CountedCreation.h"
@@ -1141,6 +1142,11 @@ struct PreparedSemanticGeometry::State
           bounds(document->Elements().size()),
           sourceLines(0u) // Fallible size constructor: MSVC Debug's noexcept default allocates an iterator proxy.
     {
+        if (options.paper)
+        {
+            options.widthDip = options.paper->WidthFor(false);
+            wideDisplay      = document->Map().ToDisplay(options.paper->wideUntil);
+        }
         width      = options.widthDip;
         hasScripts = std::ranges::any_of(document->Runs(), [](const auto& run) { return (run.flags & (Superscript | Subscript)) != 0u; });
         if (hasScripts)
@@ -1214,6 +1220,74 @@ struct PreparedSemanticGeometry::State
     std::vector<std::size_t> nodeElements;
     std::vector<std::optional<D2D1_RECT_F>> bounds;
     std::vector<std::pair<std::size_t, std::size_t>> sourceLines;
+    std::unique_ptr<PaperFlow> paper;
+    std::size_t wideDisplay{};
+    [[nodiscard]] float WidthFor(std::size_t display) const noexcept
+    {
+        return options.paper ? options.paper->WidthFor(display < wideDisplay) : options.widthDip;
+    }
+
+    void BuildPaperFlow()
+    {
+        if (! options.paper)
+            return;
+        std::vector<PaperBand> bands(0u);
+        bands.reserve(boxes.size());
+        for (const auto& box : boxes)
+        {
+            if (box->markerOnly)
+                continue;
+            const auto wide = box->paragraph.display.first < wideDisplay;
+            if (box->paragraph.heading)
+            {
+                if (box->height > 0.f)
+                    bands.push_back({box->y, box->y + box->height, wide, true});
+                continue;
+            }
+            auto top         = box->y;
+            const auto first = bands.size();
+            for (const auto& line : PreparedLayoutAccess::LineMetrics(box->layout))
+            {
+                const auto bottom = top + line.height;
+                if (bottom > top)
+                    bands.push_back({top, bottom, wide, false});
+                top = bottom;
+            }
+            if (bands.size() > first)
+                bands.back().bottom = (std::max)(bands.back().bottom, box->y + box->height);
+            else if (box->height > 0.f)
+                bands.push_back({box->y, box->y + box->height, wide, false});
+        }
+        const auto elements = document->Elements();
+        for (std::size_t index = 0u; index < elements.size(); ++index)
+        {
+            if (! bounds[index])
+                continue;
+            const auto& element = elements[index];
+            if (element.role != SemanticRole::Row && element.role != SemanticRole::Diagram && element.role != SemanticRole::Image &&
+                element.role != SemanticRole::Math)
+                continue;
+            const auto& frame = *bounds[index];
+            if (frame.bottom > frame.top)
+                bands.push_back({frame.top, frame.bottom, element.display.first < wideDisplay, false});
+        }
+        std::ranges::sort(bands, {}, &PaperBand::top);
+        std::size_t merged{};
+        for (const auto band : bands)
+        {
+            if (merged && band.top < bands[merged - 1u].bottom)
+            {
+                auto& previous        = bands[merged - 1u];
+                previous.bottom       = (std::max)(previous.bottom, band.bottom);
+                previous.keepWithNext = previous.keepWithNext || band.keepWithNext;
+            }
+            else
+                bands[merged++] = band;
+        }
+        auto pages = std::make_unique<PaperFlow>(*options.paper);
+        pages->Prepare(std::span(bands).first(merged));
+        paper = std::move(pages);
+    }
     // The hover index of this generation, built once when the state is published: titles (link, image and abbreviation
     // titles, minus an expanded source owner) and hover-underlined links (links, footnote references and backlinks).
     HoverSpanIndex hoverTitles, hoverLinks;
@@ -1525,7 +1599,9 @@ struct PreparedSemanticGeometry::Preparation
         const auto found   = std::ranges::find_if(runs, [&](const auto& run) { return run.start <= position && position - run.start < run.length; });
         const auto flags   = found == runs.end() ? 0u : found->flags;
         const auto heading = found == runs.end() ? 0u : found->heading;
-        const auto& family = (flags & Code) ? options.codeFontFamily : options.fontFamily;
+        const auto& family = (flags & Code)                                   ? options.codeFontFamily
+                             : heading && ! options.headingFontFamily.empty() ? options.headingFontFamily
+                                                                              : options.fontFamily;
         float size         = (flags & Code) && options.codeFontSizeDip > 0.f ? options.codeFontSizeDip : options.fontSizeDip;
         if (heading)
             size = options.headingFontSizeDip[heading - 1u] > 0.f ? options.headingFontSizeDip[heading - 1u]
@@ -2238,8 +2314,9 @@ struct PreparedSemanticGeometry::Preparation
         {
             const auto baseIndent = static_cast<float>(std::min(sizing.firstContent.indent, 64u)) *
                                     (state->options.semanticSpacing ? state->options.semanticSpacing->containerIndentDip : 16.0f);
-            sizing.indent         = std::min(state->options.widthDip - 1.0f, baseIndent + Gutter(sizing.firstContent));
-            const auto outerWidth = state->options.widthDip - sizing.indent;
+            const auto tableWidth = state->WidthFor(sizing.firstContent.display.first);
+            sizing.indent         = std::min(tableWidth - 1.0f, baseIndent + Gutter(sizing.firstContent));
+            const auto outerWidth = tableWidth - sizing.indent;
             const auto available  = std::max(1.0f, outerWidth - 2.0f * QuoteInset(sizing.firstContent, outerWidth));
             if (! std::isfinite(sizing.preferredTotal) || sizing.preferredTotal <= 0.0f || ! std::isfinite(sizing.minimumTotal) || sizing.minimumTotal <= 0.0f)
             {
@@ -2402,13 +2479,20 @@ struct PreparedSemanticGeometry::Preparation
         }
         const float baseIndent =
             static_cast<float>(std::min(content.indent, 64u)) * (next.options.semanticSpacing ? next.options.semanticSpacing->containerIndentDip : 16.0f);
-        const float indent       = std::min(next.options.widthDip - 1.0f, baseIndent + Gutter(content));
-        const float quoteInset   = QuoteInset(content, next.options.widthDip - indent);
+        const auto flowWidth     = next.WidthFor(content.display.first);
+        const float indent       = std::min(flowWidth - 1.0f, baseIndent + Gutter(content));
+        const float quoteInset   = QuoteInset(content, flowWidth - indent);
         box->x                   = (rtl ? 0.0f : indent) + quoteInset;
         box->y                   = y;
-        box->width               = next.options.widthDip - indent - 2.0f * quoteInset;
+        box->width               = flowWidth - indent - 2.0f * quoteInset;
         LayoutOptions options    = next.options;
         options.readingDirection = paragraphDirection;
+        if (options.paperHeading && content.heading && content.syntaxNode != MarkdownNoNode &&
+            next.document->Syntax()->Nodes()[content.syntaxNode].block.kind == MarkdownBlockKind::FrontMatter)
+        {
+            options.headingFontSizeDip[0] = 24.f;
+            options.headingFontFamily     = options.paperHeading->titleFontFamily;
+        }
         if (table)
         {
             if (! content.columns || content.column >= content.columns)
@@ -2831,7 +2915,7 @@ struct PreparedSemanticGeometry::Preparation
         if (content.markerOwner != MarkdownNoNode && ! split && consumeParagraph)
         {
             const auto [left, width] = PreparedLayoutAccess::HorizontalTextBounds(box->layout);
-            const auto actualLeft    = rtl ? next.options.widthDip - indent - quoteInset : indent + quoteInset - width;
+            const auto actualLeft    = rtl ? flowWidth - indent - quoteInset : indent + quoteInset - width;
             box->x                   = actualLeft - left;
             box->width               = width;
             box->frame               = D2D1::RectF(actualLeft, box->y, actualLeft + width, box->y + box->height);
@@ -2851,7 +2935,7 @@ struct PreparedSemanticGeometry::Preparation
             box->y                     = y + baseline - bodyBaseline;
             box->frame.top             = box->y;
             box->frame.bottom          = box->y + box->height;
-            const auto actualLeft      = rtl ? next.options.widthDip - indent - quoteInset : indent + quoteInset - width;
+            const auto actualLeft      = rtl ? flowWidth - indent - quoteInset : indent + quoteInset - width;
             marker->x                  = actualLeft - left;
             marker->width              = width;
             marker->frame              = D2D1::RectF(actualLeft, marker->y, actualLeft + width, marker->y + marker->height);
@@ -2974,6 +3058,7 @@ LayoutPreparationStatus PreparedSemanticGeometry::Begin(IDWriteFactory* factory,
         ! std::isfinite(options.diagramLabelWidthDip) || options.diagramLabelWidthDip < 0.f || options.diagramLabelWidthDip > 4096.f ||
         (options.diagramLabelWidthDip > 0.f && options.diagramLabelWidthDip < 1.f) || ! validSpacing(options.paragraphSpacingAfterLines, 4.0f) ||
         ! validSpacing(options.listItemSpacingDip, 256.0f) || (options.semanticSpacing && ! options.semanticSpacing->IsValid()) ||
+        (options.paper && (! options.paper->IsValid() || ! IsEditBoundary(document->Syntax()->Source(), options.paper->wideUntil))) ||
         (options.markdownPresentation != MarkdownPresentationStyle::Default && options.markdownPresentation != MarkdownPresentationStyle::Subtle))
     {
         _beginResult = E_INVALIDARG;
@@ -3890,6 +3975,7 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     return result;
                 }
                 work.state->BuildHoverIndex();
+                work.state->BuildPaperFlow();
                 work.state->tableSizing = std::move(work.tableSizing); // Carried by the next preparation (W7.5).
                 _state                  = std::move(work.state);
                 if (_codeLayouts)
@@ -3961,11 +4047,34 @@ std::uint64_t PreparedSemanticGeometry::Revision() const noexcept
 }
 float PreparedSemanticGeometry::Height() const noexcept
 {
-    return _state ? _state->height : 0.0f;
+    return ! _state ? 0.f : _state->paper ? _state->paper->Height() : _state->height;
 }
 float PreparedSemanticGeometry::Width() const noexcept
 {
-    return _state ? _state->width : 0.0f;
+    return ! _state ? 0.f : _state->paper ? _state->paper->Width() : _state->width;
+}
+bool PreparedSemanticGeometry::Paged() const noexcept
+{
+    return Ready() && static_cast<bool>(_state->paper);
+}
+std::optional<PreparedPaperPages> PreparedSemanticGeometry::PaperPages() const noexcept
+{
+    if (! Paged())
+        return std::nullopt;
+    const auto& paper = *_state->paper;
+    return PreparedPaperPages{paper.PageCount(), paper.Width(), paper.PageHeight(), paper.Stride()};
+}
+void PreparedSemanticGeometry::DrawPageOutlines(ID2D1RenderTarget& target, ID2D1Brush* border, D2D1_POINT_2F origin, float top, float bottom) const noexcept
+{
+    if (! border || ! Paged())
+        return;
+    const auto& paper = *_state->paper;
+    const auto last   = paper.PageAt(bottom);
+    for (auto page = paper.PageAt(top); page <= last; ++page)
+    {
+        const auto start = paper.PageTop(page) + origin.y;
+        target.DrawRectangle({origin.x, start, origin.x + paper.Width(), start + paper.PageHeight()}, border);
+    }
 }
 bool PreparedSemanticGeometry::HasMarkedText() const noexcept
 {
@@ -4076,7 +4185,7 @@ HRESULT PreparedSemanticGeometry::TryCaret(std::size_t offset, CaretGeometry& ou
         return hr;
     result.x += box.x;
     result.y += box.y;
-    output = result;
+    output = state.paper ? state.paper->Place(result) : result;
     return S_OK;
 }
 CaretGeometry PreparedSemanticGeometry::Caret(std::size_t offset) const
@@ -4094,7 +4203,13 @@ HRESULT PreparedSemanticGeometry::TryHitTest(float x, float y, Hit& output) cons
         return E_UNEXPECTED;
     if (! std::isfinite(x) || ! std::isfinite(y) || _state->boxes.empty())
         return E_INVALIDARG;
-    const auto& state  = *_state;
+    const auto& state = *_state;
+    if (state.paper)
+    {
+        const auto flow = state.paper->Hit(x, y);
+        x               = flow.x;
+        y               = flow.y;
+    }
     const auto& chosen = *state.boxes[state.NearestBox(x, y)];
     Hit hit{};
     const HRESULT hr = chosen.layout.TryHitTest(x - chosen.x, y - chosen.y, hit);
@@ -4114,6 +4229,21 @@ Hit PreparedSemanticGeometry::HitTest(float x, float y) const
     return result;
 }
 HRESULT PreparedSemanticGeometry::TrySourceCaret(std::size_t source, std::size_t site, CaretGeometry& output, CaretAffinity affinity) const
+{
+    const auto hr = TryFlowCaret(source, site, output, affinity);
+    if (SUCCEEDED(hr) && _state->paper)
+        output = _state->paper->Place(output);
+    return hr;
+}
+CaretGeometry PreparedSemanticGeometry::FlowCaret(std::size_t source, std::size_t site, CaretAffinity affinity) const
+{
+    CaretGeometry result{};
+    const auto hr = TryFlowCaret(source, site, result, affinity);
+    if (FAILED(hr))
+        Failure::FailContract(hr);
+    return result;
+}
+HRESULT PreparedSemanticGeometry::TryFlowCaret(std::size_t source, std::size_t site, CaretGeometry& output, CaretAffinity affinity) const
 {
     const Failure::Scope failureScope;
     if (! Ready())
@@ -4153,6 +4283,12 @@ HRESULT PreparedSemanticGeometry::TryHitTestSource(float x, float y, SourceCaret
     if (! std::isfinite(x) || ! std::isfinite(y) || _state->boxes.empty())
         return E_INVALIDARG;
     const auto& state = *_state;
+    if (state.paper)
+    {
+        const auto flow = state.paper->Hit(x, y);
+        x               = flow.x;
+        y               = flow.y;
+    }
     return state.TryHitSourceBox(state.NearestBox(x, y), x, y, output);
 }
 SourceCaretHit PreparedSemanticGeometry::HitTestSource(float x, float y) const
@@ -4176,7 +4312,7 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(
         return E_INVALIDARG;
     const auto index = state.SourceBox(source, site);
     CaretGeometry caret{};
-    HRESULT hr = TrySourceCaret(source, index, caret, affinity);
+    HRESULT hr = TryFlowCaret(source, index, caret, affinity);
     if (FAILED(hr))
         return hr;
     SourceCaretHit result{source, index, affinity};
@@ -4204,7 +4340,7 @@ HRESULT PreparedSemanticGeometry::TryAdjacentSourceLine(
                 if (FAILED(hr))
                     return hr;
                 CaretGeometry candidate{};
-                hr = TrySourceCaret(hit.position, hit.site, candidate, hit.affinity);
+                hr = TryFlowCaret(hit.position, hit.site, candidate, hit.affinity);
                 if (FAILED(hr))
                     return hr;
                 const auto distance = down ? candidate.y - caret.y : caret.y - candidate.y;
@@ -4457,6 +4593,9 @@ std::size_t PreparedSemanticGeometry::SiteForSource(std::size_t source, std::siz
 }
 HRESULT PreparedSemanticGeometry::TryVisibleSourceRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
 {
+    if (Paged() && std::isfinite(top) && std::isfinite(bottom) && top <= bottom)
+        return _state->paper->VisibleRange(
+            top, bottom, [&](float first, float last, auto& range) { return VisibleSourceRangeOf(first, last, range, false); }, output);
     return VisibleSourceRangeOf(top, bottom, output, false);
 }
 HRESULT PreparedSemanticGeometry::TryVisibleSourceRangeByFullScan(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
@@ -4581,7 +4720,10 @@ HRESULT PreparedSemanticGeometry::TryRange(std::size_t first, std::size_t last, 
     const Failure::Scope failureScope;
     if (! Ready())
         return E_UNEXPECTED;
-    return TryRangeFromState(*_state, first, last, output);
+    const auto hr = TryRangeFromState(*_state, first, last, output);
+    if (SUCCEEDED(hr) && _state->paper)
+        _state->paper->Place(output);
+    return hr;
 }
 std::vector<D2D1_RECT_F> PreparedSemanticGeometry::Range(std::size_t first, std::size_t last) const
 {
@@ -4610,6 +4752,8 @@ HRESULT PreparedSemanticGeometry::TrySourceRange(MarkdownRange source, std::vect
         for (const auto& rectangle : rectangles)
             result.push_back(rectangle);
     }
+    if (state.paper)
+        state.paper->Place(result);
     output.swap(result);
     return S_OK;
 }
@@ -4633,6 +4777,8 @@ HRESULT PreparedSemanticGeometry::TryElementBounds(std::size_t element, std::opt
     if (element >= _state->bounds.size())
         return E_INVALIDARG;
     output = _state->bounds[element];
+    if (output && _state->paper)
+        output = _state->paper->Extent(*output);
     return S_OK;
 }
 HRESULT PreparedSemanticGeometry::RecordDiagram(
@@ -4872,6 +5018,9 @@ std::size_t PreparedSemanticGeometry::LineBoundary(std::size_t offset, bool end)
 }
 HRESULT PreparedSemanticGeometry::TryVisibleRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
 {
+    if (Paged() && std::isfinite(top) && std::isfinite(bottom) && top <= bottom)
+        return _state->paper->VisibleRange(
+            top, bottom, [&](float first, float last, auto& range) { return VisibleRangeOf(first, last, range, false); }, output);
     return VisibleRangeOf(top, bottom, output, false);
 }
 HRESULT PreparedSemanticGeometry::TryVisibleRangeByFullScan(float top, float bottom, std::pair<std::size_t, std::size_t>& output) const
@@ -4967,6 +5116,77 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                                           ID2D1Brush* propertiesInk,
                                           bool diagramContentInk,
                                           ID2D1Brush* diagramLabelFill) const
+{
+    if (! Paged())
+        return TryDrawFlow(target,
+                           text,
+                           decoration,
+                           origin,
+                           top,
+                           bottom,
+                           fill,
+                           imageOpacity,
+                           links,
+                           quoteFill,
+                           diagramColors,
+                           calloutAccent,
+                           propertiesInk,
+                           diagramContentInk,
+                           diagramLabelFill);
+    if (! target || ! text || ! decoration || ! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
+        return E_INVALIDARG;
+    HRESULT result = S_OK;
+    D2D1_MATRIX_3X2_F saved{};
+    target->GetTransform(&saved);
+    _state->paper->VisitVisible(top,
+                                bottom,
+                                [&](const PaperSpan& span, float first, float last)
+    {
+        if (FAILED(result))
+            return;
+        const auto bounds = span.bounds;
+        target->PushAxisAlignedClip({origin.x + bounds.left, origin.y + bounds.top, origin.x + bounds.right, origin.y + bounds.bottom},
+                                    D2D1_ANTIALIAS_MODE_ALIASED);
+        const auto restore = wil::scope_exit([&]() noexcept
+        {
+            target->SetTransform(saved);
+            target->PopAxisAlignedClip();
+        });
+        target->SetTransform(D2D1::Matrix3x2F::Scale(span.scale, span.scale) *
+                             D2D1::Matrix3x2F::Translation(origin.x + bounds.left, origin.y + bounds.top - span.scale * span.top) * saved);
+        result = TryDrawFlow(target,
+                             text,
+                             decoration,
+                             {},
+                             first,
+                             last,
+                             fill,
+                             imageOpacity,
+                             links,
+                             quoteFill,
+                             diagramColors,
+                             calloutAccent,
+                             propertiesInk,
+                             diagramContentInk,
+                             diagramLabelFill);
+    });
+    return result;
+}
+HRESULT PreparedSemanticGeometry::TryDrawFlow(ID2D1RenderTarget* target,
+                                              ID2D1Brush* text,
+                                              ID2D1Brush* decoration,
+                                              D2D1_POINT_2F origin,
+                                              float top,
+                                              float bottom,
+                                              ID2D1Brush* fill,
+                                              float imageOpacity,
+                                              const LinkDrawing* links,
+                                              ID2D1Brush* quoteFill,
+                                              const DiagramColorContext* diagramColors,
+                                              ID2D1Brush* calloutAccent,
+                                              ID2D1Brush* propertiesInk,
+                                              bool diagramContentInk,
+                                              ID2D1Brush* diagramLabelFill) const
 {
     const Failure::Scope failureScope;
     if (! Ready())

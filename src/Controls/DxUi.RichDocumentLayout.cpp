@@ -197,6 +197,7 @@ struct PreparedDocumentLayout::Preparation
     std::vector<std::size_t> forcedStarts;
     const ChunkPlacement* scanning{};
     std::size_t scanBlock{}, scanLocal{}, first{}, end{}, units{}, displayUnits{}, matchedChunks{};
+    std::size_t targetChunkUnits = TargetChunkUnits;
     // The owner's current viewport, given to each advance through Detail::PreparedDocumentLayoutAccess. Without one,
     // chunks are laid in document order and only the complete result is published.
     Detail::DocumentViewport viewport;
@@ -253,7 +254,7 @@ struct PreparedDocumentLayout::Preparation
     // edit re-lays the chunk that contains it instead of splitting off a remainder with no previous geometry to show.
     [[nodiscard]] std::size_t GrowthLimit() const noexcept
     {
-        return matching && compatible && matchedChunks && ! compact ? 2u * TargetChunkUnits : TargetChunkUnits;
+        return matching && compatible && matchedChunks && ! compact ? 2u * targetChunkUnits : targetChunkUnits;
     }
     // Source units an entry covers, from the block starts.
     [[nodiscard]] std::size_t EntryUnits(const PlannedChunk& entry) const noexcept
@@ -481,7 +482,10 @@ LayoutPreparationStatus PreparedDocumentLayout::BeginPreparation(
         return LayoutPreparationStatus::Complete;
     }
     auto request = std::make_unique<Preparation>();
-    auto& next   = *request->next;
+    // A compact plan must fit even when every physical line is shorter than
+    // the nominal chunk. Leave capacity for a final short or empty chunk.
+    request->targetChunkUnits = (std::max)(TargetChunkUnits, source.Length() / MaximumChunks + 1u);
+    auto& next                = *request->next;
     if (_state)
         next.projection = _state->projection.Clone();
     // This bounded v0 parser/index pass is still indivisible. Do not describe a

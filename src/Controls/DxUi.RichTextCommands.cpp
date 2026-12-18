@@ -274,8 +274,11 @@ std::optional<std::size_t> FindJoinLeaf(const MarkdownSyntax& syntax, Selection 
                     previous = sibling;
             const auto left  = backwards ? previous : best;
             const auto right = backwards ? best : nodes[best].nextSibling;
-            if (left == MarkdownNoNode || right == MarkdownNoNode || nodes[left].block.kind != MarkdownBlockKind::Paragraph ||
-                nodes[right].block.kind != MarkdownBlockKind::Paragraph || nodes[left].block.content.last > nodes[right].block.content.first)
+            if (left == MarkdownNoNode || right == MarkdownNoNode || nodes[left].block.kind != MarkdownBlockKind::Paragraph)
+                return std::nullopt;
+            const auto nextKind = nodes[right].block.kind;
+            if ((nextKind != MarkdownBlockKind::Paragraph && (backwards || nextKind != MarkdownBlockKind::AtxHeading)) ||
+                nodes[left].block.content.last > nodes[right].block.content.first)
                 return std::nullopt;
             const auto removed = nodes[right].block.content.first - nodes[left].block.content.last;
             if (simpleApplicable && parent != MarkdownNoNode && nodes[parent].block.kind == MarkdownBlockKind::Document &&
@@ -2842,10 +2845,14 @@ void MarkdownCommandPlanner::Join(bool backwards)
         previous = backwards ? leaf : current;
         next     = backwards ? current : leaf;
     }
-    if (previous == MarkdownNoNode || next == MarkdownNoNode || nodes[previous].block.kind != Kind::Paragraph || nodes[next].block.kind != Kind::Paragraph)
+    if (previous == MarkdownNoNode || next == MarkdownNoNode || nodes[previous].block.kind != Kind::Paragraph)
+        return;
+    const auto& nextBlock   = nodes[next].block;
+    const bool joinsHeading = ! backwards && item == MarkdownNoNode && nextBlock.kind == Kind::AtxHeading;
+    if (nextBlock.kind != Kind::Paragraph && ! joinsHeading)
         return;
     const auto first = nodes[previous].block.content.last;
-    auto last        = nodes[next].block.content.first;
+    auto last        = nextBlock.content.first;
     if (const auto nextItem = Ancestor(next, Kind::ListItem); nextItem != MarkdownNoNode)
     {
         ItemPrefix prefix;
@@ -2856,8 +2863,17 @@ void MarkdownCommandPlanner::Join(bool backwards)
     if (first > last)
         return;
     // The entire interval is a proven paragraph boundary, including the next
-    // item's own marker/task prefix. Opaque/nested subtrees were rejected above.
-    Add(first, last, L" ");
+    // item's own marker/task prefix or heading opener. A joined heading also
+    // gives up its optional closer, while a literal trailing '#' stays text.
+    if (joinsHeading)
+    {
+        const auto lineEnd = Line(last).bodyEnd;
+        if (nextBlock.content.first == nextBlock.content.last)
+            last = lineEnd;
+        else if (nextBlock.content.last < lineEnd)
+            Add(nextBlock.content.last, lineEnd, L"");
+    }
+    Add(first, last, joinsHeading && nextBlock.content.first == nextBlock.content.last ? L"" : L" ");
     plan._after       = {first, first};
     explicitSelection = true;
     plan._applicable  = true;
@@ -4415,8 +4431,25 @@ void MarkdownCommandPlanner::Delete(std::span<const MarkdownRange> ranges)
     std::sort(codeInlines.begin(), codeInlines.end(), [](const auto& a, const auto& b) { return a.source.first < b.source.first; });
     for (std::size_t i = 1u; i < nodes.size(); ++i)
     {
-        if (! TextLeaf(nodes[i].block.kind) && nodes[i].block.kind != Kind::HtmlBlock)
+        const auto& block = nodes[i].block;
+        if (! TextLeaf(block.kind) && block.kind != Kind::HtmlBlock)
             continue;
+        if (block.kind == Kind::AtxHeading && block.content.first < block.content.last)
+        {
+            const auto affected = std::lower_bound(owned.begin(), owned.end(), block.content.first, [](auto range, auto at) { return range.last <= at; });
+            if (affected != owned.end() && affected->first < block.content.last)
+            {
+                const auto& line = Line(block.content.first);
+                std::size_t marker{};
+                if (OuterOffset(i, line, marker))
+                {
+                    while (marker < block.content.first && Space(text[marker]))
+                        ++marker;
+                    if (marker < block.content.first && text[marker] == L'#')
+                        wrappers.push_back({{marker, line.bodyEnd}, block.content});
+                }
+            }
+        }
         SemanticValue normalized;
         NormalizeSemanticLeaf(*plan._syntax, i, normalized);
         const auto firstCode = std::lower_bound(

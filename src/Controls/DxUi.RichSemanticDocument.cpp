@@ -1735,6 +1735,7 @@ struct SemanticBuilder::Preparation
                          std::span<const Detail::NativeSourceFallback> sourceObjects,
                          std::span<const Detail::DisclosureOverride> disclosureStates,
                          SoftBreakPolicy softBreakPolicyValue,
+                         std::shared_ptr<const PaperHeading> paperHeadingValue,
                          std::shared_ptr<const SemanticDocument> previousPublication)
         : document(new SemanticDocument(std::move(syntax))),
           visits(0u),
@@ -1745,6 +1746,7 @@ struct SemanticBuilder::Preparation
           footerOrder(0u),
           abbreviations(0u),
           softBreakPolicy(softBreakPolicyValue),
+          paperHeading(std::move(paperHeadingValue)),
           topNodes(0u),
           slugOverrides(0u)
     {
@@ -2064,6 +2066,7 @@ struct SemanticBuilder::Preparation
     std::size_t abbreviationCursor = 1u;
     bool abbreviationPending{};
     SoftBreakPolicy softBreakPolicy;
+    std::shared_ptr<const PaperHeading> paperHeading;
     std::size_t nextFooter{};
 
     // Block-incremental projection (DxUi.SemanticExtensions.h for the invariants). A compatible previous publication lends
@@ -4257,14 +4260,30 @@ struct SemanticBuilder::Preparation
             ElementAt(header).disclosureExpanded = expanded;
             auto headerVisit                     = visit;
             headerVisit.flags &= ~Code;
+            const auto paper = paperHeading && node.frontMatterKind == MarkdownFrontMatterKind::Yaml && visit.node == syntax.Nodes()[0].firstChild &&
+                               ! paperHeading->title.empty();
+            if (paper)
+                headerVisit.heading = 1u;
             const auto paragraph = Paragraph(headerVisit, header);
             if (paragraph == MarkdownNoNode)
                 return;
-            output.Generated(expanded ? L"\u25be " : L"\u25b8 ", node.block.content.first, headerVisit.flags, 0u);
-            output.Generated(Label(AccessibilityTextId::Properties), node.block.content.first, headerVisit.flags | Bold, 0u);
+            if (! paper)
+                output.Generated(expanded ? L"\u25be " : L"\u25b8 ", node.block.content.first, headerVisit.flags, 0u);
+            const auto title = paper ? std::wstring_view(paperHeading->title) : Label(AccessibilityTextId::Properties);
+            output.Generated(title, node.block.content.first, headerVisit.flags | Bold, headerVisit.heading);
             ParagraphAt(paragraph).display.last = output.Size();
+            if (paper && ! paperHeading->authors.empty())
+            {
+                output.Generated(L"\n", node.block.content.first, headerVisit.flags, 0u);
+                headerVisit.heading = 0u;
+                const auto authors  = Paragraph(headerVisit, header);
+                if (authors == MarkdownNoNode)
+                    return;
+                output.Generated(paperHeading->authors, node.block.content.first, headerVisit.flags, 0u);
+                ParagraphAt(authors).display.last = output.Size();
+            }
             CloseElement(header, NameSource::Explicit);
-            ElementAt(header).name.assign(Label(AccessibilityTextId::Properties));
+            ElementAt(header).name.assign(title);
             output.Generated(L"\n", node.block.content.first, headerVisit.flags, 0u);
             if (expanded)
             {
@@ -5702,6 +5721,13 @@ void SemanticBuilder::SetAccessibilityLabels(std::shared_ptr<const Accessibility
     Clear();
     _labels = std::move(labels);
 }
+void SemanticBuilder::SetPaperHeading(std::shared_ptr<const PaperHeading> paperHeading) noexcept
+{
+    if (_paperHeading == paperHeading)
+        return;
+    Clear();
+    _paperHeading = std::move(paperHeading);
+}
 void SemanticBuilder::Begin(std::shared_ptr<const MarkdownSyntax> syntax)
 {
     if (TryBegin(std::move(syntax)) != SourceResult::Success)
@@ -5848,7 +5874,7 @@ SourceResult SemanticBuilder::TryBeginWithNativeFallbacks(std::shared_ptr<const 
     }
     // The current publication, when compatible, lends its unchanged blocks.
     auto next = std::make_unique<Preparation>(
-        std::move(syntax), sourceBlock, sourceObjects, disclosures, _softBreakPolicy, IsFreshPreparationForTest() ? nullptr : _published);
+        std::move(syntax), sourceBlock, sourceObjects, disclosures, _softBreakPolicy, _paperHeading, IsFreshPreparationForTest() ? nullptr : _published);
     next->document->_labels = _labels;
     _next.swap(next);
     return SourceResult::Success;

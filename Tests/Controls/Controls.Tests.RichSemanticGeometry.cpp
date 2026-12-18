@@ -11,6 +11,91 @@
 #include "Support/Utilities.h"
 namespace
 {
+void TestRichPaperNativeColumnCaretAndSelection()
+{
+    using namespace DxUi::RichText;
+    AttachedHostWindow window;
+    auto& host          = window.Host();
+    std::wstring source = L"---\r\ntitle: Source paper\r\npaper: {}\r\n---\r\n\r\n## Abstract\r\n\r\nA **formatted** paragraph across the full width.\r\n\r\n";
+    const auto body     = source.size();
+    std::array<std::size_t, 24u> paragraphs{};
+    for (auto& start : paragraphs)
+    {
+        start = source.size();
+        source += L"Paragraph with findings.\r\n\r\n";
+    }
+    auto root    = std::make_unique<DxUi::RichTextEditor>(source);
+    auto* editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetBounds(D2D1::RectF(0.f, 0.f, 520.f, 380.f));
+    DxUi::RichTextEditorAppearance appearance;
+    appearance.paddingDip         = 0.f;
+    appearance.bodyFontSizeDip    = 14.f;
+    appearance.bodyFontFamily     = L"Segoe UI";
+    appearance.headingFontSizeDip = {22.f, 18.f, 16.f, 16.f, 16.f, 16.f};
+    appearance.paper              = PaperLayout{.widthDip     = 500.f,
+                                                .heightDip    = 320.f,
+                                                .leftDip      = 20.f,
+                                                .topDip       = 16.f,
+                                                .rightDip     = 20.f,
+                                                .bottomDip    = 16.f,
+                                                .columnGapDip = 20.f,
+                                                .pageGapDip   = 20.f,
+                                                .columns      = 2u,
+                                                .wideUntil    = body};
+    auto heading                  = std::make_shared<PaperHeading>();
+    heading->title                = L"Source paper";
+    heading->authors              = L"Mira Vale";
+    appearance.paperHeading       = heading;
+    editor->SetAppearance(appearance);
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+    Require(PrepareNativeContentForTests(host), "prepare source-backed paper geometry");
+    const auto semantic = editor->GetAcknowledgedSemanticDocument(host);
+    Require(semantic && semantic->Map().Display().find(L"Source paper\nMira Vale\n") != std::wstring_view::npos &&
+                semantic->Map().Display().find(L"title:") == std::wstring_view::npos,
+            "title and authors replace the Properties label without changing the manuscript header source");
+    const auto viewport = editor->TryGetTextInputViewportRect();
+    Require(viewport.has_value(), "the hidden host exposes its text viewport for fit-to-pane");
+    const auto scale = std::clamp((viewport->right - viewport->left) / 500.f, .125f, 1.f);
+    const auto pages = editor->TryGetPreparedPaperPages(host);
+    Require(pages && pages->count > 1u && std::abs(pages->widthDip - 500.f * scale) < .01f && std::abs(pages->heightDip - 320.f * scale) < .01f &&
+                std::abs(pages->strideDip - 340.f * scale) < .01f,
+            "fit-to-pane scales the accepted paper, margins and page stride together");
+    const auto originalHeading = editor->TryGetTextInputCaretRect(host, source.find(L"Abstract") + 8u);
+    Require(originalHeading.has_value(), "the heading has a native source caret");
+    appearance.headingFontFamily = L"Consolas";
+    editor->SetAppearance(appearance);
+    Require(PrepareNativeContentForTests(host), "changing the heading family retires the previous native geometry");
+    const auto changedHeading = editor->TryGetTextInputCaretRect(host, source.find(L"Abstract") + 8u);
+    Require(changedHeading && std::abs(changedHeading->left - originalHeading->left) > .5f && editor->GetText() == source && ! editor->CanUndo(),
+            "paper typography changes the real native line while source and history stay exact");
+    const auto first = editor->TryGetTextInputCaretRect(host, paragraphs.front());
+    Require(first && std::abs(first->left - viewport->left - 20.f * scale) < .1f && first->top > changedHeading->top,
+            "body starts below the full-width abstract");
+
+    std::optional<std::size_t> right, later;
+    for (const auto offset : paragraphs)
+    {
+        const auto caret = editor->TryGetTextInputCaretRect(host, offset);
+        Require(caret.has_value(), "parsed body text retains a source caret on each page");
+        if (caret->left > viewport->left + 250.f * scale && caret->top < viewport->top + 320.f * scale && ! right)
+            right = offset;
+        if (caret->top > viewport->top + 340.f * scale && ! later)
+            later = offset;
+    }
+    Require(right && later && *later > *right, "body flows through the right column before moving to the next physical page");
+    const auto rightCaret = editor->TryGetTextInputCaretRect(host, *right);
+    const auto hit        = editor->HitTestSourceDropPoint(host, {rightCaret->left + .15f, (rightCaret->top + rightCaret->bottom) * .5f});
+    Require(hit == right, "pointer hit on the right column returns the authored source offset");
+    editor->SetSelection({*right, *right});
+    Require(editor->OnKeyDown(host, VK_UP, MK_SHIFT), "extend the source selection across a column with the keyboard");
+    const auto selected = editor->GetSelection();
+    Require(selected.anchor == *right && selected.caret < *right, "vertical navigation follows manuscript reading order and retains the anchor");
+    Require(editor->OnKeyDown(host, VK_DELETE, 0u) && editor->Undo() && editor->GetText() == source && editor->GetSelection() == selected,
+            "erasure and Undo round trip the selection across columns through the shared Markdown history");
+}
 #if DXUI_ENABLE_DIAGNOSTICS
 template <unsigned Stage> void RichPreparationStageChild()
 {
@@ -1827,6 +1912,7 @@ void RunRichSemanticGeometryTests()
 {
     DXUI_RUN_TEST(TestRichSvgStripsFollowTheTurnBudget);
     DXUI_RUN_TEST(TestRichSemanticImagePlaceholderParagraphDirection);
+    DXUI_RUN_TEST(TestRichPaperNativeColumnCaretAndSelection);
 #if DXUI_ENABLE_DIAGNOSTICS
     DXUI_RUN_TEST(TestRichSemanticNativeTitleTooltips);
     DXUI_RUN_TEST(TestRichHoverIndexNativeGate);

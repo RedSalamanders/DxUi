@@ -140,6 +140,10 @@ public:
     std::uint64_t Generation() const noexcept;
     std::uint64_t Revision() const noexcept;
     float Height() const noexcept;
+    [[nodiscard]] bool Paged() const noexcept;
+    [[nodiscard]] std::optional<PreparedPaperPages> PaperPages() const noexcept;
+    void DrawPageOutlines(ID2D1RenderTarget& target, ID2D1Brush* border, D2D1_POINT_2F origin, float top, float bottom) const noexcept;
+    [[nodiscard]] CaretGeometry FlowCaret(std::size_t source, std::size_t site, CaretAffinity affinity) const;
     float Width() const noexcept;
     bool HasMarkedText() const noexcept;
     std::size_t BoxCount() const noexcept;
@@ -274,6 +278,22 @@ private:
     bool _valid{};
     HRESULT _beginResult = S_OK;
     const State& Current() const;
+    [[nodiscard]] HRESULT TryFlowCaret(std::size_t source, std::size_t site, CaretGeometry& output, CaretAffinity affinity) const;
+    [[nodiscard]] HRESULT TryDrawFlow(ID2D1RenderTarget* target,
+                                      ID2D1Brush* text,
+                                      ID2D1Brush* decoration,
+                                      D2D1_POINT_2F origin,
+                                      float top,
+                                      float bottom,
+                                      ID2D1Brush* fill,
+                                      float imageOpacity,
+                                      const LinkDrawing* links,
+                                      ID2D1Brush* quoteFill,
+                                      const DiagramColorContext* diagramColors,
+                                      ID2D1Brush* calloutAccent,
+                                      ID2D1Brush* propertiesInk,
+                                      bool diagramContentInk,
+                                      ID2D1Brush* diagramLabelFill) const;
     static HRESULT TryRangeFromState(const State& state, std::size_t first, std::size_t last, std::vector<D2D1_RECT_F>& output);
 };
 } // namespace DxUi::RichText::Detail

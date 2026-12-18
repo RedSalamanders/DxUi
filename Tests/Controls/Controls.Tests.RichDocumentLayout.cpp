@@ -858,8 +858,28 @@ void TestRichDocumentLayoutLongHeightAndChunkBudget()
         if (seed.front() == L'\n')
             Require(! prepared.UsesWholeGeometry() && prepared.LastPreparation().wholeLayoutsPrepared == 0u,
                     "maximum newline geometry actually uses positioned retained chunks without a hidden whole layout");
-        CompareDocumentGeometry(prepared, flat, 257u, true); // 65,536 one-unit lines: chunks of 1,024 lines
+        CompareDocumentGeometry(prepared, flat, 257u, true);
     }
+    constexpr std::wstring_view line = L"Reconstruction error was measured on the original sampling grid.\r\n";
+    std::wstring manuscript(0u, L' ');
+    manuscript.reserve(Document::MaximumUnits);
+    while (manuscript.size() + line.size() <= Document::MaximumUnits)
+        manuscript.append(line);
+    manuscript.append(Document::MaximumUnits - manuscript.size(), L'x');
+    Document document(manuscript);
+    LayoutOptions options;
+    options.widthDip = 380.f;
+    PreparedDocumentLayout source;
+    Require(SUCCEEDED(source.TryPrepare(factory.get(), document.Snapshot(), document.Revision(), ViewMode::Source, options)) && source.Ready() &&
+                source.ChunkCount() > 1u && source.ChunkCount() <= 127u && ! source.UsesWholeGeometry(),
+            "a full-capacity manuscript prepares bounded native Source chunks");
+    CaretGeometry end{};
+    Require(SUCCEEDED(source.TryCaret(source.ToDisplay(document.Length()), end)) && end.y > 0.f && end.height > 0.f,
+            "the last manuscript position has native Source caret geometry");
+    Require(document.Replace(0u, 1u, L"S", {1u, 1u}) &&
+                SUCCEEDED(source.TryPrepare(factory.get(), document.Snapshot(), document.Revision(), ViewMode::Source, options)) && source.Ready() &&
+                source.LastPreparation().reusedChunks > 0u,
+            "an early edit in a full-capacity manuscript reuses unchanged Source chunks");
 }
 // W7.3 oracle: an incrementally prepared document (an Enter near its top and a character in its middle, so later chunks
 // move without being laid again) draws exactly the WARP BGRA pixels of a fresh preparation with the same chunking, and

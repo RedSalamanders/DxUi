@@ -1003,6 +1003,49 @@ void TestYamlFrontMatterValidationAndSourcePreservation()
     Require(bounded->Diagnostics().size() == 1u && bounded->Diagnostics()[0].code == MarkdownDiagnosticCode::YamlFrontMatterCapacity,
             "large YAML graphs report capacity instead of invalid content");
 }
+void TestReadYamlFrontMatterForNativeLayout()
+{
+    const std::wstring source = L"---\r\ntitle: \"東京 \U0001f600\"\r\nauthor:\r\n  - name: \"Mira Vale\"\r\npaper: {columns: 2, line-spacing: 1.15}\r\n"
+                                L"fonts: {body: &family \"Libertinus Serif\", abstract: *family}\r\ngraph: &graph [*graph]\r\n---\r\n"
+                                L"## Abstract\r\n\r\nA **formatted** paragraph.\r\n";
+    const auto parse          = [](std::wstring_view input)
+    {
+        MarkdownParser parser;
+        Require(parser.TryBegin(input, 1u, MarkdownProfile::RichMarkdown) == MarkdownResult::Success, "begin the metadata source revision");
+        return CompleteMarkdown(parser);
+    };
+    const auto syntax = parse(source);
+    std::optional<YamlFrontMatter> metadata;
+    Require(TryReadYamlFrontMatter(*syntax, metadata) == SourceResult::Success && metadata && metadata->Root(),
+            "read a leading YAML mapping from an acknowledged lossless parse");
+    const auto& yaml         = *metadata;
+    const auto* originalRoot = yaml.Root();
+    const auto* title        = yaml.Member(yaml.Root(), L"title");
+    const auto* paper        = yaml.Member(yaml.Root(), L"paper");
+    const auto* fonts        = yaml.Member(yaml.Root(), L"fonts");
+    const auto* authors      = yaml.Member(yaml.Root(), L"author");
+    const auto* cyclic       = yaml.Member(yaml.Root(), L"graph");
+    Require(title && title->kind == YamlMetadataKind::String && title->scalar == L"東京 \U0001f600", "quoted Unicode is decoded exactly");
+    const auto* columns = yaml.Member(paper, L"columns");
+    const auto* spacing = yaml.Member(paper, L"line-spacing");
+    const auto* family  = yaml.Member(fonts, L"body");
+    Require(columns && columns->kind == YamlMetadataKind::Integer && columns->scalar == L"2" &&
+                source.substr(columns->source.first, columns->source.last - columns->source.first) == L"2",
+            "integer token offsets identify the original source after Unicode and CRLF");
+    Require(spacing && spacing->kind == YamlMetadataKind::Real && spacing->scalar == L"1.15", "spacing preserves its scalar type and spelling");
+    Require(family && family->scalar == L"Libertinus Serif" && yaml.Member(fonts, L"abstract") == family, "aliases reuse the bounded original node");
+    Require(authors && authors->kind == YamlMetadataKind::Sequence && authors->children.size() == 1u, "authors are an ordered sequence");
+    const auto* authorName = yaml.Member(yaml.Node(authors->children.front()), L"name");
+    Require(authorName && authorName->scalar == L"Mira Vale", "the author mapping is available as typed metadata");
+    Require(cyclic && cyclic->children.size() == 1u && yaml.Node(cyclic->children.front()) == cyclic, "a cyclic alias remains finite");
+    Require(yaml.Source().last <= source.find(L"## Abstract") && yaml.Member(yaml.Root(), L"abstract") == nullptr,
+            "the formatted abstract belongs to the regular Markdown body");
+    const auto bad = parse(L"---\npaper: {columns: 1, columns: 2}\n---\n");
+    Require(TryReadYamlFrontMatter(*bad, metadata) == SourceResult::InvalidSource && metadata && metadata->Root() == originalRoot,
+            "refused metadata preserves the previous successful read");
+    const auto ordinary = parse(L"## Abstract\n\nThe **paper** key is only mentioned in prose.\n");
+    Require(TryReadYamlFrontMatter(*ordinary, metadata) == SourceResult::Success && ! metadata, "ordinary Markdown has no front matter");
+}
 void TestMetadataIndependentValidityCorpora()
 {
     using DxUi::RichText::Detail::MetadataIssue;
@@ -2570,6 +2613,7 @@ void RunRichMarkdownTests()
     DXUI_RUN_TEST(TestMarkdownParserAdoptsExactParsedSnapshot);
     DXUI_RUN_TEST(TestLosslessMarkdownFrontMatterFencesAndProfileIsolation);
     DXUI_RUN_TEST(TestYamlFrontMatterValidationAndSourcePreservation);
+    DXUI_RUN_TEST(TestReadYamlFrontMatterForNativeLayout);
     DXUI_RUN_TEST(TestYamlMetadataBoundaries);
     DXUI_RUN_TEST(TestTomlFrontMatterValidationAndSourcePreservation);
     DXUI_RUN_TEST(TestMetadataIndependentValidityCorpora);

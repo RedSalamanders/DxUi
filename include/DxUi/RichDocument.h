@@ -137,7 +137,7 @@ class Document
 public:
     // Bounded v0 core. Raising capacity requires separate incremental-layout and
     // resource qualification; this migration does not claim large-file support.
-    static constexpr std::size_t MaximumUnits   = 64 * 1024;
+    static constexpr std::size_t MaximumUnits   = 256 * 1024;
     static constexpr std::size_t MaximumHistory = 128;
     // Borrow source only for this call; changed transactions stage an owned copy.
     // Views let valid same-content edits return before any string/container allocation.
