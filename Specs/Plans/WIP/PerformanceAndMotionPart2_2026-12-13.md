@@ -642,7 +642,11 @@ source file do not run at the same time.
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
   order of painting was there before part 1 (read at the parent of its merge). The design system preview draws a
-  line under every column header. A correction changes the picture of every `Grid`.
+  line under every column header. A correction changes the picture of every `Grid`. Decided by the developer on
+  18 December 2026 ("Yes, draw the line"): the line is drawn under every column header. To do: the paint (the line
+  after the column headers' fills, or fills that stop above it; a hovered and a pressed header keep the line), a
+  test from pixels at 100, 125, 150 and 175% in the three themes and in a right-to-left flow, the specification,
+  a changelog fragment, and the `Grid` gallery tiles captured again (every `Grid` tile changes by that line).
 - [ ] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
   December 2026, Release, WARP, two other builds running), `150/light/richtexteditor-native-c-colored-mathematics`
   differed in the first (20 pixels in a box of 15 by 71, at most 11 levels, at the start of the three source lines
