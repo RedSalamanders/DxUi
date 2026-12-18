@@ -470,7 +470,12 @@ source file do not run at the same time.
         brightness only. Light: bar `EEC8C8` against `E3E3E3`. Dark: `4E4244` against `393A3C`, hard to tell
         apart. High Contrast: outline `FFFFFF` against `707070`. The specification states exactly that
         (`errorText` at 20 %, an `errorText` outline in High Contrast); the failed text of part 1 reaches UI
-        Automation, not the picture. To decide by the developer: whether a failed row shows more than a colour.
+        Automation, not the picture. Decided by the developer on 18 December 2026 ("Yes, show the text"): a failed
+        row draws its failed text ("Unavailable", or the application's translation) in the error colour, in the
+        `Grid` and in the `Tree`. To do: the paint of both controls, tests from pixels (the text is there for a
+        failed row and not for a pending one; its contrast in the light, dark and high-contrast themes and on a
+        selected row), the specification, the design system previews, `docs/controls.md` and the two gallery
+        tiles captured again. After the changes now in the same files have landed.
     - [x] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
       UI Automation name and its cells' status. Built in part 1 (13 December 2026). The focused row announces its
