@@ -12,8 +12,15 @@
 //   of the same size allocates nothing, and nothing after the change allocates.
 // - Draw only: the recorder's visual (a translation, an opacity, a scale about the centre) is composed with the child's own
 //   render effects where Panel paints it; bounds, hit testing and UI Automation keep the final layout.
+// - A removed child (part 2): its picture is rendered in the removal call (Panel::TakeChild), from the child, which is still the
+//   panel's and attached there, on the block's own device context made from the host's device (W5.6's snapshot,
+//   PageTransitionAccess::RenderSnapshot); after the call nothing here points to the child. The next pass records the picture
+//   as the recorder's ghost of a new id, drawn below the children where the child was drawn and faded out on curve.fade. The
+//   pictures' pixel bytes together stay within the page snapshot budget (kPageSnapshotBudgetBytes): a picture that would exceed
+//   it is not made and the child disappears at once. A picture is released when its fade ends or the glide lands.
 #include "DxUi.Internal.h"
 #include "DxUi.LayoutTransition.h"
+#include "DxUi.PageTransition.h"
 
 #include <memory>
 #include <vector>
@@ -50,6 +57,23 @@ struct Control::SideState::LayoutGlide final
     bool rightToLeft = false;
     bool laidOut     = false;
     bool animate     = false; // the pass being made glides
+    // Part 2: whether the last paint drew the children's coordinates under a translation, and that translation in DIPs (the
+    // world a removed child's picture is rendered under: its sub-pixel phase).
+    bool painted = false;
+    D2D1_POINT_2F paintOrigin{};
+
+    // A removed child's picture: made in the removal call, recorded by the next pass (until then `pending`), then drawn as the
+    // recorder's ghost `id` (a new id, never the child's). `sourceId` is the child's id: a pass that still shows that child (its
+    // removal was refused after the picture was made) drops the picture. `shot.rectDip` is relative to the panel's origin.
+    struct Picture final
+    {
+        uint64_t id       = 0u;
+        uint64_t sourceId = 0u;
+        Detail::PageSnapshot shot;
+        bool pending = true;
+    };
+    std::vector<Picture> pictures;                           // empty (no storage) while no picture is held
+    wil::com_ptr_nothrow<ID2D1DeviceContext> pictureContext; // the pictures' own context; released with the last picture
 
     // The entry of a child of the last pass, or null (a destroyed child's entry is never matched: its token expired).
     [[nodiscard]] const Entry* Find(const Control& child) const noexcept;
@@ -63,7 +87,17 @@ struct Control::SideState::LayoutGlide final
     [[nodiscard]] bool Visual(const ControlHost& host, const Control& child, uint64_t nowUs, RenderEffectsAccess::Sample& sample) const noexcept;
     [[nodiscard]] size_t HeapBytes() const noexcept
     {
-        return recorder.HeapBytes() + (entries.capacity() + next.capacity()) * sizeof(Entry);
+        return recorder.HeapBytes() + (entries.capacity() + next.capacity()) * sizeof(Entry) + pictures.capacity() * sizeof(Picture);
+    }
+    // Part 2: where a picture is drawn at `nowUs` in the panel's children's coordinates (the panel's bounds `panelBounds`; its
+    // ghost's scale about its centre) and its opacity; false when it is not drawn (pending, its ghost gone or faded out).
+    [[nodiscard]] bool PictureVisual(const Picture& picture, const D2D1_RECT_F& panelBounds, uint64_t nowUs, D2D1_RECT_F& dest, float& opacity) const noexcept;
+    [[nodiscard]] uint64_t PictureBytes() const noexcept
+    {
+        uint64_t bytes = 0u;
+        for (const Picture& picture : pictures)
+            bytes += picture.shot.Bytes();
+        return bytes;
     }
 };
 } // namespace DxUi

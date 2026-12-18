@@ -1645,6 +1645,15 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
             return {};
     }
 
+    // W5.5: with the layout transition on, the child's picture is made now, while it is still this panel's and drawn; the next
+    // layout pass fades it out where it was drawn. Its paint is application code: it may retire this panel or the child.
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+    {
+        PaintExtentAccess::CaptureRemovedChild(*this, *requested);
+        if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
+            return {};
+    }
+
     // Focus/capture callbacks can shift or remove the requested slot. Resolve its identity after those callbacks.
     for (auto& slot : _children)
     {
@@ -1831,7 +1840,10 @@ void Panel::Paint(ControlHost& host) const
         if (auto* dc = host.GetDeviceContext())
             dc->GetTransform(&transform);
     }
-    // W5.5: a panel whose children glide draws each moving child where the glide puts it (one test per paint without it).
+    // W5.5: a panel whose children glide draws each moving child where the glide puts it (one test per paint without it), and
+    // first, under them, the pictures of the children it removed while they fade out.
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        PaintExtentAccess::PaintLayoutGlidePictures(host, *this);
     const Control::SideState::LayoutGlide* const glide = _sideState ? PaintExtentAccess::PaintedLayoutGlide(host, *this) : nullptr;
     const auto paintChild                              = [&host, cull, &transform, glide](const Control& child)
     {

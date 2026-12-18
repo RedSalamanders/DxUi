@@ -1410,6 +1410,14 @@ struct PaintExtentAccess final
     [[nodiscard]] static bool LayoutGlideSample(const Control& child, RenderEffectsAccess::Sample& sample) noexcept;
     // Tests: the child's glide at the instant on screen before snapping (its translation and velocity, DIPs and DIPs per second).
     [[nodiscard]] static bool LayoutGlideMotion(const Control& child, float& dy, float& velocityY) noexcept;
+    // Tests: the pixel bytes of the pictures of removed children the panel holds (0 without one).
+    [[nodiscard]] static uint64_t LayoutGlidePictureBytes(const Panel& panel) noexcept;
+    // Panel::TakeChild, while `child` is still the panel's and attached: with the glide on, motion allowed and the panel laid
+    // out and painted, renders the child as it is drawn now into a picture the next pass fades out where it was drawn. Paints the
+    // child (application code): the caller checks the panel's and the child's lifetimes after it.
+    static void CaptureRemovedChild(Panel& panel, const Control& child) noexcept;
+    // Panel::Paint, before its children: notes the world the children are drawn under and draws the removed children's pictures.
+    static void PaintLayoutGlidePictures(ControlHost& host, const Panel& panel) noexcept;
 };
 namespace Detail
 {

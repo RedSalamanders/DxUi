@@ -356,6 +356,11 @@ PageTransitionMode ResolvePageTransitionMode(const ControlHost& host) noexcept
     return host.GetTheme().reducedMotion ? PageTransitionMode::Remove : PageTransitionMode::Full;
 }
 
+uint64_t PageSnapshotBudget() noexcept
+{
+    return SnapshotBudget();
+}
+
 #if DXUI_ENABLE_DIAGNOSTICS
 void SetPageTransitionModeForTest(std::optional<PageTransitionMode> mode) noexcept
 {

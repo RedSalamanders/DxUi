@@ -23,6 +23,9 @@ enum class PageTransitionMode : uint8_t
 // Until W9.8 owns the figure (its snapshot cap replaces this constant): the pixel bytes one PageHost's snapshots may hold, the
 // outgoing page and the connected source together. An outgoing page that does not fit is painted live for its transition.
 inline constexpr uint64_t kPageSnapshotBudgetBytes = 16ull * 1024ull * 1024ull;
+// The budget in force: kPageSnapshotBudgetBytes, or the test seam's (SetPageSnapshotBudgetForTest). W5.5: a panel's pictures of
+// removed children share it the same way, per panel.
+[[nodiscard]] uint64_t PageSnapshotBudget() noexcept;
 
 // The control a PageHost leaves out of the page it paints now: the connected target while the incoming page paints (it is
 // drawn at the moving rectangle instead), the connected source while the outgoing page is painted or snapshotted. Panel::Paint

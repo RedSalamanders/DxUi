@@ -745,8 +745,8 @@ one line to the next when it wraps) and the `FormPanel` (its fields; with column
 some bounds were set lands): before it, each shown child is recorded at the rectangle it is drawn at (relative to the
 panel's origin, so a panel moved with its parent does not glide its children); after it, at its new layout. A child is
 matched by address and lifetime token, so a new child built at a destroyed child's address appears and never glides
-from the other's place. Moved children glide, a child added fades in and grows from 0.92, a child removed or hidden is
-gone at once (no ghost), and nothing staggers. The glide is drawn only: bounds, hit testing, focus, keyboard navigation
+from the other's place. Moved children glide, a child added fades in and grows from 0.92, a child removed fades out
+where it was drawn (below), a child hidden is gone at once, and nothing staggers. The glide is drawn only: bounds, hit testing, focus, keyboard navigation
 and UI Automation follow the final layout from the change on. Each glide frame composes the child's render effects with
 its glide sample (its own translation and opacity are kept, the opacity applied once); a translation is snapped to whole
 device pixels, so a child that only translates is drawn as its unmoved pixels. The panel's painted extent holds its
@@ -758,8 +758,31 @@ the last pass, under reduced motion, while the panel is hidden, or outside a hos
 layout change that does not animate, when the panel is hidden, leaves or changes its host, at a DPI change, when its own
 size changes, under reduced motion and when the setter turns it off (which also frees the block). A child that a
 compositor layer draws is drawn by its layer at its layout. The block holds a fixed part and two entry buffers of 40
-bytes per child, and the recorder its items' buffers: 1,696 bytes for 3 children, 4,496 for 10 and 40,400 for 100. A
+bytes per child, and the recorder its items' buffers: 1,752 bytes for 3 children, 4,552 for 10 and 40,456 for 100. A
 change of the same size allocates nothing and no frame allocates. A panel adopts it by calling `BeginLayoutGlide` before its pass and `CommitLayoutGlide` after it.
+
+A child taken out of a gliding panel (`TakeChild`) fades out as a short-lived picture. The picture is rendered in the
+removal call, from the child, which is still the panel's and attached there: as it is drawn on screen then (its glide
+sample and render effects included), covering its painted extent, through the page snapshot mechanism
+([Page transitions](#page-transitions)) on the block's own device context, made from the device of the host's context (which a
+host holds outside a frame too), under the translation of the panel's last paint. After the call the panel holds no
+pointer to the child and never calls it: the owner may destroy it at once. The next layout pass records the picture as
+the recorder's ghost of a new id (never the child's), so it fades on `curve.fade` and shrinks toward 0.92 about its
+centre at its drawn place, drawn below the children while the siblings glide; it takes no input, no focus and is not
+in UI Automation (the tree of controls is final at the removal). A change during the fade follows the recorder: the
+fades of the earlier pictures go on, a second removal adds its own picture at full strength where that child was
+drawn, and the siblings continue from their drawn places and velocities. A pass that still shows the child (its removal
+was refused after the picture was made) drops the picture. No picture is made, and the child disappears at once as
+before, when the transition is off, under reduced motion, before the panel's first glide pass or its first paint, while
+it is hidden or in no host, for a child the last pass did not show, when the panel's last paint was not under a
+translation, or when the picture would take the panel's pictures past the page snapshot budget (16 MiB of pixel bytes
+per panel, `kPageSnapshotBudgetBytes`; a picture's bytes are its device pixels times 4). A pass made for another size,
+DPI, flow direction or density drops the pictures (the change lands). A picture is released when its fade ends, when
+the glide lands for any cause above (hidden, another host, a DPI change, its own size, reduced motion, the setter
+turned off) and at the next frame after the host's device changes; the context goes with the last picture. A removal
+allocates the picture's bitmap, the context when none is held, and the picture list's growth past its capacity;
+no frame of the fade allocates and no frame is asked after it. `ClearChildren` is not a removal of this kind: its
+children go at once.
 
 ## Painted extent
 

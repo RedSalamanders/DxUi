@@ -9,6 +9,7 @@
 // green and blue children move down by 40 DIP (the library has no reorder call: a child that grows moves the ones after it).
 #include "Controls/DxUi.Internal.h"
 #include "Controls/DxUi.LayoutTransition.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Support/WorkCounters.h"
 
 #include <cmath>
@@ -436,8 +437,8 @@ inline void TestStackGlideRetargetKeepsPlaceAndVelocity(GraphicsFixture& gpu)
 }
 
 // ---- 6. Appear and remove -------------------------------------------------------------------------------------------------
-// A child added before ApplyLayout fades in and grows from 0.92 at its place (the others stay); a child removed is gone at once
-// and the others glide from where they were drawn.
+// A child added before ApplyLayout fades in and grows from 0.92 at its place (the others stay); a child removed is drawn where it
+// was in the frame of the change (its picture, test 23) and the others glide from where they were drawn.
 inline void TestStackGlideAppearsAndRemoves(GraphicsFixture& gpu)
 {
     constexpr uint32_t kYellow = 0xFFE0C020u;
@@ -489,7 +490,9 @@ inline void TestStackGlideAppearsAndRemoves(GraphicsFixture& gpu)
         const float greenAfter        = view.children[1]->GetBounds().top;
         std::cout << "W5.5 B1 test 6 (remove): the removed child's place " << Hex(atRed) << "; green from " << greenBefore << " to " << greenAfter << " drawn "
                   << greenDy << " DIP from its layout\n";
-        Check(gone && ! Near(atRed, kRed), "W5.5 B1 test 6: a removed child is gone at once");
+        // W5.5 part 2: the removed child's picture is drawn at its place in the frame of the change and fades out from there
+        // (test 23); before, a removed child was gone at once.
+        Check(gone && Near(atRed, kRed), "W5.5 B1 test 6: a removed child is drawn where it was in the frame of the change");
         Check(greenAfter == greenBefore - 48.0f && greenDy == 48.0f && view.TickRequested(), "W5.5 B1 test 6: the others glide from where they were drawn");
         view.Settle();
     }
@@ -1524,6 +1527,422 @@ inline void TestFormGlideFailedPassLeavesNoGlide(GraphicsFixture& gpu)
     Check(! gliding && ! asked, "W5.5 B2 test 22: the failed pass leaves no glide in flight and asks no frame");
 }
 
+// ---- 23 to 29. A removed child fades out (W5.5, part 2) -------------------------------------------------------------------------
+// With the layout transition on, a child taken out of the panel (TakeChild) leaves a picture of itself as it was drawn, made in
+// the removal call, which fades out on curve.fade at its drawn place (the recorder's ghost) while the siblings glide; the
+// picture's bytes go back to 0 when the fade ends. Off, or where no picture can be made, the child is gone at once as before.
+
+// How strongly `pixel` shows `color` over `background`: 0 the background, 1 the colour, along the channel they differ most in.
+[[nodiscard]] inline float Strength(uint32_t pixel, uint32_t background, uint32_t color) noexcept
+{
+    uint32_t channel = 0u;
+    int widest       = 0;
+    for (const uint32_t shift : {0u, 8u, 16u})
+    {
+        const int spread = std::abs(static_cast<int>((color >> shift) & 0xFFu) - static_cast<int>((background >> shift) & 0xFFu));
+        if (spread > widest)
+        {
+            widest  = spread;
+            channel = shift;
+        }
+    }
+    if (widest == 0)
+        return 0.0f;
+    const float from = static_cast<float>((background >> channel) & 0xFFu);
+    const float to   = static_cast<float>((color >> channel) & 0xFFu);
+    return (static_cast<float>((pixel >> channel) & 0xFFu) - from) / (to - from);
+}
+
+// Takes `child` out of `panel` (TakeChild at its slot, then CompactChildren) and returns it (the caller may destroy it at once).
+[[nodiscard]] inline std::unique_ptr<DxUi::Control> TakeOut(DxUi::Panel& panel, const DxUi::Control* child)
+{
+    const auto slots = panel.GetChildren();
+    for (size_t index = 0u; index < slots.size(); ++index)
+    {
+        if (slots[index].get() != child)
+            continue;
+        std::unique_ptr<DxUi::Control> taken = panel.TakeChild(index);
+        static_cast<void>(panel.CompactChildren());
+        return taken;
+    }
+    return {};
+}
+
+[[nodiscard]] inline uint64_t PictureBytes(const DxUi::Panel& panel) noexcept
+{
+    return DxUi::PaintExtentAccess::LayoutGlidePictureBytes(panel);
+}
+
+// ---- 23. StackPanel: the removed child fades out where it was drawn while the others glide; off: gone at once ----------------
+inline void TestStackRemovedChildFadesOut(GraphicsFixture& gpu)
+{
+    {
+        StackView view(gpu, true);
+        const float redCenter               = view.CenterY(0);
+        const DxUi::Control* const red      = view.children[0];
+        std::unique_ptr<DxUi::Control> gone = TakeOut(*view.stack, red);
+        view.children.erase(view.children.begin());
+        const uint64_t made = PictureBytes(*view.stack);
+        view.stack->ApplyLayout();
+        view.Frame();
+        std::vector<uint8_t> px   = view.Pixels();
+        const uint32_t background = view.PixelAt(px, 300.0f, 300.0f);
+        const float atChange      = Strength(view.PixelAt(px, 120.0f, redCenter), background, kRed);
+        // The first frame whose instant moved on from the change's: the siblings have begun to glide there (the first tick
+        // after a change is delivered at the change's own instant on this host, so that frame draws the change's instant again).
+        size_t advanced = 0u;
+        do
+        {
+            view.Advance(16u);
+            ++advanced;
+        } while (advanced < 4u && view.DrawnDy(0) == 48.0f);
+        px                            = view.Pixels();
+        const float oneFrameLater     = Strength(view.PixelAt(px, 120.0f, redCenter), background, kRed);
+        const float greenDy           = view.DrawnDy(0);
+        const uint64_t held           = PictureBytes(*view.stack);
+        const DxUi::Control* const at = view.view.Controls().DebugHitTestControl(D2D1::Point2F(120.0f, redCenter));
+        float strength                = oneFrameLater;
+        bool steppedUp                = false;
+        size_t frames                 = 0u;
+        for (; frames < 300u && view.TickRequested(); ++frames)
+        {
+            view.Advance(16u);
+            px = view.Pixels();
+            // Above the green child's drawn top: the picture alone.
+            const float greenTop = view.children[0]->GetBounds().top + view.DrawnDy(0);
+            if (greenTop > 24.0f)
+            {
+                const float now = Strength(view.PixelAt(px, 120.0f, 22.0f), background, kRed);
+                steppedUp       = steppedUp || now > strength + 0.02f;
+                strength        = now;
+            }
+        }
+        px                     = view.Pixels();
+        const uint32_t settled = view.PixelAt(px, 120.0f, redCenter);
+        std::cout << "W5.5 test 23 (on): picture made in the call " << made << " bytes; red's strength at the change " << atChange << ", " << advanced
+                  << " frame(s) later " << oneFrameLater << " (" << held << " bytes held), green drawn " << greenDy << " DIP from its layout; hit there "
+                  << (at == view.children[0] ? "green" : "other") << "; settled after " << frames << " frames: " << Hex(settled) << ", "
+                  << PictureBytes(*view.stack) << " bytes, tick asked " << view.TickRequested() << "\n";
+        Check(made > 0u && atChange > 0.9f, "W5.5 test 23: the removal call makes the picture and the frame of the change shows the child as it was drawn");
+        Check(oneFrameLater > 0.05f && oneFrameLater < atChange - 0.01f && greenDy > 0.0f && greenDy < 48.0f && held == made,
+              "W5.5 test 23: one frame later the removed child shows at reduced strength while the others have begun to glide");
+        Check(at == view.children[0], "W5.5 test 23: the picture takes no input (the hit test finds the final layout)");
+        Check(! steppedUp, "W5.5 test 23: the fade never steps up");
+        Check(Near(settled, kGreen) && PictureBytes(*view.stack) == 0u && ! view.TickRequested(),
+              "W5.5 test 23: at the fade's end nothing of the child is left, the picture is released and no frame is asked");
+    }
+    {
+        StackView view(gpu, false);
+        const float redCenter               = view.CenterY(0);
+        std::unique_ptr<DxUi::Control> gone = TakeOut(*view.stack, view.children[0]);
+        view.stack->ApplyLayout();
+        view.Frame();
+        const std::vector<uint8_t> px = view.Pixels();
+        const uint32_t atRed          = view.PixelAt(px, 120.0f, redCenter);
+        std::cout << "W5.5 test 23 (off): the removed child's place " << Hex(atRed) << ", tick asked " << view.TickRequested() << ", block "
+                  << DxUi::PaintExtentAccess::LayoutGlideBytes(*view.stack) << " bytes\n";
+        Check(Near(atRed, kGreen) && ! view.TickRequested() && DxUi::PaintExtentAccess::LayoutGlideBytes(*view.stack) == 0u,
+              "W5.5 test 23: off, the removed child is gone in the frame of the change, as before");
+    }
+}
+
+// ---- 24. No picture: reduced motion, the budget, the first layout ----------------------------------------------------------------
+inline void TestStackRemovedChildWithoutPicture(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto gone = [&](const char* what, StackView& view)
+    {
+        const float redCenter               = view.CenterY(0);
+        std::unique_ptr<DxUi::Control> away = TakeOut(*view.stack, view.children[0]);
+        const uint64_t bytes                = PictureBytes(*view.stack);
+        view.stack->ApplyLayout();
+        view.Frame();
+        const std::vector<uint8_t> px = view.Pixels();
+        const uint32_t atRed          = view.PixelAt(px, 120.0f, redCenter);
+        std::cout << "W5.5 test 24 (" << what << "): picture " << bytes << " bytes; the removed child's place " << Hex(atRed) << "\n";
+        if (bytes != 0u || Near(atRed, kRed))
+            failures.push_back(std::format("{}: a picture was made or the child is still drawn", what));
+    };
+    {
+        StackView view(gpu, true, 96.0f, true);
+        gone("reduced motion", view);
+        if (view.TickRequested())
+            failures.push_back("reduced motion asks for a frame");
+    }
+    {
+        StackView view(gpu, true);
+        DxUi::Detail::SetPageSnapshotBudgetForTest(1024u); // the picture of a 200 x 40 DIP child needs 32,000 bytes
+        gone("over the budget", view);
+        DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+    }
+    {
+        // A panel that has not been laid out with the transition on (its first pass lands): nothing to fade from.
+        StackView view(gpu, false);
+        view.stack->SetLayoutTransitionEnabled(true);
+        gone("before the first glide pass", view);
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 test 24: " << failure << '\n';
+    Check(failures.empty(), "W5.5 test 24: under reduced motion, over the budget or before the first pass no picture is made and the child goes at once");
+}
+
+// ---- 25. The picture is released: hidden, out of the host, the device replaced, the setter off, the panel resized --------------
+inline void TestStackRemovedChildPictureReleased(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto released = [&](const char* what, auto&& cause)
+    {
+        StackView view(gpu, true);
+        const float redCenter               = view.CenterY(0);
+        std::unique_ptr<DxUi::Control> away = TakeOut(*view.stack, view.children[0]);
+        view.stack->ApplyLayout();
+        view.Frame();
+        view.Advance(16u);
+        const uint64_t before = PictureBytes(*view.stack);
+        cause(view);
+        view.Advance(16u);
+        const uint64_t after = PictureBytes(*view.stack);
+        bool drawn           = false;
+        if (std::string_view(what) != "out of its host")
+        {
+            const std::vector<uint8_t> px = view.Pixels();
+            drawn                         = Near(view.PixelAt(px, 120.0f, redCenter), kRed);
+        }
+        view.Settle();
+        std::cout << "W5.5 test 25 (" << what << "): picture " << before << " bytes before, " << after << " a frame after; still drawn " << drawn << "\n";
+        if (before == 0u || after != 0u || drawn)
+            failures.push_back(std::format("{} does not release the picture", what));
+    };
+    released("hidden",
+             [](StackView& view)
+    {
+        view.stack->SetVisible(false);
+        view.stack->SetVisible(true);
+    });
+    std::unique_ptr<DxUi::Control> taken;
+    released("out of its host", [&taken](StackView& view) { taken = TakeOut(*static_cast<DxUi::Panel*>(view.view.Controls().GetRoot()), view.stack); });
+    taken.reset();
+    released("device replaced",
+             [](StackView& view)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(view.gpu.device.get(), graphics), "W5.5 test 25 graphics");
+        Hr(view.view.ReplaceDevice(std::move(graphics)), "W5.5 test 25 replace device");
+    });
+    released("setter off", [](StackView& view) { view.stack->SetLayoutTransitionEnabled(false); });
+    released("own size changed", [](StackView& view) { view.stack->SetBounds(D2D1::RectF(20.0f, 20.0f, 240.0f, 280.0f)); });
+    released("reduced motion", [](StackView& view) { view.SetReducedMotion(true); });
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 test 25: " << failure << '\n';
+    Check(failures.empty(), "W5.5 test 25: every landing cause releases the picture at once");
+}
+
+// ---- 26. A second removal during the fade; the removed child destroyed right after the call --------------------------------
+// The red child is removed and destroyed by its owner in the same statement; three frames later the green child (gliding up) is
+// removed too. The red picture's fade goes on from where it was (it never steps up), the green child's picture starts where
+// green was drawn, the blue child continues from its drawn place and velocity, and both pictures are released at the end.
+inline void TestStackRemovedChildDuringFade(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    TakeOut(*view.stack, view.children[0]).reset(); // destroyed by its owner right after the call
+    view.children.erase(view.children.begin());
+    view.stack->ApplyLayout();
+    view.Frame();
+    for (size_t frame = 0u; frame < 3u; ++frame)
+        view.Advance(16u);
+    std::vector<uint8_t> px   = view.Pixels();
+    const uint32_t background = view.PixelAt(px, 300.0f, 300.0f);
+    const float redBefore     = Strength(view.PixelAt(px, 120.0f, 22.0f), background, kRed);
+    const uint64_t oneHeld    = PictureBytes(*view.stack);
+    const float greenDrawnTop = view.children[0]->GetBounds().top + view.DrawnDy(0);
+    float blueDy = 0.0f, blueVelocity = 0.0f;
+    Check(DxUi::PaintExtentAccess::LayoutGlideMotion(*view.children[1], blueDy, blueVelocity), "W5.5 test 26: the blue child glides");
+    const float blueBefore               = view.children[1]->GetBounds().top + blueDy;
+    std::unique_ptr<DxUi::Control> green = TakeOut(*view.stack, view.children[0]);
+    view.children.erase(view.children.begin());
+    green.reset();
+    view.stack->ApplyLayout();
+    float blueDyAfter = 0.0f, blueVelocityAfter = 0.0f;
+    const bool blueGlides = DxUi::PaintExtentAccess::LayoutGlideMotion(*view.children[0], blueDyAfter, blueVelocityAfter);
+    const float blueAfter = view.children[0]->GetBounds().top + blueDyAfter;
+    view.Frame();
+    px                     = view.Pixels();
+    const float redAfter   = Strength(view.PixelAt(px, 120.0f, 22.0f), background, kRed);
+    const float greenShown = Strength(view.PixelAt(px, 120.0f, greenDrawnTop + 20.0f), background, kGreen);
+    const uint64_t twoHeld = PictureBytes(*view.stack);
+    const size_t frames    = view.Settle();
+    std::cout << "W5.5 test 26: red picture's strength " << redBefore << " before the second removal, " << redAfter << " after; green's picture " << greenShown
+              << " at its drawn place (top " << greenDrawnTop << "); blue drawn at " << blueBefore << " moving " << blueVelocity << ", then at " << blueAfter
+              << " moving " << blueVelocityAfter << "; held " << oneHeld << " then " << twoHeld << " bytes; settled after " << frames << " frames, "
+              << PictureBytes(*view.stack) << " bytes, tick asked " << view.TickRequested() << "\n";
+    Check(oneHeld > 0u && twoHeld > oneHeld, "W5.5 test 26: one picture per removed child");
+    Check(redAfter <= redBefore + 0.02f && redAfter > 0.05f, "W5.5 test 26: the first picture's fade goes on without stepping up");
+    Check(greenShown > 0.9f, "W5.5 test 26: the second picture starts where the child was drawn, at its strength");
+    Check(blueGlides && std::fabs(blueAfter - blueBefore) <= 1.0e-3f &&
+              std::fabs(blueVelocityAfter - blueVelocity) <= 1.0e-3f * std::fabs(blueVelocity) + 1.0e-3f,
+          "W5.5 test 26: the sibling continues from its drawn place and velocity");
+    Check(PictureBytes(*view.stack) == 0u && ! view.TickRequested(), "W5.5 test 26: both pictures are released when their fades end");
+}
+
+// ---- 27. No allocation per frame of the fade; no tick after it --------------------------------------------------------------
+inline void TestStackRemovedChildAllocatesNothingPerFrame(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    std::unique_ptr<DxUi::Control> away = TakeOut(*view.stack, view.children[0]);
+    view.stack->ApplyLayout();
+    view.Frame();
+    size_t frames = 0u, frameAllocations = 0u, allocatingFrames = 0u;
+    while (view.TickRequested() && frames < 300u)
+    {
+        TreeDataPathTests::AllocationStacks stacks;
+        const bool counting                   = std::exchange(countAllocations, true);
+        const bool wasLive                    = std::exchange(countLiveBytes, true);
+        const auto wasObserver                = std::exchange(liveBlockObserver, &TreeDataPathTests::CaptureAllocationStack);
+        TreeDataPathTests::g_allocationStacks = &stacks;
+        const size_t before                   = allocations;
+        view.Advance(16u);
+        const size_t made                     = allocations - before;
+        TreeDataPathTests::g_allocationStacks = nullptr;
+        liveBlockObserver                     = wasObserver;
+        countLiveBytes                        = wasLive;
+        countAllocations                      = counting;
+        if (made != 0u)
+            static_cast<void>(TreeDataPathTests::PrintAllocationStacks(stacks));
+        frameAllocations += made;
+        allocatingFrames += made != 0u ? 1u : 0u;
+        ++frames;
+    }
+    size_t ticksAfter = 0u;
+    for (size_t frame = 0u; frame < 5u; ++frame)
+    {
+        ticksAfter += view.TickRequested() ? 1u : 0u;
+        view.Advance(16u);
+    }
+    std::cout << "W5.5 test 27: " << frames << " frames of the fade, " << frameAllocations << " allocations in " << allocatingFrames << " frames; "
+              << ticksAfter << " ticks asked after it\n";
+    Check(frames > 5u && frameAllocations == 0u, "W5.5 test 27: no frame of the fade allocates");
+    Check(ticksAfter == 0u && PictureBytes(*view.stack) == 0u, "W5.5 test 27: nothing is asked after the fade ends");
+}
+
+// ---- 28. FlexPanel and FormPanel: a removed child fades out ---------------------------------------------------------------------
+inline void TestFlexAndFormRemovedChildFadesOut(GraphicsFixture& gpu)
+{
+    {
+        FlexRig rig(gpu, true);
+        const D2D1_POINT_2F red             = rig.Centre(0);
+        std::unique_ptr<DxUi::Control> away = TakeOut(*rig.flex, rig.children[0]);
+        rig.children.erase(rig.children.begin());
+        rig.Layout();
+        rig.Frame();
+        const float startDx = rig.DrawnDx(0);
+        for (size_t frame = 0u; frame < 4u && rig.DrawnDx(0) == startDx; ++frame)
+            rig.Advance(16u); // the first frame whose instant moved on from the change's (test 23)
+        std::vector<uint8_t> px = rig.Pixels();
+        const float strength    = Strength(rig.PixelAt(px, red.x, red.y), rig.PixelAt(px, 300.0f, 300.0f), kRed);
+        const uint64_t held     = PictureBytes(*rig.flex);
+        const bool othersMove   = rig.DrawnDx(0) > 0.0f;
+        rig.Settle();
+        std::cout << "W5.5 test 28 (FlexPanel): red's strength one frame after " << strength << ", " << held << " bytes held, green moving " << othersMove
+                  << "; settled: " << PictureBytes(*rig.flex) << " bytes\n";
+        Check(strength > 0.05f && strength < 0.99f && held > 0u && othersMove && PictureBytes(*rig.flex) == 0u && ! rig.TickRequested(),
+              "W5.5 test 28: a FlexPanel's removed child fades out while the others glide, and its picture is released");
+    }
+    {
+        FormRig rig(gpu, true);
+        const D2D1_RECT_F first = rig.children[0]->GetBounds();
+        std::vector<uint8_t> px = rig.Pixels();
+        // The first field's pixels as drawn (its label and editor), at rest, before the change.
+        const std::vector<uint8_t> before = px;
+        const uint32_t background         = rig.PixelAt(px, 300.0f, 310.0f);
+        const auto fieldPixels            = [&](const std::vector<uint8_t>& frame)
+        {
+            size_t shown = 0u, same = 0u;
+            for (float y = first.top + 1.0f; y < first.bottom - 1.0f; y += 2.0f)
+                for (float x = first.left + 1.0f; x < first.right - 1.0f; x += 2.0f)
+                {
+                    const uint32_t was = rig.PixelAt(before, x, y);
+                    if (was == background)
+                        continue;
+                    ++shown;
+                    const uint32_t now = rig.PixelAt(frame, x, y);
+                    bool close         = true;
+                    for (const uint32_t shift : {0u, 8u, 16u})
+                        close = close && std::abs(static_cast<int>((was >> shift) & 0xFFu) - static_cast<int>((now >> shift) & 0xFFu)) <= 2;
+                    same += close ? 1u : 0u;
+                }
+            return std::pair{shown, same};
+        };
+        std::unique_ptr<DxUi::Control> away = TakeOut(*rig.form, rig.children[0]);
+        rig.children.erase(rig.children.begin());
+        rig.Layout();
+        rig.Frame();
+        px                       = rig.Pixels();
+        const auto [shown, same] = fieldPixels(px);
+        const uint64_t held      = PictureBytes(*rig.form);
+        const bool othersMove    = rig.DrawnDy(0) > 0.0f;
+        rig.Settle();
+        std::cout << "W5.5 test 28 (FormPanel): of the removed field's " << shown << " drawn sample pixels, " << same
+                  << " unchanged in the frame of the change; " << held << " bytes held, the next field moving " << othersMove
+                  << "; settled: " << PictureBytes(*rig.form) << " bytes\n";
+        Check(shown > 20u && same == shown && held > 0u && othersMove && PictureBytes(*rig.form) == 0u && ! rig.TickRequested(),
+              "W5.5 test 28: a FormPanel's removed field is drawn as it was at the change, fades out, and its picture is released");
+    }
+}
+
+// ---- 29. Region frames equal whole frames during the fade -----------------------------------------------------------------------
+inline void TestStackRemovedChildRegionFramesMatchWholeFrames(GraphicsFixture& gpu)
+{
+    const auto whole = [](auto&& operation)
+    {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        operation();
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        DxUi::Detail::SetFreshPreparationForTest(false);
+    };
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 120.0f})
+    {
+        StackView regions(gpu, true, dpi);
+        std::optional<StackView> full;
+        whole([&] { full.emplace(gpu, true, dpi); });
+        std::unique_ptr<DxUi::Control> a = TakeOut(*regions.stack, regions.children[0]);
+        std::unique_ptr<DxUi::Control> b;
+        whole([&] { b = TakeOut(*full->stack, full->children[0]); });
+        regions.stack->ApplyLayout();
+        whole([&] { full->stack->ApplyLayout(); });
+        size_t frames = 0u, differing = 0u;
+        for (size_t step = 0u; step < 200u; ++step)
+        {
+            const bool moving = regions.TickRequested();
+            if (step == 0u)
+                regions.Frame();
+            else
+                regions.Advance(16u);
+            whole([&]
+            {
+                if (step == 0u)
+                    full->Frame();
+                else
+                    full->Advance(16u);
+            });
+            ++frames;
+            if (regions.Pixels() != full->Pixels())
+            {
+                ++differing;
+                failures.push_back(std::format("{} DPI frame {}: the region frame differs from the whole frame", dpi, step));
+            }
+            if (step > 0u && ! moving && ! regions.TickRequested())
+                break;
+        }
+        std::cout << "W5.5 test 29 (" << dpi << " DPI): " << frames << " frames compared, " << differing << " differ\n";
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 test 29: " << failure << '\n';
+    Check(failures.empty(), "W5.5 test 29: during the fade region frames equal whole frames");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -1547,6 +1966,13 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestFormGlideTwoColumns", &TestFormGlideTwoColumns},
     {L"TestFormGlideNeverAnimatesAndLands", &TestFormGlideNeverAnimatesAndLands},
     {L"TestFormGlideFailedPassLeavesNoGlide", &TestFormGlideFailedPassLeavesNoGlide},
+    {L"TestStackRemovedChildFadesOut", &TestStackRemovedChildFadesOut},
+    {L"TestStackRemovedChildWithoutPicture", &TestStackRemovedChildWithoutPicture},
+    {L"TestStackRemovedChildPictureReleased", &TestStackRemovedChildPictureReleased},
+    {L"TestStackRemovedChildDuringFade", &TestStackRemovedChildDuringFade},
+    {L"TestStackRemovedChildAllocatesNothingPerFrame", &TestStackRemovedChildAllocatesNothingPerFrame},
+    {L"TestFlexAndFormRemovedChildFadesOut", &TestFlexAndFormRemovedChildFadesOut},
+    {L"TestStackRemovedChildRegionFramesMatchWholeFrames", &TestStackRemovedChildRegionFramesMatchWholeFrames},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

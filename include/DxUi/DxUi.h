@@ -5609,8 +5609,12 @@ public:
     // fades in and grows from 92 % at its place. Only the drawing moves: every child's bounds are final at the change, so hit
     // testing, focus, keyboard navigation and UI Automation use the final layout during the glide. Nothing glides at the
     // panel's first layout, when its size, the DPI, the flow direction or the density changed since the previous layout (the
-    // new layout is drawn at once), nor while the panel is hidden or in no host; a removed child disappears at once. Under
-    // reduced motion every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
+    // new layout is drawn at once), nor while the panel is hidden or in no host. A child taken out (TakeChild) leaves a picture
+    // of itself, made in that call, which the next ApplyLayout fades out where the child was drawn while the others glide; it
+    // takes no input and is not in UI Automation, and the child may be destroyed at once. Where no picture can be made (before
+    // the first glide, a picture over 16 MiB of the panel's pictures, a transform that is not a translation) the child
+    // disappears at once. Under reduced motion every change is drawn at once and asks for no frame. Turning it off lands a glide
+    // in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 
@@ -5795,8 +5799,8 @@ public:
     // the drawing moves: every field's bounds are final at the change, so hit testing, focus, keyboard navigation and UI
     // Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI, the flow
     // direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel is hidden
-    // or in no host; a removed field disappears at once. Under reduced motion every change is drawn at once and asks for no frame.
-    // Turning it off lands a glide in flight.
+    // or in no host. A field taken out fades out where it was drawn, as a StackPanel's removed child does. Under reduced motion
+    // every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 
@@ -5894,8 +5898,8 @@ public:
     // its place. Only the drawing moves: every child's bounds are final at the change, so hit testing, focus, keyboard navigation
     // and UI Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI,
     // the flow direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel
-    // is hidden or in no host; a removed child disappears at once. Under reduced motion every change is drawn at once and asks for
-    // no frame. Turning it off lands a glide in flight.
+    // is hidden or in no host. A child taken out fades out where it was drawn, as a StackPanel's removed child does. Under reduced
+    // motion every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 

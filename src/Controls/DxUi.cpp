@@ -2982,6 +2982,17 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
         else if (childOverlay)
             rect = UnionRect(rect, D2D1::RectF(childExtent.left, childExtent.top - offset, childExtent.right, childExtent.bottom - offset));
     }
+    // W5.5: the pictures of removed children extend the panel where they are drawn.
+    if (glide && ! unbounded && kind != PaintKind::ScrollPanel) [[unlikely]]
+    {
+        for (const Control::SideState::LayoutGlide::Picture& picture : glide->pictures)
+        {
+            D2D1_RECT_F drawn{};
+            float opacity = 0.0f;
+            if (glide->PictureVisual(picture, panel._bounds, glide->shownUs, drawn, opacity))
+                rect = UnionRect(rect, drawn);
+        }
+    }
     cached.rect      = rect;
     cached.unbounded = unbounded;
     cached.overlay   = overlay;
