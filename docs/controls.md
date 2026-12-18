@@ -306,8 +306,23 @@ grid. A row you report Ready must stay readable until control returns to your me
 While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
 shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
 for it, "Loading" by default; translate it with `SetPendingStateText`. A failed row says its own text, "Unavailable" by
-default; translate it with `SetFailedStateText`. Only the focused row announces its arrival or failure. The
-`Tree` has no such interface. See the [contract](../Specs/UI/UI_ControlsAndLayout.md#grid-asynchronous-rows).
+default; translate it with `SetFailedStateText`. Only the focused row announces its arrival or failure. See the
+[contract](../Specs/UI/UI_ControlsAndLayout.md#grid-asynchronous-rows).
+
+### Tree rows that load later
+
+A `Tree` model can do the same (`DXUI_HAS_ASYNC_TREE_ROWS`): derive it from `ITreeRowAvailability` as well as
+`ITreeModel`. Rows are addressed by visible index, as `GetVisibleItem` addresses them. A row you report Pending or
+Failed is still read with `GetVisibleItem` for its id, parent, depth and expansion, so it is hit, selected, focused,
+navigated, expanded and reordered as any row; its text, icon, badge and tooltip are ignored and may be left empty, and
+the tree draws a pulsing placeholder in its text's place. Hovering it shows no tooltip, type-ahead skips it, and screen
+readers hear `Tree::SetPendingStateText` ("Loading") or `SetFailedStateText` ("Unavailable"); only the focused row
+announces its changes. Answer the tree's `RequestRows` with `Tree::NotifyRowStatesChanged(firstVisibleIndex, count,
+generation)`, under the same rules as the grid's.
+
+When the user expands a node whose children you do not have yet, publish one child row of your own, report it Pending,
+and replace it with the children (and `NotifyDataChanged`) when they arrive: the tree draws it as a placeholder and keeps
+the focus, the selection and the rows in view by id across the replacement.
 
 ## Editable values
 

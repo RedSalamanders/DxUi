@@ -14121,10 +14121,11 @@ bool AccessibilityProvider::ResolveTreeItemData(TreeItemData& outItem) const noe
     if (state != ModelRowState::Ready)
     {
         const std::wstring_view stateText = EmbeddedAccessibilityAccess::TreeRowStateText(*tree, state);
-        if (! TryControlCallback([&] {
-                outItem.text.assign(stateText);
-                outItem.badgeText.assign(stateText);
-            }))
+        if (! TryControlCallback([&]
+        {
+            outItem.text.assign(stateText);
+            outItem.badgeText.assign(stateText);
+        }))
             return false;
         outItem.iconText.clear();
         outItem.tooltipText.clear();
@@ -16159,8 +16160,7 @@ template <typename Connected>
                 else
                     static_cast<void>(InvokeNativeUia(UiaRaiseAutomationPropertyChangedEvent, provider.get(), id, oldValue, newValue));
                 NotifyPropertyEventRaisedForTest(id);
-                RecordAccessibilityEventForTest(
-                    AccessibilityRaisedEventKindForTest::Property, id, &record.path, record.controlIdentity, &oldValue, &newValue);
+                RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Property, id, &record.path, record.controlIdentity, &oldValue, &newValue);
             }
         };
         raise(UIA_NamePropertyId, previousItem.text, currentItem.text);

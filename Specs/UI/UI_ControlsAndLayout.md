@@ -2030,6 +2030,38 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   any other Grid grows by one pointer. Work counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`,
   `gridStaleArrivals` and `gridPlaceholderCells` count the work.
 
+### Tree asynchronous rows
+
+`ITreeRowAvailability` is the Tree's `IGridRowAvailability` (plan W10.3), addressed by visible index as `ITreeModel`
+addresses rows. A Tree finds it once, in `SetModel`; a Tree whose model is not one allocates nothing for it and makes no
+call per row.
+
+- **Identity and content.** A row the model reports Pending or Failed is still read with `GetVisibleItem`: its `id`,
+  `parentId`, `depth`, `hasChildren` and `expanded` are used as for any row. Its `text`, `iconText`, `badgeText`,
+  `badgeTone`, `badgeIsDot` and `tooltipText` are dropped right after the read and used by no reader. Paint asks
+  `GetRowRun` once per run of rows in view that share a state.
+- **Placeholder and pulse.** The row's fill, focus ring and chevron are drawn as for any row; in its text rectangle one
+  pill 8 DIP high, 60 % of the rectangle wide (at most 160 DIP), from the leading edge, in the Grid's placeholder style
+  (`ResolveGridPlaceholderVisualStyle`; red tint for Failed). The episode, its 150 ms grace and the pulse (50 ms steps over
+  `curve.loop`, depth 0.5, none under reduced motion) are the Grid's, from the shared `PlaceholderPulseOpacity`; a pulse
+  step repaints only the pending rows' rectangles. A paint that meets no pending row ends the episode: the step already
+  asked may wake the Tree once more, which then repaints and asks nothing.
+- **Wants.** When a pending row painted lies outside the last want (or its generation is gone), the Tree sends the rows in
+  view with one viewport of rows before and after. A hidden Tree sends one empty want. There is no held want during a
+  fast scroll (the Grid's 50 ms rest).
+- **Arrivals.** `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)` is taken only on the thread that
+  assigned the model and for the current generation (`GetRowRequestGeneration`, moved by `SetModel`, `SetDelegate` and
+  `NotifyDataChanged`); it repaints the Tree, drops its text-measurement caches and refreshes UI Automation, reading no row.
+- **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
+  and treat the row as any row. Hovering it shows no tooltip. Type-ahead skips it without reading it.
+  `GetItemLayoutMetrics` and `DebugGetRowVisualState` describe its structure alone (no icon, no badge). A collapse's
+  ghost draws it as its placeholder. The Tree has no copy command, so there is nothing to refuse.
+- **Expanding a node whose children are pending.** The Tree invents no row. The model publishes one child row of its own,
+  reports it Pending and replaces it, with `NotifyDataChanged`, when the children arrive; focus, selection and the first
+  row in view are kept by id, as for any data change.
+- **Cost.** Work counters `lists.treeRowRuns`, `treeRowRequests`, `treeRowArrivals`, `treeStaleArrivals`,
+  `treePlaceholderRows` and `treeRowContentReads` (rows whose content a paint, tooltip or type-ahead used) count the work.
+
 ### Localized built-in text
 
 Consumers supply owned per-instance strings through `ComboBox::SetNoMatchesText`,

@@ -4246,9 +4246,9 @@ void TestTreeSetDelegateAndDisableSingleClickReleaseCapture()
     Require(fixture.delegate.invokedCount == 0u, "DXUI-SM-07 disabling single-click prevents stale release invocation");
 }
 
+#include "Controls.Tests.TreeAsyncRows.h"
 #include "Controls.Tests.TreeLookup.h"
 #include "Controls.Tests.TreeVirtualRows.h"
-#include "Controls.Tests.TreeAsyncRows.h"
 } // namespace
 
 void RunTreeTests()

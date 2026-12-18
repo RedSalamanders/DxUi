@@ -417,6 +417,9 @@ No code change is needed for any of these:
   `Grid::NotifyRowStatesChanged`, `GetRowRequestGeneration`, `SetPendingStateText` and `SetFailedStateText`. A model
   that does not derive from `IGridRowAvailability` is read as before. See [Grid rows that load
   later](controls.md#grid-rows-that-load-later).
+- Asynchronous `Tree` rows (`DXUI_HAS_ASYNC_TREE_ROWS`): `ITreeRowAvailability`, `Tree::NotifyRowStatesChanged`,
+  `GetRowRequestGeneration`, `SetPendingStateText` and `SetFailedStateText`. A model that does not derive from
+  `ITreeRowAvailability` is read as before. See [Tree rows that load later](controls.md#tree-rows-that-load-later).
 - `PointerDetails::timeUs`, each pointer sample's time for a fling's speed; left at 0, the host stamps the event.
 - `EmbeddedStatistics::pageSnapshotBytes` (`DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`).
 - `ThemePalette::scrollEdgeFadeDip` and `GridVisibleWorkMetrics::verticalScrollOffsetDip` and

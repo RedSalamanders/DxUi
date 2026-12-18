@@ -175,7 +175,7 @@
     X(lists, listExtentsSteps)         /* Search steps of the list extents (W10.1): binary-search halvings over exceptions and boundary corrections. */        \
     X(lists, treeIdIndexBuilds)        /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                          \
     X(lists, treeItemReads)            /* ITreeModel::GetVisibleItem calls a Tree made outside Paint, ITreeModel's own FindVisibleItemById included. */        \
-    X(lists, treeModelLookups)         /* ITreeModel::FindVisibleItemById calls a Tree made. */                                                \
+    X(lists, treeModelLookups)         /* ITreeModel::FindVisibleItemById calls a Tree made. */                                                                \
     X(lists, treePlaceholderRows)      /* Placeholders a Tree drew for rows its model has not got yet, or could not get (W10.3). */                            \
     X(lists, treeRowArrivals)          /* Tree::NotifyRowStatesChanged calls accepted: the current generation, on the owner thread (W10.3). */                 \
     X(lists, treeRowContentReads)      /* Rows whose content (text, icon, badge, tooltip) a Tree paint, tooltip or type-ahead used (W10.3). */                 \

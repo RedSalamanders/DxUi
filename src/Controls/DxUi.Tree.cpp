@@ -537,13 +537,13 @@ void DrawTreePlaceholderRow(ControlHost& host,
     if (! showBar)
         return;
     ++Detail::Work().lists.treePlaceholderRows;
-    const D2D1_COLOR_F opaqueFill = rowVisuals.fill.a >= 1.0f ? rowVisuals.fill : theme.surfaceBackground;
+    const D2D1_COLOR_F opaqueFill          = rowVisuals.fill.a >= 1.0f ? rowVisuals.fill : theme.surfaceBackground;
     const GridPlaceholderVisualStyle style = ResolveGridPlaceholderVisualStyle(theme, opaqueFill, rowVisuals.text, selected, failed);
     const float textWidth                  = layout.textRect.right - layout.textRect.left;
     const float barWidth                   = (std::min)(160.0f, textWidth * 0.6f);
     if (barWidth <= 0.0f)
         return;
-    const float centre    = (layout.textRect.top + layout.textRect.bottom) * 0.5f;
+    const float centre     = (layout.textRect.top + layout.textRect.bottom) * 0.5f;
     const bool rightToLeft = flowDirection == FlowDirection::RightToLeft;
     const float left       = rightToLeft ? layout.textRect.right - barWidth : layout.textRect.left;
     const D2D1_RECT_F bar  = D2D1::RectF(left, centre - 4.0f, left + barWidth, centre + 4.0f);
@@ -1968,9 +1968,8 @@ void Tree::Paint(ControlHost& host) const
     uint64_t pendingLow = 0u, pendingHigh = 0u;
     const bool showBars = _rowState && (_rowState->episode == PendingEpisode::Shown ||
                                         (_rowState->episode == PendingEpisode::Grace && nowMs - _rowState->episodeStartMs >= kPlaceholderGraceMs));
-    const float barOpacity = _rowState && _rowState->episode == PendingEpisode::Shown && ! theme.reducedMotion
-                                 ? PlaceholderPulseOpacity(_rowState->episodeStartMs, nowMs)
-                                 : 1.0f;
+    const float barOpacity =
+        _rowState && _rowState->episode == PendingEpisode::Shown && ! theme.reducedMotion ? PlaceholderPulseOpacity(_rowState->episodeStartMs, nowMs) : 1.0f;
     if (availability)
         _rowState->placeholderRowRects.clear();
     // One row at its layout place moved by `offsetDip`, drawn with `rowAlpha`; false when the model call failed or retired the

@@ -372,4 +372,36 @@ private:
     uint64_t _generation = 0u;
 };
 static_assert(! std::is_abstract_v<PendingRows>);
+
+static_assert(DXUI_HAS_ASYNC_TREE_ROWS == 1);
+static_assert(std::is_abstract_v<DxUi::ITreeRowAvailability>);
+static_assert(
+    std::is_same_v<decltype(&DxUi::ITreeRowAvailability::GetRowRun), DxUi::ModelRowRun (DxUi::ITreeRowAvailability::*)(size_t, size_t) const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::ITreeRowAvailability::RequestRows), void (DxUi::ITreeRowAvailability::*)(size_t, size_t, uint64_t) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Tree::NotifyRowStatesChanged), bool (DxUi::Tree::*)(size_t, size_t, uint64_t) noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Tree::GetRowRequestGeneration), uint64_t (DxUi::Tree::*)() const noexcept>);
+static_assert(std::is_same_v<decltype(&DxUi::Tree::SetPendingStateText), void (DxUi::Tree::*)(std::wstring)>);
+static_assert(std::is_same_v<decltype(&DxUi::Tree::SetFailedStateText), void (DxUi::Tree::*)(std::wstring)>);
+
+// The smallest Tree availability: every visible row pending until the loader answers through Tree::NotifyRowStatesChanged.
+class PendingTreeRows final : public DxUi::ITreeRowAvailability
+{
+public:
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t, size_t maxCount) const noexcept override
+    {
+        return {DxUi::ModelRowState::Pending, maxCount};
+    }
+    void RequestRows(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept override
+    {
+        _first      = firstVisibleIndex;
+        _count      = count;
+        _generation = generation;
+    }
+
+private:
+    size_t _first        = 0u;
+    size_t _count        = 0u;
+    uint64_t _generation = 0u;
+};
+static_assert(! std::is_abstract_v<PendingTreeRows>);
 } // namespace Revision6MotionAndAsyncRows

@@ -12713,7 +12713,8 @@ void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
             return ! (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
                       (event.id == UIA_NamePropertyId || event.id == UIA_ItemStatusPropertyId));
         });
-        const auto name = std::ranges::find_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) { return event.id == UIA_NamePropertyId; });
+        const auto name =
+            std::ranges::find_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) { return event.id == UIA_NamePropertyId; });
         Require(names == 1 && other == 0 && name != recorded.events.end() && name->oldValue == oldName && name->newValue == newName,
                 std::format("{} raises the focused row's Name (and ItemStatus) change alone (events:{})", what, recorded.Describe()).c_str());
     };

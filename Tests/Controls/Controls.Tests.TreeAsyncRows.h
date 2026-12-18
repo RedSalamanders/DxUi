@@ -11,11 +11,11 @@ class PendingTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeRowAva
 public:
     struct Row
     {
-        uint64_t id                = 0u;
-        uint32_t depth             = 0u;
-        bool hasChildren           = false;
-        bool expanded              = false;
-        DxUi::ModelRowState state  = DxUi::ModelRowState::Ready;
+        uint64_t id               = 0u;
+        uint32_t depth            = 0u;
+        bool hasChildren          = false;
+        bool expanded             = false;
+        DxUi::ModelRowState state = DxUi::ModelRowState::Ready;
     };
     struct Request
     {
@@ -70,6 +70,21 @@ public:
     mutable size_t runCalls = 0u;
 };
 
+// Forty rows through ITreeModel alone: a model that is not an availability.
+class PlainTreeRows final : public DxUi::ITreeModel
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 40u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item.id   = visibleIndex + 1u;
+        item.text = L"Row";
+    }
+};
+
 // A Tree of 220 x 300 DIP on a host without a window: its paints draw to no device, which is all the counters need.
 struct PendingTreeFixture
 {
@@ -108,7 +123,7 @@ inline void TestTreeAsyncRowsStateAndNotifications()
     using namespace DxUi;
     std::cout << std::format("    [W10.3] sizeof(Tree) = {} bytes\n", sizeof(Tree));
     {
-        CountedMillionTreeModel plain;
+        PlainTreeRows plain;
         WindowHost host;
         auto root  = std::make_unique<Panel>();
         auto* tree = root->AddChild<Tree>();
@@ -142,7 +157,8 @@ inline void TestTreeAsyncRowsStateAndNotifications()
     {
         bool accepted = true;
         DWORD error   = 0u;
-        std::thread other([&] {
+        std::thread other([&]
+        {
             accepted = fixture.tree->NotifyRowStatesChanged(0u, 1u, generation);
             error    = GetLastError();
         });
@@ -162,7 +178,8 @@ inline void TestTreePendingRowsPaintPlaceholdersAndPulse()
 {
     using namespace DxUi;
     PendingTreeFixture fixture(100u);
-    const size_t rowsInView = [&] {
+    const size_t rowsInView = [&]
+    {
         const std::optional<D2D1_RECT_F> top0 = fixture.tree->GetVisibleItemHitRect(0u);
         Require(top0.has_value(), "the first row is on screen");
         return static_cast<size_t>(std::ceil(296.0 / (top0->bottom - top0->top)));
@@ -172,10 +189,11 @@ inline void TestTreePendingRowsPaintPlaceholdersAndPulse()
         fixture.tree->Paint(fixture.host);
         const auto lists = work.Delta().lists;
         Require(lists.treeRowContentReads == 0u, "no pending row's content is used");
-        Require(lists.treeRowRuns == 1u && fixture.model.runCalls == 1u, std::format("a viewport of pending rows is one GetRowRun ({})", lists.treeRowRuns).c_str());
+        Require(lists.treeRowRuns == 1u && fixture.model.runCalls == 1u,
+                std::format("a viewport of pending rows is one GetRowRun ({})", lists.treeRowRuns).c_str());
         Require(lists.treePlaceholderRows == 0u, "within the grace no placeholder is drawn");
-        Require(fixture.model.requests.size() == 1u && fixture.model.requests[0].first == 0u &&
-                    fixture.model.requests[0].count >= rowsInView && fixture.model.requests[0].generation == fixture.tree->GetRowRequestGeneration(),
+        Require(fixture.model.requests.size() == 1u && fixture.model.requests[0].first == 0u && fixture.model.requests[0].count >= rowsInView &&
+                    fixture.model.requests[0].generation == fixture.tree->GetRowRequestGeneration(),
                 "the rows in view are asked once, with the current generation");
     }
     fixture.tree->Paint(fixture.host);
@@ -269,7 +287,8 @@ inline void TestTreePendingRowsOtherReaders()
         // Type-ahead from the focused row 2: rows 3 and 4 (pending) and 5 (failed) are skipped unread; row 6 matches.
         const Detail::WorkCounterScope work;
         static_cast<void>(fixture.tree->OnChar(fixture.host, L's', 0u));
-        Require(fixture.tree->GetFocusedItemId() == 106u, std::format("type-ahead skips the rows that are not ready (focus {})", fixture.tree->GetFocusedItemId().value_or(0u)).c_str());
+        Require(fixture.tree->GetFocusedItemId() == 106u,
+                std::format("type-ahead skips the rows that are not ready (focus {})", fixture.tree->GetFocusedItemId().value_or(0u)).c_str());
         Require(work.Delta().lists.treeRowContentReads == 1u, "and reads the text of the matching ready row alone");
     }
 }
@@ -282,8 +301,8 @@ public:
     {
         if (itemId != 100u || ! expanded || ! fixture)
             return;
-        auto& rows          = fixture->model.rows;
-        rows[0].expanded    = true;
+        auto& rows       = fixture->model.rows;
+        rows[0].expanded = true;
         rows.insert(rows.begin() + 1, PendingTreeModel::Row{.id = 900u, .depth = 1u, .state = DxUi::ModelRowState::Pending});
         ++expansions;
         fixture->tree->NotifyDataChanged();
@@ -306,7 +325,8 @@ inline void TestTreeExpandWithPendingChildren()
 
     Require(fixture.tree->RequestExpandedState(0u, true) && delegate.expansions == 1u, "the expand reaches the model");
     Require(fixture.model.rows.size() == 41u && fixture.model.rows[1].id == 900u, "the model published its pending child");
-    const auto asksRow1 = [&] {
+    const auto asksRow1 = [&]
+    {
         return std::ranges::count_if(fixture.model.requests, [&](const PendingTreeModel::Request& request) {
             return request.first <= 1u && request.first + request.count > 1u && request.generation == fixture.tree->GetRowRequestGeneration();
         });
@@ -325,7 +345,8 @@ inline void TestTreeExpandWithPendingChildren()
     {
         const Detail::WorkCounterScope work;
         fixture.tree->Paint(fixture.host);
-        Require(work.Delta().lists.treePlaceholderRows == 1u, std::format("the pending child draws one placeholder ({})", work.Delta().lists.treePlaceholderRows).c_str());
+        Require(work.Delta().lists.treePlaceholderRows == 1u,
+                std::format("the pending child draws one placeholder ({})", work.Delta().lists.treePlaceholderRows).c_str());
     }
 
     // The focus, the selection and the first row in view, all below the pending child.

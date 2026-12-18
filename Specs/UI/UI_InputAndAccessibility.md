@@ -2162,6 +2162,13 @@ again after a failure), its Name change is raised from the row's element; nothin
 other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because the
 list scrolled raise nothing either.
 
+A Tree whose model is also an `ITreeRowAvailability` treats its rows the same way. A Pending or Failed tree item keeps its
+id, level, expansion and selection; its Name and its ItemStatus are both the Tree's pending-state text (`Tree::SetPendingStateText`,
+"Loading") or failed-state text (`SetFailedStateText`, "Unavailable"), and none of its content is read. A tree item whose
+state changed between two publications (not Ready in at least one of them) raises its Name and ItemStatus changes only
+when it is the focused item of a focused Tree; any other item raises nothing and does not count toward the item-change
+limit that turns many changes into a structure change.
+
 For a native HWND host, a foreign-thread `GetItem` that needs an uncached row dispatches a bounded request
 to the window thread, which must pump messages. In an embedded host, snapshot-backed requests for rows
 already present may be read from any thread; materializing a new offscreen row is owner-thread-only and
