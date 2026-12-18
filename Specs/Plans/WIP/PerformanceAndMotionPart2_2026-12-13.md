@@ -386,8 +386,8 @@ source file do not run at the same time.
       Measured on WARP: `Grid` 135 requests (134 the scroll's, 0 re-requests, 1 empty at the final hide) and 134
       arrivals; `Tree` 124 (123, 0, 1) and 122 arrivals; no arrival refused; 0 content reads of rows not delivered;
       0 calls off the owner thread.
-      Run on the part 2 branch in Debug: the gate passes with the same counts (19 s). The worker ran it in Release
-      and under the sanitizer as well, with the same requests and arrivals.
+      Run on the part 2 branch in Debug and Release: the gate passes with the same counts (19 s and 2 s). The
+      worker ran it under the sanitizer as well, with the same requests and arrivals.
       Limits: with 0 re-requests the second clause is met without being exercised by the run (a scripted list
       shows the check can fail); a model that answers from inside `RequestRows` passes both gates; the rows arrive
       inside the 150 ms grace, so no placeholder is drawn in this run; `G6` and hardware are not measured; no
