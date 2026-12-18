@@ -202,16 +202,33 @@ source file do not run at the same time.
     whole pixels only up to float rounding is rounded differently past a power of two (consistent with every
     measurement, not proven as the mechanism). The `Checkbox` indicator corner under a slide is the same stroke
     fault. A difference outside the named bounds now fails the test.
-    One test without the library is owed, "Direct2D alone": on a bare device
-    context, the same glyph run and the same border strokes (the selected tab's chrome, the `Checkbox` indicator),
-    each drawn moved down by whole device pixels and compared with itself unmoved, shifted by the move. That is what
-    the library test measures (`CompareRigid`). It is done in both ways, at DPI `s * 96` with the move in DIPs and
-    at 96 DPI under the world transform `[s 0 0 s tx ty]`. If a moved stroke equals the unmoved one shifted at every
-    move there, the stated cause is wrong. Corrected on 18 December 2026: this sentence compared the two ways with
-    each other, which says nothing about the cause; part 1 had already measured them identical for a stroke. The
-    first run of the test, made to the old sentence and not kept, reported the same: no stroke pixel differs
-    between the two ways over 321 whole moves at 125, 150 and 175%, on WARP and on the hardware adapter. Widening
-    the device-scale paint to `ScrollPanel` content is NOT decided: the developer wants numbers first.
+    The test without the library, "Direct2D alone", exists since 18 December 2026
+    (`TestDirect2DAloneDeviceDpiAgainstWorldScaleOnWarp` and `...OnHardware`, suite `Rendering`; receipt under
+    `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/`). On a bare device context it draws the selected
+    tab's border and fill, a `Checkbox` indicator border and a grayscale glyph run, each moved down by 0 to 130
+    whole device pixels, and compares each with itself unmoved, shifted by the move: what the library test
+    measures (`CompareRigid`). It draws both ways: DPI `s * 96` with the move in DIPs, and 96 DPI under the world
+    `[s 0 0 s 0 k]`. What it shows (Debug, run again on the merged branch):
+    - On WARP the named difference is the rasterizer's own. At 150% the tab's border stroke differs from a move of
+      58 pixels on (73 of 131 moves), in exactly the pixels 646 to 649 of row 198 that the library test names; at
+      125% and 175% it never does, and the fill alone never does. The two ways draw the same pixels, so the paint
+      at device scale is not the origin.
+    - On the hardware adapter the test picks on this machine (AMD Radeon), no stroke differs at any move: the
+      named differences are WARP's there. Not measured on the RTX 5080.
+    - A grayscale glyph run is rigid at every move with the pixel scale in the world, and is not with the move in
+      DIPs (26, 87 and 112 of 131 moves at 125, 150 and 175%, on both adapters): the reason to keep the paint at
+      device scale.
+    - Not shown: the mechanism (rounding past a power of two) stays consistent with the numbers and unproven. The
+      levels are this test's colours (12 for the stroke, 7 with its fill), not the library's "at most 2". The
+      `Checkbox` indicator's stroke differs from moves of 4, 10 and 20 pixels at 125, 150 and 175%, where part 1
+      measured 4, 31 and 20: the test's indicator at 150% is not at the library's place.
+    - What the test asserts, on WARP only, is one-sided: what must be rigid is rigid, and a stroke that differs
+      stays within the measured bounds. That it differs is printed and kept in the receipt, since another version
+      of WARP may draw it rigid.
+
+    Corrected on 18 December 2026: this plan first asked to compare the two ways with each other, which says
+    nothing about the cause (part 1 had measured them identical for a stroke). Widening the device-scale paint to
+    `ScrollPanel` content is NOT decided: the developer wants numbers first.
   - **Gate**: gallery captures; a short review. Known and told, kept as stated limits: inside a sliding parent a
     scaled control is antialiased differently; application paint code written before this change draws wrongly under
     a translated ancestor in three cases.
