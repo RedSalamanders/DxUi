@@ -392,11 +392,17 @@ source file do not run at the same time.
         looks at the kind of publication.
       - [ ] Rows the `Grid` publishes outside the view (selected rows, rows a client asked for) keep their old
         state after an arrival, an eviction or a failure out of view: no mark, so no publication.
-      - [ ] A `Grid` or a `Tree` that leaves its host with a want outstanding calls its model (`RequestRows` with a
-        count of 0), at a host teardown too. The specification states that empty want; the header keeps the model's
-        lifetime with the caller until the control is destroyed. An application that destroys its model before
-        its window is then called on freed memory, the kind of call part 1 removed from the `Grid`'s pointer
-        leave. To decide by the developer: keep the empty want at a removal, or send it only when hidden.
+      - [ ] A `Grid` that leaves its host with a want outstanding calls its model (`RequestRows` with a count of
+        0), at a host teardown too (`Grid::PropagateHost`). The specification states that empty want; the header
+        keeps the model's lifetime with the caller until the control is destroyed. An application that destroys
+        its model before its window is then called on freed memory, the kind of call part 1 removed from the
+        `Grid`'s pointer leave. The `Tree` sends its empty want from `Tree::OnHidden` only, not at a removal
+        (read in the code on 18 December 2026; the review's finding named both controls, and no test shows it yet).
+        Decided by the developer on 18 December 2026: the empty want is sent only when the control is hidden. A
+        removal, a move to another host and a host teardown call nothing, and the model keeps the last want until
+        the control asks again. To do: the `Grid` change; tests for both controls (a removal and a teardown with
+        a want outstanding reach no model; attached again, the control asks again); the specification,
+        `docs/controls.md` and the header comments.
       - [ ] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
         model order, plus the overscan, so a large collapsed group between two groups in view is asked whole. The
         specification promises the rows in view and one viewport on each side.
