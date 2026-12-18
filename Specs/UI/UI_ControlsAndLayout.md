@@ -2023,21 +2023,32 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   share a state, never once per row. `GetRowRun` and `RequestRows` are called on the owner thread, never block, throw
   or call back into the Grid; a row reported Ready stays readable until control returns to the application's message
   loop or the model publishes a change.
-- **Placeholder.** A row that is not Ready draws its fill, separators, selection, hover and focus, and in each cell a
+- **Placeholder.** A Pending row draws its fill, separators, selection, hover and focus, and in each cell a
   placeholder bar instead of content: 8 DIP high with a 4 DIP radius, in the cell's content rectangle, from the leading
   edge of the column's alignment (mirrored right to left), 40 to 85 % of the content width chosen by a hash of the row
   id and the column, so a row always draws the same bars; a checkbox column draws a 12 DIP rounded square. Its colour
-  is opaque: the row's text over the row's opaque fill at 10 % (12 % in a dark theme, 25 % on a selected row), or
-  `errorText` at 20 % for a Failed row. High Contrast draws no fill but an outline in the row's own role (`errorText`
-  for a Failed row, the row's text on a selected row, else `disabledText`). No bar is drawn before the pending episode
-  is 150 ms old, so rows that arrive quickly show no placeholder at all; data that arrives is never delayed.
+  is opaque: the row's text over the row's opaque fill at 10 % (12 % in a dark theme, 25 % on a selected row). High
+  Contrast draws no fill but an outline in the row's own role (the row's text on a selected row, else `disabledText`).
+  No bar is drawn before the pending episode is 150 ms old, so rows that arrive quickly show no placeholder at all;
+  data that arrives is never delayed.
+- **Failed row.** A Failed row draws its fill, its row separator, selection, hover and focus, and, instead of bars
+  (a bar says that content is coming), its failed-state text (`SetFailedStateText`, default "Unavailable") as one text
+  for the whole row: in the Grid's cell font, from the leading edge of the visible columns' extent clipped to the body,
+  inset 8 DIP on each side as a cell's content, vertically centred in the row, one line ended by an ellipsis at the
+  trailing edge of that extent. Right to left, it starts at the right edge and reads right to left. The text crosses
+  the cells, so a Failed row draws no column separators. Its colour is `errorText`, or the row's own text on a selected
+  row (the selection's text); High Contrast uses the same roles (`errorText`, the selection's text). Where `errorText`
+  would not reach 4.5:1 over the row's painted fill, the row's own text is drawn instead. The text is drawn from the
+  first paint that meets the row, with no grace, and never pulses. Its layout is made once and kept by the Grid,
+  renewed when the text, the theme's format, the DPI or the extent's height changes, or when the width no longer fits
+  the text; a frame with failed rows in view allocates nothing for it.
 - **Pulse.** A Pending row's bars pulse slowly on the `curve.loop` period (2,000 ms): full opacity at the instant
   the bars show, half at mid-period, full again, as `1 - 0.5 * (1 - cos(2 pi phase)) / 2`; every bar of the Grid is
   in one phase, and a row that becomes pending later joins it. The pulse advances in steps of 50 ms, each a deadline
   of the motion schedule and never a frame: a step repaints the rows that show pulsing bars and nothing else, reads
   no cell and no row style, calls the model for nothing, allocates nothing and changes nothing for UI Automation.
-  A Failed row's bars stay still. Under reduced motion every bar stays at full opacity and no step is asked. A Grid
-  that is hidden, out of its host or in a window that is not seen asks no step.
+  A Failed row has no bar and asks for no step. Under reduced motion every bar stays at full opacity and no step is
+  asked. A Grid that is hidden, out of its host or in a window that is not seen asks no step.
 - **Requests.** When a pending row it painted lies outside its last want, the Grid calls `RequestRows` for the rows in
   view with one viewport of overscan on each side; each want replaces every earlier one. A want is one range in the
   model's row order, from the first row in view to the last: the rows of a collapsed group that lies between two groups
@@ -2066,9 +2077,11 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   `GetCellLayoutMetrics` gives the metrics of an empty text cell, and `GetVisibleWorkMetrics` counts its cells in
   `visiblePendingCellCount` (and in `visibleCellCount`, in no other count). The animation probe skips pending rows, so
   a Grid resting on them asks for no frame beyond its pulse steps. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  For a Failed row these are still the colours of the bars it no longer draws; its text's colour is not reported there.
 - **Cost.** The asynchronous-row state lives in one block allocated only for a model that is an `IGridRowAvailability`:
   any other Grid grows by one pointer. Work counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`,
-  `gridStaleArrivals` and `gridPlaceholderCells` count the work.
+  `gridStaleArrivals`, `gridPlaceholderCells` and `failedRowTexts` (the failed rows' texts drawn, shared with the Tree)
+  count the work.
 
 ### Tree asynchronous rows
 
@@ -2080,12 +2093,21 @@ call per row.
   `parentId`, `depth`, `hasChildren` and `expanded` are used as for any row. Its `text`, `iconText`, `badgeText`,
   `badgeTone`, `badgeIsDot` and `tooltipText` are dropped right after the read and used by no reader. Paint asks
   `GetRowRun` once per run of rows in view that share a state.
-- **Placeholder and pulse.** The row's fill, focus ring and chevron are drawn as for any row; in its text rectangle one
-  pill 8 DIP high, 60 % of the rectangle wide (at most 160 DIP), from the leading edge, in the Grid's placeholder style
-  (`ResolveGridPlaceholderVisualStyle`; red tint for Failed). The episode, its 150 ms grace and the pulse (50 ms steps over
+- **Placeholder and pulse.** The row's fill, focus ring and chevron are drawn as for any row; in a Pending row's text
+  rectangle one pill 8 DIP high, 60 % of the rectangle wide (at most 160 DIP), from the leading edge, in the Grid's
+  placeholder style (`ResolveGridPlaceholderVisualStyle`). The episode, its 150 ms grace and the pulse (50 ms steps over
   `curve.loop`, depth 0.5, none under reduced motion) are the Grid's, from the shared `PlaceholderPulseOpacity`; a pulse
   step repaints only the pending rows' rectangles. A paint that meets no pending row ends the episode: the step already
   asked may wake the Tree once more, which then repaints and asks nothing.
+- **Failed row.** A Failed row draws no pill: in its text rectangle (the label's place, after the indentation and the
+  chevron) it draws its failed-state text (`SetFailedStateText`, default "Unavailable") in the label's font, from the
+  leading edge, vertically centred, one line ended by an ellipsis at the rectangle's trailing edge, mirrored and read
+  right to left in a right-to-left Tree. Its colour is the Grid's failed-row colour: `errorText`, the selection's text
+  on a selected row, the row's own text where `errorText` would not reach 4.5:1 over the row's painted fill; High
+  Contrast uses the same roles. It is drawn from the first paint, with no grace, never pulses and asks for no step; a
+  collapse's picture draws it as the live paint does. Its layout is made once and kept by the Tree, renewed when the
+  text, the theme's format, the DPI or the rectangle's height changes, or when a width no longer fits the text; a
+  frame with failed rows in view allocates nothing for it.
 - **Wants.** When a pending row painted lies outside the last want (or its generation is gone), the Tree sends the rows in
   view with one viewport of rows before and after. A want counts visible rows, so the children of a collapsed node are
   never inside one (the Grid's want across a collapsed group has no counterpart here). A hidden Tree sends one empty
@@ -2111,7 +2133,8 @@ call per row.
   reports it Pending and replaces it, with `NotifyDataChanged`, when the children arrive; focus, selection and the first
   row in view are kept by id, as for any data change.
 - **Cost.** Work counters `lists.treeRowRuns`, `treeRowRequests`, `treeRowArrivals`, `treeStaleArrivals`,
-  `treePlaceholderRows` and `treeRowContentReads` (rows whose content a paint, tooltip or type-ahead used) count the work.
+  `treePlaceholderRows` (pending rows' pills), `failedRowTexts` and `treeRowContentReads` (rows whose content a paint,
+  tooltip or type-ahead used) count the work.
 
 ### Localized built-in text
 
