@@ -187,10 +187,15 @@ source file do not run at the same time.
     measurement, not proven as the mechanism). The `Checkbox` indicator corner under a slide is the same stroke
     fault. A difference outside the named bounds now fails the test.
     One test without the library is owed, "Direct2D alone": on a bare device
-    context, the same glyph run and the same 1-pixel border stroke drawn at DPI `s * 96` under a translation and at
-    96 DPI under the world transform `[s 0 0 s tx ty]`, to show that the named differences of the device-scale paint
-    are Direct2D's own; if the two ways are identical there, the stated cause is wrong. Widening the device-scale
-    paint to `ScrollPanel` content is NOT decided: the developer wants numbers first.
+    context, the same glyph run and the same border strokes (the selected tab's chrome, the `Checkbox` indicator),
+    each drawn moved down by whole device pixels and compared with itself unmoved, shifted by the move. That is what
+    the library test measures (`CompareRigid`). It is done in both ways, at DPI `s * 96` with the move in DIPs and
+    at 96 DPI under the world transform `[s 0 0 s tx ty]`. If a moved stroke equals the unmoved one shifted at every
+    move there, the stated cause is wrong. Corrected on 18 December 2026: this sentence compared the two ways with
+    each other, which says nothing about the cause; part 1 had already measured them identical for a stroke. The
+    first run of the test, made to the old sentence and not kept, reported the same: no stroke pixel differs
+    between the two ways over 321 whole moves at 125, 150 and 175%, on WARP and on the hardware adapter. Widening
+    the device-scale paint to `ScrollPanel` content is NOT decided: the developer wants numbers first.
   - **Gate**: gallery captures; a short review. Known and told, kept as stated limits: inside a sliding parent a
     scaled control is antialiased differently; application paint code written before this change draws wrongly under
     a translated ancestor in three cases.
