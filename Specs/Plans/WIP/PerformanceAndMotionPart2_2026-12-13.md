@@ -527,6 +527,11 @@ source file do not run at the same time.
           empty want, once (existing tests, unchanged).
         - Not tested apart: a move to another host. It takes the same path as the removal.
         - The specification, `docs/controls.md` and the header comments of both `RequestRows` say it.
+        - On the part 2 branch with this change, the pulse correction and the texts: the suites `Grid`, `Tree` and
+          `Accessibility` pass whole in Debug, and the `FX9` rows gate passes in Debug and Release with the counts
+          it had (`Grid` 135 requests of which 1 empty and 0 re-requests, 134 arrivals; `Tree` 124 requests of
+          which 1 empty and 0 re-requests, 122 arrivals; 0 content reads of rows not delivered). Release and the
+          sanitizer for the new checks: the author's runs only.
       - [x] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
         model order, plus the overscan, so a large collapsed group between two groups in view is asked whole. The
         specification promises the rows in view and one viewport on each side. Decided by the developer on 18
@@ -566,7 +571,9 @@ source file do not run at the same time.
         run two pulse steps while a client listens, with a publication after each: before the correction 6
         undeclared invalidations per step in the `Grid` and 14 in the `Tree`; after it, none. The whole build
         expected from the reading was not seen: the tests counted 0 whole builds before the correction too, so the
-        correction makes the code agree with its comment and its counter, and no saving was measured.
+        correction makes the code agree with its comment and its counter, and no saving was measured. Both tests
+        ran by name in the conductor's Debug run of the suite `Accessibility`: 0 undeclared invalidations and 0
+        whole builds at each of the two steps, in both controls.
       - [ ] `Grid::InvalidateHoverRows` gives the same declaration (`ReportsOwnAccessibilityChanges(*this)`) for
         a hover move over rows. Read, not tested, not changed. To show with a test of the same kind, then decide.
       - [x] The specification still said that the `Tree` has no asynchronous rows: corrected.
