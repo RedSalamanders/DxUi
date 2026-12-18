@@ -127,13 +127,14 @@ body { margin: 0; background: var(--windowBackground); color: var(--text); font:
 .dx-grid tr.is-selected.is-focus td.is-current { outline-color: #000; }
 [data-theme="dark"] .dx-grid tr.is-selected.is-focus td.is-current { outline-color: #fff; }
 [data-theme="high-contrast"] .dx-grid tr.is-selected.is-focus td.is-current { outline-color: var(--selectionText); }
-/* Rows still loading (W10.3): bars 8px high, 4px radius, a tint of the row's text over its fill; a failed row uses errorText at 20%
-   and sits still; High Contrast draws an outline instead (errorText failed, else disabledText). */
+/* Rows still loading (W10.3): bars 8px high, 4px radius, a tint of the row's text over its fill; High Contrast draws an outline
+   instead (disabledText). A failed row draws no bar but its failed-state text ("Unavailable") in the cell font, in errorText,
+   the row's own text on a selected row; High Contrast uses the same roles (errorText is the palette's text there). */
 .dx-ph { display: inline-block; height: 8px; border-radius: 4px; vertical-align: middle; background: color-mix(in srgb, var(--text) 10%, transparent); }
 [data-theme="dark"] .dx-ph { background: color-mix(in srgb, var(--text) 12%, transparent); }
-.dx-ph.is-failed { background: color-mix(in srgb, var(--errorText) 20%, transparent); }
 [data-theme="high-contrast"] .dx-ph { background: transparent; box-shadow: inset 0 0 0 1px var(--disabledText); }
-[data-theme="high-contrast"] .dx-ph.is-failed { box-shadow: inset 0 0 0 1px var(--errorText); }
+.dx-failed { color: var(--errorText); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.is-selected .dx-failed { color: inherit; }
 .dx-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; line-height: 16px; }
 .dx-badge { display: inline-block; min-width: 28px; box-sizing: border-box; padding: 0 6px; height: 16px; line-height: 16px; border-radius: 8px; text-align: center; font-size: 11px; }
 .dx-badge.info { background: var(--infoFill); color: var(--infoText); }

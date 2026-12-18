@@ -270,9 +270,10 @@ A `Grid` model whose rows arrive later (from a file, a database or the network) 
 (`DXUI_HAS_ASYNC_MODELS`). Derive the model from `IGridRowAvailability` as well as `IGridModel`; the grid finds it when
 you call `SetModel`. Ids, counts, groups and columns are read as always, so selection, focus, keys and hit testing work
 on every row; the content (`GetCellData`, `GetRowStyle`) of a row that is not Ready is never read. Such a row draws its
-fill, selection, hover and focus, and a placeholder bar in each cell once it has waited 150 ms. The bars of a Pending
-row pulse slowly (20 small repaints of those rows a second while they show, none under reduced motion); a Failed
-row's bars stay still.
+fill, selection, hover and focus. A Pending row shows a placeholder bar in each cell once it has waited 150 ms, and its
+bars pulse slowly (20 small repaints of those rows a second while they show, none under reduced motion). A Failed row
+shows its failed-state text at once, across the row in the error colour (the row's own text when it is selected), and
+never pulses.
 
 ```cpp
 class FileRows final : public DxUi::IGridModel, public DxUi::IGridRowAvailability
@@ -313,8 +314,8 @@ returns to your message loop or you publish a change.
 
 While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
 shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
-for it, "Loading" by default; translate it with `SetPendingStateText`. A failed row says its own text, "Unavailable" by
-default; translate it with `SetFailedStateText`. Only the focused row announces its changes of state, by its name
+for it, "Loading" by default; translate it with `SetPendingStateText`. A failed row shows and says its own text,
+"Unavailable" by default; translate it with `SetFailedStateText`. Only the focused row announces its changes of state, by its name
 alone: its arrival, its failure, and a ready row that goes back to pending or fails, since its name says what the
 screen shows. See the
 [contract](../Specs/UI/UI_ControlsAndLayout.md#grid-asynchronous-rows).
@@ -325,7 +326,8 @@ A `Tree` model can do the same (`DXUI_HAS_ASYNC_TREE_ROWS`): derive it from `ITr
 `ITreeModel`. Rows are addressed by visible index, as `GetVisibleItem` addresses them. A row you report Pending or
 Failed is still read with `GetVisibleItem` for its id, parent, depth and expansion, so it is hit, selected, focused,
 navigated, expanded and reordered as any row; its text, icon, badge and tooltip are ignored and may be left empty, and
-the tree draws a pulsing placeholder in its text's place. Hovering it shows no tooltip, type-ahead skips it, and screen
+the tree draws a pulsing placeholder in its text's place for a Pending row, and the failed-state text, in the error
+colour, for a Failed row. Hovering it shows no tooltip, type-ahead skips it, and screen
 readers hear `Tree::SetPendingStateText` ("Loading") or `SetFailedStateText` ("Unavailable"); only the focused row
 announces its changes of state, once, by its name: its arrival, its failure, and a ready row that goes back to pending
 or fails. Answer the tree's `RequestRows` with
