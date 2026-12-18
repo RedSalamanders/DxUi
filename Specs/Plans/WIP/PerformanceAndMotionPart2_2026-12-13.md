@@ -382,6 +382,13 @@ source file do not run at the same time.
   3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
   (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
   at once and pass alone: a pixel difference that depends on load is not explained.
+- [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ends the test program with a fast fail (`0xC0000409`, no
+  assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
+  December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
+  Measured on 18 December 2026 in Debug: it passes on the commit before (two runs) and fails on `main` and on this
+  branch; no other change under `src` lies between. The hosted CI passed, so it depends on the machine (two hardware
+  adapters here). While it fails, the `WindowHost` suite stops there and cannot run whole on this machine: the
+  proof of part 2 needs it corrected. Cause not known yet.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
 - [ ] The embedded host delivers a pointer move twice.
