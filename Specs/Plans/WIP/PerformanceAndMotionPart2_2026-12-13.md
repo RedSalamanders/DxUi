@@ -111,7 +111,9 @@ source file do not run at the same time.
       its author with the probe notes disabled). The test stands beside the catalog rows, not among them: a row
       requires an animated scalar, and the page motion is a raw `MotionValue`. The private structure left the
       public header, so the class's size changes; no public or protected member does. The author's runs: the page
-      transition tests in Debug, Release and under the sanitizer, and every non-interactive suite in Debug.
+      transition tests in Debug, Release and under the sanitizer, and every non-interactive suite in Debug. On the
+      part 2 branch: the page transition tests pass in Release, and the gallery's `PageHost / Transition` tile is
+      identical to the capture taken before the change at 100, 125, 150 and 175% in three themes.
     - [x] The caret is not moved, and stays on its own clock (decided by the conductor, 18 December 2026). The caret
       follows the user's settings through `W3.2`'s state machine: a flip every `GetCaretBlinkTime()` ms from the
       last restart, steady when that time is infinite, in a read-only field and under reduced motion, and steady
@@ -354,7 +356,8 @@ source file do not run at the same time.
       (`CDCDCD` and `CCCCCC`), and one lighter pixel beside a border in two places.
     - The `Grid` header's line (see "Checks owed across items") shows one pixel at 125% and one of two at 175%.
     - Two faults of the capture itself, entered under "Checks owed across items": one tile differed between two
-      runs, and at 175% a third of the tiles are cut one pixel off.
+      runs (not reproduced since), and at 175% a third of the tiles were cut one pixel off (corrected the same
+      day; the pictures kept here are from before the correction).
     Not measured: a hardware adapter, rounded corners, focus rings, scrollbar thumbs.
   - **Needs**: nothing. **Size**: S.
 
@@ -602,12 +605,24 @@ source file do not run at the same time.
   line under every column header. A correction changes the picture of every `Grid`.
 - [ ] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
   December 2026, Release, WARP, two other builds running), `150/light/richtexteditor-native-c-colored-mathematics`
-  differed in the first (20 pixels in a box of 15 by 71, at most 11 levels); a third capture of that tile equals
-  the second. Not explained.
-- [ ] At 175% the gallery cuts 31 of its 93 tiles one pixel off: the tile's frame is 1 pixel wide on the right
-  where 2 are drawn, and 11 of those pictures begin one column before the frame. The same in the three themes
-  captured; none at 100, 125 or 150%. Read from the pictures (`frame-edges.tsv` of the W5.13 captures); the
-  controls inside are not affected; the capture's code was not read.
+  differed in the first (20 pixels in a box of 15 by 71, at most 11 levels, at the start of the three source lines
+  of the display formula); a third capture of that tile equals the second. Looked for the same day and not
+  reproduced: 8 captures of the whole sheet at 150% light, 20 of the tile alone and 8 more under load all give the
+  second run's picture, and no other tile differs; a further whole capture on the part 2 branch differs from the
+  first run in that tile alone at 100, 125 and 150%. So the first run is the odd one; no cause is established
+  (a guess, not measured: a glyph rasterisation that depends on load). Nothing was changed.
+- [x] At 175% the gallery cut 31 of its 93 tiles one pixel off: the tile's frame was 1 pixel wide on the right
+  where 2 are drawn, and 11 of those pictures began one column before the frame; the same in the three themes
+  captured, none at 100, 125 or 150%, the controls inside not affected. The fault was the capture's: it rounded
+  each tile edge in double precision, where the library snaps the card's frame in float, and at 175% some edges
+  land on an exact half (432.5 in float, 432.49999 in double). Corrected on 18 December 2026: the cut rounds as
+  the library does (`GalleryTileRectPx`), and the tooling gained a measure of a picture's four frame edges
+  (`Measure-GalleryTileFrame`, two cases). The author's captures before and after (1,395 pictures each, five
+  scales, three themes): 93 pictures change at 175%, each by the cut alone with no other pixel differing, none at
+  the other scales. Captured again on the part 2 branch and measured by the conductor's own script: at 175% all
+  93 tiles have a whole frame in each of the three themes, the pictures that differ from the first capture are
+  exactly those 93, and the placeholder receipt of `W10.3` is still identical at 100, 150 and 200%. The pictures
+  and hashes of the `W5.13` receipt are the first capture's: at 175% they show the cut for those tiles.
 - [ ] In `FX9` on the embedded host every frame of the `Grid`'s scroll paints the whole view (1,280 by 720;
   `frame.paintRegionFull` in 1,200 of 1,200 steps, in part 1's receipt of 2 December 2026 as in the `async` one), so
   the `Tree` beside it, which does not change, is painted and its 26 rows read at every frame (31,200 content
