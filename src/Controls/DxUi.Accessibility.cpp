@@ -980,8 +980,11 @@ struct GridRowStateCursor
             return false;
         if (row < first || row >= end)
         {
-            const ModelRowRun run = availability->GetRowRun(row, (std::max)(maxCount, size_t{1u}));
-            const size_t count    = (std::max)(run.count, size_t{1u});
+            const size_t asked    = (std::max)(maxCount, size_t{1u});
+            const ModelRowRun run = availability->GetRowRun(row, asked);
+            // As the paint's cursor: a run longer than asked is cut to what was asked, so it never covers a later row it
+            // was not asked about (a selected row far below the view).
+            const size_t count = std::clamp(run.count, size_t{1u}, asked);
             first                 = row;
             end                   = count > SIZE_MAX - row ? SIZE_MAX : row + count;
             state                 = run.state;

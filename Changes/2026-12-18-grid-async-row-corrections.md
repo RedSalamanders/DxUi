@@ -15,3 +15,6 @@
     (`GetRowRequestGeneration()`), not the one an older request carried: an answer to an older request after the data
     changed is refused and leaves its rows drawn as placeholders
     (`TestGridAnswerUnderAnOlderGenerationLeavesPlaceholders`).
+  - UI Automation cuts a row run longer than it asked for, as the paint does, so a model that over-reports a run no
+    longer has a selected ready row out of view published as pending
+    (`TestAccessibilityGridRowStateCursorClampsAnOverReportedRun`).

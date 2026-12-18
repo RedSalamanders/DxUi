@@ -12624,6 +12624,61 @@ void TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction()
     change(DxUi::ModelRowState::Ready, L"Unavailable", *readyName, "failed to ready");
 }
 
+// A model whose GetRowRun answers a run longer than the count asked for (here always to the end of the model). The record's
+// cursor asks the rows it publishes in increasing order; a run it trusts past what it asked would cover a selected row far
+// below the view, which the model reports Ready.
+class OverReportingGridAvailability final : public PendingAccessibilityGridModel, public DxUi::IGridRowAvailability
+{
+public:
+    explicit OverReportingGridAvailability(size_t rows) : PendingAccessibilityGridModel(rows)
+    {
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        ++runCalls;
+        if (maxCount == 0u || first >= _states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        return {_states[first], _states.size() - first};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
+// A run longer than the count asked for is cut to that count, as the paint's cursor cuts it: a selected ready row out of view
+// is published with the state the model gives it, not the state of the run that began in view.
+void TestAccessibilityGridRowStateCursorClampsAnOverReportedRun()
+{
+    OverReportingGridAvailability model(100u);
+    model.SetState(60u, 1u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    fixture.grid->GetSelectionModel().SetSingle(1001u);
+    fixture.grid->GetSelectionModel().Toggle(1060u);
+    fixture.AttachAndRebuild(model);
+    const auto selection = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    DxUi::unique_safearray selected;
+    RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+    Require(selected != nullptr, "the selection is an array");
+    LONG last = -1;
+    RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+    Require(last == 1, "two rows are selected");
+    std::optional<std::wstring> farName;
+    for (LONG index = 0; index <= last; ++index)
+    {
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(SafeArrayGetElement(selected.get(), &index, unknown.put()), "a selected row is read");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> row;
+        RequireSucceeded(unknown.query_to(row.put()), "a selected row has a simple provider");
+        const std::optional<std::wstring> name = ReadPendingStringProperty(*row.get(), UIA_NamePropertyId);
+        if (name != L"Loading")
+            farName = name;
+    }
+    Require(farName.has_value() && farName->find(L"Row 60 0") != std::wstring::npos,
+            "the selected ready row out of view is published ready, not with the over-reported run's state");
+    Require(model.pendingCellReads == 0u, "no cell of a pending row is read");
+}
+
 // A row the Grid publishes outside the view (here the focused, selected row, scrolled away) is published with its new state
 // after an arrival out of view: a client reading the selection reads the new name, and the focused row raises its Name change.
 void TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow()
@@ -13080,6 +13135,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
     DXUI_RUN_TEST(TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction);
+    DXUI_RUN_TEST(TestAccessibilityGridRowStateCursorClampsAnOverReportedRun);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView);
