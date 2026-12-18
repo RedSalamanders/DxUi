@@ -98,6 +98,32 @@ source file do not run at the same time.
     pattern of their own, which the allow list names "later slice" (scrollbar hot color, `Tree` expander chevron,
     `Grid` sort glyph, spinner and marquee, the `MenuPopup` slider item, the caret, and the start tick and linear
     progress `PageHost` still holds); slice three gives motion to the rows that snap today (every other row below).
+    Slice two, first half (18 December 2026):
+    - [x] The `PageHost` page change is held whole by the motion core under `curve.page`. Its pictures already
+      came from motion-core values (`W5.6`); what the `PageHost` still held was a private structure: whether a
+      transition runs, a start tick and a copy of the linear progress (read by the debug state and by a performance
+      value) and the diagnostics seam's frozen progress. They now live with the transition's motions
+      (`src/Controls/DxUi.PageTransition.cpp`), and the two allow-list entries are gone. A page change makes one
+      start under `curve.page` on the shared motion probe, and one under `spring.spatial` and one under
+      `curve.fade` when the connected element flies; under reduced motion one landing and no tick
+      (`TestPageChangeIsOneCurvePageMotion`, suite `Embedded`: `G14` at 30, 60, 144 and 240 Hz in 8, 15, 36 and
+      60 frames with a largest difference of 0; 0 ticks from the frame after the landing one; seen failing first by
+      its author with the probe notes disabled). The test stands beside the catalog rows, not among them: a row
+      requires an animated scalar, and the page motion is a raw `MotionValue`. The private structure left the
+      public header, so the class's size changes; no public or protected member does. The author's runs: the page
+      transition tests in Debug, Release and under the sanitizer, and every non-interactive suite in Debug.
+    - [x] The caret is not moved, and stays on its own clock (decided by the conductor, 18 December 2026). The caret
+      follows the user's settings through `W3.2`'s state machine: a flip every `GetCaretBlinkTime()` ms from the
+      last restart, steady when that time is infinite, in a read-only field and under reduced motion, and steady
+      shown after the caret timeout (`SPI_GETCARETTIMEOUT`). `curve.blink` is a fixed 1,060 ms token and can
+      express neither. The allow-list entry `kDefaultCaretBlinkTimeMs` is the fallback when `GetCaretBlinkTime`
+      fails; its reason now says "not a transition". The row "the caret's `curve.blink`" below is closed by this.
+    - [ ] The `MenuPopup` slider item (`spring.control`): not moved. Its 160 ms ease-out lives on the popup's
+      window and its behaviour tests are in the focus-taking suite `Menu` alone
+      (`TestMenuGraphicalSliderSupportsClickDragAndAnimation` and two more); the move changes a timing the user
+      sees. It needs a test seam that takes no focus, then the developer's run of `Menu`.
+    Slice two, second half, not started: the scrollbar hot color, the `Tree` expander chevron, the `Grid` sort
+    glyph, the spinner and the marquee.
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).

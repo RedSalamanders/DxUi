@@ -265,7 +265,7 @@
       "symbol": "kDefaultCaretBlinkTimeMs",
       "identifier": "kDefaultCaretBlinkTimeMs",
       "kind": "T",
-      "reason": "later slice: caret of TextField, ComboBox and RichTextEditor (curve.blink)"
+      "reason": "not a transition: the fallback for the user's caret blink time when GetCaretBlinkTime fails; the caret follows the user's blink time and caret timeout through the caret clock (W3.2), which the fixed curve.blink token cannot express"
     },
     {
       "file": "src/Controls/DxUi.Controls.cpp",
