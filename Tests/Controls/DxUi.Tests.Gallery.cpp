@@ -844,6 +844,87 @@ public:
     }
 };
 
+// W10.3: rows that are Ready, Pending or Failed, for the placeholder tiles. Nothing ever arrives: a request is ignored, so the
+// capture shows the state itself. Row 0 and 1 are ready, 2 and 3 pending, 4 failed.
+[[nodiscard]] ModelRowState GalleryPlaceholderRowState(size_t row) noexcept
+{
+    return row < 2u ? ModelRowState::Ready : (row < 4u ? ModelRowState::Pending : ModelRowState::Failed);
+}
+
+[[nodiscard]] ModelRowRun GalleryPlaceholderRowRun(size_t first, size_t maxCount, size_t rowCount) noexcept
+{
+    if (maxCount == 0u || first >= rowCount)
+        return {ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+    size_t count = 1u;
+    while (count < maxCount && first + count < rowCount && GalleryPlaceholderRowState(first + count) == GalleryPlaceholderRowState(first))
+        ++count;
+    return {GalleryPlaceholderRowState(first), count};
+}
+
+class GalleryPlaceholderGridModel final : public IGridModel, public IGridRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 5u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 2u;
+    }
+    [[nodiscard]] GridColumnDesc GetColumn(size_t columnIndex) const override
+    {
+        return columnIndex == 0u ? GridColumnDesc{.id = L"name", .title = L"Name", .widthDip = 150.0f, .minWidthDip = 90.0f, .multiline = false}
+                                 : GridColumnDesc{.id = L"size", .title = L"Size", .widthDip = 120.0f, .minWidthDip = 90.0f, .multiline = false};
+    }
+    void GetCellData(size_t rowIndex, size_t columnIndex, GridCellData& outCell) const override
+    {
+        outCell.kind = GridCellKind::Text;
+        outCell.text = columnIndex == 0u ? std::format(L"Document {}", rowIndex + 1u) : std::format(L"{} KB", 120u + (rowIndex * 36u));
+    }
+    [[nodiscard]] GridRowStyle GetRowStyle(size_t) const override
+    {
+        return {};
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t rowIndex) const noexcept override
+    {
+        return static_cast<uint64_t>(rowIndex + 1u);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId >= 1u && rowId <= GetRowCount() ? std::optional<size_t>(static_cast<size_t>(rowId - 1u)) : std::nullopt;
+    }
+    [[nodiscard]] ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        return GalleryPlaceholderRowRun(first, maxCount, GetRowCount());
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
+class GalleryPlaceholderTreeModel final : public ITreeModel, public ITreeRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 5u;
+    }
+    void GetVisibleItem(size_t visibleIndex, TreeItemData& outItem) const override
+    {
+        outItem.id       = visibleIndex + 1u;
+        outItem.text     = std::format(L"Folder {}", visibleIndex + 1u);
+        outItem.iconText = L"F";
+    }
+    [[nodiscard]] ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        return GalleryPlaceholderRowRun(first, maxCount, GetVisibleItemCount());
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
 struct GalleryScene
 {
     GalleryScene()                               = default;
@@ -856,6 +937,9 @@ struct GalleryScene
     std::unique_ptr<GalleryTreeModel> treeModel;
     std::unique_ptr<GalleryTreeModel> multiSelectTreeModel;
     std::unique_ptr<GalleryGridModel> gridModel;
+    std::unique_ptr<GalleryPlaceholderGridModel> placeholderGridModel;
+    std::unique_ptr<GalleryPlaceholderTreeModel> placeholderTreeModel;
+    bool hasPlaceholderTiles = false; // W10.3: the capture runs a stopped clock past the 150 ms grace
     std::unique_ptr<Panel> root;
     ExposedButton* selectorHoverButton = nullptr;
     ExposedButton* hoverButton         = nullptr;
@@ -1644,6 +1728,25 @@ void AddComboItems(ComboBox& combo)
         card->SetRenderTransform(D2D1::Matrix3x2F::Rotation(-6.0f));
         card->SetOpacity(0.6f);
     }
+    {
+        // W10.3: a Grid with two ready rows, two pending rows past their grace and a failed row. Last on the sheet, so no
+        // earlier tile moves. The capture stops the clock (CaptureThemeSection).
+        const Tile tile            = flow.Next(*scene.root, L"Grid / Rows still loading", 3u, 200.0f);
+        scene.placeholderGridModel = std::make_unique<GalleryPlaceholderGridModel>();
+        auto* grid                 = scene.root->AddChild<Grid>();
+        grid->SetBounds(tile.content);
+        grid->SetHeaderHeightDip(30.0f);
+        grid->SetRowHeightDip(24.0f);
+        grid->SetModel(scene.placeholderGridModel.get());
+        scene.hasPlaceholderTiles = true;
+    }
+    {
+        const Tile tile            = flow.Next(*scene.root, L"Tree / Rows that load later", 3u, 200.0f);
+        scene.placeholderTreeModel = std::make_unique<GalleryPlaceholderTreeModel>();
+        auto* tree                 = scene.root->AddChild<Tree>();
+        tree->SetBounds(tile.content);
+        tree->SetModel(scene.placeholderTreeModel.get());
+    }
     if (flow.rowHeight > 0.0f)
     {
         flow.NewRow();
@@ -1691,6 +1794,14 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
 
     // A full sheet can take longer than an animation tick under ASAN. Bound queue
     // settling by time; the explicit redraw below establishes the captured frame.
+    // W10.3: the placeholder tiles take their grace from a stopped clock: the first paint at 1,000 ms starts the waiting, the
+    // capture is at 1,150 ms (the first instant the bars show; the gallery's themes reduce motion, so they do not pulse and
+    // have the full opacity the pulse starts from). No wall clock enters the picture.
+    constexpr uint64_t kPlaceholderFirstPaintMs = 1'000u;
+    constexpr uint64_t kPlaceholderCaptureMs    = 1'150u;
+    const auto restorePlaceholderClock          = wil::scope_exit([&]() noexcept { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    if (scene.hasPlaceholderTiles)
+        window.Host().DebugSetAnimationClockForTest(kPlaceholderFirstPaintMs);
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
     window.PumpMessages(100u);
 
@@ -1761,6 +1872,8 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         scene.pageHost->DebugFreezeTransitionProgress(0.5f);
     }
 
+    if (scene.hasPlaceholderTiles)
+        window.Host().DebugSetAnimationClockForTest(kPlaceholderCaptureMs);
     RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     window.PumpMessages(100u);
 
