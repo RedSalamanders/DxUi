@@ -2327,7 +2327,7 @@ void Tree::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
             if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
                 for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
                 {
-                    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+                    const AttestedInvalidation declared(&host);
                     PaintExtentAccess::InvalidateInk(host, *this, rect);
                 }
         }

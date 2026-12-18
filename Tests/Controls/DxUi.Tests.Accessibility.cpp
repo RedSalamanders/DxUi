@@ -13106,6 +13106,138 @@ void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
             std::format("pending rows scrolled into view raise no Name, ItemStatus or structure change (events:{})", recorded.Describe()).c_str());
 }
 
+// The placeholders' pulse repaints the rows whose bars pulse, 20 times a second; nothing changed for a screen reader, so each
+// repaint is a declared one: a pulse step makes no undeclared invalidation and the next publication is no whole build.
+void TestAccessibilityGridPulseStepIsADeclaredRepaint()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    auto& host = fixture.window.Host();
+    ShowWindow(fixture.window.Hwnd(), SW_SHOWNOACTIVATE);
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "row 1 is pending");
+    const auto releaseClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto paint        = [&]
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture), "the pending Grid paints");
+    };
+    // The grace (150 ms) ends: the bars show from the paint after it, which is the pulse's origin.
+    host.DebugSetAnimationClockForTest(1'000u);
+    paint();
+    host.DebugSetAnimationClockForTest(1'150u);
+    static_cast<void>(host.DebugAnimationTickForTest(1'150u));
+    paint();
+    Require(! fixture.grid->DebugGetPlaceholderRowRects().empty(), "past the grace the pending rows show their placeholders");
+    fixture.window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+
+    for (uint64_t step = 1u; step <= 2u; ++step)
+    {
+        const uint64_t at = 1'150u + 50u * step;
+        host.DebugSetAnimationClockForTest(at);
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds        = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        const uint64_t invalidations = host.DebugGetInvalidateCount();
+        static_cast<void>(host.DebugAnimationTickForTest(at));
+        Require(host.DebugGetInvalidateCount() > invalidations, "the pulse step repaints the bars");
+        paint();
+        fixture.window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        std::cout << std::format("    [W10.3] Grid pulse step {}: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                                 step,
+                                 delta.recordsMarked,
+                                 built,
+                                 delta.incrementalPublications,
+                                 delta.undeclaredInvalidations);
+        Require(delta.undeclaredInvalidations == 0u && built == 0u,
+                std::format("a pulse step is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
+                            delta.undeclaredInvalidations,
+                            built)
+                    .c_str());
+    }
+}
+
+// The same for the Tree.
+void TestAccessibilityTreePulseStepIsADeclaredRepaint()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityTreeModel model;
+    model.states.assign(40u, DxUi::ModelRowState::Pending);
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* tree = root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    auto& host = window.Host();
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const auto item = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        const auto fragment = GetProviderAtDipPoint(
+            window.Hwnd(), host, *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+        return simple;
+    };
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId) == L"Loading", "row 1 is pending");
+    const auto releaseClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto paint        = [&]
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture), "the pending Tree paints");
+    };
+    host.DebugSetAnimationClockForTest(1'000u);
+    paint();
+    host.DebugSetAnimationClockForTest(1'150u);
+    static_cast<void>(host.DebugAnimationTickForTest(1'150u));
+    paint();
+    window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId));
+
+    for (uint64_t step = 1u; step <= 2u; ++step)
+    {
+        const uint64_t at = 1'150u + 50u * step;
+        host.DebugSetAnimationClockForTest(at);
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds        = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        const uint64_t invalidations = host.DebugGetInvalidateCount();
+        static_cast<void>(host.DebugAnimationTickForTest(at));
+        Require(host.DebugGetInvalidateCount() > invalidations, "the pulse step repaints the bars");
+        paint();
+        window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId));
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        std::cout << std::format("    [W10.3] Tree pulse step {}: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                                 step,
+                                 delta.recordsMarked,
+                                 built,
+                                 delta.incrementalPublications,
+                                 delta.undeclaredInvalidations);
+        Require(delta.undeclaredInvalidations == 0u && built == 0u,
+                std::format("a pulse step is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
+                            delta.undeclaredInvalidations,
+                            built)
+                    .c_str());
+    }
+}
+
 } // namespace
 
 #include "Controls.Tests.PreparedTreeAccessibilityEvents.h"
@@ -13133,6 +13265,8 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
+    DXUI_RUN_TEST(TestAccessibilityGridPulseStepIsADeclaredRepaint);
+    DXUI_RUN_TEST(TestAccessibilityTreePulseStepIsADeclaredRepaint);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
     DXUI_RUN_TEST(TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction);
     DXUI_RUN_TEST(TestAccessibilityGridRowStateCursorClampsAnOverReportedRun);
