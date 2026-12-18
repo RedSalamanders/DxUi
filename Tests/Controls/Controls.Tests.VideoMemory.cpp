@@ -568,6 +568,25 @@ void TestVideoMemoryRestoreToAnotherSize()
             RECT client{};
             GetClientRect(application.Hwnd(), &client);
             const SIZE chain = application.Host().DebugGetSwapChainSizeForTest();
+            // What the system made of the asked placement: it may move a window it restores from off screen onto a monitor.
+            RECT outer{};
+            GetWindowRect(application.Hwnd(), &outer);
+            std::cout << std::format("  [VIDEO] {} restore to another size: asked ({},{})-({},{}), restored at ({},{})-({},{}), client {}x{}, "
+                                     "chain {}x{}, DPI {}\n",
+                                     ModeName(mode),
+                                     placement.rcNormalPosition.left,
+                                     placement.rcNormalPosition.top,
+                                     placement.rcNormalPosition.right,
+                                     placement.rcNormalPosition.bottom,
+                                     outer.left,
+                                     outer.top,
+                                     outer.right,
+                                     outer.bottom,
+                                     client.right,
+                                     client.bottom,
+                                     chain.cx,
+                                     chain.cy,
+                                     GetDpiForWindow(application.Hwnd()));
             Require(client.right == 960 && client.bottom == 690, "the window is restored at its new size");
             Require(chain.cx == client.right && chain.cy == client.bottom, "the restored chain has the new client size");
             const PresentedWindowImage expected = application.ExpectedImage();
