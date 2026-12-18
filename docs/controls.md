@@ -301,7 +301,8 @@ ms, and sends an empty request when it is hidden or leaves its host. Answer with
 request, which `GetRowRequestGeneration()` gives (it moves with every `SetModel` and published data change): an answer
 to an older request after the data changed, from another thread or for a model that is not an `IGridRowAvailability`
 returns false and does nothing, and the rows stay drawn as placeholders. `GetRowRun` and `RequestRows` run on the UI
-thread and must not block, throw or call back into the grid. A row you report Ready must stay readable until control returns to your message loop or you publish a change.
+thread and must not block, throw or call back into the grid. A row you report Ready must stay readable until control
+returns to your message loop or you publish a change.
 
 While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
 shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
