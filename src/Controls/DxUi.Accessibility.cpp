@@ -985,9 +985,9 @@ struct GridRowStateCursor
             // As the paint's cursor: a run longer than asked is cut to what was asked, so it never covers a later row it
             // was not asked about (a selected row far below the view).
             const size_t count = std::clamp(run.count, size_t{1u}, asked);
-            first                 = row;
-            end                   = count > SIZE_MAX - row ? SIZE_MAX : row + count;
-            state                 = run.state;
+            first              = row;
+            end                = count > SIZE_MAX - row ? SIZE_MAX : row + count;
+            state              = run.state;
         }
         return state != ModelRowState::Ready;
     }

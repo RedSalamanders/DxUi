@@ -12691,7 +12691,7 @@ void TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow()
     fixture.window.Host().SetFocusControl(fixture.grid, false);
     Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused and selected");
     fixture.Attach();
-    const auto selection = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    const auto selection    = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
     const auto selectedName = [&]
     {
         DxUi::unique_safearray selected;

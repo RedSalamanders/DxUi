@@ -552,8 +552,8 @@ inline void TestTreeTooltipEndsWhenItsRowLeavesReady()
     window.Host().DebugSetAnimationClockForTest(nowMs);
     const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
-    auto& host                = window.Host();
-    const auto pointInRow     = [&](size_t row, float dx)
+    auto& host            = window.Host();
+    const auto pointInRow = [&](size_t row, float dx)
     {
         const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
         Require(rect.has_value(), "the row is in view");
