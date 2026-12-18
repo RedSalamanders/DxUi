@@ -149,6 +149,7 @@
   "Tests/Controls/Controls.Tests.TextStoreComposition.h",
   "Tests/Controls/Controls.Tests.TraceProvider.cpp",
   "Tests/Controls/Controls.Tests.TraceProvider.h",
+  "Tests/Controls/Controls.Tests.TreeAsyncRows.h",
   "Tests/Controls/Controls.Tests.TreeLookup.h",
   "Tests/Controls/Controls.Tests.TreeVirtualRows.h",
   "Tests/Controls/Controls.Tests.UnicodeGraphemeCorpus.h",

@@ -791,6 +791,7 @@ void Tree::OnHidden() noexcept
     // rows and its device context) until the tree is shown again. It lands now, as at reduced motion: shown again, the rows are
     // at rest. The next paint rebuilds nothing for it.
     ClearTreeExpansionAnimation();
+    CancelRowWant(); // W10.3: a hidden Tree wants no rows; shown again, its next paint asks for them
     Control::OnHidden();
 }
 
@@ -817,6 +818,33 @@ void Tree::SetModel(ITreeModel* model) noexcept
         return;
     // Non-owning pointer assignment. Caller responsible for model lifetime.
     _model = model;
+    // W10.3: the model's row availability, found once here; nothing asks for it per paint. The old model's want is dropped
+    // unsent: the caller may retire that model as soon as this returns. The block exists for a model that is an availability;
+    // a pending-state or failed-state text keeps it for a model that is not.
+    ITreeRowAvailability* const availability = dynamic_cast<ITreeRowAvailability*>(model);
+    if (availability && ! _rowState)
+    {
+        try
+        {
+            Failure::Scope failureScope;
+            _rowState = std::make_unique<RowAvailabilityState>();
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
+    else if (! availability && _rowState && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
+    if (_rowState)
+    {
+        _rowState->availability  = availability;
+        _rowState->ownerThreadId = availability ? GetCurrentThreadId() : 0u;
+        _rowState->want          = {};
+        _rowState->episode       = PendingEpisode::None;
+        _rowState->pulseDueMs    = 0u;
+        _rowState->placeholderRowRects.clear();
+    }
     if (_scrollFeel)
     {
         _scrollFeel->vertical.Snap(_verticalScrollDip);
@@ -833,6 +861,93 @@ void Tree::SetModel(ITreeModel* model) noexcept
     ReleaseVisibleIdIndex();
     _modelLookupKind = ModelLookupKind::Unknown;
     static_cast<void>(TryControlCallback([&] { NotifyDataChanged(); }));
+}
+
+ModelRowState Tree::GetRowContentState(size_t visibleIndex) const
+{
+    ITreeRowAvailability* const availability = RowAvailability();
+    if (! availability)
+        return ModelRowState::Ready;
+    ++Detail::Work().lists.treeRowRuns;
+    return availability->GetRowRun(visibleIndex, 1u).state;
+}
+
+void Tree::SendRowWant(const RowWant& want) const noexcept
+{
+    // The want replaces every earlier one (count 0: none). The model answers later, never from inside the call.
+    _rowState->want = want;
+    ++Detail::Work().lists.treeRowRequests;
+    _rowState->availability->RequestRows(want.first, want.count, want.generation);
+}
+
+void Tree::CancelRowWant() const noexcept
+{
+    if (! _rowState)
+        return;
+    _rowState->episode    = PendingEpisode::None;
+    _rowState->pulseDueMs = 0u;
+    _rowState->placeholderRowRects.clear();
+    if (_rowState->availability && _rowState->want.count != 0u)
+        SendRowWant(RowWant{0u, 0u, _modelRevision}); // once: the empty want leaves none to cancel
+}
+
+bool Tree::NotifyRowStatesChanged(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept
+{
+    const Failure::Scope outerFailureScope;
+    // Owner thread only: the thread that assigned the model. Another thread changes nothing.
+    if (! RowAvailability())
+        return false;
+    if (_rowState->ownerThreadId != 0u && _rowState->ownerThreadId != GetCurrentThreadId())
+    {
+        SetLastError(ERROR_INVALID_THREAD_ID);
+        Debug::Warning(
+            L"DxUi::Tree: refusing NotifyRowStatesChanged from thread {} (the model's thread is {}).", GetCurrentThreadId(), _rowState->ownerThreadId);
+        return false;
+    }
+    if (generation != _modelRevision)
+    {
+        ++Detail::Work().lists.treeStaleArrivals;
+        return false;
+    }
+    ++Detail::Work().lists.treeRowArrivals;
+    static_cast<void>(firstVisibleIndex); // the whole tree repaints: its rows are one short list of the viewport
+    ControlHost* const host = GetHost();
+    if (count == 0u || ! host)
+        return true;
+    // The rows' content changed, not their identity: a repaint, and a fresh accessibility snapshot for their names. The
+    // measurement caches keyed by row text are dropped, since a row's text came or went.
+    InvalidateTreeTextMeasurementCaches();
+    Invalidate(*host);
+    RefreshAccessibilitySnapshot();
+    return true;
+}
+
+void Tree::SetPendingStateText(std::wstring text)
+{
+    // Read by the accessibility of pending rows (W10.3); empty means the English default "Loading".
+    if (! _rowState)
+    {
+        if (text.empty())
+            return;
+        _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    _rowState->pendingStateText = std::move(text);
+    if (! _rowState->availability && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
+}
+
+void Tree::SetFailedStateText(std::wstring text)
+{
+    // Read by the accessibility of failed rows (W10.3); empty means the English default "Unavailable".
+    if (! _rowState)
+    {
+        if (text.empty())
+            return;
+        _rowState = std::make_unique<RowAvailabilityState>();
+    }
+    _rowState->failedStateText = std::move(text);
+    if (! _rowState->availability && _rowState->pendingStateText.empty() && _rowState->failedStateText.empty())
+        _rowState.reset();
 }
 
 void Tree::SetDelegate(ITreeDelegate* delegate) noexcept

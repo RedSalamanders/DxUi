@@ -1677,6 +1677,35 @@ public:
     }
 };
 
+// Header capability: ITreeRowAvailability and Tree::NotifyRowStatesChanged (W10.3).
+#define DXUI_HAS_ASYNC_TREE_ROWS 1
+
+// Optional, the Tree's IGridRowAvailability, addressed as ITreeModel addresses rows: by visible index. A Tree model that also
+// derives from this is asked which visible rows it has before their content is read. A row that is not Ready keeps its
+// identity and structure: GetVisibleItem is still called for it, and only its id, parentId, depth, hasChildren and expanded
+// are used; the Tree ignores its text, iconText, badgeText, badgeTone, badgeIsDot and tooltipText (the model may leave them
+// unset) and draws a placeholder instead. Owner thread only. Neither call may block, throw or call back into the Tree. A row
+// reported Ready stays readable until control returns to the application's message loop, or until the model publishes a
+// change. What the Tree does with such a row besides painting it: hit testing, selection, keyboard navigation, focus, expand
+// and collapse, and reorder work as for any row, since its identity is known. Hovering it shows no tooltip; type-ahead skips
+// it without reading it; GetItemLayoutMetrics gives the metrics of a row with no icon and no badge. UI Automation names it,
+// and gives its ItemStatus, by the Tree's pending-state text (its failed-state text for a Failed row), and announces only the
+// focused row's changes of state. A node whose children are not there yet is the model's to show: it publishes one child row
+// of its own, reports it Pending, and replaces it when the children arrive; the Tree invents no row.
+class ITreeRowAvailability
+{
+public:
+    ITreeRowAvailability()                                       = default;
+    ITreeRowAvailability(const ITreeRowAvailability&)            = default;
+    ITreeRowAvailability& operator=(const ITreeRowAvailability&) = default;
+    virtual ~ITreeRowAvailability()                              = default;
+
+    [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstVisibleIndex, size_t maxCount) const noexcept = 0;
+    // The visible rows the Tree wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer
+    // comes later through Tree::NotifyRowStatesChanged with this generation, never from inside this call.
+    virtual void RequestRows(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept = 0;
+};
+
 enum class TreeDropPlace : uint8_t
 {
     Before = 0,
@@ -6257,6 +6286,20 @@ public:
     {
         return _model;
     }
+    // W10.3, for a model that is also an ITreeRowAvailability (found once by SetModel). Visible rows [firstVisibleIndex,
+    // firstVisibleIndex + count) changed state (arrived, failed, or evicted back to pending) for `generation`: repaints the
+    // tree and reads nothing. False, with nothing done, for another generation, a model that is not an ITreeRowAvailability,
+    // or a call from another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
+    bool NotifyRowStatesChanged(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept;
+    // The generation the Tree's row requests carry now: it moves with every model assignment and published data change.
+    [[nodiscard]] uint64_t GetRowRequestGeneration() const noexcept
+    {
+        return _modelRevision;
+    }
+    // Per-instance accessible status of pending rows; empty restores the English default "Loading".
+    void SetPendingStateText(std::wstring text);
+    // Per-instance accessible status of failed rows; empty restores the English default "Unavailable".
+    void SetFailedStateText(std::wstring text);
     // Opt-in multiple selection, off by default: the tree then keeps exactly one selected item, as before. On, it keeps a
     // set of selected items and, separately, the focused (current) item that GetFocusedItemId reports. Plain click or
     // key selects one item and is the anchor; Ctrl+click toggles one; Shift+click (or Shift with Up, Down, Home, End,
@@ -6349,6 +6392,11 @@ public:
     [[nodiscard]] size_t DebugGetIdIndexRowCount() const noexcept
     {
         return _visibleIdIndexCache.ids.size();
+    }
+    // W10.3: whether the asynchronous-row block is allocated (an ITreeRowAvailability model, or a state text set).
+    [[nodiscard]] bool DebugHasRowAvailabilityState() const noexcept
+    {
+        return _rowState != nullptr;
     }
 #endif
 
@@ -6522,6 +6570,49 @@ private:
     uint64_t _modelBindingRevision = 0u;
     ITreeModel* _model             = nullptr;
     ITreeDelegate* _delegate       = nullptr;
+    // W10.3: the asynchronous rows, as the Grid's. A want: visible rows [first, first + count) for a generation.
+    struct RowWant final
+    {
+        size_t first        = 0u;
+        size_t count        = 0u;
+        uint64_t generation = 0u;
+    };
+    // The pending episode: none; its first 150 ms, in which pending rows draw no placeholder; or shown, their placeholders drawn.
+    enum class PendingEpisode : uint8_t
+    {
+        None,
+        Grace,
+        Shown,
+    };
+    // Everything the asynchronous rows need, in one block behind one pointer: allocated by SetModel when the model is an
+    // ITreeRowAvailability (or by SetPendingStateText or SetFailedStateText with a text), so a Tree without such a model pays
+    // one pointer and makes no extra call per row.
+    struct RowAvailabilityState final
+    {
+        ITreeRowAvailability* availability = nullptr; // _model as an availability, found once by SetModel
+        DWORD ownerThreadId                = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
+        PendingEpisode episode             = PendingEpisode::None;
+        uint64_t episodeStartMs            = 0u; // on the host's animation clock: the grace's start, then the pulse's origin
+        uint64_t pulseDueMs                = 0u; // the pulse step asked of the schedule (0: none), served by the Tree's Tick
+        RowWant want;                            // the last want sent
+        std::wstring pendingStateText;
+        std::wstring failedStateText;
+        // The pending rows whose placeholders the last paint drew, each once: what a pulse step repaints alone.
+        std::vector<D2D1_RECT_F> placeholderRowRects;
+    };
+    std::unique_ptr<RowAvailabilityState> _rowState;
+    [[nodiscard]] ITreeRowAvailability* RowAvailability() const noexcept
+    {
+        return _rowState ? _rowState->availability : nullptr;
+    }
+    // Whether the model reports the visible row Ready, Pending or Failed (one GetRowRun); Ready at once, with no call, for a
+    // model that is not an availability. A row that is not Ready has its content ignored (W10.3).
+    [[nodiscard]] ModelRowState GetRowContentState(size_t visibleIndex) const;
+    void SendRowWant(const RowWant& want) const noexcept;
+    void CancelRowWant() const noexcept;
+    void AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs);
+    // The accessibility snapshot and providers ask the rows' states and read the pending-state text (W10.3).
+    friend struct EmbeddedAccessibilityAccess;
     // The selected item, or with multi-select the focused (current) item.
     std::optional<uint64_t> _selectedItemId;
     std::optional<uint64_t> _focusedItemId;

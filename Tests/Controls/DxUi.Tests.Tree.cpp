@@ -4248,6 +4248,7 @@ void TestTreeSetDelegateAndDisableSingleClickReleaseCapture()
 
 #include "Controls.Tests.TreeLookup.h"
 #include "Controls.Tests.TreeVirtualRows.h"
+#include "Controls.Tests.TreeAsyncRows.h"
 } // namespace
 
 void RunTreeTests()
@@ -4257,6 +4258,7 @@ void RunTreeTests()
     const size_t mismatchesBefore = DxUi::Tree::DebugGetIdLookupMismatchCount();
     RunTreeLookupTests();
     RunTreeVirtualRowsTests();
+    RunTreeAsyncRowsTests();
     DXUI_RUN_TEST(TestTreeGrowingViewportClampsScrollAndSelectionSettersInvalidate);
     DXUI_RUN_TEST(TestTreeGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestTreeClickSurvivesAFocusHandlerThatChangesAnotherControl);
