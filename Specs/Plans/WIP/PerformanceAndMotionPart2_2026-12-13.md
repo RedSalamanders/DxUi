@@ -581,11 +581,13 @@ source file do not run at the same time.
     part 2 branch: that test and the fuzz test pass (the fuzz test twice), and so do the two tests of the hidden
     release that pull request 409 added (`TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce`,
     `TestNativeSurfaceBackdropReleasedWhenHidden`). Not run in Release or under the sanitizer.
-  - [ ] To decide by the developer: the thread hook, a mechanism every application of the library then carries on
-    its UI thread. The other way seen: not to shrink inside the hide, and to shrink at the next message, which a
-    destroyed window never receives. Open with the hook: another hook of the chain that refuses the destruction
-    leaves the window noted, and its later hides then skip the shrink (to note it only once `CallNextHookEx` has
-    returned 0).
+  - [ ] The thread hook goes (decided by the developer on 18 December 2026: "No, shrink later"). It is a mechanism
+    every application of the library would carry on its UI thread, and another hook of the chain that refuses the
+    destruction would leave the window noted, its later hides then skipping the shrink. In its place a hide does
+    not shrink inside the message: the host posts itself a message and shrinks when it arrives, which a destroyed
+    window never receives; the memory of a hidden window's chain is released one message later. To do: build it;
+    show the destruction of a shown window, the fuzz test and the hidden release of pull request 409 with it; then
+    remove the hook. The hook stays until that is shown.
   - [x] The fast fail hid a second failure of the suite on this machine: `TestVideoMemoryRestoreToAnotherSize`
     (`Tests/Controls/Controls.Tests.VideoMemory.cpp`, from pull request 409) required a client of 960 by 690 and
     got 639 by 458, alone too, with and without the correction. Cause, from a line the test now prints: the window
