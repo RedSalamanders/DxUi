@@ -12625,6 +12625,122 @@ void TestAccessibilityFailedGridRowNamesTheFocusedRowOnly()
     Require(recorded.events.empty(), std::format("with the focus elsewhere a retry raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// W10.3, the Tree: ten rows (ids 100 to 109, "Item <n>", no badge) whose states the test sets.
+class PendingAccessibilityTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return states.size();
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item.id   = 100u + visibleIndex;
+        item.text = std::format(L"Item {}", visibleIndex);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        if (maxCount == 0u || first >= states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        size_t count = 1u;
+        while (count < maxCount && first + count < states.size() && states[first + count] == states[first])
+            ++count;
+        return {states[first], count};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+    std::vector<DxUi::ModelRowState> states = std::vector<DxUi::ModelRowState>(10u, DxUi::ModelRowState::Pending);
+};
+
+// A pending or failed Tree row is named, and given its ItemStatus, by the pending-state or failed-state text. Only the focused row
+// of a focused Tree raises its changes of state (pending to failed, failed to pending, failed to ready, and a ready row evicted back
+// to pending); a row that is not focused, or any row with the focus elsewhere, raises nothing.
+void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityTreeModel model;
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* tree   = root->AddChild<DxUi::Tree>();
+    auto* button = root->AddChild<DxUi::Button>(L"Elsewhere");
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    button->SetBounds(D2D1::RectF(0.0f, 210.0f, 100.0f, 234.0f));
+    tree->SetModel(&model);
+    tree->SetFailedStateText(L"Could not load");
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    window.Host().SetFocusControl(tree, false);
+    tree->SetFocusedItemId(101u);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const auto item = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        const auto fragment = GetProviderAtDipPoint(
+            window.Hwnd(), window.Host(), *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+        return simple;
+    };
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId) == L"Loading", "a pending row is named by the pending-state text");
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_ItemStatusPropertyId) == L"Loading", "and that is its status");
+    window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto change        = [&](size_t row, DxUi::ModelRowState state)
+    {
+        recorded.events.clear();
+        model.states[row] = state;
+        Require(tree->NotifyRowStatesChanged(row, 1u, tree->GetRowRequestGeneration()), "the row changes state");
+        window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*item(row).get(), UIA_NamePropertyId));
+    };
+    const auto requireNameChange = [&](const std::wstring& oldName, const std::wstring& newName, const char* what)
+    {
+        const auto names = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
+            return event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId;
+        });
+        const auto other = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
+            return ! (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
+                      (event.id == UIA_NamePropertyId || event.id == UIA_ItemStatusPropertyId));
+        });
+        const auto name = std::ranges::find_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) { return event.id == UIA_NamePropertyId; });
+        Require(names == 1 && other == 0 && name != recorded.events.end() && name->oldValue == oldName && name->newValue == newName,
+                std::format("{} raises the focused row's Name (and ItemStatus) change alone (events:{})", what, recorded.Describe()).c_str());
+    };
+
+    change(1u, DxUi::ModelRowState::Failed);
+    requireNameChange(L"Loading", L"Could not load", "pending to failed");
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_ItemStatusPropertyId) == L"Could not load", "a failed row's status is the failed-state text");
+    change(1u, DxUi::ModelRowState::Pending);
+    requireNameChange(L"Could not load", L"Loading", "failed to pending");
+    change(1u, DxUi::ModelRowState::Failed);
+    change(1u, DxUi::ModelRowState::Ready);
+    requireNameChange(L"Could not load", L"Item 1", "failed to ready");
+    change(1u, DxUi::ModelRowState::Pending);
+    requireNameChange(L"Item 1", L"Loading", "ready to pending (evicted)");
+    change(1u, DxUi::ModelRowState::Ready);
+    requireNameChange(L"Loading", L"Item 1", "pending to ready");
+    change(2u, DxUi::ModelRowState::Ready);
+    Require(recorded.events.empty(), std::format("a row that is not focused raises nothing (events:{})", recorded.Describe()).c_str());
+    Require(ReadPendingStringProperty(*item(2u).get(), UIA_NamePropertyId) == L"Item 2", "and is named by its text once ready");
+
+    window.Host().SetFocusControl(button, false);
+    window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId));
+    change(1u, DxUi::ModelRowState::Pending);
+    Require(recorded.events.empty(), std::format("with the focus elsewhere a state change raises nothing (events:{})", recorded.Describe()).c_str());
+}
+
 // Scrolling pending rows into view raises no Name, ItemStatus or structure change for them.
 void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
 {
@@ -12716,6 +12832,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
+    DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityFailedStateTextOutlivesAPlainModel);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);
