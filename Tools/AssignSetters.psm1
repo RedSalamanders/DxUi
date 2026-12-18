@@ -100,6 +100,8 @@ $script:AllowList = [ordered]@{
     'ThroughputGraph::SetTransitionDuration'   = 'a no-op kept for source compatibility: the values move under the spring.control token (W5.4) and no member holds a duration, so there is nothing to assign'
     'Grid::SetPendingStateText'                = 'stored in the separately allocated asynchronous-row block (_rowState), created on demand and freed when empty: no member to assign'
     'Grid::SetFailedStateText'                 = 'stored in the separately allocated asynchronous-row block (_rowState), created on demand and freed when empty: no member to assign'
+    'Tree::SetPendingStateText'                = 'stored in the separately allocated asynchronous-row block (_rowState), created on demand and freed when empty: no member to assign'
+    'Tree::SetFailedStateText'                 = 'stored in the separately allocated asynchronous-row block (_rowState), created on demand and freed when empty: no member to assign'
 }
 
 function Get-AssignSetterAllowList { $script:AllowList }
