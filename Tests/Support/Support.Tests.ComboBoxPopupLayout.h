@@ -325,15 +325,16 @@ template <typename Scene> void StepComboBlur(Scene& scene, Rng& rng, size_t step
     StepComboPopup(scene, rng, step);
 }
 
-// The open list's surface, for the one known difference this script declares (W5.12: on WARP the tail of the list's retained
-// shadow differs by one level on a few pixels; IncrementalParity::kWarpRetainedPopupShadowTail states what is exempted).
-template <typename Scene> [[nodiscard]] bool ComboBlurOpenSurface(Scene& scene, D2D1_RECT_F& dip)
+// The open list's surface, for the one known difference this script declares (W5.12: on WARP the list's retained shadow
+// differs by one level on a few pixels; IncrementalParity::kWarpRetainedPopupShadowTail states what is exempted). The list
+// is painted on its bounds with the small popup corner radius (kComboBoxPopupCornerRadiusDip).
+template <typename Scene> [[nodiscard]] bool ComboBlurOpenSurface(Scene& scene, D2D1_ROUNDED_RECT& dip)
 {
     const auto* const combo = static_cast<const DxUi::ComboBox*>(scene.slots[kCombo]);
     if (! combo || ! combo->IsPopupOpen())
         return false;
-    dip = combo->DebugGetPopupBounds();
-    return dip.right > dip.left && dip.bottom > dip.top;
+    dip = D2D1::RoundedRect(combo->DebugGetPopupBounds(), DxUi::kPopupRoundSmallCornerRadiusDip, DxUi::kPopupRoundSmallCornerRadiusDip);
+    return dip.rect.right > dip.rect.left && dip.rect.bottom > dip.rect.top;
 }
 
 template <typename Scene> [[nodiscard]] IncrementalParity::ParityScript<Scene> ComboBlurScript() noexcept
