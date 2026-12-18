@@ -535,6 +535,7 @@ inline void TestRemoveLandsInOneFrameWithNoTickAfter(GraphicsFixture& gpu)
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f), kWidth, kHeight, 96.0f, true);
         view.Advance(16u);
         Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "W5.6 remove: the settled view asks for no tick");
+        const std::vector<uint8_t> before = view.Pixels(); // the old page
         view.Change(1u, connected);
         const DxUi::PageHostDebugState state = view.State();
         Check(! view.pages->HasActiveTransition() && ! state.active && ! state.hasConnectedAnimation,
@@ -542,6 +543,21 @@ inline void TestRemoveLandsInOneFrameWithNoTickAfter(GraphicsFixture& gpu)
         Check(state.incomingOffsetXDip == 0.0f && state.outgoingOffsetXDip == 0.0f, "W5.6 remove: no page is offset");
         Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "W5.6 remove: no tick is requested after the change");
         const std::vector<uint8_t> landed = view.Pixels(); // the first frame after SetPage
+        Check(Compare(before, landed).pixels != 0u, "W5.6 remove: the first frame is no longer the old page");
+        // The new page at rest, from a view with motion whose transition ran to its end: the frame that landed is that page.
+        {
+            PageView moving(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+            moving.Advance(16u);
+            moving.Change(1u, connected);
+            for (size_t frame = 0u; frame < 400u && (frame == 0u || moving.pages->HasActiveTransition()); ++frame)
+                moving.Advance(16u);
+            Check(! moving.pages->HasActiveTransition(), "W5.6 remove: the view with motion ends its transition");
+            moving.Advance(16u);
+            const PixelDifference atRest = Compare(landed, moving.Pixels());
+            std::cout << "W5.6 remove " << (connected ? "connected" : "plain") << ": the first frame differs from the new page at rest in " << atRest.pixels
+                      << " pixels\n";
+            Check(atRest.pixels == 0u, "W5.6 remove: the first frame is the new page at rest");
+        }
         view.Advance(16u);
         view.Advance(500u);
         Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "W5.6 remove: still no tick later");
