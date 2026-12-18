@@ -2156,7 +2156,9 @@ through `GetItem`, or a cell's action. The Name of a Pending row is the Grid's p
 (`SetPendingStateText`, by default "Loading"); the Name of a Failed row is its failed-state text
 (`SetFailedStateText`, by default "Unavailable"). Each of its cells has an empty Name, its row's text as its
 ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its content.
-When rows in view change state (`NotifyRowStatesChanged`), the next publication reads them. If the focused row's name
+When rows change state (`NotifyRowStatesChanged`), in view or not, the next publication reads every row it publishes
+again, from the previous generation, so a selected row out of view or a row a client asked for is never left with its
+old state. If the focused row's name
 changed between two publications and the row was not Ready in at least one of them (it arrived, failed, or is pending
 again after a failure), its Name change is raised from the row's element; nothing else is raised: no event for the
 other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because the

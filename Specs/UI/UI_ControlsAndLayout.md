@@ -2014,7 +2014,10 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   nothing is sent to a replaced model. Each want carries a generation, `GetRowRequestGeneration()`, which moves with
   every model assignment and published data change.
 - **Arrival.** The model answers later, never from inside `RequestRows`, with `Grid::NotifyRowStatesChanged(firstRow,
-  count, generation)`: the Grid repaints only those of the rows in view and reads nothing. The call returns false and
+  count, generation)`: the Grid repaints only those of the rows in view, each repaint declared for UI Automation, and
+  reads nothing. Every accepted arrival of at least one row marks the Grid's name, so the next publication re-reads it
+  from the previous generation, including the rows it publishes outside the view (selected rows, rows a client asked
+  for), which are never left published with their old state. The call returns false and
   does nothing for another generation, for a model that is not an `IGridRowAvailability`, and from a thread other than
   the one that assigned the model (refused with `ERROR_INVALID_THREAD_ID` and reported). The same call reports rows
   that failed or went back to pending.
@@ -2051,11 +2054,12 @@ call per row.
   fast scroll (the Grid's 50 ms rest).
 - **Arrivals.** `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)` is taken only on the thread that
   assigned the model and for the current generation (`GetRowRequestGeneration`, moved by `SetModel`, `SetDelegate` and
-  `NotifyDataChanged`); it reads no row and drops the Tree's text-measurement caches. As the Grid's, only an arrival that meets
-  the rows in view (laid from the scroll offset; during an expansion's glide, any arrival) repaints the Tree, with an
-  invalidation declared for UI Automation, and marks the Tree's name, so the next publication re-reads it from the
-  previous generation; an arrival out of view repaints and publishes nothing. The focused row of a focused Tree announces
-  its change of state by its Name change alone.
+  `NotifyDataChanged`); it reads no row and drops the Tree's text-measurement caches. Every accepted arrival of at least
+  one row marks the Tree's name, so the next publication re-reads it from the previous generation: the Tree publishes
+  every visible row of its model, not the viewport's, so a row that changed state out of view is never left published
+  with its old state. Only an arrival that meets the rows in view (laid from the scroll offset; during an expansion's
+  glide, any arrival) repaints the Tree, with an invalidation declared for UI Automation; an arrival out of view repaints
+  nothing. The focused row of a focused Tree announces its change of state by its Name change alone.
 - **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
   and treat the row as any row. Hovering it shows no tooltip. Type-ahead skips it without reading it.
   `GetItemLayoutMetrics` and `DebugGetRowVisualState` describe its structure alone (no icon, no badge). A collapse's

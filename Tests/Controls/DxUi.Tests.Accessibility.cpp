@@ -12587,6 +12587,67 @@ void TestAccessibilityGridArrivalInViewIsPublishedIncrementally()
                 .c_str());
 }
 
+// A row the Grid publishes outside the view (here the focused, selected row, scrolled away) is published with its new state
+// after an arrival out of view: a client reading the selection reads the new name, and the focused row raises its Name change.
+void TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused and selected");
+    fixture.Attach();
+    const auto selection = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    const auto selectedName = [&]
+    {
+        DxUi::unique_safearray selected;
+        RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+        Require(selected != nullptr, "the selection is an array");
+        LONG last = -1;
+        RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+        Require(last == 0, "one row is selected");
+        LONG index = 0;
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(SafeArrayGetElement(selected.get(), &index, unknown.put()), "the selected row is read");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> row;
+        RequireSucceeded(unknown.query_to(row.put()), "the selected row has a simple provider");
+        return ReadPendingStringProperty(*row.get(), UIA_NamePropertyId);
+    };
+    Require(selectedName() == L"Loading", "the selected row is pending");
+    uint64_t clockMs        = 1000u;
+    const auto releaseClock = wil::scope_exit([&] { fixture.window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+    fixture.grid->EnsureRowVisible(60u);
+    for (int attempt = 0; attempt < 50 && fixture.grid->GetVisibleCellRect(1u, 0u).has_value(); ++attempt)
+    {
+        clockMs += 200u;
+        fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+        fixture.window.PumpMessages(50u);
+    }
+    Require(! fixture.grid->GetVisibleCellRect(1u, 0u).has_value(), "row 1 is scrolled out of view");
+    Require(selectedName() == L"Loading", "the selected row out of view is still pending");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    model.ResetCounts();
+    model.SetState(1u, 1u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(1u, 1u, fixture.grid->GetRowRequestGeneration()), "row 1 arrives out of view");
+    Require(model.runCalls == 0u, "the arrival reads nothing from the model");
+    fixture.window.PumpMessages(200u);
+    const std::optional<std::wstring> arrivedName = selectedName();
+    Require(arrivedName.has_value() && arrivedName->find(L"Row 1 0") != std::wstring::npos,
+            std::format("a client reading the selection reads the arrived row's new name (still pending: {})", arrivedName == L"Loading").c_str());
+    const auto names = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
+        return event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId;
+    });
+    Require(names == 1 && recorded.events.size() == 1u && recorded.events[0].oldValue == L"Loading" && recorded.events[0].newValue == *arrivedName,
+            std::format("the focused selected row out of view raises its Name change alone (events:{})", recorded.Describe()).c_str());
+}
+
 // A failed-state text set on a Grid whose model is no availability is kept through a model change, as the pending-state text
 // is, and names the failed rows of the availability assigned later.
 void TestAccessibilityFailedStateTextOutlivesAPlainModel()
@@ -12790,9 +12851,10 @@ void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
     Require(recorded.events.empty(), std::format("with the focus elsewhere a state change raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
-// An arrival of Tree rows costs UI Automation nothing when no arrived row is in view; one that meets the rows in view marks the
-// Tree's name, and the next publication re-reads it from the previous generation instead of building the whole window.
-void TestAccessibilityTreeArrivalMarksItsNameOnlyInView()
+// Every arrival of Tree rows marks the Tree's name, and the next publication re-reads it from the previous generation instead of
+// building the whole window: the Tree's record holds every visible row of the model, so a row out of view is published with its
+// new state too. Only an arrival that meets the rows in view repaints.
+void TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView()
 {
     const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
     const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
@@ -12821,18 +12883,52 @@ void TestAccessibilityTreeArrivalMarksItsNameOnlyInView()
         RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
         return simple;
     };
+    // A row out of view, reached as a client reaches it: the Tree's children in order (the model's rows are all top level).
+    const auto itemByNavigation = [&](size_t row)
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+        RequireSucceeded(item(3u).query_to(fragment.put()), "row 3 is a fragment");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> treeElement;
+        RequireSucceeded(fragment->Navigate(NavigateDirection_Parent, treeElement.put()), "the row has the Tree as its parent");
+        Require(treeElement != nullptr, "the Tree element exists");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> current;
+        RequireSucceeded(treeElement->Navigate(NavigateDirection_FirstChild, current.put()), "the Tree has a first item");
+        for (size_t index = 0u; index < row; ++index)
+        {
+            Require(current != nullptr, "the Tree has the item");
+            wil::com_ptr_nothrow<IRawElementProviderFragment> next;
+            RequireSucceeded(current->Navigate(NavigateDirection_NextSibling, next.put()), "the next item is found");
+            current = std::move(next);
+        }
+        Require(current != nullptr, "the Tree has the item");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(current.query_to(simple.put()), "the item has a simple provider");
+        return simple;
+    };
     Require(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId) == L"Loading", "row 3 is pending");
     Require(! tree->GetVisibleItemHitRect(60u).has_value(), "row 60 is out of view");
+    Require(ReadPendingStringProperty(*itemByNavigation(60u).get(), UIA_NamePropertyId) == L"Loading", "row 60 is published pending");
     window.PumpMessages(200u);
     {
         const DxUi::Detail::WorkCounterScope work;
-        const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
-        model.states[60u]     = DxUi::ModelRowState::Ready;
+        const uint64_t builds        = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        const uint64_t invalidations = window.Host().DebugGetInvalidateCount();
+        model.states[60u]            = DxUi::ModelRowState::Ready;
         Require(tree->NotifyRowStatesChanged(60u, 1u, tree->GetRowRequestGeneration()), "row 60 arrives");
+        const uint64_t repaints = window.Host().DebugGetInvalidateCount() - invalidations;
         window.PumpMessages(200u);
-        const auto delta = work.Delta().accessibility;
-        Require(delta.mutations == 0u && delta.recordsMarked == 0u && DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() == builds,
-                std::format("an arrival out of view marks and refreshes nothing ({} mutations, {} marks)", delta.mutations, delta.recordsMarked).c_str());
+        const std::optional<std::wstring> name = ReadPendingStringProperty(*itemByNavigation(60u).get(), UIA_NamePropertyId);
+        const auto delta                       = work.Delta().accessibility;
+        const uint64_t built                   = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        Require(name == L"Item 60",
+                std::format("the row that arrived out of view is published with its text (it is still pending: {})", name == L"Loading").c_str());
+        Require(delta.recordsMarked == 1u && built == 0u && repaints == 0u && work.Delta().frame.invalidations == 0u,
+                std::format("an arrival out of view marks the Tree's name once, builds nothing whole and repaints nothing ({} marks, {} whole builds, "
+                            "{} invalidations)",
+                            delta.recordsMarked,
+                            built,
+                            repaints)
+                    .c_str());
     }
     {
         const DxUi::Detail::WorkCounterScope work;
@@ -12945,9 +13041,10 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
+    DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
-    DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameOnlyInView);
+    DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView);
     DXUI_RUN_TEST(TestAccessibilityFailedStateTextOutlivesAPlainModel);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);

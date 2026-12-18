@@ -2,3 +2,6 @@
   - An arrival that meets the rows in view declares each repaint it asks for, so UI Automation publishes it from the
     previous generation instead of building the whole window again
     (`TestAccessibilityGridArrivalInViewIsPublishedIncrementally`).
+  - Every accepted arrival marks the Grid's name, in view or not, so a selected row out of view or a row a client asked
+    for is no longer left published with its old state after an arrival, an eviction or a failure out of view; an
+    arrival out of view still repaints nothing (`TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow`).

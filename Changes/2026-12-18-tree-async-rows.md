@@ -11,3 +11,5 @@
     selection and the rows in view by id when the model replaces it. A Tree whose model is not an availability
     allocates nothing and makes no extra call. Covered by the Tree and Accessibility suites; the fast-scroll held want
     of the Grid is not mirrored.
+  - Every accepted arrival marks the Tree's name, since its UI Automation record holds every visible row of the model:
+    a row that changes state out of view is published with its new state, without a repaint and without a whole build.
