@@ -6236,6 +6236,13 @@ struct TreeLayoutTransitionDeleter final
 {
     void operator()(TreeLayoutTransition* transition) const noexcept;
 };
+// W10.3: the text a failed Tree or Grid row draws, laid out once by its control (src/Controls/DxUi.Internal.h).
+struct FailedRowText;
+// Not final: an empty deleter that is not final keeps the owning pointer one pointer wide.
+struct FailedRowTextDeleter
+{
+    void operator()(FailedRowText* text) const noexcept;
+};
 } // namespace Detail
 
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
@@ -6606,6 +6613,8 @@ private:
         RowWant want;                            // the last want sent
         std::wstring pendingStateText;
         std::wstring failedStateText;
+        // The failed rows' text as the paint lays it out, made once and kept while its text, format, DPI and box fit.
+        std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter> failedText;
         // The pending rows whose placeholders the last paint drew, each once: what a pulse step repaints alone.
         std::vector<D2D1_RECT_F> placeholderRowRects;
     };
@@ -7269,8 +7278,10 @@ private:
         double deferredWantOffsetDip = 0.0; // the vertical offset the held want was made at
         std::wstring pendingStateText;
         std::wstring failedStateText;
+        // The failed rows' text as the paint lays it out, made once and kept while its text, format, DPI and box fit.
+        std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter> failedText;
         // The pending rows whose placeholders the paints drew, clipped to the body, each once: what a pulse step repaints alone
-        // (W10.3; a failed row's bars do not pulse and are not kept).
+        // (W10.3; a failed row has no bars and is not kept).
         std::vector<D2D1_RECT_F> placeholderRowRects;
     };
     std::unique_ptr<RowAvailabilityState> _rowState;
@@ -7289,7 +7300,8 @@ private:
     // The placeholders' opacity, taken from this one place: full, except a pending row's bars in a shown episode, which pulse
     // (curve.loop, in 50 ms steps from the instant the episode was shown) unless motion is reduced.
     [[nodiscard]] float PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept;
-    // A pending or failed row's cells as Paint draws them: the column separators, and a placeholder per cell when showBars.
+    // A pending or failed row's cells as Paint draws them: a pending row's column separators, and a placeholder per cell when
+    // showBars; a failed row's failed-state text across its cells (W10.3).
     struct PlaceholderRow final
     {
         D2D1_RECT_F rowRect         = D2D1::RectF();

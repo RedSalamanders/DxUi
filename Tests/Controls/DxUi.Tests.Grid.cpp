@@ -8151,6 +8151,512 @@ void TestGridPlaceholderPulseCostIsMeasured()
             }
 }
 
+// --- W10.3: a failed row draws its failed-state text (decided by the developer on 18 December 2026, "Yes, show the text").
+
+namespace
+{
+// The ink of a capture inside a rectangle (DIPs): the pixels farther from `fill` than half of `ink`'s distance from it, summed
+// over the three channels, with their bounds in pixels; and the pixel farthest from the fill, the one a glyph's stem covers
+// whole.
+struct FailedTextInk
+{
+    size_t count  = 0u;
+    LONG leftPx   = LONG_MAX;
+    LONG rightPx  = -1;
+    LONG topPx    = LONG_MAX;
+    LONG bottomPx = -1;
+    int farthest  = 0;
+    std::array<int, 3> farthestColour{};
+    std::vector<std::pair<LONG, LONG>> pixels; // relative to the rectangle's top-left pixel
+};
+
+[[nodiscard]] std::array<int, 3> CapturePixel(const DxUi::WindowHostBitmapCapture& image, LONG x, LONG y)
+{
+    const size_t offset = (static_cast<size_t>(y) * image.widthPx + static_cast<size_t>(x)) * 4u;
+    return {image.bgraPixels[offset + 2u], image.bgraPixels[offset + 1u], image.bgraPixels[offset]};
+}
+
+[[nodiscard]] int ColourDistance(const std::array<int, 3>& a, const std::array<int, 3>& b) noexcept
+{
+    return std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]);
+}
+
+[[nodiscard]] std::array<int, 3> ColourBytes(const D2D1_COLOR_F& colour) noexcept
+{
+    const auto byte = [](float value) noexcept { return static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f)); };
+    return {byte(colour.r), byte(colour.g), byte(colour.b)};
+}
+
+[[nodiscard]] FailedTextInk ScanFailedTextInk(const DxUi::WindowHostBitmapCapture& image,
+                                              const D2D1_RECT_F& rectDip,
+                                              float scale,
+                                              const std::array<int, 3>& fill,
+                                              const std::array<int, 3>& ink,
+                                              const std::vector<float>& skipXDip = {})
+{
+    FailedTextInk found;
+    const int threshold = (std::max)(24, ColourDistance(fill, ink) / 2);
+    const LONG left     = (std::max)(0L, static_cast<LONG>(std::floor(rectDip.left * scale)));
+    const LONG top      = (std::max)(0L, static_cast<LONG>(std::floor(rectDip.top * scale)));
+    const LONG right    = (std::min)(static_cast<LONG>(image.widthPx), static_cast<LONG>(std::ceil(rectDip.right * scale)));
+    const LONG bottom   = (std::min)(static_cast<LONG>(image.heightPx), static_cast<LONG>(std::ceil(rectDip.bottom * scale)));
+    for (LONG y = top; y < bottom; ++y)
+        for (LONG x = left; x < right; ++x)
+        {
+            if (std::ranges::any_of(skipXDip, [&](float skip) { return std::abs(static_cast<float>(x) + 0.5f - skip * scale) <= 1.5f * scale + 0.5f; }))
+                continue;
+            const auto colour  = CapturePixel(image, x, y);
+            const int distance = ColourDistance(colour, fill);
+            if (distance > found.farthest)
+            {
+                found.farthest       = distance;
+                found.farthestColour = colour;
+            }
+            if (distance < threshold)
+                continue;
+            ++found.count;
+            found.leftPx   = (std::min)(found.leftPx, x);
+            found.rightPx  = (std::max)(found.rightPx, x);
+            found.topPx    = (std::min)(found.topPx, y);
+            found.bottomPx = (std::max)(found.bottomPx, y);
+            found.pixels.emplace_back(x - left, y - top);
+        }
+    return found;
+}
+
+enum class FailedTextLook : uint8_t
+{
+    Light,
+    Dark,
+    HighContrast,
+};
+
+// The light and dark default palettes, and a high-contrast palette as the system gives one (Aquatic's colours).
+[[nodiscard]] DxUi::ThemePalette FailedTextTheme(FailedTextLook look)
+{
+    if (look != FailedTextLook::HighContrast)
+        return DxUi::MakeDefaultThemePalette(look == FailedTextLook::Dark);
+    DxUi::ThemeColors colors{.sizeBytes = sizeof(DxUi::ThemeColors)};
+    colors.backgroundArgb          = 0xFF202020u;
+    colors.textArgb                = 0xFFFFFFFFu;
+    colors.selectionBackgroundArgb = 0xFF8EE3F0u;
+    colors.selectionTextArgb       = 0xFF263B50u;
+    colors.accentArgb              = 0xFF0078D4u;
+    colors.darkMode                = TRUE;
+    colors.darkBase                = TRUE;
+    colors.highContrast            = TRUE;
+    return DxUi::MakeThemePalette(colors);
+}
+
+[[nodiscard]] const char* FailedTextLookName(FailedTextLook look) noexcept
+{
+    return look == FailedTextLook::Light ? "light" : look == FailedTextLook::Dark ? "dark" : "high contrast";
+}
+
+// The text colour the Grid's failed row `row` must draw, from the resolved colours of the row (its fill over the Grid's surface).
+[[nodiscard]] D2D1_COLOR_F ExpectedGridFailedTextColour(const DxUi::Grid& grid, const DxUi::ThemePalette& theme, size_t row, D2D1_COLOR_F* painted = nullptr)
+{
+    DxUi::GridDebugRowVisualState state{};
+    Require(grid.DebugGetRowVisualState(theme, row, state), "the row's visual state is read");
+    Require(state.failed, "the row is failed");
+    const D2D1_COLOR_F fill = DxUi::CompositeOverBackground(DxUi::ColorFromArgb(state.fillArgb), DxUi::ResolveGridSurfaceVisualStyle(theme).fill);
+    if (painted)
+        *painted = fill;
+    return DxUi::ResolveFailedRowTextColor(theme, fill, DxUi::ColorFromArgb(state.textArgb), state.selected);
+}
+
+// The model's rows for the pixel test: 0 pending, 1 failed, 2 failed and selected, 3 ready, 4 failed and hovered, 5 ready.
+void SetFailedTextRows(PendingRowsGridModel& model)
+{
+    model.SetState(0u, 40u, DxUi::ModelRowState::Ready);
+    model.SetState(0u, 1u, DxUi::ModelRowState::Pending);
+    model.SetState(1u, 2u, DxUi::ModelRowState::Failed);
+    model.SetState(4u, 1u, DxUi::ModelRowState::Failed);
+}
+} // namespace
+
+// Pixels, in the light, dark and high-contrast themes at 96 and 144 DPI, and right to left: a failed row holds its failed text
+// ("Unavailable") from the leading edge of its columns' extent, in the colour of ResolveFailedRowTextColor, from the first paint
+// (no grace), and no column separator crosses it; a pending row within its grace holds no ink; a custom text is the one drawn,
+// in the row's own font (the same glyphs as a ready cell's text); a text too long ends inside the body.
+void TestGridFailedRowDrawsItsText()
+{
+    struct Case
+    {
+        FailedTextLook look = FailedTextLook::Light;
+        UINT dpi            = 96u;
+        bool rtl            = false;
+    };
+    const std::array cases{Case{FailedTextLook::Light, 96u, false},
+                           Case{FailedTextLook::Dark, 96u, false},
+                           Case{FailedTextLook::HighContrast, 96u, false},
+                           Case{FailedTextLook::Light, 144u, false},
+                           Case{FailedTextLook::Dark, 144u, false},
+                           Case{FailedTextLook::HighContrast, 144u, false},
+                           Case{FailedTextLook::Light, 96u, true}};
+    const bool ran = RegionFrameProbe::RunOnProbeThread([&]
+    {
+        for (const Case& test : cases)
+        {
+            const std::string name = std::format("{} {}{}", FailedTextLookName(test.look), test.dpi, test.rtl ? " right to left" : "");
+            const float scale      = static_cast<float>(test.dpi) / 96.0f;
+            PendingRowsGridModel model(40u);
+            SetFailedTextRows(model);
+            AttachedHostWindow window;
+            auto root  = std::make_unique<DxUi::Panel>();
+            auto* grid = root->AddChild<DxUi::Grid>();
+            grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 380.0f, 170.0f));
+            grid->SetRowHeightDip(24.0f);
+            grid->SetHeaderHeightDip(24.0f);
+            if (test.rtl)
+                grid->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+            grid->SetModel(&model);
+            DxUi::ThemePalette theme = FailedTextTheme(test.look);
+            theme.reducedMotion      = true; // hover and selection land at once
+            window.Host().SetTheme(theme);
+            window.Host().SetRoot(std::move(root));
+            window.Host().DebugSetAnimationClockForTest(5'000u);
+            const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+            const SIZE clientPx{static_cast<LONG>(std::lround(400.0f * scale)), static_cast<LONG>(std::lround(190.0f * scale))};
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the failed-row window shows off-screen without activation");
+            RECT outer{};
+            GetWindowRect(window.Hwnd(), &outer);
+            bool handled = false;
+            static_cast<void>(
+                window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, MAKEWPARAM(test.dpi, test.dpi), reinterpret_cast<LPARAM>(&outer), handled));
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the failed-row window keeps its size");
+            Require(window.Host().GetDpi() == static_cast<float>(test.dpi), std::format("{}: the window paints at its DPI", name).c_str());
+            const uint64_t selectedRow = 1002u;
+            grid->SetSelectedRowIds(std::span<const uint64_t>(&selectedRow, 1u));
+            const std::optional<D2D1_RECT_F> hoverCell = grid->GetVisibleCellRect(4u, 0u);
+            Require(hoverCell.has_value(), "row 4 is in view");
+            static_cast<void>(grid->OnMouseMove(window.Host(), D2D1::Point2F(hoverCell->left + 4.0f, (hoverCell->top + hoverCell->bottom) * 0.5f), 0u));
+
+            // The first paint: the pending row is in its grace; the failed rows draw their text at once.
+            DxUi::WindowHostBitmapCapture first;
+            Require(window.Host().DebugCaptureBitmap(first), "the first frame paints");
+
+            const auto rowBox = [&](size_t row)
+            {
+                float left = (std::numeric_limits<float>::max)(), right = std::numeric_limits<float>::lowest();
+                std::optional<D2D1_RECT_F> cell;
+                for (size_t column = 0u; column < 3u; ++column)
+                {
+                    cell = grid->GetVisibleCellRect(row, column);
+                    Require(cell.has_value(), "the cell is in view");
+                    left  = (std::min)(left, cell->left);
+                    right = (std::max)(right, cell->right);
+                }
+                return D2D1::RectF(left + 8.0f, cell->top + 3.0f, right - 8.0f, cell->bottom - 3.0f);
+            };
+            const auto columnEdges = [&](size_t row)
+            {
+                std::vector<float> edges;
+                for (size_t column = 0u; column < 3u; ++column)
+                {
+                    const std::optional<D2D1_RECT_F> cell = grid->GetVisibleCellRect(row, column);
+                    edges.push_back(cell->left);
+                    edges.push_back(cell->right);
+                }
+                return edges;
+            };
+            // The row's fill: a point of the row above any glyph, at the trailing end of its box.
+            const auto rowFill = [&](const DxUi::WindowHostBitmapCapture& image, size_t row)
+            {
+                const D2D1_RECT_F box = rowBox(row);
+                const float x         = test.rtl ? box.left + 2.0f : box.right - 2.0f;
+                return CapturePixel(image, static_cast<LONG>(std::floor(x * scale)), static_cast<LONG>(std::floor((box.top + 1.0f) * scale)));
+            };
+            const float tolerance = 1.5f / scale + 0.5f;
+            for (const size_t row : {size_t{1u}, size_t{2u}, size_t{4u}})
+            {
+                const std::string where     = std::format("{}: failed row {}", name, row);
+                const D2D1_RECT_F box       = rowBox(row);
+                const D2D1_COLOR_F expected = ExpectedGridFailedTextColour(*grid, theme, row);
+                const auto fill             = rowFill(first, row);
+                const FailedTextInk ink =
+                    ScanFailedTextInk(first, D2D1::RectF(box.left - 4.0f, box.top, box.right + 4.0f, box.bottom), scale, fill, ColourBytes(expected));
+                Require(ink.count >= 20u, std::format("{} holds its failed text from the first paint ({} ink pixels)", where, ink.count).c_str());
+                const float inkLeft  = static_cast<float>(ink.leftPx) / scale;
+                const float inkRight = static_cast<float>(ink.rightPx + 1) / scale;
+                const float width    = inkRight - inkLeft;
+                Require(width >= 40.0f && width <= 110.0f, std::format("{}: the text is one word wide ({:.1f} DIP)", where, width).c_str());
+                if (test.rtl)
+                    Require(
+                        std::abs(inkRight - box.right) <= 3.0f + tolerance,
+                        std::format("{}: right to left, the text starts at the right edge ({:.1f} against {:.1f} DIP)", where, inkRight, box.right).c_str());
+                else
+                    Require(std::abs(inkLeft - box.left) <= 3.0f + tolerance,
+                            std::format("{}: the text starts at the leading edge ({:.1f} against {:.1f} DIP)", where, inkLeft, box.left).c_str());
+                const int reach = ColourDistance(fill, ColourBytes(expected));
+                Require(ColourDistance(ink.farthestColour, ColourBytes(expected)) * 100 <= reach * 35,
+                        std::format("{}: the text is drawn in {:02X}{:02X}{:02X} (its strongest pixel {:02X}{:02X}{:02X} over {:02X}{:02X}{:02X})",
+                                    where,
+                                    ColourBytes(expected)[0],
+                                    ColourBytes(expected)[1],
+                                    ColourBytes(expected)[2],
+                                    ink.farthestColour[0],
+                                    ink.farthestColour[1],
+                                    ink.farthestColour[2],
+                                    fill[0],
+                                    fill[1],
+                                    fill[2])
+                            .c_str());
+                // No column separator: above the glyphs, the row's fill runs through the column edges.
+                for (const float edge : columnEdges(row))
+                    for (float dx = -1.0f; dx <= 1.0f; dx += 1.0f / scale)
+                    {
+                        const float x = edge + dx;
+                        if (x <= box.left || x >= box.right)
+                            continue; // the Grid's own edges: only the edges between columns cross the text's box
+                        const auto above =
+                            CapturePixel(first, static_cast<LONG>(std::floor(x * scale)), static_cast<LONG>(std::floor((box.top + 1.0f) * scale)));
+                        Require(ColourDistance(above, fill) <= 12,
+                                std::format("{}: no column separator crosses the failed row (at {:.1f} DIP)", where, x).c_str());
+                    }
+            }
+            {
+                const D2D1_RECT_F box   = rowBox(0u);
+                const auto fill         = rowFill(first, 0u);
+                const FailedTextInk ink = ScanFailedTextInk(
+                    first, D2D1::RectF(box.left - 4.0f, box.top, box.right + 4.0f, box.bottom), scale, fill, ColourBytes(theme.text), columnEdges(0u));
+                Require(ink.count == 0u, std::format("{}: the pending row holds no ink within its grace ({} pixels)", name, ink.count).c_str());
+            }
+
+            // A custom text is the one drawn, in the row's own font: "Row 3 0" draws the glyphs of ready row 3's first cell.
+            grid->SetFailedStateText(L"Row 3 0");
+            DxUi::WindowHostBitmapCapture custom;
+            Require(window.Host().DebugCaptureBitmap(custom), "the custom-text frame paints");
+            {
+                const std::optional<D2D1_RECT_F> readyCell  = grid->GetVisibleCellRect(3u, 0u);
+                const std::optional<D2D1_RECT_F> failedCell = grid->GetVisibleCellRect(1u, 0u);
+                Require(readyCell.has_value() && failedCell.has_value(), "rows 1 and 3 are in view");
+                const D2D1_RECT_F readyRect = D2D1::RectF(readyCell->left + 4.0f, readyCell->top + 2.0f, readyCell->right - 4.0f, readyCell->bottom - 2.0f);
+                const D2D1_RECT_F failedRect =
+                    D2D1::RectF(failedCell->left + 4.0f, failedCell->top + 2.0f, failedCell->right - 4.0f, failedCell->bottom - 2.0f);
+                const FailedTextInk ready = ScanFailedTextInk(custom, readyRect, scale, rowFill(custom, 3u), ColourBytes(theme.text));
+                const FailedTextInk failed =
+                    ScanFailedTextInk(custom, failedRect, scale, rowFill(custom, 1u), ColourBytes(ExpectedGridFailedTextColour(*grid, theme, 1u)));
+                Require(ready.count > 10u && failed.count > 10u, std::format("{}: both texts have ink ({} and {})", name, ready.count, failed.count).c_str());
+                const LONG readyTop  = static_cast<LONG>(std::floor(readyRect.top * scale));
+                const LONG failedTop = static_cast<LONG>(std::floor(failedRect.top * scale));
+                Require(std::abs(ready.leftPx - failed.leftPx) <= 1 && std::abs(ready.rightPx - failed.rightPx) <= 1 &&
+                            std::abs((ready.topPx - readyTop) - (failed.topPx - failedTop)) <= 1 &&
+                            std::abs((ready.bottomPx - readyTop) - (failed.bottomPx - failedTop)) <= 1,
+                        std::format("{}: the custom failed text has the ready cell's glyphs (x {}-{} against {}-{} px)",
+                                    name,
+                                    failed.leftPx,
+                                    failed.rightPx,
+                                    ready.leftPx,
+                                    ready.rightPx)
+                            .c_str());
+                const size_t larger  = (std::max)(ready.count, failed.count);
+                const size_t smaller = (std::min)(ready.count, failed.count);
+                Require((larger - smaller) * 100u <= larger * 20u,
+                        std::format("{}: and as much ink ({} against {} pixels)", name, failed.count, ready.count).c_str());
+            }
+
+            // A text too long ends in an ellipsis inside the box: the ink reaches the box's trailing end and stops there.
+            grid->SetFailedStateText(L"This row could not be loaded because the service that holds it did not answer in time, try again later");
+            DxUi::WindowHostBitmapCapture longer;
+            Require(window.Host().DebugCaptureBitmap(longer), "the long-text frame paints");
+            {
+                const D2D1_RECT_F box   = rowBox(1u);
+                const auto fill         = CapturePixel(longer,
+                                                       static_cast<LONG>(std::floor((test.rtl ? box.right - 2.0f : box.left + 2.0f) * scale)),
+                                                       static_cast<LONG>(std::floor((box.top + 1.0f) * scale)));
+                const FailedTextInk ink = ScanFailedTextInk(longer,
+                                                            D2D1::RectF(box.left - 8.0f, box.top, box.right + 8.0f, box.bottom),
+                                                            scale,
+                                                            fill,
+                                                            ColourBytes(ExpectedGridFailedTextColour(*grid, theme, 1u)));
+                const float inkLeft     = static_cast<float>(ink.leftPx) / scale;
+                const float inkRight    = static_cast<float>(ink.rightPx + 1) / scale;
+                Require(inkLeft >= box.left - tolerance && inkRight <= box.right + tolerance,
+                        std::format("{}: the long text stays inside its box ({:.1f}-{:.1f} in {:.1f}-{:.1f} DIP)", name, inkLeft, inkRight, box.left, box.right)
+                            .c_str());
+                const float trailingGap = test.rtl ? inkLeft - box.left : box.right - inkRight;
+                Require(trailingGap <= 16.0f, std::format("{}: the long text runs to the box's trailing end ({:.1f} DIP short)", name, trailingGap).c_str());
+            }
+            grid->SetFailedStateText(L"");
+        }
+    });
+    if (! ran)
+        std::cout << "    [W10.3] no interactive window station: the failed-row pixels were not checked\n";
+}
+
+// The contrast of the failed text, from the resolved colours (not by eye): in the light, dark and high-contrast themes, on a
+// normal, a hovered and a selected row of a Grid and of a Tree, the text's colour over the row's painted fill reaches 4.5:1;
+// on a normal row it is errorText.
+void TestFailedRowTextContrast()
+{
+    std::cout << "    [W10.3] failed text contrast (control, theme, row, text, background, ratio):\n";
+    const auto ratio = [](const D2D1_COLOR_F& a, const D2D1_COLOR_F& b)
+    {
+        const auto luminance = [](const D2D1_COLOR_F& colour)
+        {
+            const auto linear = [](float channel)
+            {
+                const double value = std::clamp(static_cast<double>(channel), 0.0, 1.0);
+                return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b);
+        };
+        const double la = luminance(a), lb = luminance(b);
+        return ((std::max)(la, lb) + 0.05) / ((std::min)(la, lb) + 0.05);
+    };
+    const auto hex = [](const D2D1_COLOR_F& colour)
+    {
+        const auto bytes = ColourBytes(colour);
+        return std::format("{:02X}{:02X}{:02X}", bytes[0], bytes[1], bytes[2]);
+    };
+    const auto check = [&](const char* control,
+                           FailedTextLook look,
+                           const char* row,
+                           const DxUi::ThemePalette& theme,
+                           const D2D1_COLOR_F& text,
+                           const D2D1_COLOR_F& ground,
+                           bool selected)
+    {
+        const double contrast = ratio(text, ground);
+        std::cout << std::format("      {} | {} | {} | {} | {} | {:.2f}\n", control, FailedTextLookName(look), row, hex(text), hex(ground), contrast);
+        Require(contrast >= 4.5, std::format("{} {} {} row: the failed text reaches 4.5:1 ({:.2f})", control, FailedTextLookName(look), row, contrast).c_str());
+        // A normal row says it in the error colour; a hovered row keeps it where it stays readable (the light hover fill is too
+        // close to errorText for 4.5:1: the row's own text is drawn there).
+        if (! selected && std::string_view(row) == "normal")
+            Require(hex(text) == hex(theme.errorText),
+                    std::format(
+                        "{} {} {} row: the failed text is errorText ({} against {})", control, FailedTextLookName(look), row, hex(text), hex(theme.errorText))
+                        .c_str());
+    };
+    for (const FailedTextLook look : {FailedTextLook::Light, FailedTextLook::Dark, FailedTextLook::HighContrast})
+    {
+        const DxUi::ThemePalette theme = FailedTextTheme(look);
+        {
+            PendingRowsGridModel model(10u);
+            model.SetState(0u, 10u, DxUi::ModelRowState::Failed);
+            DxUi::WindowHost host;
+            auto root  = std::make_unique<DxUi::Panel>();
+            auto* grid = root->AddChild<DxUi::Grid>();
+            grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 200.0f));
+            grid->SetRowHeightDip(24.0f);
+            grid->SetHeaderHeightDip(24.0f);
+            grid->SetModel(&model);
+            host.SetTheme(theme);
+            host.SetRoot(std::move(root));
+            const uint64_t selectedRow = 1003u;
+            grid->SetSelectedRowIds(std::span<const uint64_t>(&selectedRow, 1u));
+            const std::optional<D2D1_RECT_F> hoverCell = grid->GetVisibleCellRect(2u, 0u);
+            Require(hoverCell.has_value(), "row 2 is in view");
+            static_cast<void>(grid->OnMouseMove(host, D2D1::Point2F(hoverCell->left + 4.0f, (hoverCell->top + hoverCell->bottom) * 0.5f), 0u));
+            for (const auto& [index, row, selected] :
+                 {std::tuple{size_t{1u}, "normal", false}, std::tuple{size_t{2u}, "hovered", false}, std::tuple{size_t{3u}, "selected", true}})
+            {
+                D2D1_COLOR_F ground{};
+                const D2D1_COLOR_F text = ExpectedGridFailedTextColour(*grid, theme, index, &ground);
+                check("Grid", look, row, theme, text, ground, selected);
+            }
+        }
+        {
+            class FailedTreeRows final : public DxUi::ITreeModel, public DxUi::ITreeRowAvailability
+            {
+            public:
+                [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+                {
+                    return 10u;
+                }
+                void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+                {
+                    item.id   = 100u + visibleIndex;
+                    item.text = L"Row";
+                }
+                [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t, size_t maxCount) const noexcept override
+                {
+                    return {DxUi::ModelRowState::Failed, (std::max)(size_t{1u}, maxCount)};
+                }
+                void RequestRows(size_t, size_t, uint64_t) noexcept override
+                {
+                }
+            };
+            FailedTreeRows model;
+            DxUi::WindowHost host;
+            auto root  = std::make_unique<DxUi::Panel>();
+            auto* tree = root->AddChild<DxUi::Tree>();
+            tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 300.0f));
+            tree->SetModel(&model);
+            host.SetTheme(theme);
+            host.SetRoot(std::move(root));
+            tree->SetSelectedItemId(103u);
+            const std::optional<D2D1_RECT_F> hovered = tree->GetVisibleItemHitRect(2u);
+            Require(hovered.has_value(), "row 2 is in view");
+            static_cast<void>(tree->OnMouseMove(host, D2D1::Point2F(hovered->left + 60.0f, (hovered->top + hovered->bottom) * 0.5f), 0u));
+            for (const auto& [index, row, selected] :
+                 {std::tuple{size_t{1u}, "normal", false}, std::tuple{size_t{2u}, "hovered", false}, std::tuple{size_t{3u}, "selected", true}})
+            {
+                DxUi::TreeDebugRowVisualState state{};
+                Require(tree->DebugGetRowVisualState(theme, index, false, state), "the Tree row's visual state is read");
+                Require(state.selected == selected, "the Tree row has the selection asked");
+                const D2D1_COLOR_F ground = DxUi::CompositeOverBackground(DxUi::ColorFromArgb(state.fillArgb), theme.surfaceBackground);
+                const D2D1_COLOR_F text   = DxUi::ResolveFailedRowTextColor(theme, ground, DxUi::ColorFromArgb(state.textArgb), selected);
+                check("Tree", look, row, theme, text, ground, selected);
+            }
+        }
+    }
+}
+
+// Cost: a view of failed rows alone asks for no tick and no frame; after its first paint, which lays the text out once, a frame
+// makes no text layout and allocates no more than the frame of a Grid whose rows draw nothing in their cells (pending, in the
+// grace).
+void TestGridFailedRowsCostNothingPerFrame()
+{
+    PendingGridWindow failed(100u);
+    failed.model.SetState(0u, 100u, DxUi::ModelRowState::Failed);
+    auto& host = failed.window.Host();
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        failed.Paint();
+        Require(work.Delta().resources.textLayout.created >= 1u, "the first paint lays the failed text out");
+    }
+    Require(! ScheduledDeadline(host).has_value(), "a view of failed rows alone asks for no tick");
+    PendingGridWindow pending(100u);
+    pending.Paint();
+    const auto countFrames = [](PendingGridWindow& fixture)
+    {
+        uint64_t allocations = 0u;
+        for (int frame = 0; frame < 3; ++frame)
+        {
+#if defined(_DEBUG)
+            const _CRT_ALLOC_HOOK previous = InstallPulseAllocationHook(&CountPulseAllocation);
+            pulseAllocations               = 0u;
+            countPulseAllocations          = true;
+#endif
+            fixture.Paint();
+#if defined(_DEBUG)
+            countPulseAllocations = false;
+            static_cast<void>(InstallPulseAllocationHook(previous));
+            allocations += pulseAllocations;
+#endif
+        }
+        return allocations;
+    };
+    const DxUi::Detail::WorkCounterScope work;
+    const uint64_t failedAllocations = countFrames(failed);
+    const auto delta                 = work.Delta();
+    const uint64_t pendingFrames     = countFrames(pending);
+    std::cout << std::format("    [W10.3] three frames of failed rows: {} texts drawn, {} text layouts made, {} allocations ({} for rows in their grace)\n",
+                             delta.lists.failedRowTexts,
+                             delta.resources.textLayout.created,
+                             failedAllocations,
+                             pendingFrames);
+    Require(delta.lists.failedRowTexts >= 3u * 7u,
+            std::format("every failed row in view draws its text in each frame ({})", delta.lists.failedRowTexts).c_str());
+    Require(delta.resources.textLayout.created == 0u, std::format("a frame makes no text layout ({})", delta.resources.textLayout.created).c_str());
+    Require(
+        failedAllocations <= pendingFrames,
+        std::format("a frame of failed rows allocates no more than one of rows that draw nothing ({} against {})", failedAllocations, pendingFrames).c_str());
+    Require(! ScheduledDeadline(host).has_value(), "and still asks for no tick");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -8167,6 +8673,9 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholdersWaitForTheGrace);
     DXUI_RUN_TEST(TestGridPendingWantIsCancelledWhenHiddenOrRemoved);
     DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
+    DXUI_RUN_TEST(TestGridFailedRowDrawsItsText);
+    DXUI_RUN_TEST(TestFailedRowTextContrast);
+    DXUI_RUN_TEST(TestGridFailedRowsCostNothingPerFrame);
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
     DXUI_RUN_TEST(TestGridHoverOfAPendingRowReadsNoCell);
     DXUI_RUN_TEST(TestGridTooltipEndsWhenItsRowLeavesReady);

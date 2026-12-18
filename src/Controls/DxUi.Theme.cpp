@@ -333,6 +333,13 @@ GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
     return style;
 }
 
+D2D1_COLOR_F ResolveFailedRowTextColor(const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected) noexcept
+{
+    if (selected)
+        return rowText;
+    return ContrastRatio(CompositeOverBackground(theme.errorText, opaqueRowFill), opaqueRowFill) >= 4.5 ? theme.errorText : rowText;
+}
+
 ButtonVisualStyle ResolveButtonAppearanceVisualStyle(const ThemePalette& theme,
                                                      ButtonVisualStyle style,
                                                      ButtonAppearance appearance,

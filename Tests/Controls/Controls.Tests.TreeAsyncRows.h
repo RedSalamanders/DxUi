@@ -48,6 +48,8 @@ public:
         item.hasChildren = row.hasChildren;
         item.expanded    = row.expanded;
         item.text        = std::format(L"Secret {}", row.id);
+        if (! decorations)
+            return;
         item.iconText    = L"S";
         item.badgeText   = L"Secret badge";
         item.tooltipText = std::format(L"Secret tooltip {}", row.id);
@@ -79,6 +81,7 @@ public:
     uint64_t* lateRequests  = nullptr; // outlives the fixture, so a call during its teardown is seen
     mutable std::optional<size_t> replaceAfterReads;
     std::function<void()> replace;
+    bool decorations = true; // false: the rows have their text alone (no icon, badge or tooltip)
 };
 
 // Forty rows through ITreeModel alone: a model that is not an availability.
@@ -638,8 +641,293 @@ inline void TestTreeTooltipEndsWhenItsRowLeavesReady()
     Require(host.HasTooltip() && host.GetTooltipText() == L"Secret tooltip 103", "the next pointer move shows the tooltip");
 }
 
+// W10.3 (decided on 18 December 2026, "Yes, show the text"): the ink of a capture in a rectangle (DIPs): the pixels farther from
+// `fill` than half of `ink`'s distance, their bounds in pixels, and the pixel farthest from the fill.
+struct TreeTextInk
+{
+    size_t count  = 0u;
+    LONG leftPx   = LONG_MAX;
+    LONG rightPx  = -1;
+    LONG topPx    = LONG_MAX;
+    LONG bottomPx = -1;
+    std::array<int, 3> farthest{};
+    int farthestDistance = 0;
+};
+
+inline std::array<int, 3> TreeCapturePixel(const DxUi::WindowHostBitmapCapture& image, float xDip, float yDip, float scale)
+{
+    const size_t x      = static_cast<size_t>(std::floor(xDip * scale));
+    const size_t y      = static_cast<size_t>(std::floor(yDip * scale));
+    const size_t offset = (y * image.widthPx + x) * 4u;
+    return {image.bgraPixels[offset + 2u], image.bgraPixels[offset + 1u], image.bgraPixels[offset]};
+}
+
+inline int TreeColourDistance(const std::array<int, 3>& a, const std::array<int, 3>& b) noexcept
+{
+    return std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]);
+}
+
+inline std::array<int, 3> TreeColourBytes(const D2D1_COLOR_F& colour) noexcept
+{
+    const auto byte = [](float value) noexcept { return static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f)); };
+    return {byte(colour.r), byte(colour.g), byte(colour.b)};
+}
+
+inline TreeTextInk ScanTreeTextInk(
+    const DxUi::WindowHostBitmapCapture& image, const D2D1_RECT_F& rectDip, float scale, const std::array<int, 3>& fill, const std::array<int, 3>& ink)
+{
+    TreeTextInk found;
+    const int threshold = (std::max)(24, TreeColourDistance(fill, ink) / 2);
+    const LONG left     = (std::max)(0L, static_cast<LONG>(std::floor(rectDip.left * scale)));
+    const LONG top      = (std::max)(0L, static_cast<LONG>(std::floor(rectDip.top * scale)));
+    const LONG right    = (std::min)(static_cast<LONG>(image.widthPx), static_cast<LONG>(std::ceil(rectDip.right * scale)));
+    const LONG bottom   = (std::min)(static_cast<LONG>(image.heightPx), static_cast<LONG>(std::ceil(rectDip.bottom * scale)));
+    for (LONG y = top; y < bottom; ++y)
+        for (LONG x = left; x < right; ++x)
+        {
+            const size_t offset            = (static_cast<size_t>(y) * image.widthPx + static_cast<size_t>(x)) * 4u;
+            const std::array<int, 3> pixel = {image.bgraPixels[offset + 2u], image.bgraPixels[offset + 1u], image.bgraPixels[offset]};
+            const int distance             = TreeColourDistance(pixel, fill);
+            if (distance > found.farthestDistance)
+            {
+                found.farthestDistance = distance;
+                found.farthest         = pixel;
+            }
+            if (distance < threshold)
+                continue;
+            ++found.count;
+            found.leftPx   = (std::min)(found.leftPx, x - left);
+            found.rightPx  = (std::max)(found.rightPx, x - left);
+            found.topPx    = (std::min)(found.topPx, y - top);
+            found.bottomPx = (std::max)(found.bottomPx, y - top);
+        }
+    return found;
+}
+
+// Pixels, in the light, dark and high-contrast themes and right to left: a failed row holds its failed text ("Unavailable") at
+// the label's place, from the leading edge, in the colour of ResolveFailedRowTextColor, from the first paint (no grace) and with
+// no pill; a pending row within its grace holds no ink; a custom text is the one drawn, in the label's font (the glyphs of a
+// ready row with that text); a text too long ends inside the text rectangle. Rows: 0 ready, 1 pending, 2 failed, 3 failed and
+// selected, 4 failed and hovered, 5 ready.
+inline void TestTreeFailedRowDrawsItsText()
+{
+    using namespace DxUi;
+    struct Case
+    {
+        int look = 0; // 0 light, 1 dark, 2 high contrast
+        bool rtl = false;
+    };
+    const std::array cases{Case{0, false}, Case{1, false}, Case{2, false}, Case{0, true}};
+    const bool ran = RegionFrameProbe::RunOnProbeThread([&]
+    {
+        for (const Case& test : cases)
+        {
+            const std::string name = std::format("{}{}",
+                                                 test.look == 0   ? "light"
+                                                 : test.look == 1 ? "dark"
+                                                                  : "high contrast",
+                                                 test.rtl ? " right to left" : "");
+            PendingTreeModel model(10u, ModelRowState::Ready);
+            model.decorations = false;
+            model.SetState(1u, 1u, ModelRowState::Pending);
+            model.SetState(2u, 3u, ModelRowState::Failed);
+            AttachedHostWindow window;
+            auto root  = std::make_unique<Panel>();
+            auto* tree = root->AddChild<Tree>();
+            tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 220.0f));
+            if (test.rtl)
+                tree->SetFlowDirection(FlowDirection::RightToLeft);
+            tree->SetModel(&model);
+            ThemePalette theme = MakeDefaultThemePalette(test.look == 1);
+            if (test.look == 2)
+            {
+                ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+                colors.backgroundArgb          = 0xFF202020u;
+                colors.textArgb                = 0xFFFFFFFFu;
+                colors.selectionBackgroundArgb = 0xFF8EE3F0u;
+                colors.selectionTextArgb       = 0xFF263B50u;
+                colors.accentArgb              = 0xFF0078D4u;
+                colors.darkMode                = TRUE;
+                colors.darkBase                = TRUE;
+                colors.highContrast            = TRUE;
+                theme                          = MakeThemePalette(colors);
+            }
+            theme.reducedMotion = true; // hover and selection land at once
+            window.Host().SetTheme(theme);
+            window.Host().SetRoot(std::move(root));
+            window.Host().DebugSetAnimationClockForTest(1'000u);
+            const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+            const float scale       = window.Host().GetDpi() / 96.0f;
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(
+                        window.Hwnd(), SIZE{static_cast<LONG>(std::lround(260.0f * scale)), static_cast<LONG>(std::lround(240.0f * scale))}),
+                    "the failed-row window shows off-screen without activation");
+            tree->SetSelectedItemId(103u);
+            const std::optional<D2D1_RECT_F> hoveredRow = tree->GetVisibleItemHitRect(4u);
+            Require(hoveredRow.has_value(), "row 4 is in view");
+            static_cast<void>(tree->OnMouseMove(
+                window.Host(), D2D1::Point2F((hoveredRow->left + hoveredRow->right) * 0.5f, (hoveredRow->top + hoveredRow->bottom) * 0.5f), 0u));
+
+            DxUi::WindowHostBitmapCapture first;
+            Require(window.Host().DebugCaptureBitmap(first), "the first frame paints");
+            const float tolerance = 1.5f / scale + 0.5f;
+            // The row's fill: a point of the row above its glyphs, at the trailing end of its text rectangle.
+            const auto rowFill = [&](const DxUi::WindowHostBitmapCapture& image, size_t row)
+            {
+                const D2D1_RECT_F text               = tree->GetItemLayoutMetrics(window.Host(), row).textRect;
+                const std::optional<D2D1_RECT_F> hit = tree->GetVisibleItemHitRect(row);
+                Require(hit.has_value(), "the row is in view");
+                return TreeCapturePixel(image, test.rtl ? text.left + 2.0f : text.right - 2.0f, hit->top + 3.0f, scale);
+            };
+            const auto expectedColour = [&](size_t row)
+            {
+                TreeDebugRowVisualState state{};
+                Require(tree->DebugGetRowVisualState(theme, row, false, state), "the row's visual state is read");
+                const D2D1_COLOR_F ground = CompositeOverBackground(ColorFromArgb(state.fillArgb), theme.surfaceBackground);
+                return ResolveFailedRowTextColor(theme, ground, ColorFromArgb(state.textArgb), state.selected);
+            };
+            for (const size_t row : {size_t{2u}, size_t{3u}, size_t{4u}})
+            {
+                const std::string where     = std::format("{}: failed row {}", name, row);
+                const D2D1_RECT_F text      = tree->GetItemLayoutMetrics(window.Host(), row).textRect;
+                const D2D1_COLOR_F expected = expectedColour(row);
+                const auto fill             = rowFill(first, row);
+                const TreeTextInk ink =
+                    ScanTreeTextInk(first, D2D1::RectF(text.left - 4.0f, text.top, text.right + 4.0f, text.bottom), scale, fill, TreeColourBytes(expected));
+                Require(ink.count >= 20u, std::format("{} holds its failed text from the first paint ({} ink pixels)", where, ink.count).c_str());
+                const float origin   = text.left - 4.0f;
+                const float inkLeft  = origin + static_cast<float>(ink.leftPx) / scale;
+                const float inkRight = origin + static_cast<float>(ink.rightPx + 1) / scale;
+                const float width    = inkRight - inkLeft;
+                Require(width >= 40.0f && width <= 110.0f, std::format("{}: the text is one word wide ({:.1f} DIP)", where, width).c_str());
+                if (test.rtl)
+                    Require(
+                        std::abs(inkRight - text.right) <= 3.0f + tolerance,
+                        std::format("{}: right to left, the text starts at the right edge ({:.1f} against {:.1f} DIP)", where, inkRight, text.right).c_str());
+                else
+                    Require(std::abs(inkLeft - text.left) <= 3.0f + tolerance,
+                            std::format("{}: the text starts at the leading edge ({:.1f} against {:.1f} DIP)", where, inkLeft, text.left).c_str());
+                const auto want = TreeColourBytes(expected);
+                Require(TreeColourDistance(ink.farthest, want) * 100 <= TreeColourDistance(fill, want) * 35,
+                        std::format("{}: the text is drawn in {:02X}{:02X}{:02X} (its strongest pixel {:02X}{:02X}{:02X} over {:02X}{:02X}{:02X})",
+                                    where,
+                                    want[0],
+                                    want[1],
+                                    want[2],
+                                    ink.farthest[0],
+                                    ink.farthest[1],
+                                    ink.farthest[2],
+                                    fill[0],
+                                    fill[1],
+                                    fill[2])
+                            .c_str());
+            }
+            {
+                const D2D1_RECT_F text = tree->GetItemLayoutMetrics(window.Host(), 1u).textRect;
+                const TreeTextInk ink  = ScanTreeTextInk(
+                    first, D2D1::RectF(text.left - 4.0f, text.top, text.right + 4.0f, text.bottom), scale, rowFill(first, 1u), TreeColourBytes(theme.text));
+                Require(ink.count == 0u, std::format("{}: the pending row holds no ink within its grace ({} pixels)", name, ink.count).c_str());
+            }
+
+            // A custom text is the one drawn, in the label's font: "Secret 100" draws the glyphs of ready row 0.
+            tree->SetFailedStateText(L"Secret 100");
+            DxUi::WindowHostBitmapCapture custom;
+            Require(window.Host().DebugCaptureBitmap(custom), "the custom-text frame paints");
+            {
+                const D2D1_RECT_F readyText  = tree->GetItemLayoutMetrics(window.Host(), 0u).textRect;
+                const D2D1_RECT_F failedText = tree->GetItemLayoutMetrics(window.Host(), 2u).textRect;
+                const TreeTextInk ready      = ScanTreeTextInk(custom, readyText, scale, rowFill(custom, 0u), TreeColourBytes(theme.text));
+                const TreeTextInk failed     = ScanTreeTextInk(custom, failedText, scale, rowFill(custom, 2u), TreeColourBytes(expectedColour(2u)));
+                Require(ready.count > 10u && failed.count > 10u, std::format("{}: both texts have ink ({} and {})", name, ready.count, failed.count).c_str());
+                Require(std::abs(ready.leftPx - failed.leftPx) <= 1 && std::abs(ready.rightPx - failed.rightPx) <= 1 &&
+                            std::abs(ready.topPx - failed.topPx) <= 1 && std::abs(ready.bottomPx - failed.bottomPx) <= 1,
+                        std::format("{}: the custom failed text has the ready label's glyphs (x {}-{} against {}-{} px)",
+                                    name,
+                                    failed.leftPx,
+                                    failed.rightPx,
+                                    ready.leftPx,
+                                    ready.rightPx)
+                            .c_str());
+                const size_t larger  = (std::max)(ready.count, failed.count);
+                const size_t smaller = (std::min)(ready.count, failed.count);
+                Require((larger - smaller) * 100u <= larger * 20u,
+                        std::format("{}: and as much ink ({} against {} pixels)", name, failed.count, ready.count).c_str());
+            }
+
+            // A text too long ends in an ellipsis inside the text rectangle, at its trailing end.
+            tree->SetFailedStateText(L"This row could not be loaded because the service that holds it did not answer in time, try again later");
+            DxUi::WindowHostBitmapCapture longer;
+            Require(window.Host().DebugCaptureBitmap(longer), "the long-text frame paints");
+            {
+                const D2D1_RECT_F text               = tree->GetItemLayoutMetrics(window.Host(), 2u).textRect;
+                const std::optional<D2D1_RECT_F> hit = tree->GetVisibleItemHitRect(2u);
+                const auto fill                      = TreeCapturePixel(longer, test.rtl ? text.right - 2.0f : text.left + 2.0f, hit->top + 3.0f, scale);
+                const TreeTextInk ink                = ScanTreeTextInk(
+                    longer, D2D1::RectF(text.left - 8.0f, text.top, text.right + 8.0f, text.bottom), scale, fill, TreeColourBytes(expectedColour(2u)));
+                const float origin   = text.left - 8.0f;
+                const float inkLeft  = origin + static_cast<float>(ink.leftPx) / scale;
+                const float inkRight = origin + static_cast<float>(ink.rightPx + 1) / scale;
+                Require(ink.count > 0u && inkLeft >= text.left - tolerance && inkRight <= text.right + tolerance,
+                        std::format(
+                            "{}: the long text stays inside its rectangle ({:.1f}-{:.1f} in {:.1f}-{:.1f} DIP)", name, inkLeft, inkRight, text.left, text.right)
+                            .c_str());
+                const float trailingGap = test.rtl ? inkLeft - text.left : text.right - inkRight;
+                Require(trailingGap <= 16.0f,
+                        std::format("{}: the long text runs to the rectangle's trailing end ({:.1f} DIP short)", name, trailingGap).c_str());
+            }
+        }
+    });
+    if (! ran)
+        std::cout << "    [W10.3] no interactive window station: the Tree's failed-row pixels were not checked\n";
+}
+
+// Cost: a Tree of failed rows alone asks for no tick; after the first paint, which lays the text out once, a frame makes no
+// text layout while every failed row in view draws its text.
+inline void TestTreeFailedRowsCostNothingPerFrame()
+{
+    using namespace DxUi;
+    PendingTreeModel model(40u, ModelRowState::Failed);
+    AttachedHostWindow window;
+    auto root  = std::make_unique<Panel>();
+    auto* tree = root->AddChild<Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 160.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.Host().DebugSetAnimationClockForTest(1'000u);
+    const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    const float scale       = window.Host().GetDpi() / 96.0f;
+    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(
+                window.Hwnd(), SIZE{static_cast<LONG>(std::lround(240.0f * scale)), static_cast<LONG>(std::lround(180.0f * scale))}),
+            "the failed-row window shows off-screen without activation");
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture), "the first frame paints");
+    }
+    const DxUi::Detail::WorkCounterScope work;
+    for (uint64_t at = 1'016u; at <= 1'500u; at += 16u)
+    {
+        window.Host().DebugSetAnimationClockForTest(at);
+        static_cast<void>(window.Host().DebugAnimationTickForTest(at));
+    }
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture), "a frame paints");
+    }
+    const auto delta = work.Delta();
+    std::cout << std::format("    [W10.3] Tree, three frames of failed rows: {} texts drawn, {} text layouts made, {} ticks\n",
+                             delta.lists.failedRowTexts,
+                             delta.resources.textLayout.created,
+                             delta.frame.tickCalls);
+    Require(delta.frame.tickCalls == 0u, std::format("a view of failed rows alone asks for no tick ({})", delta.frame.tickCalls).c_str());
+    Require(delta.lists.failedRowTexts >= 3u * 4u,
+            std::format("every failed row in view draws its text in each frame ({})", delta.lists.failedRowTexts).c_str());
+    Require(delta.resources.textLayout.created == 0u, std::format("a frame makes no text layout ({})", delta.resources.textLayout.created).c_str());
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreeFailedRowDrawsItsText);
+    DXUI_RUN_TEST(TestTreeFailedRowsCostNothingPerFrame);
     DXUI_RUN_TEST(TestTreeTooltipEndsWhenItsRowLeavesReady);
     DXUI_RUN_TEST(TestTreeRemovalAndTeardownCallNothingOnTheModel);
     DXUI_RUN_TEST(TestTreePendingRowsHiddenSwitchedAndReducedMotion);

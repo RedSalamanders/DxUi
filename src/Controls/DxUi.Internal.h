@@ -2389,6 +2389,41 @@ struct GridPlaceholderVisualStyle final
 };
 [[nodiscard]] GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
     const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected, bool failed) noexcept;
+// W10.3: the colour of a failed row's text, shared by the Grid and the Tree: errorText (in High Contrast too, the role of the
+// failed outline), the row's own text on a selected row (the selection's text), and the row's own text wherever errorText would
+// not reach 4.5:1 over the row's opaque fill.
+[[nodiscard]] D2D1_COLOR_F ResolveFailedRowTextColor(const ThemePalette& theme,
+                                                     const D2D1_COLOR_F& opaqueRowFill,
+                                                     const D2D1_COLOR_F& rowText,
+                                                     bool selected) noexcept;
+// The text a failed row shows when the application set none (the UI Automation name keeps its own copy, in Accessibility.cpp).
+inline constexpr std::wstring_view kDefaultFailedStateText = L"Unavailable";
+namespace Detail
+{
+// W10.3: a failed row's text as its Grid or Tree lays it out: one layout, made once and reused while the text, the format (held,
+// so its address is never another format's), the DPI and the box's height are the same and the box's width fits the text as the
+// layout does; a box too narrow for the whole text sets the layout's width (its ellipsis then ends the line there).
+struct FailedRowText final
+{
+    wil::com_ptr<IDWriteTextLayout> layout;
+    wil::com_ptr<IDWriteTextFormat> format;
+    wil::com_ptr<IDWriteInlineObject> ellipsis;
+    std::wstring text;
+    float dpi             = 0.0f;
+    float widthDip        = 0.0f; // the layout's maximum width
+    float heightDip       = 0.0f;
+    float naturalWidthDip = 0.0f; // the whole text on one line
+};
+} // namespace Detail
+// Draws `text` in `box` in the font of `role`, from the leading edge of `flowDirection`, vertically centred, on one line ended by an
+// ellipsis at the box's trailing edge, through the layout `slot` keeps. No allocation and no layout while the slot's key holds.
+void DrawFailedRowText(ControlHost& host,
+                       std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter>& slot,
+                       std::wstring_view text,
+                       FontRole role,
+                       const D2D1_RECT_F& box,
+                       const D2D1_COLOR_F& color,
+                       FlowDirection flowDirection) noexcept;
 // W10.3, shared by the Grid and the Tree: pending placeholders draw nothing until the pending episode is kPlaceholderGraceMs
 // old. Slice 1b: a pending row's placeholders then pulse over the curve.loop period: their opacity dips by
 // kPlaceholderPulseDepth at mid-period (full, half, full: 1 - depth * (1 - cos(2 pi phase)) / 2), in steps of

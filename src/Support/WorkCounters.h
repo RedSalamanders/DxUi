@@ -159,6 +159,7 @@
 
 // Lists: Grid and Tree.
 #define DXUI_WORK_COUNTERS_LISTS(X)                                                                                                                            \
+    X(lists, failedRowTexts)           /* Failed Grid and Tree rows whose failed-state text a paint drew, in place of bars (W10.3). */                         \
     X(lists, gridCollectOrderedGroups) /* Grid collections of the model's groups (every GetGroup, sorted and sanitized). */                                    \
     X(lists, gridColumnDescRebuilds)   /* Grid column-description cache fills: one GetColumn per column. */                                                    \
     X(lists, gridGetColumnCalls)       /* IGridModel::GetColumn calls a Grid made, those of the cache fills included. */                                       \
@@ -176,7 +177,7 @@
     X(lists, treeIdIndexBuilds)        /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                          \
     X(lists, treeItemReads)            /* ITreeModel::GetVisibleItem calls a Tree made outside Paint, ITreeModel's own FindVisibleItemById included. */        \
     X(lists, treeModelLookups)         /* ITreeModel::FindVisibleItemById calls a Tree made. */                                                                \
-    X(lists, treePlaceholderRows)      /* Placeholders a Tree drew for rows its model has not got yet, or could not get (W10.3). */                            \
+    X(lists, treePlaceholderRows)      /* Placeholder pills a Tree drew for rows its model has not got yet (W10.3; a failed row draws its text). */            \
     X(lists, treeRowArrivals)          /* Tree::NotifyRowStatesChanged calls accepted: the current generation, on the owner thread (W10.3). */                 \
     X(lists, treeRowContentReads)      /* Rows whose content (text, icon, badge, tooltip) a Tree paint, tooltip or type-ahead used (W10.3). */                 \
     X(lists, treeRowRequests)          /* ITreeRowAvailability::RequestRows calls a Tree made, empty wants included (W10.3). */                                \

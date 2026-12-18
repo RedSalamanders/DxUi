@@ -1,5 +1,6 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.PerformanceFixtures.h"
+#include "Controls.Tests.RegionFrameProbe.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support/WorkCounters.h"
 

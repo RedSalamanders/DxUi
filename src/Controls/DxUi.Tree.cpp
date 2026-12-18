@@ -495,10 +495,17 @@ void DrawTreeRow(ControlHost& host,
     }
 }
 
+// W10.3: the text a failed row draws: the application's failed-state text, else the default.
+template <typename RowState> [[nodiscard]] std::wstring_view FailedRowTextOf(const RowState* state) noexcept
+{
+    return state && ! state->failedStateText.empty() ? std::wstring_view(state->failedStateText) : kDefaultFailedStateText;
+}
+
 // W10.3: a row the model has not got (Pending) or could not get (Failed). Its structure is drawn as DrawTreeRow draws it (the
 // fill of its selection, hover and focus, its focus ring and its chevron); in its text rectangle, vertically centred, one pill
 // 8 DIP high and 60 % of the rectangle wide (at most 160 DIP), from the leading edge, when showBar. The Grid's placeholder
-// style: a tint of the row's fill, or an outline in High Contrast. No string, no content of the row.
+// style: a tint of the row's fill, or an outline in High Contrast. No content of the row. A failed row draws no pill but its
+// failed-state text `failedText` in the text rectangle, through the layout `failedLayout` keeps (none: nothing is drawn).
 void DrawTreePlaceholderRow(ControlHost& host,
                             const ThemePalette& theme,
                             const TreeItemLayoutMetrics& layout,
@@ -513,7 +520,9 @@ void DrawTreePlaceholderRow(ControlHost& host,
                             bool neutralDecorations,
                             bool failed,
                             bool showBar,
-                            float barOpacity) noexcept
+                            float barOpacity,
+                            std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter>* failedLayout,
+                            std::wstring_view failedText) noexcept
 {
     const TransitionBrushScope transition(host, alpha < 1.0f);
     const TreeResolvedRowVisuals rowVisuals =
@@ -533,6 +542,21 @@ void DrawTreePlaceholderRow(ControlHost& host,
     {
         const ChevronDirection collapsed = flowDirection == FlowDirection::RightToLeft ? ChevronDirection::Left : ChevronDirection::Right;
         DrawDisclosureChevron(host, layout.expanderRect, expanderProgress, WithAlpha(rowVisuals.expander, alpha), collapsed);
+    }
+    if (failed)
+    {
+        if (failedLayout)
+        {
+            const D2D1_COLOR_F painted = CompositeOverBackground(rowVisuals.fill, theme.surfaceBackground);
+            DrawFailedRowText(host,
+                              *failedLayout,
+                              failedText,
+                              FontRole::Body,
+                              layout.textRect,
+                              WithAlpha(ResolveFailedRowTextColor(theme, painted, rowVisuals.text, selected), alpha),
+                              flowDirection);
+        }
+        return;
     }
     if (! showBar)
         return;
@@ -2043,8 +2067,10 @@ void Tree::Paint(ControlHost& host) const
                                    GetFlowDirection(),
                                    _appearance.neutralDecorations,
                                    failed,
-                                   failed || showBars,
-                                   failed ? 1.0f : barOpacity);
+                                   showBars,
+                                   barOpacity,
+                                   _rowState ? &_rowState->failedText : nullptr,
+                                   FailedRowTextOf(_rowState.get()));
             return true;
         }
         ++Detail::Work().lists.treeRowContentReads;
@@ -5035,8 +5061,10 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                                            tree.GetFlowDirection(),
                                            tree._appearance.neutralDecorations,
                                            state == ModelRowState::Failed,
-                                           state == ModelRowState::Failed || showBars,
-                                           state == ModelRowState::Failed ? 1.0f : barOpacity);
+                                           showBars,
+                                           barOpacity,
+                                           tree._rowState ? &tree._rowState->failedText : nullptr,
+                                           FailedRowTextOf(tree._rowState.get()));
                     continue;
                 }
                 const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};

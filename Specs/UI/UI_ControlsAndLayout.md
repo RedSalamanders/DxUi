@@ -2038,7 +2038,8 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   trailing edge of that extent. Right to left, it starts at the right edge and reads right to left. The text crosses
   the cells, so a Failed row draws no column separators. Its colour is `errorText`, or the row's own text on a selected
   row (the selection's text); High Contrast uses the same roles (`errorText`, the selection's text). Where `errorText`
-  would not reach 4.5:1 over the row's painted fill, the row's own text is drawn instead. The text is drawn from the
+  would not reach 4.5:1 over the row's painted fill, the row's own text is drawn instead (measured: the hovered row of
+  the light default theme, `BF0000` over `B4D6F0` at 4.27:1, draws the row's text). The text is drawn from the
   first paint that meets the row, with no grace, and never pulses. Its layout is made once and kept by the Grid,
   renewed when the text, the theme's format, the DPI or the extent's height changes, or when the width no longer fits
   the text; a frame with failed rows in view allocates nothing for it.

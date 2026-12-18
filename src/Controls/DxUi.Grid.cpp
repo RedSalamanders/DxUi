@@ -283,6 +283,7 @@ struct RowAvailabilityPaint final
     uint64_t nowMs      = 0u;
     bool showBars       = false;
     bool paintedPending = false;
+    bool paintedWaiting = false; // a Pending row was painted: the episode's concern (a Failed row waits for nothing)
     size_t firstViewRow = SIZE_MAX;
     size_t lastViewRow  = 0u;
     size_t runFirst     = 0u;
@@ -5060,6 +5061,36 @@ void Grid::PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) c
     {
         return;
     }
+    if (row.failed)
+    {
+        // A failed row: its failed-state text, one for the row, across the visible columns' extent clipped to the body and inset
+        // as a cell's content (8 DIP sides, 3 DIP top and bottom), from the flow's leading edge, ended by an ellipsis. No bar, no
+        // column separator (the text crosses the cells), no grace and no pulse; nothing of the model is read.
+        float extentLeft  = (std::numeric_limits<float>::max)();
+        float extentRight = std::numeric_limits<float>::lowest();
+        for (size_t displayIndex = row.beginDisplay; displayIndex < row.endDisplay; ++displayIndex)
+        {
+            const size_t columnIndex = GetModelColumnIndexForDisplayIndex(displayIndex);
+            const float cellLeft     = GetColumnLeftDip(columnIndex);
+            extentLeft               = (std::min)(extentLeft, cellLeft);
+            extentRight              = (std::max)(extentRight, cellLeft + _columnWidths[columnIndex]);
+        }
+        const D2D1_RECT_F box = D2D1::RectF((std::max)(extentLeft, row.bodyRect.left) + 8.0f,
+                                            row.rowRect.top + 3.0f,
+                                            (std::min)(extentRight, row.bodyRect.right) - 8.0f,
+                                            row.rowRect.bottom - 3.0f);
+        if (! _rowState || ! IsNonEmptyRect(box))
+            return;
+        const std::wstring_view text = _rowState->failedStateText.empty() ? kDefaultFailedStateText : std::wstring_view(_rowState->failedStateText);
+        DrawFailedRowText(host,
+                          _rowState->failedText,
+                          text,
+                          _cellTextFontRole,
+                          box,
+                          ResolveFailedRowTextColor(host.GetTheme(), row.opaqueFill, row.text, row.selected),
+                          IsRightToLeft() ? FlowDirection::RightToLeft : FlowDirection::LeftToRight);
+        return;
+    }
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const GridPlaceholderVisualStyle style = ResolveGridPlaceholderVisualStyle(host.GetTheme(), row.opaqueFill, row.text, row.selected, row.failed);
     const float opacity                    = PlaceholderOpacity(host, row.failed);
@@ -5538,6 +5569,7 @@ void Grid::Paint(ControlHost& host) const
                 if (rowState != ModelRowState::Ready)
                 {
                     rows.paintedPending = true;
+                    rows.paintedWaiting = rows.paintedWaiting || rowState == ModelRowState::Pending;
                     rows.pendingLow     = (std::min)(rows.pendingLow, rowIndex);
                     rows.pendingHigh    = (std::max)(rows.pendingHigh, rowIndex);
                 }
@@ -5905,13 +5937,14 @@ void Grid::Paint(ControlHost& host) const
         {
             // W10.3: the pending episode starts at the first paint that meets a pending row and ends at the first whole paint
             // that meets none; the placeholders wait for its grace (one tick asked at its end), and show from the whole paint
-            // after it. A region paint draws them once the grace is over, and leaves the episode to the whole paints.
-            if (rows.paintedPending && _rowState->episode == PendingEpisode::None)
+            // after it. A region paint draws them once the grace is over, and leaves the episode to the whole paints. A failed row
+            // has no bar (it draws its text at once): it neither starts nor keeps an episode.
+            if (rows.paintedWaiting && _rowState->episode == PendingEpisode::None)
             {
                 _rowState->episode        = PendingEpisode::Grace;
                 _rowState->episodeStartMs = rows.nowMs;
             }
-            else if (rows.paintedPending && wholePaint && rows.showBars && _rowState->episode != PendingEpisode::Shown)
+            else if (rows.paintedWaiting && wholePaint && rows.showBars && _rowState->episode != PendingEpisode::Shown)
             {
                 // Slice 1b: the instant the bars show is the pulse's origin, so they appear at full opacity; every bar of the
                 // Grid shares its phase, and a bar that shows later in the episode joins in phase.
@@ -5919,7 +5952,7 @@ void Grid::Paint(ControlHost& host) const
                 _rowState->episodeStartMs = rows.nowMs;
                 _rowState->pulseDueMs     = 0u;
             }
-            else if (! rows.paintedPending && wholePaint)
+            else if (! rows.paintedWaiting && wholePaint)
                 _rowState->episode = PendingEpisode::None;
             if (_rowState->episode == PendingEpisode::Grace)
             {

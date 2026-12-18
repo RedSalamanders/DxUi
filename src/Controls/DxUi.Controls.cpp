@@ -1306,6 +1306,86 @@ void DrawCenteredTextBox(ControlHost& host,
         DrawHostText(host, dc, text, format, origin, size, brush, kTextDrawOptions);
 }
 
+void Detail::FailedRowTextDeleter::operator()(FailedRowText* text) const noexcept
+{
+    delete text;
+}
+
+void DrawFailedRowText(ControlHost& host,
+                       std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter>& slot,
+                       std::wstring_view text,
+                       FontRole role,
+                       const D2D1_RECT_F& box,
+                       const D2D1_COLOR_F& color,
+                       FlowDirection flowDirection) noexcept
+{
+    const float width  = box.right - box.left;
+    const float height = box.bottom - box.top;
+    auto* const dc     = host.GetDeviceContext();
+    if (text.empty() || ! (width > 0.0f) || ! (height > 0.0f) || ! dc)
+        return;
+    auto* const format =
+        host.GetTextFormat(role, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(flowDirection));
+    auto* const factory = host.GetWriteFactory();
+    if (! format || ! factory)
+        return;
+    const float dpi                = host.GetDpi();
+    Detail::FailedRowText* current = slot.get();
+    if (! current || ! current->layout || current->format.get() != format || current->dpi != dpi || current->heightDip != height || current->text != text)
+    {
+        if (! current)
+        {
+            slot.reset(new (std::nothrow) Detail::FailedRowText());
+            current = slot.get();
+            if (! current)
+                return;
+        }
+        current->layout.reset();
+        wil::com_ptr<IDWriteTextLayout> layout;
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(CountedCreateTextLayout(factory, text.data(), static_cast<UINT32>(text.size()), format, width, height, layout.put())) ||
+            FAILED(layout->GetMetrics(&metrics)))
+            return;
+        if (! current->ellipsis || current->format.get() != format)
+        {
+            current->ellipsis.reset();
+            if (FAILED(factory->CreateEllipsisTrimmingSign(format, current->ellipsis.put())))
+                return;
+        }
+        const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0u, 0u};
+        if (FAILED(layout->SetTrimming(&trimming, current->ellipsis.get())))
+            return;
+        try
+        {
+            current->text.assign(text);
+        }
+        catch (...)
+        {
+            return; // no layout is kept: the next paint tries again
+        }
+        current->layout          = std::move(layout);
+        current->format          = format;
+        current->dpi             = dpi;
+        current->widthDip        = width;
+        current->heightDip       = height;
+        current->naturalWidthDip = metrics.widthIncludingTrailingWhitespace;
+    }
+    else if (width != current->widthDip && (current->naturalWidthDip > width || current->naturalWidthDip > current->widthDip))
+    {
+        // The whole text does not fit one of the two widths: the line ends where this box ends.
+        if (FAILED(current->layout->SetMaxWidth(width)))
+            return;
+        current->widthDip = width;
+    }
+    auto* const brush = host.GetSolidBrush(color);
+    if (! brush)
+        return;
+    // Leading alignment: right to left, the layout's box ends at this box's right edge, wherever the reused layout is wider.
+    const float left = flowDirection == FlowDirection::RightToLeft ? box.right - current->widthDip : box.left;
+    dc->DrawTextLayout(D2D1::Point2F(left, box.top), current->layout.get(), brush, kTextDrawOptions);
+    ++Detail::Work().lists.failedRowTexts;
+}
+
 namespace
 {
 // The chevron glyph centered in `rect`, drawn with `options` (DrawCenteredText's format and options when they are kTextDrawOptions);
