@@ -21,6 +21,9 @@
 // - TestFx2PopupSurfaceGate: FX2's steady popup frames under Solid and Acrylic.
 // - TestPopupBlurRegionFramesEqualWholeFrames: Mica and Acrylic at 100 % and 150 %, a region frame over a blurred popup equals
 //   the whole frame, with the paint-region verifier on (its reference paint draws from what was kept).
+// - TestPopupShadowBakedInARegionFrameIsWhole (W5.12): the retained shadow first baked in a region frame, under a region
+//   rectangle's clip far from the surface, equals a fresh view's; Direct2D does not apply a clip pushed on one target to
+//   drawing into another.
 // - TestSolidShadowRegionFramesEqualWholeFrames (W4.9): a region frame over a Solid popup's shadow passes equals the whole frame:
 //   the region grows to the clip-dependent drawing it meets.
 // - TestPerPaintBlurRegionEvidence: what the per-paint blur does under a paint region, recorded (the reason for the rule), and
@@ -1082,6 +1085,128 @@ public:
         *work = regionWork.Delta();
     view.Detach();
     return Difference(whole, region, widthPx);
+}
+
+// W5.12 (rest): the retained shadow of a blurred surface (OverClearedSurface) first baked in a region frame, under the clip of a
+// region rectangle far from the surface, then a whole frame: the shadow equals that of a fresh view, which baked it in a whole
+// frame. The bitmap is emptied as any change of the shadow's inputs empties it, with no frame of its own.
+__declspec(noinline) inline void TestPopupShadowBakedInARegionFrameIsWhole(GraphicsFixture& gpu)
+{
+    constexpr D2D1_SIZE_U kViewDip = {640u, 520u};
+    constexpr UINT kDpi            = 96u;
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+    struct View final
+    {
+        DxUi::EmbeddedHost view;
+        DeclaredPopupSurfaceProbe* probe = nullptr;
+        ColorMarker* marker              = nullptr;
+    };
+#pragma warning(pop)
+    const auto make = [&](View& v)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "region bake graphics");
+        Hr(v.view.Attach(std::move(graphics), StoppedTestClock()), "region bake view");
+        const DxUi::ThemePalette theme = MakeTheme(DxUi::OverlayMaterial::Acrylic, true);
+        v.view.Controls().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        v.probe   = root->AddChild<DeclaredPopupSurfaceProbe>();
+        v.probe->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewDip.width), static_cast<float>(kViewDip.height)));
+        v.probe->inner.material     = DxUi::ResolveMenuPopupMaterialForTest(theme);
+        v.probe->inner.shadowTarget = DxUi::PopupShadowTarget::OverContent;
+        v.probe->inner.liveBackdrop = true; // the ComboBox list: its shadow is the retained bitmap
+        v.marker                    = root->AddChild<ColorMarker>();
+        v.marker->SetBounds(D2D1::RectF(520.0f, 390.0f, 560.0f, 430.0f)); // far from the surface and its shadow
+        v.view.Controls().SetRoot(std::move(root));
+    };
+    const UINT widthPx  = static_cast<UINT>(MulDiv(static_cast<int>(kViewDip.width), static_cast<int>(kDpi), 96));
+    const UINT heightPx = static_cast<UINT>(MulDiv(static_cast<int>(kViewDip.height), static_cast<int>(kDpi), 96));
+    const auto frame    = [&](View& v, WorkCounters* counters)
+    {
+        const WorkCounterScope scope;
+        Hr(v.view.Prepare(widthPx, heightPx, static_cast<float>(kDpi)), "region bake frame");
+        if (counters)
+            *counters = scope.Delta();
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(v.view.DebugReadSurfaceForTest(surface), "region bake read");
+        return std::move(surface.bgraPixels);
+    };
+    View incremental;
+    make(incremental);
+    incremental.view.Controls().Invalidate();
+    static_cast<void>(frame(incremental, nullptr));
+    Check(incremental.probe->inner.cache.shadowBitmap != nullptr, "the blurred surface keeps its shadow as a bitmap");
+    incremental.probe->inner.cache.shadowBitmap.reset();
+    incremental.marker->Toggle(incremental.view.Controls());
+    WorkCounters regionWork{};
+    static_cast<void>(frame(incremental, &regionWork));
+    const bool partial = regionWork.frame.paintRegionRects != 0u && regionWork.frame.paintRegionFull == 0u;
+    Check(partial, "the marker's change paints a region frame");
+    Check(incremental.probe->inner.cache.shadowBitmap != nullptr, "the region frame baked the shadow");
+    incremental.view.Controls().Invalidate();
+    const std::vector<uint8_t> whole = frame(incremental, nullptr);
+
+    View fresh;
+    make(fresh);
+    fresh.marker->Toggle(fresh.view.Controls());
+    fresh.view.Controls().Invalidate();
+    const std::vector<uint8_t> reference = frame(fresh, nullptr);
+    const PixelDifference difference     = Difference(reference, whole, widthPx);
+    std::cout << std::format("  shadow baked in a region frame, then a whole frame, against a fresh view: {}\n", Describe(difference));
+    Check(difference.pixels == 0u, "W5.12: a shadow first baked in a region frame equals the shadow a fresh view bakes");
+    incremental.view.Detach();
+    fresh.view.Detach();
+
+    // Why: the region rectangle's clip, pushed on the surface, does not reach the bake's own target. Direct2D on the fixture's
+    // device: a clip of 8 x 8 pixels pushed on one target, then the target switched to a bitmap that is filled whole.
+    constexpr UINT kSide = 64u;
+    wil::com_ptr_nothrow<ID2D1Factory1> factory;
+    Hr(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, factory.put_void()), "clip probe factory");
+    wil::com_ptr_nothrow<IDXGIDevice> dxgi;
+    Hr(gpu.device->QueryInterface(IID_PPV_ARGS(dxgi.put())), "clip probe DXGI device");
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    Hr(factory->CreateDevice(dxgi.get(), device.put()), "clip probe device");
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    Hr(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, context.put()), "clip probe context");
+    context->SetDpi(96.0f, 96.0f);
+    const D2D1_PIXEL_FORMAT format = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED);
+    wil::com_ptr_nothrow<ID2D1Bitmap1> surface, bake, readback;
+    Hr(context->CreateBitmap(D2D1::SizeU(kSide, kSide), nullptr, 0u, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format), surface.put()),
+       "clip probe surface");
+    Hr(context->CreateBitmap(D2D1::SizeU(kSide, kSide), nullptr, 0u, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, format), bake.put()),
+       "clip probe bake");
+    Hr(context->CreateBitmap(D2D1::SizeU(kSide, kSide),
+                             nullptr,
+                             0u,
+                             D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, format),
+                             readback.put()),
+       "clip probe readback");
+    wil::com_ptr_nothrow<ID2D1SolidColorBrush> brush;
+    Hr(context->CreateSolidColorBrush(D2D1::ColorF(1.0f, 0.0f, 0.0f, 1.0f), brush.put()), "clip probe brush");
+    context->SetTarget(surface.get());
+    context->BeginDraw();
+    context->PushAxisAlignedClip(D2D1::RectF(0.0f, 0.0f, 8.0f, 8.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+    context->SetTarget(bake.get());
+    context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    context->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kSide), static_cast<float>(kSide)), brush.get());
+    context->SetTarget(surface.get());
+    context->PopAxisAlignedClip();
+    Hr(context->EndDraw(), "clip probe draw");
+    context->SetTarget(nullptr);
+    const D2D1_POINT_2U origin = D2D1::Point2U();
+    const D2D1_RECT_U all      = D2D1::RectU(0u, 0u, kSide, kSide);
+    Hr(readback->CopyFromBitmap(&origin, bake.get(), &all), "clip probe copy");
+    D2D1_MAPPED_RECT mapped{};
+    Hr(readback->Map(D2D1_MAP_OPTIONS_READ, &mapped), "clip probe map");
+    size_t filled = 0u;
+    for (UINT row = 0u; row < kSide; ++row)
+        for (UINT column = 0u; column < kSide; ++column)
+            filled += mapped.bits[static_cast<size_t>(row) * mapped.pitch + static_cast<size_t>(column) * 4u + 3u] == 0xFFu ? 1u : 0u;
+    Hr(readback->Unmap(), "clip probe unmap");
+    std::cout << std::format("  a fill of another target under a pushed 8 x 8 clip: {} of {} pixels\n", filled, kSide * kSide);
+    Check(filled == static_cast<size_t>(kSide) * kSide, "W5.12: a clip pushed on one target does not clip drawing into another target");
+    std::cout << "PASS shadow baked in a region frame is whole\n";
 }
 
 __declspec(noinline) inline void TestPopupBlurRegionFramesEqualWholeFrames(GraphicsFixture& gpu)
@@ -2794,6 +2919,7 @@ inline void Run(GraphicsFixture& gpu)
     TestPopupSurfaceReleases(gpu);
     TestPopupShadowRebakesWhenOnlyTheTargetGrows(gpu);
     TestPopupSurfacesInsideClipAndLayer(gpu);
+    TestPopupShadowBakedInARegionFrameIsWhole(gpu);
     TestComboBoxPopupSurface(gpu);
     TestOpenComboBoxDpiChangeCapturesNothing(gpu);
     TestPopupBackdropFollowsContent(gpu);

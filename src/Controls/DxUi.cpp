@@ -1100,7 +1100,8 @@ void DrawPopupShadowPass(ID2D1DeviceContext& dc, const PopupShadowPass& pass, fl
 }
 
 // OverClearedSurface: both passes rendered once into a bitmap that starts at the target's device pixel (0,0), under the same
-// transform, so its pixels are those the passes leave on cleared transparent pixels; drawn back at (0,0) unscaled.
+// transform, so its pixels are those the passes leave on cleared transparent pixels; drawn back at (0,0) unscaled. A clip pushed
+// on the surface (a region rectangle's, W4.9) does not reach the bitmap's own target (TestPopupShadowBakedInARegionFrameIsWhole).
 [[nodiscard]] ID2D1Bitmap1* EnsurePopupShadowBitmap(ID2D1DeviceContext& dc, PopupSurfaceCache& cache, float yOffsetDip) noexcept
 {
     const D2D1_SIZE_U targetPx = dc.GetPixelSize();
