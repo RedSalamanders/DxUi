@@ -916,6 +916,10 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
    On a hide, after detaching the target and retiring the pacer, it asks DXGI to shrink larger buffers to 1x1 with the
    original chain flags. This returns the full-size allocation when the first flip has yet to reach the compositor.
    The host releases the chain even if the resize fails. It makes no extra present, compositor wait or recovery wake.
+   The hide that `DestroyWindow` sends before `WM_DESTROY` releases the chain without the shrink: DXGI ends the process
+   inside `ResizeBuffers` on an `HwndSwapChain` whose window is being destroyed (seen on Windows 11). The host learns of
+   the destruction from a thread `WH_CBT` hook (`HCBT_DESTROYWND`), held while a native host of the thread is attached;
+   the hide of a window whose ancestor is being destroyed counts as well.
 3. It submits the chain's destruction with a `Flush` of the shared stack's immediate context after the release, on every
    path: Direct3D destroys a released object only at a flush, and the flush inside the release runs before the chain is
    released. When step 4 runs, its `Flush` is that flush and none is added.

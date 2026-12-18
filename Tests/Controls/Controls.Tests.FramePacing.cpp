@@ -1183,6 +1183,40 @@ void TestFramePacingDetachFuzz()
     std::cout << "    [W3.6] detach fuzz: " << fuzz.Delta().wakes.pacedFrame << " paced-frame messages, " << fuzz.Delta().frame.pacerStaleFrames << " stale\n";
 }
 
+// DestroyWindow hides a shown window before WM_DESTROY. That hide releases the chain without the 1x1 shrink a plain hide makes:
+// on Windows 11 DXGI ends the process inside ResizeBuffers on an HwndSwapChain whose window is being destroyed. A shrink failure
+// armed before the hide tells whether the shrink was asked for; the last window is destroyed with the real call.
+void TestFramePacingDestroyWindowReleasesWithoutShrink()
+{
+    for (const auto mode : {DxUi::WindowHost::PresentationMode::HwndSwapChain, DxUi::WindowHost::PresentationMode::CompositionSwapChain})
+    {
+        {
+            PacedWindow hidden(mode);
+            hidden.Settle();
+            auto& host          = hidden.Host();
+            const auto failures = host.DebugGetResizeFailureCount();
+            host.DebugSetNextSizeResourceFailureForTest(4u, DXGI_ERROR_INVALID_CALL);
+            ShowWindow(hidden.window.Hwnd(), SW_HIDE);
+            Require(host.DebugGetResizeFailureCount() == failures + 1u && host.DebugGetSwapChainSizeForTest().cx == 0,
+                    "a plain hide asks DXGI to shrink the chain before it releases it");
+        }
+        {
+            PacedWindow destroyed(mode);
+            destroyed.Settle();
+            auto& host          = destroyed.Host();
+            const auto failures = host.DebugGetResizeFailureCount();
+            host.DebugSetNextSizeResourceFailureForTest(4u, DXGI_ERROR_INVALID_CALL);
+            Require(DestroyWindow(destroyed.window.Hwnd()) != FALSE, "the shown window is destroyed");
+            Require(host.DebugGetResizeFailureCount() == failures, "the hide DestroyWindow sends releases the chain without a shrink");
+            host.DebugSetNextSizeResourceFailureForTest(0u, S_OK);
+        }
+    }
+    PacedWindow destroyed;
+    destroyed.Settle();
+    Require(DestroyWindow(destroyed.window.Hwnd()) != FALSE && destroyed.Host().DebugGetSwapChainSizeForTest().cx == 0,
+            "a shown HwndSwapChain window is destroyed and its chain released");
+}
+
 // Hardware only: FX11's transitions animate through paced frames on the default hardware adapter, and every paced frame's
 // sample is compared with its compositor target (the W0.8 trace's FramePaced events). Gate (read by hand): the sample
 // equals the target within the clock's 1 ms in >= 99% of paced frames at 60 and at 144 Hz; a fallback or clamped frame is a
