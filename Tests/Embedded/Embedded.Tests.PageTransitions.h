@@ -526,6 +526,33 @@ inline void TestReduceCrossFadesAndRemoveLands(GraphicsFixture& gpu)
     std::cout << "PASS W5.6 rule 9: \"reduce\" cross-fades, \"remove\" lands at once\n";
 }
 
+// W5.6 gate, "remove": a page change lands in one frame, with no flight and no tick requested after it. A connected change
+// (a source and a target for the element) and a plain one, each on a view that has settled.
+inline void TestRemoveLandsInOneFrameWithNoTickAfter(GraphicsFixture& gpu)
+{
+    for (const bool connected : {false, true})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f), kWidth, kHeight, 96.0f, true);
+        view.Advance(16u);
+        Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "W5.6 remove: the settled view asks for no tick");
+        view.Change(1u, connected);
+        const DxUi::PageHostDebugState state = view.State();
+        Check(! view.pages->HasActiveTransition() && ! state.active && ! state.hasConnectedAnimation,
+              "W5.6 remove: the page change lands at once with no flight");
+        Check(state.incomingOffsetXDip == 0.0f && state.outgoingOffsetXDip == 0.0f, "W5.6 remove: no page is offset");
+        Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "W5.6 remove: no tick is requested after the change");
+        const std::vector<uint8_t> landed = view.Pixels(); // the first frame after SetPage
+        view.Advance(16u);
+        view.Advance(500u);
+        Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "W5.6 remove: still no tick later");
+        const PixelDifference difference = Compare(landed, view.Pixels());
+        std::cout << "W5.6 remove " << (connected ? "connected" : "plain") << ": the frame after later ticks differs from the first frame in "
+                  << difference.pixels << " pixels\n";
+        Check(difference.pixels == 0u, "W5.6 remove: the first frame is already the final one");
+    }
+    std::cout << "PASS W5.6 remove: lands in one frame, no flight, no tick after\n";
+}
+
 // ---- Rule 5: the snapshot budget, both sides ------------------------------------------------------------------------------------
 
 inline void TestSnapshotBudgetBothSides(GraphicsFixture& gpu)
@@ -1343,6 +1370,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestSourceDestroyedMidFlight", [&] { TestSourceDestroyedMidFlight(gpu); });
     run("TestOutgoingRemovedAndHostDetachedMidFlight", [&] { TestOutgoingRemovedAndHostDetachedMidFlight(gpu); });
     run("TestReduceCrossFadesAndRemoveLands", [&] { TestReduceCrossFadesAndRemoveLands(gpu); });
+    run("TestRemoveLandsInOneFrameWithNoTickAfter", [&] { TestRemoveLandsInOneFrameWithNoTickAfter(gpu); });
     run("TestSnapshotBudgetBothSides", [&] { TestSnapshotBudgetBothSides(gpu); });
     run("TestSizeDpiAndDeviceChangesLand", [&] { TestSizeDpiAndDeviceChangesLand(gpu); });
     run("TestPageTransitionParity", [&] { TestPageTransitionParity(gpu); });
