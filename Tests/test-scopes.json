@@ -490,6 +490,13 @@
       "reason": "stale-cache injection seam of the oracle negative control"
     },
     {
+      "pattern": "Tests/Controls/Controls.Tests.Direct2DAlone.*",
+      "scopes": [
+        "Rendering"
+      ],
+      "reason": "Direct2D-alone twin of the paint at device scale, in the Rendering suite"
+    },
+    {
       "pattern": "Tests/Controls/Controls.Tests.IncrementalParity.*",
       "scopes": [
         "Rendering"

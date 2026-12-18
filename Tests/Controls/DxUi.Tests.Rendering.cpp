@@ -1,4 +1,5 @@
 #include "Controls.Tests.AssignSetters.h"
+#include "Controls.Tests.Direct2DAlone.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.GridMultilineFixtures.h"
 #include "Controls.Tests.HostControlRegressions.h"
@@ -3836,4 +3837,6 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestAttachedHostResizeDoesNotFlushD2DInWrongState);
     DXUI_RUN_TEST(TestAttachedHostRecoversAfterSimulatedDeviceLoss);
     RunIncrementalParityTests();
+    DXUI_RUN_TEST(TestDirect2DAloneDeviceDpiAgainstWorldScaleOnWarp);
+    DXUI_RUN_TEST(TestDirect2DAloneDeviceDpiAgainstWorldScaleOnHardware);
 }

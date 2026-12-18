@@ -16,6 +16,8 @@
   "Tests/Controls/Controls.Tests.ClipboardTransport.h",
   "Tests/Controls/Controls.Tests.CompositionLayers.cpp",
   "Tests/Controls/Controls.Tests.CompositionLayers.h",
+  "Tests/Controls/Controls.Tests.Direct2DAlone.cpp",
+  "Tests/Controls/Controls.Tests.Direct2DAlone.h",
   "Tests/Controls/Controls.Tests.DxUiFocusEventClient.h",
   "Tests/Controls/Controls.Tests.DxUiTestHelpers.h",
   "Tests/Controls/Controls.Tests.DxUiTestMovedControls.h",
