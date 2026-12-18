@@ -1703,11 +1703,17 @@ TreeItemLayoutMetrics Tree::GetItemLayoutMetrics(const ControlHost& host, size_t
         return metrics;
     }
 
+    // W10.3: a row that is not Ready lays out with its structure alone: no icon, no badge.
+    const bool ready = GetRowContentState(visibleIndex) == ModelRowState::Ready;
+    if (! guard.IsCurrent())
+        return metrics;
     TreeItemData item;
     if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex, item); }) || ! guard.IsCurrent())
     {
         return metrics;
     }
+    if (! ready)
+        DropTreeRowContent(item);
     return ComputeItemLayoutMetrics(host, visibleIndex, item);
 }
 
@@ -1788,9 +1794,14 @@ bool Tree::DebugGetRowVisualState(const ThemePalette& theme, size_t visibleIndex
     if (! guard.IsCurrent() || visibleIndex >= count)
         return false;
 
+    const bool ready = GetRowContentState(visibleIndex) == ModelRowState::Ready;
+    if (! guard.IsCurrent())
+        return false;
     TreeItemData item;
     if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex, item); }) || ! guard.IsCurrent())
         return false;
+    if (! ready)
+        DropTreeRowContent(item); // W10.3: the visuals of its structure alone
     const bool selected                  = IsItemSelected(item.id);
     const bool current                   = _focusedItemId && _focusedItemId.value() == item.id;
     const bool hovered                   = _hoveredVisibleIndex && _hoveredVisibleIndex.value() == visibleIndex;
@@ -2456,10 +2467,18 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         TreeItemData item;
         if (! model)
             return false;
-        if (! TryControlCallback([&] { ReadTreeItem(*model, _hoveredVisibleIndex.value(), item); }) || ! guard.IsCurrent())
+        // W10.3: a row that is not Ready shows no tooltip; nothing of it is read.
+        const bool ready = GetRowContentState(_hoveredVisibleIndex.value()) == ModelRowState::Ready;
+        if (! guard.IsCurrent())
             return false;
+        if (ready && (! TryControlCallback([&] { ReadTreeItem(*model, _hoveredVisibleIndex.value(), item); }) || ! guard.IsCurrent()))
+            return false;
+        if (ready)
+            ++Detail::Work().lists.treeRowContentReads;
         std::wstring tooltipText;
-        if (! item.tooltipText.empty())
+        if (! ready)
+            tooltipText.clear(); // none
+        else if (! item.tooltipText.empty())
             tooltipText = item.tooltipText;
         else if (const auto& cache = _tooltipOverflowCache;
                  cache.valid && cache.host == &host && cache.interactionRevision == host.GetInteractionRevision() &&
@@ -4952,6 +4971,9 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                 // L4: a read is application code. Once it has published a change (which may end the glide in flight), replaced
                 // the model or retired the tree, nothing more is drawn: the picture then goes unused (below). The paint keeps no
                 // pointer into the glide: each range carries its offset, clip and segment, taken before it started.
+                const ModelRowState state = tree.GetRowContentState(index);
+                if (! ghost.guard->IsCurrent())
+                    return;
                 if (! TryControlCallback([&] { ReadTreeItem(*ghost.model, index, item); }) || ! ghost.guard->IsCurrent())
                     return;
                 const float top = TreeRowTopDip(ghost.contentRect.top, *ghost.rows, index, tree._verticalScrollDip) + range.offsetDip;
@@ -4959,8 +4981,30 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                 const float opacity = TreeRowOpacity(*ghost.glide, range.segment, index, ghost.innerBand);
                 if (opacity <= 0.0f)
                     continue;
+                if (state != ModelRowState::Ready)
+                    DropTreeRowContent(item); // W10.3: a collapsing pending row slides away as its placeholder
                 const TreeItemLayoutMetrics layout = tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, top, item);
                 const bool current                 = tree._focusedItemId && tree._focusedItemId.value() == item.id;
+                if (state != ModelRowState::Ready)
+                {
+                    DrawTreePlaceholderRow(paintHost,
+                                           theme,
+                                           layout,
+                                           tree.IsItemSelected(item.id),
+                                           current,
+                                           false,
+                                           tree.HasFocus(),
+                                           current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
+                                           theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f)
+                                                               : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
+                                           opacity,
+                                           tree.GetFlowDirection(),
+                                           tree._appearance.neutralDecorations,
+                                           state == ModelRowState::Failed,
+                                           true,
+                                           1.0f);
+                    continue;
+                }
                 const auto nominal = g_treeNominalTextBox ? tree.ComputeItemLayoutMetrics(paintHost, ghost.contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
                 DrawTreeRow(paintHost,
                             theme,
@@ -5203,8 +5247,15 @@ std::optional<size_t> Tree::FindNextTypeaheadMatch(std::wstring_view prefix) con
     for (size_t offset = 0u; offset < itemCount; ++offset)
     {
         const size_t visibleIndex = (startIndex + offset) % itemCount;
+        // W10.3: a row that is not Ready is skipped unread: its text is not there to match.
+        const bool ready = GetRowContentState(visibleIndex) == ModelRowState::Ready;
+        if (! guard.IsCurrent())
+            return std::nullopt;
+        if (! ready)
+            continue;
         if (! TryControlCallback([&] { ReadTreeItem(*model, visibleIndex, item); }) || ! guard.IsCurrent())
             return std::nullopt;
+        ++Detail::Work().lists.treeRowContentReads;
         if (StartsWithInsensitive(item.text, prefix))
         {
             return visibleIndex;

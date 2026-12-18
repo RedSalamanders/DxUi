@@ -234,8 +234,49 @@ inline void TestTreePendingRowsPaintPlaceholdersAndPulse()
     }
 }
 
+// The other readers: a pending row is hit, focused, selected and navigated by its identity; hovering it shows no tooltip;
+// type-ahead skips it unread; its layout metrics have no icon and no badge.
+inline void TestTreePendingRowsOtherReaders()
+{
+    using namespace DxUi;
+    PendingTreeFixture fixture(10u, ModelRowState::Ready);
+    fixture.model.SetState(1u, 4u, ModelRowState::Pending);
+    fixture.model.SetState(5u, 1u, ModelRowState::Failed);
+    fixture.host.SetFocusControl(fixture.tree);
+    const std::optional<D2D1_RECT_F> rect1 = fixture.tree->GetVisibleItemHitRect(1u);
+    Require(rect1.has_value(), "the pending row has a place");
+    const D2D1_POINT_2F inRow1 = D2D1::Point2F(rect1->left + 60.0f, (rect1->top + rect1->bottom) * 0.5f);
+    Require(fixture.tree->FindVisibleItemAtPoint(inRow1) == std::optional<size_t>(1u), "hit testing finds the pending row");
+    {
+        const Detail::WorkCounterScope work;
+        static_cast<void>(fixture.tree->OnMouseMove(fixture.host, inRow1, 0u));
+        Require(! fixture.host.HasTooltip(), "hovering a pending row shows no tooltip");
+        Require(work.Delta().lists.treeRowContentReads == 0u, "and uses no content of it");
+    }
+    {
+        const Detail::WorkCounterScope work;
+        static_cast<void>(fixture.tree->OnMouseDown(fixture.host, inRow1, false, 0u));
+        static_cast<void>(fixture.tree->OnMouseUp(fixture.host, inRow1, false, 0u));
+        Require(fixture.tree->GetSelectedItemId() == 101u && fixture.tree->GetFocusedItemId() == 101u, "a press selects and focuses the pending row");
+        Require(work.Delta().lists.treeRowContentReads == 0u, "by its identity alone");
+    }
+    Require(fixture.tree->OnKeyDown(fixture.host, VK_DOWN, 0u) && fixture.tree->GetFocusedItemId() == 102u, "Down moves over pending rows");
+    const TreeItemLayoutMetrics pendingLayout = fixture.tree->GetItemLayoutMetrics(fixture.host, 2u);
+    const TreeItemLayoutMetrics readyLayout   = fixture.tree->GetItemLayoutMetrics(fixture.host, 0u);
+    Require(readyLayout.hasIcon && readyLayout.hasBadge, "a ready row lays out its icon and badge");
+    Require(! pendingLayout.hasIcon && ! pendingLayout.hasBadge, "a pending row lays out neither");
+    {
+        // Type-ahead from the focused row 2: rows 3 and 4 (pending) and 5 (failed) are skipped unread; row 6 matches.
+        const Detail::WorkCounterScope work;
+        static_cast<void>(fixture.tree->OnChar(fixture.host, L's', 0u));
+        Require(fixture.tree->GetFocusedItemId() == 106u, std::format("type-ahead skips the rows that are not ready (focus {})", fixture.tree->GetFocusedItemId().value_or(0u)).c_str());
+        Require(work.Delta().lists.treeRowContentReads == 1u, "and reads the text of the matching ready row alone");
+    }
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreePendingRowsOtherReaders);
     DXUI_RUN_TEST(TestTreeAsyncRowsStateAndNotifications);
     DXUI_RUN_TEST(TestTreePendingRowsPaintPlaceholdersAndPulse);
 }
