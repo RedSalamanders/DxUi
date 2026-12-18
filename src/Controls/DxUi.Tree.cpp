@@ -848,6 +848,15 @@ void Tree::PropagateHost(ControlHost* host) noexcept
         // W5.5: a glide (and its ghost, a picture of the old host's device) does not follow the Tree to another host.
         ClearTreeExpansionAnimation();
         _lastPaintTranslation.reset();
+        // W10.3: removed from its host, moved, or torn down with it, the Tree forgets its request locally and calls nothing on its
+        // model (only a hidden Tree sends the empty request). Put in a host and painted, it asks again for the rows in view.
+        if (_rowState)
+        {
+            _rowState->want       = {};
+            _rowState->episode    = PendingEpisode::None;
+            _rowState->pulseDueMs = 0u;
+            _rowState->placeholderRowRects.clear();
+        }
     }
     Control::PropagateHost(host);
 }

@@ -75,6 +75,8 @@ public:
     std::vector<Request> requests;
     mutable size_t reads    = 0u;
     mutable size_t runCalls = 0u;
+    bool gone                = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
+    uint64_t* lateRequests   = nullptr; // outlives the fixture, so a call during its teardown is seen
     mutable std::optional<size_t> replaceAfterReads;
     std::function<void()> replace;
 };
@@ -100,6 +102,7 @@ struct PendingTreeFixture
     explicit PendingTreeFixture(size_t count, DxUi::ModelRowState state = DxUi::ModelRowState::Pending) : model(count, state)
     {
         auto root = std::make_unique<DxUi::Panel>();
+        panel     = root.get();
         tree      = root->AddChild<DxUi::Tree>();
         tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 300.0f));
         tree->SetModel(&model);
@@ -121,8 +124,9 @@ struct PendingTreeFixture
     }
     PendingTreeModel model;
     DxUi::WindowHost host;
-    DxUi::Tree* tree = nullptr;
-    uint64_t nowMs   = 1'000u;
+    DxUi::Panel* panel = nullptr;
+    DxUi::Tree* tree   = nullptr;
+    uint64_t nowMs     = 1'000u;
 };
 
 // A model that is not an availability pays nothing: no block, no GetRowRun; an availability allocates the block once, and
@@ -535,6 +539,50 @@ inline void TestTreePendingRowsHiddenSwitchedAndReducedMotion()
     }
 }
 
+// Only a hidden Tree sends the empty want; a Tree removed from its host, moved to another host or torn down with it calls nothing
+// on its model, forgets its want locally and asks again for the rows in view once it is put back in a host and painted.
+inline void TestTreeRemovalAndTeardownCallNothingOnTheModel()
+{
+    using namespace DxUi;
+    {
+        PendingTreeFixture fixture(100u);
+        fixture.tree->Paint(fixture.host);
+        Require(fixture.model.requests.size() == 1u, "the shown Tree asks once");
+        std::unique_ptr<Control> taken = fixture.panel->TakeChild(0u);
+        Require(taken.get() == fixture.tree, "the Tree is taken out of its host");
+        Require(fixture.model.requests.size() == 1u, "removed from its host, the Tree calls nothing on its model");
+        fixture.host.SetRoot(std::move(taken));
+        fixture.tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 300.0f)); // a root takes the size of its host: this one has no window
+        fixture.tree->Paint(fixture.host);
+        Require(fixture.model.requests.size() == 2u && fixture.model.requests[1].count != 0u &&
+                    fixture.model.requests[1].generation == fixture.tree->GetRowRequestGeneration(),
+                std::format("attached again and painted, the Tree asks once more for the rows in view ({} wants)", fixture.model.requests.size()).c_str());
+    }
+    {
+        uint64_t late = 0u;
+        {
+            PendingTreeFixture fixture(100u);
+            fixture.model.lateRequests = &late;
+            fixture.tree->Paint(fixture.host);
+            Require(fixture.model.requests.size() == 1u, "the shown Tree asks once");
+            fixture.model.gone = true;
+            fixture.host.Detach();
+            Require(fixture.model.requests.size() == 1u && late == 0u, "the host's Detach calls nothing on the model");
+        }
+        Require(late == 0u, "the host's destruction calls nothing on the model");
+    }
+    {
+        uint64_t late = 0u;
+        {
+            PendingTreeFixture fixture(100u);
+            fixture.model.lateRequests = &late;
+            fixture.tree->Paint(fixture.host);
+            fixture.model.gone = true;
+        }
+        Require(late == 0u, "a host destroyed with a request outstanding calls nothing on the model");
+    }
+}
+
 // A hovered row's tooltip does not outlive the row's content: a notice whose range holds the hovered row begins the tooltip's
 // hide, one whose range does not leaves the tooltip alone; a row that becomes ready again shows its tooltip at the next move.
 // On a shown, non-activating window, whose host ticks its tooltip, at a frozen clock.
@@ -593,6 +641,7 @@ inline void TestTreeTooltipEndsWhenItsRowLeavesReady()
 inline void RunTreeAsyncRowsTests()
 {
     DXUI_RUN_TEST(TestTreeTooltipEndsWhenItsRowLeavesReady);
+    DXUI_RUN_TEST(TestTreeRemovalAndTeardownCallNothingOnTheModel);
     DXUI_RUN_TEST(TestTreePendingRowsHiddenSwitchedAndReducedMotion);
     DXUI_RUN_TEST(TestTreeChevronTurnsOnRowsNotReady);
     DXUI_RUN_TEST(TestTreeModelReplacedDuringPaint);
