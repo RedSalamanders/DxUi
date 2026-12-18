@@ -8,3 +8,6 @@
   - A tooltip no longer outlives its row's content: a notice whose range holds the hovered row begins the tooltip's
     hide, and one whose range holds the focused row ends a keyboard inspection of its cell; other notices leave them
     (`TestGridTooltipEndsWhenItsRowLeavesReady`, `TestGridInspectionEndsWhenTheFocusedRowLeavesReady`).
+  - A focused ready row that goes back to pending or fails announces it by its Name change alone, as its return does
+    (`TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction`); the usage documentation now says so for both
+    controls.

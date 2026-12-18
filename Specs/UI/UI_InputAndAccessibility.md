@@ -2158,11 +2158,11 @@ through `GetItem`, or a cell's action. The Name of a Pending row is the Grid's p
 ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its content.
 When rows change state (`NotifyRowStatesChanged`), in view or not, the next publication reads every row it publishes
 again, from the previous generation, so a selected row out of view or a row a client asked for is never left with its
-old state. If the focused row's name
-changed between two publications and the row was not Ready in at least one of them (it arrived, failed, or is pending
-again after a failure), its Name change is raised from the row's element; nothing else is raised: no event for the
-other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because the
-list scrolled raise nothing either.
+old state. If the focused row's name changed between two publications and the row was not Ready in at least one of
+them (it arrived, failed, is pending again after a failure, or a ready row went back to pending or failed: the Name
+says what the screen shows), its Name change is raised from the row's element; nothing else is raised: no event for
+the other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because
+the list scrolled raise nothing either.
 
 A Tree whose model is also an `ITreeRowAvailability` treats its rows the same way. A Pending or Failed tree item keeps its
 id, level, expansion and selection; its Name and its ItemStatus are both the Tree's pending-state text (`Tree::SetPendingStateText`,

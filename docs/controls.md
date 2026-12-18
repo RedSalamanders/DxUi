@@ -306,7 +306,9 @@ grid. A row you report Ready must stay readable until control returns to your me
 While a row is pending a press selects and focuses it, a double-click activates it, its checkboxes do not toggle, it
 shows no tooltip, and Ctrl+C with a pending row selected is left unhandled. Screen readers hear the pending-state text
 for it, "Loading" by default; translate it with `SetPendingStateText`. A failed row says its own text, "Unavailable" by
-default; translate it with `SetFailedStateText`. Only the focused row announces its arrival or failure. See the
+default; translate it with `SetFailedStateText`. Only the focused row announces its changes of state, by its name
+alone: its arrival, its failure, and a ready row that goes back to pending or fails, since its name says what the
+screen shows. See the
 [contract](../Specs/UI/UI_ControlsAndLayout.md#grid-asynchronous-rows).
 
 ### Tree rows that load later
@@ -317,7 +319,8 @@ Failed is still read with `GetVisibleItem` for its id, parent, depth and expansi
 navigated, expanded and reordered as any row; its text, icon, badge and tooltip are ignored and may be left empty, and
 the tree draws a pulsing placeholder in its text's place. Hovering it shows no tooltip, type-ahead skips it, and screen
 readers hear `Tree::SetPendingStateText` ("Loading") or `SetFailedStateText` ("Unavailable"); only the focused row
-announces its changes, once, by its name. Answer the tree's `RequestRows` with
+announces its changes of state, once, by its name: its arrival, its failure, and a ready row that goes back to pending
+or fails. Answer the tree's `RequestRows` with
 `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)`, under the same rules as the grid's.
 
 When the user expands a node whose children you do not have yet, publish one child row of your own, report it Pending,

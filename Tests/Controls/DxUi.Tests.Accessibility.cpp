@@ -12587,6 +12587,43 @@ void TestAccessibilityGridArrivalInViewIsPublishedIncrementally()
                 .c_str());
 }
 
+// A focused ready row that goes back to pending, or fails, announces its change by its Name alone (it says what is on the
+// screen), and so does its return: exactly one Name change each time, nothing else.
+void TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 6u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused");
+    fixture.Attach();
+    const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+    Require(readyName.has_value() && readyName->find(L"Row 1 0") != std::wstring::npos, "the focused row is ready");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto change        = [&](DxUi::ModelRowState state, const std::wstring& oldName, const std::wstring& newName, const char* what)
+    {
+        recorded.events.clear();
+        model.SetState(1u, 1u, state);
+        Require(fixture.grid->NotifyRowStatesChanged(1u, 1u, fixture.grid->GetRowRequestGeneration()), "the row changes state");
+        fixture.window.PumpMessages(200u);
+        Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == newName, std::format("{}: the row's new name", what).c_str());
+        Require(recorded.events.size() == 1u && recorded.events[0].kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
+                    recorded.events[0].id == UIA_NamePropertyId && recorded.events[0].oldValue == oldName && recorded.events[0].newValue == newName,
+                std::format("{} raises the focused row's Name change alone (events:{})", what, recorded.Describe()).c_str());
+    };
+    change(DxUi::ModelRowState::Pending, *readyName, L"Loading", "ready to pending");
+    change(DxUi::ModelRowState::Ready, L"Loading", *readyName, "pending to ready");
+    change(DxUi::ModelRowState::Failed, *readyName, L"Unavailable", "ready to failed");
+    change(DxUi::ModelRowState::Ready, L"Unavailable", *readyName, "failed to ready");
+}
+
 // A row the Grid publishes outside the view (here the focused, selected row, scrolled away) is published with its new state
 // after an arrival out of view: a client reading the selection reads the new name, and the focused row raises its Name change.
 void TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow()
@@ -13042,6 +13079,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
+    DXUI_RUN_TEST(TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView);
