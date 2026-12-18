@@ -428,8 +428,60 @@ inline void TestTreeModelReplacedDuringPaint()
     }
 }
 
+// Expands or collapses a row in place: the model publishes no new row.
+class ExpandInPlaceTreeDelegate final : public DxUi::ITreeDelegate
+{
+public:
+    void OnTreeToggleExpanded(uint64_t itemId, bool expanded) override
+    {
+        for (PendingTreeModel::Row& row : fixture->model.rows)
+            if (row.id == itemId)
+                row.expanded = expanded;
+        fixture->tree->NotifyDataChanged();
+    }
+    PendingTreeFixture* fixture = nullptr;
+};
+
+// A chevron that turns on a row that is not ready asks for ticks until its turn ends, as on a ready row: a failed row with
+// children expanded without new rows, and a pending row during its grace (whose own tick comes at 150 ms, after the window
+// checked here).
+inline void TestTreeChevronTurnsOnRowsNotReady()
+{
+    using namespace DxUi;
+    for (const ModelRowState state : {ModelRowState::Ready, ModelRowState::Failed, ModelRowState::Pending})
+    {
+        PendingTreeFixture fixture(10u, ModelRowState::Ready);
+        fixture.model.rows[0].hasChildren = true;
+        fixture.model.SetState(0u, 1u, state);
+        ExpandInPlaceTreeDelegate delegate;
+        delegate.fixture = &fixture;
+        fixture.tree->SetDelegate(&delegate);
+        fixture.tree->Paint(fixture.host);
+        Require(fixture.tree->RequestExpandedState(0u, true) && fixture.model.rows[0].expanded, "the row expands in place");
+        fixture.tree->Paint(fixture.host);
+        uint64_t lateTicks = 0u;
+        for (uint64_t at = 1'016u; at <= 1'144u; at += 16u)
+        {
+            fixture.At(at);
+            const Detail::WorkCounterScope work;
+            static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+            if (at >= 1'096u)
+                lateTicks += work.Delta().frame.tickCalls;
+            fixture.tree->Paint(fixture.host);
+        }
+        Require(lateTicks >= 3u,
+                std::format("the chevron of a {} row keeps its ticks while it turns ({} ticks from 96 to 144 ms)",
+                            state == ModelRowState::Ready    ? "ready"
+                            : state == ModelRowState::Failed ? "failed"
+                                                             : "pending",
+                            lateTicks)
+                    .c_str());
+    }
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreeChevronTurnsOnRowsNotReady);
     DXUI_RUN_TEST(TestTreeModelReplacedDuringPaint);
     DXUI_RUN_TEST(TestTreeExpandWithPendingChildren);
     DXUI_RUN_TEST(TestTreePendingRowsOtherReaders);

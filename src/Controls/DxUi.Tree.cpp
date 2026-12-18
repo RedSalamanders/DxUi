@@ -2004,8 +2004,9 @@ void Tree::Paint(ControlHost& host) const
                 _scrollAnchor = ScrollAnchor{item.id, static_cast<size_t>(visibleIndex), _modelBindingRevision};
             if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
                 return true;
-            const bool failed  = state == ModelRowState::Failed;
-            const bool current = _focusedItemId && _focusedItemId.value() == item.id;
+            const bool failed     = state == ModelRowState::Failed;
+            const bool current    = _focusedItemId && _focusedItemId.value() == item.id;
+            paintedTurningChevron = paintedTurningChevron || isTurning(item.id); // its chevron (identity and structure) turns too
             if (! failed)
             {
                 pendingLow     = paintedPending ? (std::min)(pendingLow, visibleIndex) : visibleIndex;
