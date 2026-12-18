@@ -298,7 +298,8 @@ source file do not run at the same time.
     Corrected on 18 December 2026: this plan first asked to compare the two ways with each other, which says
     nothing about the cause (part 1 had measured them identical for a stroke). Widening the device-scale paint to
     `ScrollPanel` content is NOT decided: the developer wants numbers first.
-  - **Gate**: gallery captures. The short review is done (18 December 2026, by reading): a test comment said the
+  - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
+    reading): a test comment said the
     two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
     test: it would not notice that WARP stops producing the named differences while the library test keeps their
     names; it does not assert that a glyph run moved in DIPs is not rigid, nor that the two ways agree; it writes
@@ -307,6 +308,28 @@ source file do not run at the same time.
     slides a themed scene to three places. Known and told, kept as stated limits: inside a sliding parent a
     scaled control is antialiased differently; application paint code written before this change draws wrongly under
     a translated ancestor in three cases.
+    The captures (`Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/gallery-tiles/`): the 93 tiles of the
+    sheet at 100, 125, 150 and 175% in the light, dark and high-contrast themes, Release on WARP: 1,116 pictures,
+    the hash of each kept and 18 pictures kept. The first version of this plan asked for "every border ... exactly
+    one device pixel at full alpha" at the four scales and a recapture of every affected tile; the tests of it
+    exist since part 1, the pictures did not. Measured from the pictures, on straight edges of the outline
+    `Button`, the `TextField`, the `Checkbox`, the `TabControl`'s panel and tab, the `Grid`'s border and
+    separators, the `Tree` and the tile frame: 1, 1, 2 and 2 device pixels (`max(1, round(scale))`,
+    `HairlineWidthPx`) in the border's full colour, the four sides and the three themes agreeing. The worker
+    measured; the conductor measured the `TextField`, the outline `Button`, the `Tree` and the tile frame again
+    with the same result, and looked at five of the kept pictures. Opened by no one: every picture at 100% and the
+    tiles outside the sample, whose frame alone was measured. What the pictures show besides:
+    - The page transition tile, frozen at half of its time, is in flight and within about a pixel of its end: the
+      four edges of its button are partly covered pixels, where a landed primary button's are whole. A connected
+      element changes size, which this item's rule exempts. One frame cannot show the gate's "text-to-box offset
+      constant in every frame": that stays with the crisp motion tests. No `StackPanel` glide tile exists yet
+      (`W5.5`'s gate asks for one).
+    - Differences of one level, not visible: between the sides of the `TabControl` panel's border at 125% and 175%
+      (`CDCDCD` and `CCCCCC`), and one lighter pixel beside a border in two places.
+    - The `Grid` header's line (see "Checks owed across items") shows one pixel at 125% and one of two at 175%.
+    - Two faults of the capture itself, entered under "Checks owed across items": one tile differed between two
+      runs, and at 175% a third of the tiles are cut one pixel off.
+    Not measured: a hardware adapter, rounded corners, focus rings, scrollbar thumbs.
   - **Needs**: nothing. **Size**: S.
 
 - [ ] **W10.1 One virtualizer (rest).**
@@ -516,6 +539,14 @@ source file do not run at the same time.
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
   order of painting was there before part 1 (read at the parent of its merge). The design system preview draws a
   line under every column header. A correction changes the picture of every `Grid`.
+- [ ] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
+  December 2026, Release, WARP, two other builds running), `150/light/richtexteditor-native-c-colored-mathematics`
+  differed in the first (20 pixels in a box of 15 by 71, at most 11 levels); a third capture of that tile equals
+  the second. Not explained.
+- [ ] At 175% the gallery cuts 31 of its 93 tiles one pixel off: the tile's frame is 1 pixel wide on the right
+  where 2 are drawn, and 11 of those pictures begin one column before the frame. The same in the three themes
+  captured; none at 100, 125 or 150%. Read from the pictures (`frame-edges.tsv` of the W5.13 captures); the
+  controls inside are not affected; the capture's code was not read.
 - [ ] In `FX9` on the embedded host every frame of the `Grid`'s scroll paints the whole view (1,280 by 720;
   `frame.paintRegionFull` in 1,200 of 1,200 steps, in part 1's receipt of 2 December 2026 as in the `async` one), so
   the `Tree` beside it, which does not change, is painted and its 26 rows read at every frame (31,200 content
