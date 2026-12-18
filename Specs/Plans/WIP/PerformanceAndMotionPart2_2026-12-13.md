@@ -112,8 +112,10 @@ source file do not run at the same time.
       requires an animated scalar, and the page motion is a raw `MotionValue`. The private structure left the
       public header, so the class's size changes; no public or protected member does. The author's runs: the page
       transition tests in Debug, Release and under the sanitizer, and every non-interactive suite in Debug. On the
-      part 2 branch: the page transition tests pass in Release, and the gallery's `PageHost / Transition` tile is
-      identical to the capture taken before the change at 100, 125, 150 and 175% in three themes.
+      part 2 branch: the page transition tests pass in Release and in Debug (the new test's lines are in both
+      logs), the suites `Embedded`, `Control`, `Animation`, `Rendering`, `Accessibility` and `WindowHost` pass
+      whole in Debug, and the gallery's `PageHost / Transition` tile is identical to the capture taken before the
+      change at 100, 125, 150 and 175% in three themes.
     - [x] The caret is not moved, and stays on its own clock (decided by the conductor, 18 December 2026). The caret
       follows the user's settings through `W3.2`'s state machine: a flip every `GetCaretBlinkTime()` ms from the
       last restart, steady when that time is infinite, in a read-only field and under reduced motion, and steady
