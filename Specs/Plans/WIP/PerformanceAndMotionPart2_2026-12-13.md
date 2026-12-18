@@ -146,15 +146,31 @@ source file do not run at the same time.
   - **Part 1**: `PageHost` (`PageHost::SetPage` (`src/Controls/DxUi.Controls.cpp:1979`)) transitions drawn from the
     pages' content, with the connected element's flight
     ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-connected-transitions.md)).
-  - **Why**: what the item's gate still lacks (to confirm: part 1 left no record row for this item; the list below
-    compares the gate with the fragment).
+  - **Why**: what the item's gate still lacks. Part 1 left no record row for this item; the gate was compared with
+    the tests on 18 December 2026, and part 1 had already proved three of its clauses.
   - **Change**: none planned; the gate's open clauses are proved or stated as limits.
-  - **Gate**: the clauses the fragment does not show as met (to confirm each): a retarget mid-flight moves no element
-    by more than 0.5 device px and keeps `|Δx'| = 0`; a source destroyed mid-flight completes from the snapshot,
-    clean under ASan; reduced motion "reduce" is a cross-fade only (it needs `W5.14`'s `Reduce` mode) and "remove"
-    lands at once; the harness gallery capture at frozen progress 0.5 (captures exist under
-    `Measurements/PerformanceAndMotion_2026-11-13/W5.6/`; to confirm they meet the clause). Snapshot bytes count
-    against the `W9.8` cap when it exists (today a 16 MiB budget per `PageHost`).
+  - **Gate** (the page transition tests of the suite `Embedded`, in `Embedded.Tests.PageTransitions.h`):
+    - [x] A retarget mid-flight moves no element by more than 0.5 device px and keeps `|Δx'| = 0`: proved in part 1
+      by `TestRetargetKeepsPositionAndVelocity`, for a connected and a plain change with two retargets each. The
+      page content's position step is at most 0.5 (measured 0), its velocity step stays within 1.5 times the
+      sampling error of the finite difference, and the frame after differs from the frame before by at most 2
+      levels. Measured at 96 DPI only, where a DIP is a device pixel.
+    - [x] A source destroyed mid-flight completes from the snapshot: proved in part 1 by
+      `TestSourceDestroyedMidFlight` (two views in step, one destroys the connected source after the first frame:
+      0 pixels differ) and `TestOutgoingRemovedAndHostDetachedMidFlight`. The page transition tests pass under the
+      sanitizer (18 December 2026, run alone, not the whole suite).
+    - [x] Reduced motion "remove" lands at once: `TestRemoveLandsInOneFrameWithNoTickAfter` (18 December 2026), for
+      a connected and a plain change: no flight, no offset, no tick asked after the change, and the first frame
+      differs from the old page and equals the new page at rest (0 pixels, against a view with motion whose
+      transition ran to its end).
+    - [ ] Reduced motion "reduce" is a cross-fade only: it needs `W5.14`'s `Reduce` mode. Today
+      `TestReduceCrossFadesAndRemoveLands` proves the cross-fade through a diagnostics seam only.
+    - [x] The harness gallery capture at frozen progress 0.5: made in part 1 by `gallery.ps1` (tile
+      `pagehost-transition`, five themes at 100, 150 and 200%, under
+      `Measurements/PerformanceAndMotion_2026-11-13/W5.6/gallery-tiles/`). Looked at on 18 December 2026 (150%,
+      dark): the second page's text at full strength and the button near its target, so the frame at half of the
+      time reads almost as the landed page.
+    - [ ] Snapshot bytes count against the `W9.8` cap when it exists (today a 16 MiB budget per `PageHost`).
   - **Needs**: `W5.14` for the "reduce" clause; `W9.8` for the cap. **Size**: S.
 
 - [ ] **W5.12 Materials (rest).**
