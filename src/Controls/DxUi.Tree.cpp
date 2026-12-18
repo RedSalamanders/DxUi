@@ -2142,6 +2142,10 @@ void Tree::Paint(ControlHost& host) const
     {
         dc->PopAxisAlignedClip();
     }
+    // The fade's model call may have replaced the model (or retired the tree): then the row state below is another model's, or
+    // gone, and the want this paint computed belongs to the old one.
+    if (! guard.IsCurrent())
+        return;
     if (availability)
     {
         // W10.3, as the Grid: the pending episode starts at the first paint that meets a pending row and ends at the first paint

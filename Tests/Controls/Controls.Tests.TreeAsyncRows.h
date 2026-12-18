@@ -30,6 +30,13 @@ public:
     }
     [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
     {
+        // The first count asked once more rows were read than `replaceAfterReads` runs `replace` (the application's code that
+        // assigns another model from inside a model call), once.
+        if (replaceAfterReads && reads > replaceAfterReads.value())
+        {
+            replaceAfterReads.reset();
+            replace();
+        }
         return rows.size();
     }
     void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
@@ -68,6 +75,8 @@ public:
     std::vector<Request> requests;
     mutable size_t reads    = 0u;
     mutable size_t runCalls = 0u;
+    mutable std::optional<size_t> replaceAfterReads;
+    std::function<void()> replace;
 };
 
 // Forty rows through ITreeModel alone: a model that is not an availability.
@@ -375,8 +384,53 @@ inline void TestTreeExpandWithPendingChildren()
     }
 }
 
+// The application replaces the model from inside the model call of the scroll edge fade (the count asked after the rows are
+// read), with the background drawn and the fade on: the paint stops there. No state of the old model is used after it, and the
+// new model receives no want computed from the old one's rows; its own paint asks it with its own generation.
+inline void TestTreeModelReplacedDuringPaint()
+{
+    using namespace DxUi;
+    const auto replaceDuringPaint = [](PendingTreeFixture& fixture, ITreeModel* next)
+    {
+        size_t readsAt = 0u, runsAt = 0u;
+        fixture.model.replaceAfterReads = 0u;
+        fixture.model.replace           = [&]
+        {
+            readsAt = fixture.model.reads;
+            runsAt  = fixture.model.runCalls;
+            fixture.tree->SetModel(next);
+        };
+        fixture.tree->Paint(fixture.host);
+        Require(! fixture.model.replaceAfterReads.has_value(), "the model is replaced during the paint, after its rows");
+        Require(fixture.model.reads == readsAt && fixture.model.runCalls == runsAt && fixture.model.requests.empty(),
+                "the old model is not used after its replacement");
+    };
+    {
+        PendingTreeFixture fixture(100u);
+        replaceDuringPaint(fixture, nullptr);
+        Require(! fixture.tree->DebugHasRowAvailabilityState(), "no model: the row state is gone");
+    }
+    {
+        PendingTreeFixture fixture(100u);
+        PlainTreeRows plain;
+        replaceDuringPaint(fixture, &plain);
+        Require(! fixture.tree->DebugHasRowAvailabilityState(), "a model that is not an availability: the row state is gone");
+        fixture.tree->Paint(fixture.host);
+    }
+    {
+        PendingTreeFixture fixture(100u);
+        PendingTreeModel next(100u, ModelRowState::Pending);
+        replaceDuringPaint(fixture, &next);
+        Require(next.requests.empty(), std::format("the new model receives no want from the old one's paint ({})", next.requests.size()).c_str());
+        fixture.tree->Paint(fixture.host);
+        Require(next.requests.size() == 1u && next.requests[0].generation == fixture.tree->GetRowRequestGeneration(),
+                "its own paint asks it once, with the current generation");
+    }
+}
+
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreeModelReplacedDuringPaint);
     DXUI_RUN_TEST(TestTreeExpandWithPendingChildren);
     DXUI_RUN_TEST(TestTreePendingRowsOtherReaders);
     DXUI_RUN_TEST(TestTreeAsyncRowsStateAndNotifications);
