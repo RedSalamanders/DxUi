@@ -1980,8 +1980,8 @@ replaces it. The retained-cache registry drops both copies, so the incremental-v
 
 ### Grid asynchronous rows
 
-Status: first slice implemented (performance and motion plan W10.3) for the `Grid` only; the `Tree` has no asynchronous
-rows. `DXUI_HAS_ASYNC_MODELS` marks headers with `ModelRowState` (`Ready`, `Pending`, `Failed`), `ModelRowRun` and
+Status: implemented (performance and motion plan W10.3) for the `Grid`; the `Tree`'s asynchronous rows are the next
+section. `DXUI_HAS_ASYNC_MODELS` marks headers with `ModelRowState` (`Ready`, `Pending`, `Failed`), `ModelRowRun` and
 `IGridRowAvailability`. A Grid model that also derives from `IGridRowAvailability` reports which rows it has; the Grid
 finds it once, in `SetModel`, and a model that does not derive from it makes exactly the calls it made before.
 

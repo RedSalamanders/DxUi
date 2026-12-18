@@ -288,23 +288,41 @@ source file do not run at the same time.
       content come from one model call (`GetVisibleItem`), so the content of a row that is not ready is ignored, not
       unread; the `Grid`'s held want during a fast scroll is not mirrored; a pulse step already asked can wake the
       `Tree` once after the last pending row left; prepared accessibility rows are not consulted. A review by
-      reading (18 December 2026) found these, being corrected, each with a test seen failing first:
-      - [ ] A model replaced from inside a model call during paint: the end of `Tree::Paint` uses the row state
-        without asking whether the model is still the same (a null read after `SetModel(nullptr)`; a want with the
-        old model's span sent to a new one). Confirmed by reading.
-      - [ ] Every arrival marks the whole window's accessibility records for a rebuild, even for rows out of view;
-        the `Grid` marks its own name, and only for an arrived row in view. Confirmed by reading; cost not measured.
-      - [ ] The chevron of a row that is not ready does not keep the `Tree` ticking, so its turn can stay at its
-        first frame.
-      - [ ] The collapse ghost draws a pending row's bar at full strength during the 150 ms in which the live paint
-        shows none.
-      - [ ] The focused row's change of state raises a Name change and an ItemStatus change; the `Grid` raises the
-        Name change alone. To be made the `Grid`'s.
-      - [ ] Four checks of the new tests cannot fail (identity alone after a press; no content used; pulse per step
-        and not per frame; state changes outside the limit of item changes), and three cases have no test (the
-        empty want when hidden, a model switch, no pulse under reduced motion).
-      - [ ] A tooltip shown for a ready row may outlive the row's content when the model takes it back to pending
-        (read, not tested; the `Grid` reads the same).
+      reading (18 December 2026) found the points below. Corrected the same day, each with a test seen failing
+      first by its author; the suites `Tree`, `Grid` and `Accessibility` and the `Tree` glide tests of `Embedded`
+      pass in Debug on the merged branch (Release and the sanitizer: the author's runs of the new tests only):
+      - [x] A model replaced from inside a model call during paint: the end of `Tree::Paint` used the row state
+        without asking whether the model was still the same. The paint now asks its guard after the edge fade
+        (`TestTreeModelReplacedDuringPaint`: before, a null read ended the process; a new model received a want
+        with the old one's span).
+      - [x] The chevron of a row that is not ready did not keep the `Tree` ticking (0 ticks from 96 to 144 ms for a
+        failed row and for a pending row in its grace): `TestTreeChevronTurnsOnRowsNotReady`.
+      - [x] The collapse ghost drew a pending row's bar at full strength during the 150 ms in which the live paint
+        shows none (6 bars against 0): it now draws the row as the paint drew it at that instant
+        (`TestTreeCollapsePictureDrawsPendingRowsAsDrawn`, suite `Embedded`). Past the grace the test cannot
+        catch a wrong opacity: the pulse is at full strength at the instant it compares.
+      - [x] The focused row's change of state raised a Name change and an ItemStatus change; it now raises the Name
+        change alone, as the `Grid` (decided by the conductor; the row's ItemStatus keeps its value for a client
+        that reads it).
+      - [x] Three checks that could not fail now can (no content used: `TestTreePendingRowsDrawNoContent`, pending
+        rows whose model also fills a text, an icon, a badge and a tooltip draw the pixels of rows with none; the
+        pulse per step and not per frame; state changes outside the limit of item changes, with 30 rows changed at
+        once), and the three cases without a test have one (the empty want when hidden, a model switch, no pulse
+        under reduced motion: `TestTreePendingRowsHiddenSwitchedAndReducedMotion`, which passed at once).
+      - [ ] Still unable to fail: the check that a press reads a pending row's identity alone. Nothing observable
+        was found that a press reading the row's content would change (the counter of content reads covers paint,
+        tooltip and type-ahead only).
+      - [ ] The cost of an arrival for assistive technology. First correction (18 December 2026): an arrival marks
+        the `Tree`'s name, with a declared invalidation, only when it meets the rows in view; out of view it drops
+        the measurement caches and nothing else (`TestAccessibilityTreeArrivalMarksItsNameOnlyInView`: 1 mark, no
+        whole build). The `Grid`'s review then showed that this leaves rows out of view published with their old
+        state: the `Tree`'s record holds every visible row of the model, not the viewport's, and no mark means no
+        publication. The test asserts that stale state. To correct: every arrival marks the name (marks of one
+        publication are served together), and only an arrival in view repaints.
+      - [ ] A tooltip shown for a ready row outlives the row's content when the model takes it back to pending, in
+        the `Tree` and in the `Grid`: neither `NotifyRowStatesChanged` touches the tooltip, which stays until the
+        pointer moves or 5,000 ms pass. The `Grid`'s keyboard inspection of the focused cell stays until the user
+        dismisses it. Confirmed by reading (18 December 2026), not tested. To correct in both.
     - [ ] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
     - [ ] The design system preview and the gallery captures of the
       placeholders (`Grid::PlaceholderOpacity` (`src/Controls/DxUi.Grid.cpp:5022`)) (light, dark and High Contrast, and
@@ -315,8 +333,34 @@ source file do not run at the same time.
       name when it changes between two publications and it was not ready in at least one of them (pending to
       failed, failed to pending, failed to ready, pending to ready); nothing else is raised. Not tested: a ready
       row that becomes pending or failed while focused.
-    - [ ] An independent review. The `Tree`'s part was reviewed by reading on 18 December 2026 (the points above);
-      the `Grid`'s part, built in part 1, has had no review of its own.
+    - [ ] An independent review. The `Tree`'s part was reviewed by reading on 18 December 2026 (the points above).
+      The `Grid`'s part, built in part 1, was reviewed by reading on the same day (nothing built or run). Sound by
+      that reading: every reader of a cell is guarded by the row's state, the copy refusal, the thread and
+      generation refusals, the end of the pulse, and a `Grid` with a plain model pays one null test per reader. Its
+      findings, each confirmed in the code by the conductor unless said otherwise, none corrected yet:
+      - [ ] An arrival in view costs a whole accessibility build: `Grid::InvalidateArrivedRows`
+        (`src/Controls/DxUi.Grid.cpp:6902`) invalidates each arrived row without declaring it, so the host notes an
+        undeclared invalidation and the name mark made after it never takes the incremental path. No `Grid` test
+        looks at the kind of publication.
+      - [ ] Rows the `Grid` publishes outside the view (selected rows, rows a client asked for) keep their old
+        state after an arrival, an eviction or a failure out of view: no mark, so no publication.
+      - [ ] A `Grid` or a `Tree` that leaves its host with a want outstanding calls its model (`RequestRows` with a
+        count of 0), at a host teardown too. The specification states that empty want; the header keeps the model's
+        lifetime with the caller until the control is destroyed. An application that destroys its model before
+        its window is then called on freed memory, the kind of call part 1 removed from the `Grid`'s pointer
+        leave. To decide by the developer: keep the empty want at a removal, or send it only when hidden.
+      - [ ] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
+        model order, plus the overscan, so a large collapsed group between two groups in view is asked whole. The
+        specification promises the rows in view and one viewport on each side.
+      - [ ] A focused ready row that goes back to pending or fails announces its new name ("Loading",
+        "Unavailable"), then its full name again when it returns: an eviction speaks twice for content that did
+        not change. Not tested for the `Grid`; the documentation names arrival and failure only.
+      - [ ] The documentation tells a model to answer "with the generation the request carried": a model that
+        answers an older request after the data changed is refused, and its rows stay drawn as placeholders until
+        another repaint. Read, not tested.
+      - [ ] Smaller, read and not tested: the accessibility's row state cursor trusts a run longer than it asked
+        for; a held want whose scroll offset no longer matches asks a wake already past until the next paint.
+      - [x] The specification still said that the `Tree` has no asynchronous rows: corrected.
   - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
     arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
   - **Needs**: nothing new. **Size**: M.
