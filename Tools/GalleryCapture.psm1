@@ -114,6 +114,53 @@ function Get-GalleryTileInventory([Parameter(Mandatory)][string] $Path) {
     return @($tiles | Sort-Object Scale, Theme, Tile)
 }
 
+function Measure-GalleryTileFrame {
+    <# The card frame of a tile picture on its four sides: along the middle row and the middle column, from each picture edge
+       inward, the colour of the first pixel and the number of pixels of that colour. A tile is cut whole when the four sides
+       agree on one colour and each side is exactly $FrameWidth pixels wide (max(1, round(scale)) device pixels), so that no
+       background column or row lies before the frame and none of its pixels is missing. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string] $Path, [Parameter(Mandatory)][int] $FrameWidth)
+    Add-Type -AssemblyName System.Drawing
+    $image = [Drawing.Bitmap]::new($Path)
+    try {
+        $width = $image.Width
+        $height = $image.Height
+        $data = $image.LockBits([Drawing.Rectangle]::new(0, 0, $width, $height), [Drawing.Imaging.ImageLockMode]::ReadOnly, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        try {
+            $bytes = [byte[]]::new($data.Stride * $height)
+            [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $bytes, 0, $bytes.Length)
+            $stride = $data.Stride
+        } finally { $image.UnlockBits($data) }
+    } finally { $image.Dispose() }
+    $middleX = [int]($width / 2)
+    $middleY = [int]($height / 2)
+    $edges = [ordered]@{
+        Left = @(0, $middleY, 1, 0); Right = @(($width - 1), $middleY, -1, 0)
+        Top = @($middleX, 0, 0, 1); Bottom = @($middleX, ($height - 1), 0, -1)
+    }
+    $sides = [ordered]@{}
+    foreach ($name in $edges.Keys) {
+        $x, $y, $dx, $dy = $edges[$name]
+        $limit = if ($dx) { $width } else { $height }
+        $first = $null
+        $run = 0
+        for ($step = 0; $step -lt $limit; $step++) {
+            $offset = (($y + $dy * $step) * $stride) + (($x + $dx * $step) * 4)
+            $colour = '{0:X2}{1:X2}{2:X2}' -f $bytes[$offset + 2], $bytes[$offset + 1], $bytes[$offset]
+            if ($null -eq $first) { $first = $colour }
+            if ($colour -ceq $first) { $run++ } else { break }
+        }
+        $sides[$name] = [pscustomobject]@{ Colour = $first; Pixels = $run }
+    }
+    $colours = @($sides.Values | ForEach-Object Colour | Select-Object -Unique)
+    $whole = $colours.Count -eq 1 -and @($sides.Values | Where-Object Pixels -ne $FrameWidth).Count -eq 0
+    return [pscustomobject]@{
+        Width = $width; Height = $height; Whole = $whole
+        Left = $sides.Left; Right = $sides.Right; Top = $sides.Top; Bottom = $sides.Bottom
+    }
+}
+
 function Write-GalleryTileReceipt {
     <# Writes receipt.json (provenance) and tiles.tsv (one line per tile) into $Destination for the tiles of $Root. #>
     [CmdletBinding()]
@@ -177,4 +224,4 @@ function Compare-GalleryCaptures {
 }
 
 Export-ModuleMember -Function Test-GalleryScalePercent, Get-GalleryHarnessArguments, Clear-GalleryTileOutput, Get-GalleryPixelDigest,
-    Get-GalleryTileInventory, Write-GalleryTileReceipt, Compare-GalleryCaptures
+    Get-GalleryTileInventory, Measure-GalleryTileFrame, Write-GalleryTileReceipt, Compare-GalleryCaptures

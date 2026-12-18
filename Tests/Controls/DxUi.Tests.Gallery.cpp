@@ -2473,14 +2473,17 @@ struct GalleryTileCapture
     return (percent * USER_DEFAULT_SCREEN_DPI) / 100u;
 }
 
-// A tile's frame in device pixels at a DPI: each DIP edge rounded to the nearest pixel.
+// A tile's frame in device pixels at a DPI: each DIP edge rounded to the nearest pixel, in the float arithmetic the library
+// snaps the card's frame with (SnapDipAt: std::round(dip * scale) with scale = dpi / 96.0f). At 175% an edge such as the
+// 247.142853 DIP left of the second column is 432.5 in float but 432.49999 in double: rounding in double cut the picture one
+// pixel left of the frame the library draws.
 [[nodiscard]] RECT GalleryTileRectPx(const D2D1_RECT_F& outerDip, UINT dpi) noexcept
 {
-    const double scale = static_cast<double>(dpi) / static_cast<double>(USER_DEFAULT_SCREEN_DPI);
-    return RECT{static_cast<LONG>(std::lround(static_cast<double>(outerDip.left) * scale)),
-                static_cast<LONG>(std::lround(static_cast<double>(outerDip.top) * scale)),
-                static_cast<LONG>(std::lround(static_cast<double>(outerDip.right) * scale)),
-                static_cast<LONG>(std::lround(static_cast<double>(outerDip.bottom) * scale))};
+    const float scale = static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+    return RECT{static_cast<LONG>(std::round(outerDip.left * scale)),
+                static_cast<LONG>(std::round(outerDip.top * scale)),
+                static_cast<LONG>(std::round(outerDip.right * scale)),
+                static_cast<LONG>(std::round(outerDip.bottom * scale))};
 }
 
 [[nodiscard]] WindowHostBitmapCapture CropGalleryCapture(const WindowHostBitmapCapture& sheet, const RECT& rectPx)
