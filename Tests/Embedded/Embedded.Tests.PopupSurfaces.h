@@ -22,8 +22,10 @@
 // - TestPopupBlurRegionFramesEqualWholeFrames: Mica and Acrylic at 100 % and 150 %, a region frame over a blurred popup equals
 //   the whole frame, with the paint-region verifier on (its reference paint draws from what was kept).
 // - TestPopupShadowBakedInARegionFrameIsWhole (W5.12): the retained shadow first baked in a region frame, under a region
-//   rectangle's clip far from the surface, equals a fresh view's; Direct2D does not apply a clip pushed on one target to
-//   drawing into another.
+//   rectangle's clip far from the surface, equals a fresh view's; Direct2D does not apply a clip, nor a layer (an opacity, a
+//   content rectangle, a geometric mask, a layer object), pushed on one target to drawing into another.
+// - TestPopupShadowNotBakedUnderALibraryLayer (W5.12): a blurred list in a render effect's layer or a fading page draws the
+//   Solid surface and bakes no shadow.
 // - TestSolidShadowRegionFramesEqualWholeFrames (W4.9): a region frame over a Solid popup's shadow passes equals the whole frame:
 //   the region grows to the clip-dependent drawing it meets.
 // - TestPerPaintBlurRegionEvidence: what the per-paint blur does under a paint region, recorded (the reason for the rule), and
@@ -1308,13 +1310,32 @@ __declspec(noinline) inline void TestPopupShadowBakedInARegionFrameIsWhole(Graph
                                  first.drawn,
                                  first.red,
                                  first.alphaAt2);
+        // Measured on WARP and the fixture's device: EndDraw S_OK, the other target filled whole, nothing red on the first
+        // target, the layer's own content on it within the layer's bounds and at its opacity.
+        const size_t layerArea = form.contentBounds.right > static_cast<float>(kSide) ? size_t{kSide} * kSide : size_t{64u};
+        Check(SUCCEEDED(endDraw), "W5.12: switching the target under a pushed layer and back ends the draw without an error");
+        Check(baked.full == static_cast<size_t>(kSide) * kSide, "W5.12: a layer pushed on one target does not mask or fade drawing into another target");
+        Check(first.red == 0u, "W5.12: drawing into another target under a layer reaches nothing of the first target");
+        Check(first.drawn == layerArea && static_cast<unsigned>(first.alphaAt2) == (form.opacity < 1.0f ? 128u : 255u),
+              "W5.12: the layer's own content reaches the first target as it would without the switch");
     }
     std::cout << "PASS shadow baked in a region frame is whole\n";
 }
 
-// W5.12 review: can the retained shadow be baked while a layer the library pushed is open? The surface of the ComboBox list
-// (a blurred material over content, blurring the view's own surface) painted inside a panel at opacity 0.9 (a render effect's
-// layer) and inside the incoming page of a page transition frozen half-way (the page's fade layer).
+// W5.12 review: can the retained shadow be baked while a layer the library pushed is open? No path does. The bake
+// (EnsurePopupShadowBitmap) runs only for a surface drawn over a cleared target, that is with a blurred backdrop. The paints
+// that reach PaintPopupMaterialSurface, checked by reading:
+// - ComboBox::PaintOverlay (both hosts): blurs the view's own surface. Every layer the library pushes is counted
+//   (SurfaceBackdropAccess::PushLayer, CountedPaintLayer): a render effect's (RenderEffectsAccess::PushSample, in the paint
+//   and in the overlay pass), a fading page's (PageTransition PaintLive, the overlay pass included; PaintElementAt), the
+//   live layer of the LiveLayerAlways seam (PaintLive), the blurred backdrop's own rounded layer (pushed after the shadow is
+//   prepared). Under any of them SurfaceBackdropAccess::Prepare refuses the blur, the list is the Solid material over
+//   content, and its shadow is the two passes drawn each paint: nothing is baked. No overlay scrim pushes a layer.
+// - The menu popup (MenuContentControl::Paint): the root of its own popup window's host, under no control's render effects
+//   or page; it bakes outside every layer.
+// Shown here: the ComboBox list's surface inside a panel at opacity 0.9 (a render effect's layer) and inside the incoming
+// page of a page transition frozen half-way (the page's fade layer). A layer pushed by application code is not seen by the
+// library; the layer probe of TestPopupShadowBakedInARegionFrameIsWhole shows such a layer does not reach the bake either.
 __declspec(noinline) inline void TestPopupShadowNotBakedUnderALibraryLayer(GraphicsFixture& gpu)
 {
     constexpr UINT kWidth            = 420u;
@@ -1402,9 +1423,16 @@ __declspec(noinline) inline void TestPopupShadowNotBakedUnderALibraryLayer(Graph
                                  restBaked,
                                  incomingPaints,
                                  fadingBaked);
+        Check(restBaked, "the blurred list in a page at rest bakes its shadow");
+        Check(incomingPaints != 0u, "the incoming page is painted during the transition");
+        Check(! fadingBaked, "W5.12: the blurred list in a fading page does not bake its shadow");
         view.Detach();
     }
 #endif
+    Check(opaqueWork.frame.renderEffectLayers == 0u && opaqueBaked, "the blurred list outside every layer bakes its shadow");
+    Check(layerWork.frame.renderEffectLayers != 0u && layerWork.popups.backdropSurfaceBlurs == 0u,
+          "the blurred list in a panel at opacity 0.9 paints in a layer and blurs nothing");
+    Check(! layerBaked, "W5.12: the blurred list inside a render effect's layer does not bake its shadow");
     std::cout << "PASS popup shadow under a library layer\n";
 }
 
