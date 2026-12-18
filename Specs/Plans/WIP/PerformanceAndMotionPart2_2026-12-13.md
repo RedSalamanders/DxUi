@@ -455,8 +455,9 @@ source file do not run at the same time.
       generation refusals, the end of the pulse, and a `Grid` with a plain model pays one null test per reader. Its
       findings, each confirmed in the code by the conductor unless said otherwise. The ticked ones were corrected
       on 18 December 2026, each with a test seen failing first by its author unless said otherwise (the conductor
-      read the failing lines in the author's logs); the author ran the suites `Tree`, `Grid` and `Accessibility`
-      whole in Debug and the new tests in Release and under the sanitizer:
+      read the failing lines in the author's logs). The suites `Tree`, `Grid` and `Accessibility` pass whole in
+      Debug on the part 2 branch, the nine new tests among them by name; Release and the sanitizer: the author's
+      runs of the new tests only:
       - [x] An arrival in view cost a whole accessibility build: `Grid::InvalidateArrivedRows`
         (`src/Controls/DxUi.Grid.cpp:6918`) invalidated each arrived row without declaring it, so the host noted an
         undeclared invalidation and the name mark made after it never took the incremental path. Each repaint is now
