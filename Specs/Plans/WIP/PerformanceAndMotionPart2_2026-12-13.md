@@ -513,7 +513,13 @@ source file do not run at the same time.
         `docs/controls.md` and the header comments.
       - [ ] The want is not bounded across collapsed groups: it runs from the first to the last row in view in
         model order, plus the overscan, so a large collapsed group between two groups in view is asked whole. The
-        specification promises the rows in view and one viewport on each side.
+        specification promises the rows in view and one viewport on each side. Decided by the developer on 18
+        December 2026 ("Yes, keep one range"): the request stays one range and the code does not change; a request
+        of several ranges would change the `RequestRows` contract. To do: the specification and
+        `docs/controls.md` state the limit (the range runs from the first to the last row in view in model order,
+        so the rows of a collapsed group between two groups in view are inside it) and tell a model that it may
+        load a large request in the order it likes. Written once the "only when hidden" change has landed, which
+        edits the same paragraphs.
       - [x] A focused ready row that goes back to pending or fails announces its new name ("Loading",
         "Unavailable"), then its full name again when it returns: an eviction speaks twice for content that did
         not change. Kept as it is (decided by the conductor: the name says what the screen shows), now tested for
