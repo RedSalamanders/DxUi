@@ -182,12 +182,39 @@ source file do not run at the same time.
     explained and not corrected (13 December 2026): Direct2D on WARP draws the same shadow effect, with the same
     inputs, one level differently on a few pixels of its far tail, depending on what the device drew before. Shown
     without the library (the same two shadow passes baked whole on a new bitmap differ on 49 to 98 pixels after the
-    device drew that shape under clips, never on the hardware adapter); `ID2D1Device::ClearResources` before the
-    bake makes the seed pass. Dropping the backdrop cache, the popup surface cache or both changes nothing. Still to
-    decide: a named exception in the parity oracle, a bake on a context of its own, or nothing. To check (unproven):
-    that `EnsurePopupShadowBitmap` (`src/Controls/DxUi.cpp:1104`) never bakes the retained shadow under a region pass's
-    clip.
-  - **Gate**: the 200 window seeds in Debug, run; a short third review; the focus-taking menu suites run on it.
+    device drew that shape under clips, never on the hardware adapter). Part 1 noted that
+    `ID2D1Device::ClearResources` before the bake makes the seed pass. Dropping the backdrop cache, the popup
+    surface cache or both changes nothing.
+    Measured again on 18 December 2026 (receipt under `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.12/`):
+    - [x] The check that was unproven: no path bakes the retained shadow wrongly.
+      `EnsurePopupShadowBitmap` (`src/Controls/DxUi.cpp:1105`) is reached only for a blurred surface, under a world
+      that is a translation, on the cached path. A clip that is not the bake's own can be pushed at that moment (a
+      region rectangle's, a page transition's, a render effect's), and Direct2D does not apply a clip pushed on one
+      target to drawing into another: a fill of a second target under a pushed 8 by 8 clip covers 4,096 of 4,096
+      pixels. `TestPopupShadowBakedInARegionFrameIsWhole` (the popup surface tests of the suite `Embedded`) guards
+      it: a shadow first baked in a region frame whose rectangle lies far from the surface equals a fresh view's
+      (0 pixels). It was seen failing with a bake emptied under such a clip. Run in Debug only so far.
+    - [ ] The seed, to decide by the developer: a named exception in the parity oracle, or nothing (a stated
+      limit). A bake on a context of its own is no longer a choice: in Debug the seed fails unchanged (4 pixels),
+      with the bake on a second device context of the same device (1 pixel) and with
+      `ID2D1Device::ClearResources` first (12 pixels), so part 1's note that `ClearResources` makes it pass is not
+      reproduced. In Release it passes unchanged and with the second context, and fails with `ClearResources`. Every
+      difference is one level, in the window's first pixel column, at step 29 of the script `combo-popup-acrylic`
+      on the window host on WARP, and the pixels move when unrelated code changes. The bake alone costs, in Release
+      (median of 31 on a loaded machine, indicative): on WARP 372 µs, 531 with a second context, 796 after
+      `ClearResources`; on the hardware adapter 187, 291 and 342. What `ClearResources` discards that the next
+      frame rebuilds was not identified. An exception can be narrow: that script, WARP, the shadow outside the
+      surface, at most 1 level on at most about 128 pixels; the oracle's list of known differences exists and is
+      empty today.
+  - **Gate**:
+    - [x] The 200 window seeds in Debug, run (18 December 2026: seeds `0x5EED1000` to `0x5EED10C7`, WARP, every
+      window parity script but the three negative controls, four runners at once): 197 pass. `0x5EED103F` fails as
+      above, also alone. `0x5EED102F` (`render-effects`, step 18, 2 pixels of one level) and `0x5EED1070`
+      (`render-effects`, step 22, 985 pixels) failed once under that load and pass alone, not explained: they are
+      in the list of tests seen failing once under load. No loop over the 200 seeds is checked in.
+    - [ ] A short third review.
+    - [x] The focus-taking menu suites: `Menu`, `MenuResources` and `MenuResourceScaling` passed on a desktop on 14
+      December 2026 (see the checks owed); `MenuTextLayoutResources` is still owed there.
   - **Needs**: nothing. **Size**: S.
 
 - [ ] **W5.13 Crisp geometry in motion (rest).**
@@ -308,7 +335,9 @@ source file do not run at the same time.
 - [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
   `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout,
   and `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for
-  3440 moves; it passed alone on the same commit).
+  3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
+  (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
+  at once and pass alone: a pixel difference that depends on load is not explained.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
 - [ ] The embedded host delivers a pointer move twice.
