@@ -5333,11 +5333,6 @@ void Grid::Paint(ControlHost& host) const
         {
             dc->FillRectangle(headerRect, brush);
         }
-        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerBorder))
-        {
-            const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
-            dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
-        }
         const bool reducedMotion                     = theme.reducedMotion;
         const uint64_t animationTickMs               = reducedMotion ? 0u : host.GetAnimationTickMs();
         bool needsAnimation                          = false;
@@ -5469,6 +5464,13 @@ void Grid::Paint(ControlHost& host) const
         }
         dc->PopAxisAlignedClip();
         popHeaderClip.release();
+        // The line along the header's bottom is drawn after the column headers, so that no column header's fill (plain, hovered,
+        // pressed, being dragged or resized) covers it: it shows under every column header and beyond the last one.
+        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerBorder))
+        {
+            const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
+            dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
+        }
 
         GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
         GridCellData& cellData = *cellDataLoan;
