@@ -75,7 +75,7 @@ receivers and the library must likewise be rebuilt from the same exact pin.
 <!-- rich-text-capabilities:begin -->
 | Feature | Status | Limits | Details |
 | --- | --- | --- | --- |
-| Source and history | Supported | 65,536 UTF-16 units; 128 undo items; exact counted source | [Details](#reusable-preparation-core) |
+| Source and history | Supported | 262,144 UTF-16 units, 128 undo items, exact counted source | [Details](#reusable-preparation-core) |
 | Retained editor | Limited | Native and embedded preview; complete editor acceptance remains open | [Details](#retained-editor-preview-d2c) |
 | Markdown analysis | Limited | Pinned CommonMark/GFM profiles and bounded RichMarkdown extensions | [Details](#owned-lossless-markdown-preparation) |
 | Semantic rendering | Limited | Explicit opt-in; unsupported leaves preserve literal source | [Details](#semantic-rendering-preview-m4d) |
@@ -531,9 +531,8 @@ previous syntax publication. The editor displays exact source fallback and
 remembers only that snapshot/revision/profile, avoiding repeated idle parsing.
 Edits and profile changes retry; a returned transient native allocation-failure HRESULT remains retryable.
 Unexpected C++ allocation exceptions are fatal through the host.
-These bounded admission and source-fallback mechanisms are implemented. The
-source limit stays 65,536 UTF-16 units; bounded work is not an all-input latency
-guarantee. Physical/platform and formal performance acceptance remain separate.
+Admission uses `Document::MaximumUnits`. Physical, platform and formal
+performance acceptance remain open.
 
 ## Retained editor preview (D2c)
 
@@ -892,8 +891,9 @@ navigation remains separate work; rich style/structure semantics are described b
 Caret, visible, composition and conversion ranges retain source offsets and
 identity while reading the published document. They do not copy the full source
 per query. The supplied-device regression bounds warm caret plus visible-range
-C++ allocation requests to 4 KiB for both 32-unit and maximum 65,536-unit sources;
-snapshot/layout preparation and Windows/driver allocations are outside that budget.
+C++ allocation requests to 4 KiB for sources of 32 units and
+`Document::MaximumUnits`. The budget covers the queries after snapshot and layout
+preparation and excludes Windows and driver allocations.
 
 The non-activating native IMM/TSF protocol tests, embedded preview/revision tests,
 actual application-bridged UIA client navigation/event tests and WARP captures
@@ -1301,7 +1301,7 @@ published result; a current control getter rejects obsolete revision/profile
 results immediately. Held revisions remain immutable after edits or detachment.
 No worker, timer, graphics resource or additional HWND is created. Begin's copy,
 validation and same-source comparisons remain indivisible, and operation budgets
-do not guarantee a wall-clock deadline. The 65,536-unit limit remains.
+bound scanning steps. The parser admits up to `Document::MaximumUnits`.
 
 Prefer the `Begin(SourceSnapshot, revision, profile)` overload when maintaining
 an edited document. The retained editor does so: tracked edit ranges distinguish
@@ -1418,8 +1418,8 @@ an ARM64 cross-build does not establish native execution.
 
 The earlier M4/M5/M6 milestones describe the implementation sequence. Current
 support and bounds belong to the capability table and the
-[controls contract](../Specs/UI/UI_ControlsAndLayout.md). The source limit stays
-65,536 UTF-16 units and parser staging permits 32,768 combined block/inline
+[controls contract](../Specs/UI/UI_ControlsAndLayout.md). Source admission uses
+`Document::MaximumUnits` and parser staging permits 32,768 combined block/inline
 records. Table padding preflights its whole width before allocation and yields
 between cells. Advance budgets count operations; lookahead, stack resolution,
 sorting and allocation can inspect more than one character per step and are not
@@ -1454,8 +1454,8 @@ ACPs, including hidden Markdown and original line endings.
 
 Admission overflow uses exact source geometry once and reports SourceFallback;
 it preserves source, requested view, selection and history. A new source/profile
-request can retry. The existing source limit remains 65,536 UTF-16 units;
-semantic admission adds 4,096 native layouts (including separate marker/body layouts,
+request can retry. In addition to `Document::MaximumUnits`, semantic admission
+allows up to 4,096 native layouts (including separate marker/body layouts,
 cells and caret boxes) and 32,768 elements. These are
 preview bounds, not large-document latency or performance qualification.
 
@@ -1583,7 +1583,7 @@ command-state identity.
 | Command family | Source behavior |
 | --- | --- |
 | Lists | Enter continues the owned bullet/ordered marker and padding, increments its ordinal and resets a continued task to `[ ]`. Empty items exit one level. SetList changes only selected sibling markers/tasks; None removes their own list prefixes. Existing ordered numbering is preserved unless listStart is supplied. Indent needs a previous sibling; Outdent removes one proven ancestor indentation. Continuations and child indentation move with changed marker width, including 9 to 10. Untouched siblings are never renumbered. |
-| Joins | Backspace/Delete at compatible paragraph boundaries joins plain paragraphs or sibling items with one paragraph each. It removes the owned boundary/prefix and inserts one space. At the first item, Backspace exits a list level. Incompatible nested/opaque/table subtrees are rejected. |
+| Joins | Backspace/Delete at compatible paragraph boundaries joins plain paragraphs or sibling items with one paragraph each. Delete can join a following ATX heading in the same document or quote. It removes the owned boundary and markers and inserts one space for nonempty content. At the first item, Backspace exits a list level. |
 | Headings | SetHeading accepts levels 0 through 6; zero removes heading syntax. Existing ATX marker spelling/closing trivia and setext underlines are edited locally. Converting a multi-line body to ATX adds a heading marker to each affected physical content line. Empty source/container sites can start a heading. A task paragraph cannot simultaneously become an ATX heading. |
 | Styles | ToggleStyle supports strong, emphasis, GFM strike and code. It unwraps an enclosing Markdown style or splits an existing style around a partial selection. New non-code styles retain existing syntax and outside whitespace; literal punctuation is escaped when the changed delimiter context would reinterpret it. Code conversion uses resolved Unicode text, chooses a sufficient backtick fence, and escapes punctuation on removal so literal code stays literal. This deliberately reserializes the affected body; untouched text and exact undo remain preserved. Cross-line code wrapping, partial multiline-code removal, images/HTML conversion, clipped nested/atomic tokens and ambiguous neighboring literal delimiters are unavailable. |
 | Links | SetLink creates/updates an inert inline link with encoded Unicode metadata; RemoveLink unwraps its label without changing reference definitions. Literal URI/label punctuation is escaped where needed to preserve Unicode values and prevent automatic relinking; entity-looking autolink bytes stay literal when retargeted. A validated native HTML anchor updates only raw href/title values, preserving tag case, quote choice, attribute order and spacing. Removing it deletes only its opening/closing tags; an opening HTML-block anchor is unavailable because unlinking it would reinterpret a literal block body. The existing URI policy applies. No link activation or resource fetch is added. |

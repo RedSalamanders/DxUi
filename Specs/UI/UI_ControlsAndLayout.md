@@ -2226,9 +2226,9 @@ The bounded math parser supports one `\over`, `\atop`, `\choose`, `\brace` or `\
 
 The bounded retained-geometry component is functionally qualified:
 PreparedDocumentLayout stages immutable projection clones and DirectWrite chunks
-jointly. Geometry chunks target 1,024 source units at physical-line boundaries;
-127 chunk slots plus one optional whole-layout compatibility slot cap published
-layouts at 128, with bounded compaction before further chunk allocation.
+jointly. Geometry chunks ordinarily target 1,024 source units at physical-line boundaries.
+At larger source lengths, the target grows enough for compact plans to fit the same 127 chunk
+slots. One optional whole-layout compatibility slot keeps the published layout cap at 128.
 Source edits make geometry unavailable immediately while retaining old chunks
 for owner-thread reuse. Full retirement discards the active graph. Options,
 factory identity, source identity/change interval and mode govern reuse; equal
@@ -2492,6 +2492,9 @@ A stale gesture or peer cannot invoke a replacement owner. Copy preserves focus,
 source and undo history.
 Source presentation may disable wrapping and opt into physical line numbers and space, tab and line-ending guides. The line-number lane grows with source length and zoom, clamped to preserve at least half the available text viewport. The gutter and guide coordinates are staged cooperatively from the exact counted source and current geometry; they do not add source units, selection, or text-service content. CRLF is one physical ending, and the trailing empty line remains addressable. Published guides use the current viewport and font, support high contrast, and Paint reads cached layouts/coordinates. Horizontal extent and offset apply to unwrapped Source and opt-in overflowing Rich tables; scrolling changes neither source nor history, translates painting, hit testing, TSF and UIA geometry together, clamps to the available extent, and notifies the registered owner callback. Shift+wheel may scroll horizontally; edge input bubbles. Source right-to-left scrolling follows the opposite visual direction.
 An optional code tokenizer receives borrowed language and rendered code views on the owner preparation thread. Built-in JSON, C-like, PowerShell and diff tokenizers supply bounded comment, keyword and literal spans; a block with more than 4096 spans keeps its first 4096 in source order and leaves the rest of its code in ordinary ink. Application results must contain at most 4096 sorted, disjoint, nonempty UTF-16 ranges within the code body, without splitting surrogate pairs; a declined result or invalid returned ranges use ordinary ink. Unexpected exceptions escaping the tokenizer enter host fatal diagnostics. The editor stages all ranges until the current semantic publication is complete, validates owner, binding and source after every callback, and invokes at most one code tokenizer per preparation turn. Paint uses the cached ranges; selected text and high contrast take precedence. Changing the tokenizer requests a fresh owner preparation without editing source or history.
+
+Paginated code preparation uses the physical page viewport and its overscan. It maps visible
+column slices to semantic flow coordinates and prepares each intersecting code block once per window.
 Image requests MUST execute in caller-owned scheduling, with callback-free
 cancellation and source/base/binding/visibility validation at owner completion.
 The caller authorizes file access, including any UNC policy. Source replacement,
@@ -2686,7 +2689,7 @@ and each block retains its original source prefixes and EOLs.
 When reference definitions are split from a following paragraph, each block
 owns its own physical-line prefix and EOL; prefix-stripped content coordinates
 remain distinct from the complete source range.
-Begin validates/owns at most 65,536 UTF-16 units, accepting raw NUL and rejecting
+Begin validates and owns at most `Document::MaximumUnits` UTF-16 units, accepting raw NUL and rejecting
 unpaired surrogates. Reference-label folding replaces raw NUL with U+FFFD before
 matching, consistently with normalized inline text; exact Source() stays intact.
 The RichText document, UTF-8 codecs, text-service state and UIA retain counted NUL as an exact source unit. Clipboard CF_UNICODETEXT cannot represent counted NUL: copying a selection containing one fails without changing clipboard or source. Other controls retain their own admission rules.
@@ -2819,10 +2822,11 @@ display-ordered spans distinguish exact source-backed spelling, atomic transform
 values, generated text with empty source ownership and atomic source objects.
 Every display unit belongs to exactly one nonempty span. Primary source ownership
 is disjoint; repeated spans require an exact primary source range and kind.
-Display order may differ from source order. Admission caps source at 65,536 UTF-16
-units, display at 131,072 and spans at 65,536, before copying/index allocation.
+Display order may differ from source order. Before allocating text copies or an
+index, admission caps source at `Document::MaximumUnits`, display at
+`SourceDisplayMap::MaximumDisplayUnits` and spans at `SourceDisplayMap::MaximumSpans`.
 Malformed UTF-16, scalar/CRLF splits, unknown enums, incomplete coverage and
-ambiguous primary ownership are errors. This does not raise Document capacity.
+ambiguous primary ownership are errors.
 
 Leading/trailing affinities resolve shared edges, hidden source and transformed
 interiors explicitly. Source caret lookup uses the declared primary occurrence;
@@ -2891,9 +2895,13 @@ In Rich view, a Backspace at that boundary can arrive before preparation for a
 preceding grapheme deletion. When the source change is a tracked deletion confined
 to the heading's first body line, the editor preserves the structural Backspace.
 It validates the retained heading against the source change and applies the
-marker edits to the exact current revision. A deletion that empties the title
-followed by Backspace leaves an ordinary editing line. Explicit source editing
-and source fallback continue to use their visible source ranges. A Ctrl word deletion can reuse the
+marker edits to the exact current revision. Erasing all visible ATX title
+content removes its opening and closing heading markers in the same edit.
+Preserve the enclosing prefix and physical line ending. Delete at a plain
+paragraph's end can join the following ATX sibling and preserve its authored
+inline formatting. Undo restores the original direction of the selection.
+Explicit source editing and source fallback use their visible source ranges.
+A Ctrl word deletion can reuse the
 retained inline ownership after an exact tracked visible erasure. It is a single edit and removes
 formatting delimiters when their visible body becomes empty.
 
@@ -3936,9 +3944,9 @@ Checked source-ink mapping failure discards only pending staging and retains
 the previous publication and its source/window identity; invalid admission also
 preserves the caller's completion output. Publication identity is non-owning so
 it does not retain an additional whole syntax/source tree.
-Source analysis retains its separately documented 65,536-unit admission and
-cooperative parser bounds; neither a work-step limit nor a borrowed tokenizer
-callback provides a hard elapsed-time guarantee.
+Source analysis uses `Document::MaximumUnits` and the cooperative parser bounds.
+Work-step limits count operations regardless of the time a step or tokenizer
+callback takes.
 Source-colour events, ordering and published spans are likewise restricted to
 the visible source window plus overscan. Offscreen inline bodies and delimiters
 are skipped; classification of admitted syntax records still shares the existing
@@ -4085,7 +4093,7 @@ an unexpected C++ allocation exception is fatal through the host.
 ### Bounded Markdown staging and source fallback
 
 `MarkdownSyntax::MaximumNodeRecords` is 32,768 combined block/inline staging
-records. Source length admission remains 65,536 UTF-16 units. Temporary shells
+records. Source admission uses `Document::MaximumUnits`. Temporary shells
 count until their compaction pass completes. A table row MUST admit its row plus
 all header-width real/padded cells against the remaining global node budget
 before allocating that row; separate tables cannot reset the budget. Inline

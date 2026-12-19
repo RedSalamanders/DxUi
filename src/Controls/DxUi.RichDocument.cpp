@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -171,6 +172,10 @@ struct SourceSnapshot::PieceTreeNode
     // A splice copies the two boundary paths and reuses unaffected subtrees.
     using Pointer                          = std::shared_ptr<const PieceTreeNode>;
     static constexpr size_t MaximumEntries = 32u, MinimumEntries = MaximumEntries / 2u;
+    static constexpr size_t BufferUnits = static_cast<size_t>(std::numeric_limits<std::uint16_t>::max()) + 1u;
+    // At most one unit is left for the next buffer to preserve a scalar or CRLF.
+    static constexpr size_t MaximumBuffers = 1u + (Document::MaximumUnits - 1u) / (BufferUnits - 1u);
+    static_assert(MaximumEntries + MaximumBuffers + 1u <= MaximumEntries * 2u + 2u);
     struct LineSummary
     {
         size_t length{}, breaks{}, tail{};
@@ -194,6 +199,7 @@ struct SourceSnapshot::PieceTreeNode
     {
         explicit Buffer(std::wstring_view value) : text(value)
         {
+            assert(text.size() <= BufferUnits);
             // Ordinary typed fragments need no extra allocation. Index each
             // immutable multiline buffer once; slices and history share it.
             for (size_t at = 0u; at < text.size(); ++at)
@@ -231,7 +237,6 @@ struct SourceSnapshot::PieceTreeNode
         std::wstring text;
         std::unique_ptr<std::vector<std::uint16_t>> lineStarts;
     };
-    static_assert(Document::MaximumUnits <= static_cast<size_t>(std::numeric_limits<std::uint16_t>::max()) + 1u);
     struct Fragment
     {
         std::shared_ptr<const Buffer> buffer;
@@ -399,14 +404,13 @@ struct SourceSnapshot::PieceTreeNode
         return {std::make_shared<const PieceTreeNode>(std::span<const Pointer>(children.data(), split)),
                 std::make_shared<const PieceTreeNode>(std::span<const Pointer>(children.data() + split, used - split))};
     }
-    static SpliceResult Splice(const Pointer& node, size_t first, size_t last, const Fragment& insertion)
+    static SpliceResult Splice(const Pointer& node, size_t first, size_t last, std::span<const Fragment> insertion)
     {
         if (! node)
-            return insertion.length ? BuildLeaves(std::span<const Fragment>(&insertion, 1u)) : SpliceResult{};
+            return BuildLeaves(insertion);
         if (! node->height)
         {
-            // One split piece plus an insertion needs at most 34 entries.
-            // Sibling joins can stage 64; fixed arrays cover both without a heap.
+            // Both a split with a multi-buffer insertion and a sibling join fit.
             std::array<Fragment, MaximumEntries * 2u + 2u> fragments;
             size_t used = 0u;
             for (size_t index = 0u; index < node->count; ++index)
@@ -418,7 +422,8 @@ struct SourceSnapshot::PieceTreeNode
                 piece.length = std::min(first, end) - begin;
                 AppendCoalesced(fragments, used, std::move(piece));
             }
-            AppendCoalesced(fragments, used, insertion);
+            for (const auto& fragment : insertion)
+                AppendCoalesced(fragments, used, fragment);
             for (auto index = node->FindEntry(last); index < node->count; ++index)
             {
                 const auto begin = node->EntryStart(index), end = node->EntryEnd(index);
@@ -443,7 +448,7 @@ struct SourceSnapshot::PieceTreeNode
             {
                 const auto relativeFirst = first > begin ? std::min(first - begin, end - begin) : 0u;
                 const auto relativeLast  = last > begin ? std::min(last - begin, end - begin) : 0u;
-                const auto replacement   = Splice(branches[index].node, relativeFirst, relativeLast, index == anchor ? insertion : Fragment{});
+                const auto replacement   = Splice(branches[index].node, relativeFirst, relativeLast, index == anchor ? insertion : std::span<const Fragment>{});
                 if (replacement.first)
                     children[used++] = replacement.first;
                 if (replacement.second)
@@ -453,12 +458,12 @@ struct SourceSnapshot::PieceTreeNode
         }
         return BuildBranches(children, used);
     }
-    static Pointer ReplaceRange(const Pointer& root, size_t first, size_t last, const Fragment& insertion)
+    static Pointer ReplaceRange(const Pointer& root, size_t first, size_t last, std::span<const Fragment> insertion)
     {
         // Replacing the entire revision needs no surviving boundary paths.
         // Avoid creating a temporary chain that would immediately collapse.
         if (! root || (first == 0u && last == root->length))
-            return insertion.length ? BuildLeaves(std::span<const Fragment>(&insertion, 1u)).first : Pointer{};
+            return BuildLeaves(insertion).first;
         auto result  = Splice(root, first, last, insertion);
         Pointer next = result.first;
         if (result.second)
@@ -471,6 +476,27 @@ struct SourceSnapshot::PieceTreeNode
         while (next && next->height && next->count == 1u)
             next = std::get<Branches>(next->entries)[0].node;
         return next;
+    }
+    static Pointer ReplaceText(const Pointer& root, size_t first, size_t last, std::wstring_view text)
+    {
+        if (text.empty())
+            return ReplaceRange(root, first, last, {});
+        if (text.size() <= BufferUnits)
+        {
+            const Fragment fragment{std::make_shared<const Buffer>(text), 0u, text.size()};
+            return ReplaceRange(root, first, last, std::span<const Fragment>(&fragment, 1u));
+        }
+        std::array<Fragment, MaximumBuffers> fragments;
+        size_t used{};
+        while (! text.empty())
+        {
+            auto units = (std::min)(BufferUnits, text.size());
+            if (! IsEditBoundary(text, units))
+                --units;
+            fragments[used++] = {std::make_shared<const Buffer>(text.substr(0u, units)), 0u, units};
+            text.remove_prefix(units);
+        }
+        return ReplaceRange(root, first, last, {fragments.data(), used});
     }
     template <typename Visitor> static bool VisitRange(const PieceTreeNode* node, size_t first, size_t last, Visitor&& visitor)
     {
@@ -880,13 +906,7 @@ SourceResult Document::TryReset(std::wstring_view text)
     const auto result = Validate(text);
     if (result != SourceResult::Success)
         return result;
-    std::shared_ptr<const SourceSnapshot::PieceTreeNode> root;
-    if (! text.empty())
-    {
-        auto buffer = std::make_shared<const SourceSnapshot::PieceTreeNode::Buffer>(text);
-        const SourceSnapshot::PieceTreeNode::Fragment fragment{buffer, 0u, buffer->text.size()};
-        root = SourceSnapshot::PieceTreeNode::BuildLeaves(std::span<const SourceSnapshot::PieceTreeNode::Fragment>(&fragment, 1u)).first;
-    }
+    auto root = SourceSnapshot::PieceTreeNode::ReplaceText({}, 0u, 0u, text);
     SourceSnapshot next(std::make_shared<const SourceSnapshot::Revision>(std::move(root), nullptr, 0u, 0u, 0u));
     _source = std::move(next);
     if (_editorSource)
@@ -1119,14 +1139,8 @@ SourceResult Document::TryReplaceImpl(
         _selection = after;
         return SourceResult::Success;
     }
-    SourceSnapshot::PieceTreeNode::Fragment insertion;
-    if (! text.empty())
-    {
-        insertion.buffer = std::make_shared<const SourceSnapshot::PieceTreeNode::Buffer>(text);
-        insertion.length = insertion.buffer->text.size();
-    }
     const auto root = _source._state ? _source._state->root : nullptr;
-    auto nextRoot   = SourceSnapshot::PieceTreeNode::ReplaceRange(root, begin, end, insertion);
+    auto nextRoot   = SourceSnapshot::PieceTreeNode::ReplaceText(root, begin, end, text);
     SourceSnapshot candidate(std::make_shared<const SourceSnapshot::Revision>(std::move(nextRoot), _source._state.get(), begin, end, insertedEnd));
     if (recordHistory && (! coalesceHistory || _transientEntry))
         _undo.PreparePush(); // Fallible allocation precedes the source commit.

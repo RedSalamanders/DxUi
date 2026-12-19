@@ -1831,9 +1831,13 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
         (appearance.lineHeightMultiplier != 0.0f && (appearance.lineHeightMultiplier < 1.0f || appearance.lineHeightMultiplier > 4.0f)) ||
         ! std::isfinite(appearance.headingScaleStep) || appearance.headingScaleStep < 0.0f || appearance.headingScaleStep > 1.0f ||
         ! validFont(appearance.bodyFontFamily) || ! validFont(appearance.codeFontFamily) || ! validFont(appearance.mathFontFamily) ||
-        ! std::ranges::all_of(appearance.headingFontSizeDip, validSize) || ! std::ranges::all_of(appearance.headingLineHeightMultiplier, validHeight) ||
-        ! validSpacing(appearance.paragraphSpacingAfterLines, 4.0f) || ! validSpacing(appearance.listItemSpacingDip, 256.0f) ||
-        (appearance.semanticSpacing && ! appearance.semanticSpacing->IsValid()) ||
+        ! validFont(appearance.headingFontFamily) || ! std::ranges::all_of(appearance.headingFontSizeDip, validSize) ||
+        ! std::ranges::all_of(appearance.headingLineHeightMultiplier, validHeight) || ! validSpacing(appearance.paragraphSpacingAfterLines, 4.0f) ||
+        ! validSpacing(appearance.listItemSpacingDip, 256.0f) || (appearance.semanticSpacing && ! appearance.semanticSpacing->IsValid()) ||
+        (appearance.paper && ! appearance.paper->IsValid()) ||
+        (appearance.paperHeading && (! appearance.paper || appearance.paperHeading->title.size() > 4096u || appearance.paperHeading->authors.size() > 8192u ||
+                                     ! RichText::IsValidUtf16(appearance.paperHeading->title) || ! RichText::IsValidUtf16(appearance.paperHeading->authors) ||
+                                     ! validFont(appearance.paperHeading->titleFontFamily))) ||
         (appearance.softBreakPolicy != RichText::SoftBreakPolicy::Space && appearance.softBreakPolicy != RichText::SoftBreakPolicy::LineBreak) ||
         (appearance.enterPolicy != RichText::MarkdownEnterPolicy::RawNewline && appearance.enterPolicy != RichText::MarkdownEnterPolicy::NewParagraph) ||
         (appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Default &&
@@ -1853,10 +1857,11 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
 
         previous.lineHeightMultiplier != next.lineHeightMultiplier || previous.headingScaleStep != next.headingScaleStep ||
         previous.bodyFontFamily != next.bodyFontFamily || previous.codeFontFamily != next.codeFontFamily || previous.mathFontFamily != next.mathFontFamily ||
-        previous.headingFontSizeDip != next.headingFontSizeDip || previous.headingLineHeightMultiplier != next.headingLineHeightMultiplier ||
-        previous.paragraphSpacingAfterLines != next.paragraphSpacingAfterLines || previous.listItemSpacingDip != next.listItemSpacingDip ||
-        previous.semanticSpacing != next.semanticSpacing || previous.markdownPresentation != next.markdownPresentation ||
-        previous.strikeCompletedTasks != next.strikeCompletedTasks;
+        previous.headingFontFamily != next.headingFontFamily || previous.headingFontSizeDip != next.headingFontSizeDip ||
+        previous.headingLineHeightMultiplier != next.headingLineHeightMultiplier || previous.paragraphSpacingAfterLines != next.paragraphSpacingAfterLines ||
+        previous.listItemSpacingDip != next.listItemSpacingDip || previous.semanticSpacing != next.semanticSpacing ||
+        previous.markdownPresentation != next.markdownPresentation || previous.strikeCompletedTasks != next.strikeCompletedTasks ||
+        previous.paper != next.paper || previous.paperHeading != next.paperHeading;
     const bool sourceInkChanged      = previous.colorizeMarkdownSource != next.colorizeMarkdownSource;
     const bool semanticPolicyChanged = previous.softBreakPolicy != next.softBreakPolicy;
     const bool enterPolicyChanged    = previous.enterPolicy != next.enterPolicy;
@@ -1911,6 +1916,11 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
     value.bodyFontFamily.swap(next.bodyFontFamily);
     value.codeFontFamily.swap(next.codeFontFamily);
     value.mathFontFamily.swap(next.mathFontFamily);
+    value.headingFontFamily.swap(next.headingFontFamily);
+    value.paper               = next.paper;
+    const auto retiredHeading = std::exchange(value.paperHeading, std::move(next.paperHeading));
+    if (retiredHeading != value.paperHeading)
+        _state->semantic.SetPaperHeading(value.paperHeading);
     const auto lifetime = GetLifetimeToken();
     if (enterPolicyChanged)
         _state->preparedCommand.reset();
@@ -5256,6 +5266,20 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
                 options.codeFontFamily = appearance.codeFontFamily;
             if (! appearance.mathFontFamily.empty())
                 options.mathFontFamily = appearance.mathFontFamily;
+            if (effectiveMode == RichText::ViewMode::Rich && ! appearance.headingFontFamily.empty())
+                options.headingFontFamily = appearance.headingFontFamily;
+            if (effectiveMode == RichText::ViewMode::Rich && semanticDocument && appearance.paper)
+            {
+                options.paper            = appearance.paper;
+                options.paperHeading     = appearance.paperHeading;
+                options.paper->viewScale = std::clamp(width / options.paper->widthDip, .125f, options.paper->viewScale);
+                const auto source        = state.document.Snapshot();
+                options.paper->wideUntil = (std::min)(options.paper->wideUntil, source.Length());
+                if (! source.IsBoundary(options.paper->wideUntil))
+                    --options.paper->wideUntil;
+                options.widthDip = options.paper->WidthFor(false);
+                options.dpi      = 96.f;
+            }
             if (effectiveMode == RichText::ViewMode::Source && appearance.sourceMonospace)
             {
                 options.fontFamily = options.codeFontFamily;
@@ -5730,7 +5754,9 @@ HRESULT RichTextEditor::DrawPreparedPageResult(ControlHost& host, D2D1_RECT_F de
         return E_UNEXPECTED;
     const auto viewport = TextViewport();
     const auto bottom   = sourceTopDip + destination.bottom - destination.top;
-    if (! std::isfinite(bottom) || std::abs(destination.right - destination.left - (viewport.right - viewport.left)) > .01f)
+    const auto paper    = TryGetPreparedPaperPages(host);
+    const auto width    = paper ? paper->widthDip : viewport.right - viewport.left;
+    if (! std::isfinite(bottom) || std::abs(destination.right - destination.left - width) > .01f)
         return E_INVALIDARG;
     auto* context = host.GetDeviceContext();
     if (! context)
@@ -5754,6 +5780,13 @@ HRESULT RichTextEditor::DrawPreparedPageResult(ControlHost& host, D2D1_RECT_F de
                                   &links,
                                   drawing.quoteFill,
                                   drawing.preserveAuthorColors ? &diagramColors : nullptr);
+}
+std::optional<RichText::PreparedPaperPages> RichTextEditor::TryGetPreparedPaperPages(const ControlHost& host) const noexcept
+{
+    if (GetHost() != &host || ! LayoutIsCurrent(host))
+        return std::nullopt;
+    const auto* semantic = _state->layout.SemanticGeometry();
+    return semantic ? semantic->PaperPages() : std::nullopt;
 }
 std::optional<D2D1_RECT_F> RichTextEditor::GetTextInputViewportRect() const noexcept
 {
@@ -6102,6 +6135,8 @@ void RichTextEditor::Paint(ControlHost& host) const
                                                                             ? std::span<const State::DecorationRectangle>{}
                                                                             : std::span<const State::DecorationRectangle>(state.decorationRectangles);
         const float visibleBottom                                     = state.scrollDip + viewport.bottom - viewport.top;
+        if (semanticInfo && semanticInfo->Paged())
+            semanticInfo->DrawPageOutlines(*context, semanticDecoration, origin, state.scrollDip, visibleBottom);
         if (! state.overlayHighlightsDirty)
             state.decorationPaintIndex.ForEach(state.scrollDip,
                                                visibleBottom,
@@ -6768,6 +6803,12 @@ void RichTextEditor::MoveCaret(ControlHost& host, UINT key, bool extend, bool by
             target = geometry->SourceLineBoundary(selection.caret, state.sourceCaretSite, key == VK_END, affinity);
         else if (paragraphKey)
             target = geometry->SourceParagraphBoundary(selection.caret, state.sourceCaretSite, key == VK_DOWN, extend);
+        else if (geometry->Paged() && (key == VK_UP || key == VK_DOWN))
+        {
+            const auto caret = geometry->FlowCaret(selection.caret, state.sourceCaretSite, affinity);
+            preferredX       = state.preferredCaretX.value_or(caret.x);
+            target           = geometry->AdjacentSourceLine(selection.caret, state.sourceCaretSite, preferredX.value(), key == VK_DOWN, affinity);
+        }
         else if (key != VK_LEFT && key != VK_RIGHT)
         {
             const auto caret     = geometry->SourceCaret(selection.caret, state.sourceCaretSite, affinity);
@@ -6871,9 +6912,11 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownJoin(ControlHost& host, 
         const bool heading = backwards && IsMarkdownHeading(node.block.kind);
         const bool listItem =
             node.block.kind == MarkdownBlockKind::Paragraph && node.parent != MarkdownNoNode && nodes[node.parent].block.kind == MarkdownBlockKind::ListItem;
-        if ((! heading && ! listItem) || oldCaret < body.first || oldCaret > body.last)
+        const bool nextHeading = ! backwards && node.block.kind == MarkdownBlockKind::Paragraph && node.nextSibling != MarkdownNoNode &&
+                                 nodes[node.nextSibling].block.kind == MarkdownBlockKind::AtxHeading;
+        if ((! heading && ! listItem && ! nextHeading) || oldCaret < body.first || oldCaret > body.last)
             continue;
-        if (listItem && (! trackedErasure || selection.caret != change.begin || ! document || document->Syntax() != syntax))
+        if ((listItem || nextHeading) && (! trackedErasure || selection.caret != change.begin || ! document || document->Syntax() != syntax))
             continue;
         if (trackedErasure)
         {
@@ -6894,17 +6937,23 @@ std::optional<bool> RichTextEditor::ErasePendingMarkdownJoin(ControlHost& host, 
         std::optional<MarkdownCommandPlan> plan;
         if (TryBuildMarkdownCommand(previous, syntax->Revision(), syntax, {oldCaret, oldCaret}, request, plan) != SourceResult::Success ||
             ! plan->IsApplicable())
-            return listItem ? std::nullopt : std::optional{false};
+            return listItem || nextHeading ? std::nullopt : std::optional{false};
 
         if (! backwards)
         {
-            // A compatible sibling join replaces only the following separator
-            // and list prefix. Never rebase an edit spanning the erased text.
-            if (plan->Edits().size() != 1u || plan->Edits().front().source.first < change.previousEnd || plan->After().Start() < change.previousEnd)
+            // Both the join and any closing heading marker follow the erased
+            // text. A range that overlaps the previous edit cannot be reused.
+            if (plan->After().Start() < change.previousEnd)
                 return false;
-            const auto& edit   = plan->Edits().front();
             const auto removed = change.previousEnd - change.begin;
-            const std::array edits{SourceEdit{{edit.source.first - removed, edit.source.last - removed}, edit.replacement}};
+            std::vector<SourceEdit> edits;
+            edits.reserve(plan->Edits().size());
+            for (const auto& edit : plan->Edits())
+            {
+                if (edit.source.first < change.previousEnd)
+                    return false;
+                edits.push_back({{edit.source.first - removed, edit.source.last - removed}, edit.replacement});
+            }
             return ApplySourceEdits(source, Revision(), edits, {plan->After().anchor - removed, plan->After().caret - removed});
         }
 

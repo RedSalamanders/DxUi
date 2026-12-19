@@ -198,7 +198,7 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
         options.tabStopDip > 4096.0f || (options.tabStopDip > 0.0f && options.tabStopDip < 1.0f) ||
         (options.lineHeightMultiplier != 0.0f && (options.lineHeightMultiplier < 1.0f || options.lineHeightMultiplier > 4.0f)) ||
         ! std::isfinite(options.headingScaleStep) || options.headingScaleStep < 0.0f || options.headingScaleStep > 1.0f || ! validName(options.fontFamily) ||
-        ! validName(options.codeFontFamily) ||
+        ! validName(options.codeFontFamily) || (! options.headingFontFamily.empty() && ! validName(options.headingFontFamily)) ||
         (semanticDisplay && (! validName(options.mathFontFamily) || ! std::isfinite(options.mathAbsoluteUnitScale) || options.mathAbsoluteUnitScale <= 0.f ||
                              options.mathAbsoluteUnitScale > 16.f)) ||
         options.locale.size() > 255 || ! IsValidUtf16(options.locale) ||
@@ -298,6 +298,8 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
             RETURN_IF_FAILED(layout->SetStrikethrough(TRUE, range));
         if (run.flags & (Underline | Link))
             RETURN_IF_FAILED(layout->SetUnderline(TRUE, range));
+        if (run.heading && ! options.headingFontFamily.empty() && (run.flags & Code) == 0u)
+            RETURN_IF_FAILED(layout->SetFontFamilyName(options.headingFontFamily.c_str(), range));
         if (run.flags & Code)
         {
             RETURN_IF_FAILED(layout->SetFontFamilyName(options.codeFontFamily.c_str(), range));
@@ -760,12 +762,21 @@ HRESULT PreparedLayout::TryVisibleRange(float top, float bottom, std::pair<std::
         return caret.y + caret.height > top;
     };
     const auto reachesBottom = [&](std::size_t index) { return box(index).y >= bottom; };
-    const auto firstVisible  = Detail::PreparedLayoutAccess::FirstLineWhere(count, Detail::PreparedLayoutAccess::LineHint(*this, top), meetsTop, failure);
+    const auto firstHint     = Detail::PreparedLayoutAccess::LineHint(*this, top);
+    const auto firstVisible  = Detail::PreparedLayoutAccess::FirstLineWhere(count, firstHint, meetsTop, failure);
     if (FAILED(failure))
         return failure;
+    if (firstVisible == count)
+    {
+        output = {0u, 0u};
+        return S_OK;
+    }
     // `reachesBottom` holds from some line on, and that line is not before the first visible one.
-    const auto stop = std::max(
-        firstVisible, Detail::PreparedLayoutAccess::FirstLineWhere(count, Detail::PreparedLayoutAccess::LineHint(*this, bottom), reachesBottom, failure));
+    // Measure the estimated viewport span from the actual first line so the second search
+    // avoids repeating accumulated drift between the line sums and DirectWrite's caret positions.
+    const auto bottomHint = Detail::PreparedLayoutAccess::LineHint(*this, bottom);
+    const auto stopHint   = _state->lineTops.empty() ? bottomHint : firstVisible + (bottomHint - firstHint);
+    const auto stop       = std::max(firstVisible, Detail::PreparedLayoutAccess::FirstLineWhere(count, stopHint, reachesBottom, failure));
     if (FAILED(failure))
         return failure;
     if (firstVisible >= stop)

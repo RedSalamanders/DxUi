@@ -471,6 +471,13 @@ public:
             Reapply();
         _work->SetAccessibilityLabels(std::move(labels));
     }
+    void SetPaperHeading(std::shared_ptr<const PaperHeading> paperHeading) noexcept
+    {
+        _paperHeading = paperHeading;
+        if (ReclaimOrReplace())
+            Reapply();
+        _work->SetPaperHeading(std::move(paperHeading));
+    }
     [[nodiscard]] SourceResult TrySetSoftBreakPolicy(SoftBreakPolicy policy)
     {
         if (ReclaimOrReplace())
@@ -530,8 +537,11 @@ private:
         }
         if (_labels)
             _work->SetAccessibilityLabels(_labels);
+        if (_paperHeading)
+            _work->SetPaperHeading(_paperHeading);
     }
     std::shared_ptr<const AccessibilityLabels> _labels;
+    std::shared_ptr<const PaperHeading> _paperHeading;
     SoftBreakPolicy _softBreakPolicy = SoftBreakPolicy::Space;
 };
 } // namespace DxUi::RichText::Detail

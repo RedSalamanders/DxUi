@@ -220,7 +220,7 @@ void TestRichCodeBlockVisibleRangeEqualsTheReference()
     Require(total.mismatches == 0u && total.queries > 20000u, "TryVisibleRange answers every swept window as the line-by-line reference does");
 }
 
-// The largest layouts the code allows: a source of Document::MaximumUnits (65,536) units of newlines, the most lines one
+// The largest layouts the code allows: a source of Document::MaximumUnits units of newlines, the most lines one
 // layout holds, and the semantic display's own maximum of twice that. The reference reads a caret per line up to the
 // window, so the windows are sampled across the layout; their ends sit on and one unit either side of the line boundaries.
 void TestRichCodeBlockVisibleRangeOfTheLargestLayouts()
@@ -232,7 +232,7 @@ void TestRichCodeBlockVisibleRangeOfTheLargestLayouts()
         options.widthDip    = 300.0f;
         options.fontSizeDip = 14.0f;
         const auto layout   = Prepared(factory.get(), std::wstring(Document::MaximumUnits, L'\n'), options);
-        const auto result   = Sweep("65,536 newlines", *layout, 10007u);
+        const auto result   = Sweep("source-limit newlines", *layout, 10007u);
         total.queries += result.queries;
         total.mismatches += result.mismatches;
         Require(result.maximumHitTests <= 40u, "a window of the largest layout reads a bounded number of caret boxes");
@@ -246,7 +246,7 @@ void TestRichCodeBlockVisibleRangeOfTheLargestLayouts()
         for (std::size_t line = 0u; text.size() + 2u <= Document::MaximumUnits; ++line)
             text += line % 3u == 0u ? L"x\n" : L"\n";
         const auto layout = Prepared(factory.get(), text, options);
-        const auto result = Sweep("65,536 units, multiplier", *layout, 6007u);
+        const auto result = Sweep("source-limit units, multiplier", *layout, 6007u);
         total.queries += result.queries;
         total.mismatches += result.mismatches;
         Require(result.maximumHitTests <= 40u, "a window of the largest multiplier layout reads a bounded number of caret boxes");
@@ -262,7 +262,7 @@ void TestRichCodeBlockVisibleRangeOfTheLargestLayouts()
         PreparedLayout layout;
         const auto status = Detail::PreparedLayoutAccess::PrepareSemantic(layout, factory.get(), input, options);
         Require(SUCCEEDED(status) && layout.Ready(), "the largest semantic display layout prepares");
-        const auto result = Sweep("131,072 semantic newlines", layout, 20011u);
+        const auto result = Sweep("semantic-limit newlines", layout, 20011u);
         total.queries += result.queries;
         total.mismatches += result.mismatches;
         Require(result.maximumHitTests <= 40u, "a window of the largest semantic layout reads a bounded number of caret boxes");

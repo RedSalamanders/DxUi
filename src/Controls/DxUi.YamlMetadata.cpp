@@ -1,5 +1,6 @@
 #include "DxUi.MarkdownMetadata.h"
 #include <DxUi/Failure.h>
+#include <DxUi/MarkdownSyntax.h>
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -141,7 +142,8 @@ bool FyText(fy_token* token, std::string_view& result)
     result = std::string_view(text, size);
     return true;
 }
-MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_t backendBudget)
+template <bool ReadSourceRanges = false>
+MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_t backendBudget, std::vector<MarkdownRange>* ranges = nullptr)
 {
     std::string source;
     if (! MetadataUtf8(text, source))
@@ -286,6 +288,20 @@ MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_
                 graph.pendingTag.assign(tagText);
             }
             graphIssue = graph.Add(map, sequence, plain, value);
+            if constexpr (ReadSourceRanges)
+            {
+                if (graphIssue != MetadataIssue::None)
+                    continue;
+                auto* token = scalar ? event.scalar.value : map ? event.mapping_start.mapping_start : event.sequence_start.sequence_start;
+                MarkdownRange range{0u, source.size()};
+                if (token)
+                    static_cast<void>(dxui_fy_guard_token_range(token, &range.first, &range.last));
+                if (budget.budget.exceeded)
+                    return MetadataIssue::Capacity;
+                if (range.first > range.last || range.last > source.size())
+                    return MetadataIssue::Invalid;
+                ranges->push_back(range);
+            }
         }
         if (graphIssue != MetadataIssue::None)
             return graphIssue;
@@ -296,6 +312,24 @@ MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_
     // final status, so a refused cleanup cannot accidentally publish success.
     owner.Close();
     return budget.budget.exceeded ? MetadataIssue::Capacity : issue;
+}
+
+// Only an explicit reader builds this byte index. Ordinary Markdown
+// validation keeps its existing node size and allocation path.
+std::vector<std::uint32_t> YamlByteOffsets(std::wstring_view text, std::size_t start)
+{
+    std::vector<std::uint32_t> offsets(0u);
+    offsets.reserve(text.size() + 1u);
+    for (std::size_t index = 0u; index < text.size();)
+    {
+        const auto scalar = static_cast<std::uint32_t>(text[index]);
+        const bool pair   = scalar >= 0xd800u && scalar <= 0xdbffu;
+        const auto bytes  = pair ? 4u : scalar < 0x80u ? 1u : scalar < 0x800u ? 2u : 3u;
+        offsets.insert(offsets.end(), bytes, static_cast<std::uint32_t>(start + index));
+        index += pair ? 2u : 1u;
+    }
+    offsets.push_back(static_cast<std::uint32_t>(start + text.size()));
+    return offsets;
 }
 
 bool YamlInteger(std::string_view input, std::string& out, MetadataIssue& issue)
@@ -654,3 +688,81 @@ MetadataIssue ValidateYamlMetadata(std::wstring_view text, std::size_t backendBu
     return graphIssue == MetadataIssue::None ? CheckYamlKeys(graph) : graphIssue;
 }
 } // namespace DxUi::RichText::Detail
+
+namespace DxUi::RichText
+{
+const YamlMetadataNode* YamlFrontMatter::Member(const YamlMetadataNode* mapping, std::wstring_view key) const noexcept
+{
+    if (! mapping || mapping->kind != YamlMetadataKind::Mapping)
+        return nullptr;
+    for (std::size_t index = 0u; index + 1u < mapping->children.size(); index += 2u)
+    {
+        const auto* name = Node(mapping->children[index]);
+        if (name && name->kind == YamlMetadataKind::String && name->scalar == key)
+            return Node(mapping->children[index + 1u]);
+    }
+    return nullptr;
+}
+
+SourceResult TryReadYamlFrontMatter(const MarkdownSyntax& syntax, std::optional<YamlFrontMatter>& output)
+{
+    const Failure::Scope scope;
+    const auto nodes   = syntax.Nodes();
+    const auto leading = nodes.empty() ? MarkdownNoNode : nodes[0].firstChild;
+    if (leading == MarkdownNoNode || nodes[leading].block.kind != MarkdownBlockKind::FrontMatter ||
+        nodes[leading].frontMatterKind != MarkdownFrontMatterKind::Yaml)
+    {
+        output.reset();
+        return SourceResult::Success;
+    }
+    const auto node = nodes[leading];
+    if (! node.block.closed)
+        return SourceResult::InvalidSource;
+    for (const auto diagnostic : syntax.Diagnostics())
+        if (diagnostic.node == leading)
+            return diagnostic.code == MarkdownDiagnosticCode::YamlFrontMatterCapacity ? SourceResult::CapacityExceeded : SourceResult::InvalidSource;
+    const auto text = syntax.SliceInBlock(node.block.content);
+    Detail::YamlGraph graph;
+    std::vector<MarkdownRange> ranges(0u);
+    const auto admitted = Detail::MakeYamlGraph<true>(text, graph, 4u * 1024u * 1024u, &ranges);
+    if (admitted != Detail::MetadataIssue::None)
+        return admitted == Detail::MetadataIssue::Capacity ? SourceResult::CapacityExceeded : SourceResult::InvalidSource;
+    const auto offsets = Detail::YamlByteOffsets(text, node.block.content.first);
+    YamlFrontMatter staged;
+    staged._source = node.block.source;
+    staged._nodes.reserve(graph.nodes.size());
+    for (std::size_t index = 0u; index < graph.nodes.size(); ++index)
+    {
+        const auto& input = *graph.nodes[index];
+        const auto range  = ranges[index];
+        YamlMetadataNode value{.source = {offsets[range.first], offsets[range.last]}, .scalar = std::wstring(0u, L' ')};
+        if (input.map)
+            value.kind = YamlMetadataKind::Mapping;
+        else if (input.sequence)
+            value.kind = YamlMetadataKind::Sequence;
+        else
+        {
+            Detail::MetadataIssue issue{};
+            const auto key = Detail::YamlScalarKey(input, issue);
+            if (issue != Detail::MetadataIssue::None || key.empty())
+                return issue == Detail::MetadataIssue::Capacity ? SourceResult::CapacityExceeded : SourceResult::InvalidSource;
+            switch (key.front())
+            {
+                case 's': value.kind = YamlMetadataKind::String; break;
+                case 'i': value.kind = YamlMetadataKind::Integer; break;
+                case 'f': value.kind = YamlMetadataKind::Real; break;
+                case 'b': value.kind = YamlMetadataKind::Boolean; break;
+                case 'n': value.kind = YamlMetadataKind::Null; break;
+                default: value.kind = YamlMetadataKind::Tagged; break;
+            }
+            const auto converted = TryDecodeUtf8(input.scalar, value.scalar);
+            if (converted != SourceResult::Success)
+                return converted;
+        }
+        value.children = std::move(graph.nodes[index]->children);
+        staged._nodes.push_back(std::move(value));
+    }
+    output = std::move(staged);
+    return SourceResult::Success;
+}
+} // namespace DxUi::RichText

@@ -12,7 +12,8 @@ enum dxui_fy_operation
     DXUI_FY_TOKEN_TEXT,
     DXUI_FY_TAG_NEXT,
     DXUI_FY_TAG_IS_DEFAULT,
-    DXUI_FY_SCALAR_STYLE
+    DXUI_FY_SCALAR_STYLE,
+    DXUI_FY_TOKEN_RANGE
 };
 
 typedef struct dxui_fy_command
@@ -26,6 +27,8 @@ typedef struct dxui_fy_command
     const char* text;
     size_t size;
     size_t* text_size;
+    size_t* first;
+    size_t* last;
     void** previous_tag;
     int status;
     enum fy_scalar_style style;
@@ -66,6 +69,18 @@ static __declspec(noinline) void dxui_fy_execute(dxui_fy_command* command)
         case DXUI_FY_TAG_NEXT: command->tag = fy_document_state_tag_directive_iterate(command->state, command->previous_tag); break;
         case DXUI_FY_TAG_IS_DEFAULT: command->status = fy_document_state_tag_is_default(command->state, command->tag); break;
         case DXUI_FY_SCALAR_STYLE: command->style = fy_token_scalar_style(command->token); break;
+        case DXUI_FY_TOKEN_RANGE:
+        {
+            const struct fy_mark* start = fy_token_start_mark(command->token);
+            const struct fy_mark* end   = fy_token_end_mark(command->token);
+            if (start && end)
+            {
+                *command->first = start->input_pos;
+                *command->last  = end->input_pos;
+                command->status = 1;
+            }
+            break;
+        }
         default: dxui_fy_fatal_contract();
     }
     budget->trap = previous;
@@ -146,4 +161,14 @@ enum fy_scalar_style dxui_fy_guard_scalar_style(struct fy_token* token)
     command.token           = token;
     dxui_fy_execute(&command);
     return command.style;
+}
+int dxui_fy_guard_token_range(struct fy_token* token, size_t* first, size_t* last)
+{
+    dxui_fy_command command = {0};
+    command.operation       = DXUI_FY_TOKEN_RANGE;
+    command.token           = token;
+    command.first           = first;
+    command.last            = last;
+    dxui_fy_execute(&command);
+    return command.status;
 }
