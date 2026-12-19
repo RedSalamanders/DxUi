@@ -10,10 +10,12 @@
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
 #pragma warning(pop)
 #include "Controls/DxUi.FramePacer.h"
+#include "Controls/DxUi.Internal.h"
 #include "GraphicsFixture.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/Trace.h"
+#include "Support/WindowMessages.h"
 #include "Support/WorkCounters.h"
 
 #include <d3d11.h>
@@ -28,6 +30,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <thread>
 #include <vector>
 
 #pragma comment(lib, "d3d11.lib")
@@ -1181,6 +1184,287 @@ void TestFramePacingDetachFuzz()
     PumpFor(100u);
     Require(fuzz.Delta().frame.pacerTeardownOrderViolations == 0u, "every chain was released after its wait was drained and its handle closed");
     std::cout << "    [W3.6] detach fuzz: " << fuzz.Delta().wakes.pacedFrame << " paced-frame messages, " << fuzz.Delta().frame.pacerStaleFrames << " stale\n";
+}
+
+namespace
+{
+using HostMode = DxUi::WindowHost::PresentationMode;
+
+// A shown native host on WARP or on the default adapter, with a probe, its first frame presented and nothing pending; with a
+// parent, a child window of it.
+struct ShownHost final
+{
+    ShownHost(HostMode mode, bool forceWarp, HWND parent = nullptr) : window(mode, forceWarp)
+    {
+        const HWND hwnd = window.Hwnd();
+        if (parent)
+        {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, static_cast<LONG_PTR>(WS_CHILD | WS_CLIPSIBLINGS));
+            SetParent(hwnd, parent);
+            SetWindowPos(hwnd, nullptr, 0, 0, 320, 200, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        auto root = std::make_unique<DxUi::Panel>();
+        probe     = root->AddChild<PaceProbe>();
+        probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 40.0f, 40.0f));
+        window.Host().SetRoot(std::move(root));
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        Require(window.Host().RenderInitialFrameForShow(), "the shown host renders its first frame");
+        PumpFor(100u);
+        Require(window.Host().DebugGetSwapChainSizeForTest().cx > 0, "the shown host presents through a swap chain");
+    }
+    ShownHost(const ShownHost&)            = delete;
+    ShownHost& operator=(const ShownHost&) = delete;
+    ShownHost(ShownHost&&)                 = delete;
+    ShownHost& operator=(ShownHost&&)      = delete;
+    ~ShownHost()                           = default;
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return window.Host();
+    }
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return window.Hwnd();
+    }
+    [[nodiscard]] LONG ChainWidth() noexcept
+    {
+        return Host().DebugGetSwapChainSizeForTest().cx;
+    }
+    // Arms a refused shrink: the resize-failure count then tells whether the hidden release asked DXGI to shrink the chain.
+    void ArmShrinkProbe() noexcept
+    {
+        Host().DebugSetNextSizeResourceFailureForTest(4u, DXGI_ERROR_INVALID_CALL);
+    }
+    void DisarmShrinkProbe() noexcept
+    {
+        Host().DebugSetNextSizeResourceFailureForTest(0u, S_OK);
+    }
+
+    AttachedHostWindow window;
+    PaceProbe* probe = nullptr;
+};
+
+// Dispatches the WindowHost.HiddenRelease messages queued for the window and returns how many there were.
+size_t DispatchHiddenReleases(HWND hwnd)
+{
+    const UINT message = DxUi::WndMsg::WindowHostHiddenRelease().value;
+    Require(message != 0u, "the hidden-release message is registered");
+    size_t count = 0u;
+    MSG queued{};
+    while (PeekMessageW(&queued, hwnd, message, message, PM_REMOVE) != FALSE)
+    {
+        static_cast<void>(DispatchMessageW(&queued));
+        ++count;
+    }
+    return count;
+}
+
+// The negative control (run alone, by name): DXUI_TEST_RELEASE_INSIDE_HIDE=1 releases inside the hide, as before the release
+// moved to the message the hide posts.
+[[nodiscard]] bool ReleaseInsideHideRequested()
+{
+    std::array<wchar_t, 4u> value{};
+    return GetEnvironmentVariableW(L"DXUI_TEST_RELEASE_INSIDE_HIDE", value.data(), static_cast<DWORD>(value.size())) != 0u && value[0] == L'1';
+}
+
+[[nodiscard]] bool DefaultAdapterIsHardware()
+{
+    wil::com_ptr<IDXGIFactory1> factory;
+    wil::com_ptr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 description{};
+    return SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))) && SUCCEEDED(factory->EnumAdapters1(0u, adapter.put())) &&
+           SUCCEEDED(adapter->GetDesc1(&description)) && ! DxUi::TestSupport::IsSoftwareAdapter(description);
+}
+
+// Runs the body on WARP and on the default hardware adapter, each on a clean thread of its own, with the hidden release at the
+// next message (or inside the hide for the negative control).
+void OnEachAdapter(const char* what, const std::function<void(bool forceWarp)>& body)
+{
+    const bool insideHide = ReleaseInsideHideRequested();
+    for (const bool forceWarp : {true, false})
+    {
+        if (! forceWarp && ! DefaultAdapterIsHardware())
+        {
+            std::cout << "    [CAPABILITY SKIP] " << what << ": no hardware adapter\n";
+            continue;
+        }
+        std::cout << "    [W9.2] " << what << " on " << (forceWarp ? "WARP" : "the default hardware adapter")
+                  << (insideHide ? ", released inside the hide (negative control)" : "") << '\n'
+                  << std::flush;
+        std::thread([&]
+        {
+            DxUi::SetHiddenReleaseAtNextMessageForTest(! insideHide);
+            const auto restore = wil::scope_exit([] { DxUi::SetHiddenReleaseAtNextMessageForTest(true); });
+            body(forceWarp);
+        }).join();
+    }
+}
+} // namespace
+
+// DestroyWindow hides a shown window before WM_DESTROY. On Windows 11 DXGI ends the process inside ResizeBuffers on an
+// HwndSwapChain whose window is being destroyed, so a hide shrinks the chain to 1x1 and releases it only at the message it
+// posts, which a destroyed window never receives. Shown windows are destroyed for real first, in both modes; then a shrink
+// failure armed before each step tells whether the shrink was asked for: a destroyed window releases without it, a plain hide
+// releases with it at its next message, and a show before that message keeps the chain. WARP and the default hardware adapter.
+void TestFramePacingDestroyWindowReleasesWithoutShrink()
+{
+    OnEachAdapter("destroy of a shown window",
+                  [](bool forceWarp)
+    {
+        for (const HostMode mode : {HostMode::HwndSwapChain, HostMode::CompositionSwapChain})
+        {
+            ShownHost destroyed(mode, forceWarp);
+            const HWND hwnd = destroyed.Hwnd();
+            Require(DestroyWindow(hwnd) != FALSE && destroyed.ChainWidth() == 0, "a shown window is destroyed for real and its chain released");
+        }
+        for (const HostMode mode : {HostMode::HwndSwapChain, HostMode::CompositionSwapChain})
+        {
+            {
+                ShownHost destroyed(mode, forceWarp);
+                const auto failures = destroyed.Host().DebugGetResizeFailureCount();
+                destroyed.ArmShrinkProbe();
+                Require(DestroyWindow(destroyed.Hwnd()) != FALSE, "the shown window is destroyed");
+                Require(destroyed.Host().DebugGetResizeFailureCount() == failures && destroyed.ChainWidth() == 0,
+                        "a window destroyed while shown releases its chain without a shrink");
+                destroyed.DisarmShrinkProbe();
+            }
+            {
+                ShownHost hidden(mode, forceWarp);
+                const auto failures = hidden.Host().DebugGetResizeFailureCount();
+                hidden.ArmShrinkProbe();
+                ShowWindow(hidden.Hwnd(), SW_HIDE);
+                Require(hidden.Host().DebugGetResizeFailureCount() == failures && hidden.ChainWidth() > 0,
+                        "a plain hide neither shrinks nor releases the chain inside the hide");
+                Require(DispatchHiddenReleases(hidden.Hwnd()) == 1u, "the hide posted one release");
+                Require(hidden.Host().DebugGetResizeFailureCount() == failures + 1u && hidden.ChainWidth() == 0,
+                        "at its next message the hide asks DXGI to shrink the chain, then releases it");
+            }
+            {
+                ShownHost shownAgain(mode, forceWarp);
+                const auto failures = shownAgain.Host().DebugGetResizeFailureCount();
+                const WorkCounterScope scope;
+                shownAgain.ArmShrinkProbe();
+                ShowWindow(shownAgain.Hwnd(), SW_HIDE);
+                ShowWindow(shownAgain.Hwnd(), SW_SHOWNOACTIVATE);
+                Require(DispatchHiddenReleases(shownAgain.Hwnd()) == 1u, "the hide posted one release");
+                Require(shownAgain.Host().DebugGetResizeFailureCount() == failures && shownAgain.ChainWidth() > 0 &&
+                            scope.Delta().memory.swapChainsReleasedUnseen == 0u,
+                        "a window shown again before the message keeps its chain");
+                shownAgain.DisarmShrinkProbe();
+                PumpFor(50u);
+                Require(shownAgain.ChainWidth() > 0, "the shown window still presents through its chain");
+            }
+        }
+    });
+}
+
+// The hidden release at the next message: a hide then a destroy without a message between (nothing shrinks, and the posted work
+// never runs), a hide then a detach (the message reaches no host), a hide then a show (nothing released), two hides in one
+// unseen spell (one message), a child host whose parent is destroyed, and a hide from inside a frame (the frame's end posts the
+// release; it runs at that message). Both modes, WARP and the default hardware adapter.
+void TestFramePacingHiddenReleaseAtNextMessage()
+{
+    OnEachAdapter("hidden release at the next message",
+                  [](bool forceWarp)
+    {
+        for (const HostMode mode : {HostMode::HwndSwapChain, HostMode::CompositionSwapChain})
+        {
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd     = window.Hwnd();
+                const auto failures = window.Host().DebugGetResizeFailureCount();
+                const WorkCounterScope scope;
+                window.ArmShrinkProbe();
+                ShowWindow(hwnd, SW_HIDE);
+                Require(window.Host().DebugGetResizeFailureCount() == failures && window.ChainWidth() > 0, "the hide releases nothing inside the hide");
+                Require(DestroyWindow(hwnd) != FALSE, "the hidden window is destroyed before its next message");
+                Require(window.Host().DebugGetResizeFailureCount() == failures && window.ChainWidth() == 0,
+                        "the window destroyed before its next message released its chain without a shrink");
+                window.DisarmShrinkProbe();
+                PumpFor(50u);
+                Require(scope.Delta().memory.swapChainsReleasedUnseen == 0u, "the release the hide posted never ran");
+            }
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd     = window.Hwnd();
+                const auto failures = window.Host().DebugGetResizeFailureCount();
+                const WorkCounterScope scope;
+                window.ArmShrinkProbe();
+                ShowWindow(hwnd, SW_HIDE);
+                window.Host().Detach();
+                Require(DispatchHiddenReleases(hwnd) == 1u, "the posted release is still queued after the detach");
+                Require(window.Host().DebugGetResizeFailureCount() == failures && scope.Delta().memory.swapChainsReleasedUnseen == 0u,
+                        "the release posted before a detach does nothing");
+                window.DisarmShrinkProbe();
+            }
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                PumpFor(50u);
+                Require(scope.Delta().memory.swapChainsReleasedUnseen == 0u && window.ChainWidth() > 0, "a hide then a show releases nothing");
+            }
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                ShowWindow(hwnd, SW_HIDE);
+                SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                Require(DispatchHiddenReleases(hwnd) == 1u, "two hides in one unseen spell post one release");
+                Require(scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0, "that release ran once");
+            }
+            for (const bool armed : {true, false})
+            {
+                wil::unique_hwnd parent(CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                                        L"STATIC",
+                                                        L"DxUiTestsParent",
+                                                        WS_POPUP,
+                                                        -32000,
+                                                        -32000,
+                                                        400,
+                                                        300,
+                                                        nullptr,
+                                                        nullptr,
+                                                        GetModuleHandleW(nullptr),
+                                                        nullptr));
+                Require(parent != nullptr, "the parent window is created");
+                ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+                ShownHost child(mode, forceWarp, parent.get());
+                const HWND hwnd     = child.Hwnd();
+                const auto failures = child.Host().DebugGetResizeFailureCount();
+                if (armed)
+                    child.ArmShrinkProbe();
+                Require(DestroyWindow(parent.release()) != FALSE, "the shown parent is destroyed");
+                Require(IsWindow(hwnd) == FALSE && child.ChainWidth() == 0, "the child host's window is destroyed with it and its chain released");
+                Require(! armed || child.Host().DebugGetResizeFailureCount() == failures, "the child host released its chain without a shrink");
+                child.DisarmShrinkProbe();
+            }
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd     = window.Hwnd();
+                const auto failures = window.Host().DebugGetResizeFailureCount();
+                bool hidInPaint     = false;
+                window.ArmShrinkProbe();
+                window.probe->onPaint = [&]
+                {
+                    ShowWindow(hwnd, SW_HIDE);
+                    hidInPaint = true;
+                };
+                window.probe->Repaint(window.Host());
+                // Stops right after the message whose frame hid the window: the frame has ended, its posted release is queued.
+                Require(PumpUntil(30'000u, [&] { return hidInPaint; }), "a frame hides its window from a control's Paint");
+                Require(window.Host().DebugGetResizeFailureCount() == failures && window.ChainWidth() > 0,
+                        "the end of the frame releases nothing: it posts the release");
+                Require(DispatchHiddenReleases(hwnd) == 1u, "the end of the frame posted one release");
+                Require(window.Host().DebugGetResizeFailureCount() == failures + 1u && window.ChainWidth() == 0,
+                        "the release runs at the message the end of the frame posted");
+            }
+        }
+    });
 }
 
 // Hardware only: FX11's transitions animate through paced frames on the default hardware adapter, and every paced frame's

@@ -18,11 +18,13 @@
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/WindowMessages.h"
 #include "Support/WorkCounters.h"
 
 #include <crtdbg.h>
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <functional>
 #include <iostream>
@@ -261,6 +263,12 @@ void OnCleanThread(const std::function<void()>& body)
     std::thread thread([&]
     {
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        // The paired baseline of the hidden release at the next message: DXUI_TEST_RELEASE_INSIDE_HIDE=1 releases inside the hide.
+        std::array<wchar_t, 4u> inside{};
+        const bool insideHide =
+            GetEnvironmentVariableW(L"DXUI_TEST_RELEASE_INSIDE_HIDE", inside.data(), static_cast<DWORD>(inside.size())) != 0u && inside[0] == L'1';
+        DxUi::SetHiddenReleaseAtNextMessageForTest(! insideHide);
+        const auto restore = wil::scope_exit([] { DxUi::SetHiddenReleaseAtNextMessageForTest(true); });
         body();
     });
     thread.join();
@@ -555,6 +563,7 @@ void TestVideoMemoryRestoreToAnotherSize()
         OnCleanThread([&]
         {
             Application application(mode, true, SIZE{800, 600});
+            const UINT dpiBefore = GetDpiForWindow(application.Hwnd());
             application.Minimize();
             WINDOWPLACEMENT placement{};
             placement.length = sizeof(placement);
@@ -568,7 +577,35 @@ void TestVideoMemoryRestoreToAnotherSize()
             RECT client{};
             GetClientRect(application.Hwnd(), &client);
             const SIZE chain = application.Host().DebugGetSwapChainSizeForTest();
-            Require(client.right == 960 && client.bottom == 690, "the window is restored at its new size");
+            // What the system made of the asked placement. SetWindowPlacement brings a window placed off screen onto a monitor; on
+            // a desktop whose monitors have different scales that monitor can have another DPI than the one the window was made
+            // at, and the window is then scaled with it (seen: 960 x 690 asked at 144 DPI, 639 x 458 given at 96). The exact
+            // size is required where the DPI did not change; elsewhere the size must be another one than before the minimize.
+            RECT outer{};
+            GetWindowRect(application.Hwnd(), &outer);
+            const UINT dpiAfter = GetDpiForWindow(application.Hwnd());
+            std::cout << std::format("  [VIDEO] {} restore to another size: asked ({},{})-({},{}), restored at ({},{})-({},{}), client {}x{}, "
+                                     "chain {}x{}, DPI {} then {}\n",
+                                     ModeName(mode),
+                                     placement.rcNormalPosition.left,
+                                     placement.rcNormalPosition.top,
+                                     placement.rcNormalPosition.right,
+                                     placement.rcNormalPosition.bottom,
+                                     outer.left,
+                                     outer.top,
+                                     outer.right,
+                                     outer.bottom,
+                                     client.right,
+                                     client.bottom,
+                                     chain.cx,
+                                     chain.cy,
+                                     dpiBefore,
+                                     dpiAfter);
+            if (dpiAfter == dpiBefore)
+                Require(client.right == 960 && client.bottom == 690, "the window is restored at its new size");
+            else
+                Require(client.right > 0 && client.bottom > 0 && (client.right != 800 || client.bottom != 600),
+                        "the window is restored at another size on a monitor of another DPI");
             Require(chain.cx == client.right && chain.cy == client.bottom, "the restored chain has the new client size");
             const PresentedWindowImage expected = application.ExpectedImage();
             RequireWholeFrameShown(application, expected, "the frame at the new size is whole");
@@ -1433,11 +1470,26 @@ struct TransitionCounters
         "released {} trims {} clears {} flushes {} chains {}", counters.released, counters.trims, counters.clears, counters.flushes, counters.chains);
 }
 
-// Runs one transition on the application's window and compares its counters with the contract's.
+// A hide releases at the WindowHost.HiddenRelease message it posts. The negative control (run alone, by name):
+// DXUI_TEST_DROP_HIDDEN_RELEASE=1 removes that message before it is dispatched, so a hide releases nothing.
+void DropHiddenReleasesIfAsked(HWND hwnd)
+{
+    std::array<wchar_t, 4u> value{};
+    if (GetEnvironmentVariableW(L"DXUI_TEST_DROP_HIDDEN_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 0u || value[0] != L'1')
+        return;
+    const UINT message = DxUi::WndMsg::WindowHostHiddenRelease().value;
+    MSG dropped{};
+    while (message != 0u && PeekMessageW(&dropped, hwnd, message, message, PM_REMOVE) != FALSE)
+        std::cout << "  [TRANSITION] negative control: the hidden release message is dropped\n";
+}
+
+// Runs one transition on the application's window and compares its counters with the contract's. The pump after it
+// dispatches the release a hide posts.
 void RunTransition(Application& application, const char* what, const std::function<void()>& transition, const TransitionCounters& expected, int& mismatches)
 {
     const WorkCounterScope scope;
     transition();
+    DropHiddenReleasesIfAsked(application.Hwnd());
     application.Pump();
     const WorkCounters work = scope.Delta();
     const TransitionCounters actual{

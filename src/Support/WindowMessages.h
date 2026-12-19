@@ -63,6 +63,15 @@ struct RegisteredMessage final
     return message;
 }
 
+// Posted by a native host whose own window was hidden (W9.2): its dispatch releases the hidden window's video memory, if the
+// host is still attached and the window still hidden. A window DestroyWindow hides is destroyed before it can receive it.
+// wParam is the request's identity, never reused; lParam is 0. It carries no payload.
+[[nodiscard]] inline RegisteredMessage WindowHostHiddenRelease() noexcept
+{
+    static const RegisteredMessage message = Register(L"RedSalamanders.DxUi.WindowHost.HiddenRelease.v1");
+    return message;
+}
+
 // Sent by ShutdownAllWindowHostsForProcessExit to detach a host on its own thread.
 [[nodiscard]] inline RegisteredMessage WindowHostProcessExitDetach() noexcept
 {
