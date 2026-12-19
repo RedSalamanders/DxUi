@@ -268,7 +268,10 @@ AdvanceAnimation marks the view dirty only through control invalidation. Every `
 invalidates its host: an indeterminate progress bar on every tick, a caret only when its blink phase flips, a
 transition on every tick including the one that settles it, tooltip show/hide, and grid/tree/menu animation. An
 idle tick therefore leaves a clean prepared view clean and causes no raster work. Hosts check NeedsPreparation after
-ticking; an unconditional Prepare of a clean view still returns S_FALSE.
+ticking; an unconditional Prepare of a clean view still returns S_FALSE. The wake that tells a sleeping application the
+schedule needs it (rule 5 below) asks for a frame and marks no region of the paint: the frame after a motion starts from
+idle repaints what its ticks invalidate, as the motion's later frames do, and one whose ticks invalidate nothing paints
+no pixel.
 
 **Animation request.** API revision 6 publishes the host's [frame schedule](Rendering_Win32Host.md#frame-schedule) as
 `EmbeddedAnimationRequest GetAnimationRequest() const noexcept` and `EmbeddedAnimationRequest AdvanceAnimation(uint64_t

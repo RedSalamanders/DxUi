@@ -14,6 +14,8 @@
 #include "Support.Tests.ControlMotionRows.h"
 #include "Support.Tests.PerformanceCapture.h"
 #include "Support/AnimationDispatcher.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/WorkCounters.h"
 
 #include <array>
 #include <fstream>
@@ -550,6 +552,105 @@ void TestControlMotionCatalogOnWindowHostDark()
 void TestControlMotionCatalogOnWindowHostHighContrast()
 {
     RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast");
+}
+
+// The window host's counterpart of the embedded host's motion from rest (Embedded.Tests.SelectionMotion.h): a motion begun from
+// rest on an HwndSwapChain window subscribes to the dispatcher and marks no region of its own, so its first frame repaints the
+// mover only, as its later frames do: a control far from the mover is not painted and no frame is presented whole.
+void TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost()
+{
+    using namespace ControlMotionCatalog;
+    std::vector<std::string> failures;
+    // Counts the paints of one control (the paint observer test hook).
+    struct PaintCount final
+    {
+        const DxUi::Control* target = nullptr;
+        size_t paints               = 0u;
+        static void Observe(const DxUi::Control& control, void* context) noexcept
+        {
+            auto* const count = static_cast<PaintCount*>(context);
+            count->paints += &control == count->target ? 1u : 0u;
+        }
+    };
+    const auto settle = [](Scene& scene, size_t frames)
+    {
+        for (size_t frame = 0u; frame < frames; ++frame)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "motion from rest window frame");
+        }
+    };
+    const auto fromRest = [&](const char* name, Scene& scene, const DxUi::Control& distant, auto&& change)
+    {
+        Require(! static_cast<DxUi::WindowHost&>(scene.port->Controls()).DebugHasActiveAnimationSubscription(),
+                "the settled window asks for nothing before the change");
+        change();
+        Require(static_cast<DxUi::WindowHost&>(scene.port->Controls()).DebugHasActiveAnimationSubscription(), "the change asks for frames");
+        PaintCount farPaints{&distant, 0u};
+        DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &farPaints);
+        DxUi::Detail::FrameWork first{};
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            settle(scene, 1u);
+            first = scope.Delta().frame;
+        }
+        const size_t firstFar = farPaints.paints;
+        farPaints.paints      = 0u;
+        DxUi::Detail::FrameWork later{};
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            settle(scene, 60u);
+            later = scope.Delta().frame;
+        }
+        DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+        std::cout << "  " << name << " from rest on the window host: first frame presents " << first.presents << " (" << first.presentsPartial
+                  << " partial), invalidations " << first.invalidations << ", far control paints " << firstFar << "; later frames presents " << later.presents
+                  << " (" << later.presentsPartial << " partial), far control paints " << farPaints.paints << '\n';
+        if (first.presents == 0u || first.presents != first.presentsPartial)
+            failures.push_back(std::string(name) + ": the first frame presents the whole window");
+        if (firstFar != 0u || farPaints.paints != 0u)
+            failures.push_back(std::string(name) + ": a frame of the motion paints a control far from the mover");
+        Require(! static_cast<DxUi::WindowHost&>(scene.port->Controls()).DebugHasActiveAnimationSubscription(), "the landed motion asks for nothing again");
+    };
+    // A Button's hover fade, beside a far button.
+    {
+        Scene scene;
+        scene.port = std::make_unique<WindowCatalogPort>();
+        SetReducedMotion(scene, false);
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* const mover = root->AddChild<DxUi::Button>(L"Near");
+        auto* const other = root->AddChild<DxUi::Button>(L"Far");
+        mover->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+        other->SetBounds(D2D1::RectF(180.0f, 90.0f, 290.0f, 120.0f));
+        scene.control = mover;
+        scene.centre  = D2D1::Point2F(90.0f, 28.0f);
+        scene.port->Controls().SetRoot(std::move(root));
+        settle(scene, 61u);
+        // Not a focus ring fade: a focus change itself repaints the whole view (ControlHost::SetFocusControl), with or without
+        // motion.
+        fromRest("Button hover fade", scene, *other, [&] { Hover(scene, true); });
+    }
+    // A TabControl's selection slide, beside a far button outside the tab control.
+    {
+        Scene scene;
+        scene.port = std::make_unique<WindowCatalogPort>();
+        SetReducedMotion(scene, false);
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* const tabs  = root->AddChild<DxUi::TabControl>();
+        auto* const other = root->AddChild<DxUi::Button>(L"Far");
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"A longer title"));
+        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Six"));
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 290.0f, 70.0f));
+        other->SetBounds(D2D1::RectF(180.0f, 90.0f, 290.0f, 120.0f));
+        scene.control = tabs;
+        scene.port->Controls().SetRoot(std::move(root));
+        settle(scene, 61u);
+        fromRest("TabControl selection slide", scene, *other, [&] { tabs->SetSelectedIndex(2u); });
+    }
+    for (const std::string& failure : failures)
+        std::cout << "  FAIL " << failure << '\n';
+    Require(failures.empty(), "a motion begun from rest on a window host repaints the mover only, on its first frame as on the later ones");
 }
 
 void TestButtonReducedMotionSnapsInteractionAnimation()
@@ -2082,6 +2183,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight);
     DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark);
     DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast);
+    DXUI_RUN_TEST(TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost);
     RunMenuSliderMotionTests();
     DXUI_RUN_TEST(TestSliderHoverAndPressAnimationRequestsTicksUntilSettled);
     DXUI_RUN_TEST(TestSliderTouchDragShowsTouchHaloUntilItEnds);

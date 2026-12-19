@@ -3165,9 +3165,10 @@ void ControlHost::OnFrameScheduleChanged() noexcept
                 _animationTimelineRebase = true;
             _embeddedPublishedWake = wake;
             // The wake changes nothing UI Automation reads (what moves declares its own repaint): declared, so a motion
-            // that starts from idle (a wheel notch's spring) keeps the next publication incremental (W5.7 re-review).
+            // that starts from idle (a wheel notch's spring) keeps the next publication incremental (W5.7 re-review). For the
+            // same reason it asks for a frame without marking a region: the whole view is not repainted for a motion's start.
             const AttestedInvalidation wakeOnly(this);
-            Invalidate();
+            RequestRegionFrame();
         }
         else if (wake.kind == FrameScheduleWake::Kind::None)
             // Emptied outside a wake (a cancel, a forgotten control): the next request is a new start that rebases the

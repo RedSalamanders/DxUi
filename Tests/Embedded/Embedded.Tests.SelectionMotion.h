@@ -961,6 +961,143 @@ inline bool TestTabControlDragRepaintsTheHeaderBandOnly(GraphicsFixture& gpu)
     return held;
 }
 
+// A motion begun from rest wakes the application for a frame and marks no region of its own: the first frame repaints what the
+// change itself declared (the mover), not the whole view, and a control far from the mover is not painted. The motion's later
+// frames and its landing are unchanged: the value lands and the view asks for nothing again. A wake whose tick declares
+// nothing (one tick asked of a settled control) ticks and paints nothing.
+inline bool TestMotionFromRestRepaintsTheMoverOnly(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  motion from rest: " << what << '\n';
+            held = false;
+        }
+    };
+    // A view of kTabsWidth by kTabsHeight with `make`'s controls, settled and presented, asking for nothing.
+    const auto build = [&](Scene& scene, auto&& make)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "motion from rest graphics");
+        scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+        Hr(ControlMotionCatalog::View(scene).Attach(std::move(graphics), StoppedTestClock()), "motion from rest attach");
+        ControlMotionCatalog::SetReducedMotion(scene, false);
+        auto root = std::make_unique<DxUi::Panel>();
+        make(*root);
+        ControlMotionCatalog::View(scene).Controls().SetRoot(std::move(root));
+        Hr(ControlMotionCatalog::View(scene).Prepare(kTabsWidth, kTabsHeight), "motion from rest prepare");
+        static_cast<void>(ControlMotionCatalog::View(scene).AdvanceAnimation(scene.clockMs));
+        TabsFrames(scene, 60u);
+    };
+    const auto idle = [](Scene& scene) noexcept
+    { return ControlMotionCatalog::View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None; };
+    // From rest, `change` starts a motion; the first frame after it, then the frames until it lands.
+    const auto fromRest = [&](const char* name, Scene& scene, const DxUi::Control& distant, auto&& change, auto&& landed)
+    {
+        require(idle(scene), "the settled view asks for nothing before the change");
+        change();
+        require(! idle(scene), "the change asks the application for frames");
+        PaintCount farPaints{&distant, 0u};
+        const uint64_t fullBefore   = DxUi::Detail::Work().frame.paintRegionFull;
+        const uint64_t pixelsBefore = DxUi::Detail::Work().frame.pixelsPainted;
+        DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &farPaints);
+        TabsFrames(scene, 1u);
+        const uint64_t firstFull   = DxUi::Detail::Work().frame.paintRegionFull - fullBefore;
+        const uint64_t firstPixels = DxUi::Detail::Work().frame.pixelsPainted - pixelsBefore;
+        const size_t firstFar      = farPaints.paints;
+        farPaints.paints           = 0u;
+        TabsFrames(scene, 60u);
+        DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+        std::cout << "  " << name << " from rest: first frame whole-region frames " << firstFull << ", pixels " << firstPixels << " of "
+                  << kTabsWidth * kTabsHeight << ", far control paints " << firstFar << "; later frames whole-region frames "
+                  << DxUi::Detail::Work().frame.paintRegionFull - fullBefore - firstFull << ", far control paints " << farPaints.paints << '\n';
+        require(firstFull == 0u && firstPixels < uint64_t{kTabsWidth} * kTabsHeight, "the first frame is not a whole-region frame");
+        require(firstFar == 0u, "the first frame does not paint a control far from the mover");
+        require(DxUi::Detail::Work().frame.paintRegionFull == fullBefore + firstFull && farPaints.paints == 0u, "the later frames repaint the mover only");
+        require(landed(), "the motion lands on its value");
+        require(idle(scene), "the landed motion asks for nothing again");
+    };
+
+    // A TabControl's selection slide (SetSelectedIndex), the header band and its page beside a control outside the tab control.
+    {
+        Scene scene;
+        DxUi::TabControl* tabs = nullptr;
+        DxUi::Button* distant  = nullptr;
+        build(scene,
+              [&](DxUi::Panel& root)
+        {
+            tabs = root.AddChild<DxUi::TabControl>();
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"A much longer title"));
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Six"));
+            // Under half the view: a region over half of it is repainted whole by rule (PaintExtentAccess), whatever asked.
+            tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kTabsWidth), 56.0f));
+            distant = root.AddChild<DxUi::Button>(L"Far");
+            distant->SetBounds(D2D1::RectF(220.0f, 80.0f, 380.0f, 110.0f));
+        });
+        scene.control = tabs;
+        fromRest("TabControl selection slide",
+                 scene,
+                 *distant,
+                 [&] { tabs->SetSelectedIndex(2u); },
+                 [&]
+        {
+            const D2D1_RECT_F indicator = tabs->DebugGetSelectionIndicatorRect();
+            const D2D1_RECT_F tab2      = tabs->DebugGetTabRect(2u);
+            return std::fabs(indicator.left - tab2.left) <= 1e-3f && std::fabs(indicator.right - tab2.right) <= 1e-3f;
+        });
+    }
+    // A Button's hover fade in and out, beside a far button.
+    {
+        Scene scene;
+        DxUi::Button* mover   = nullptr;
+        DxUi::Button* distant = nullptr;
+        build(scene,
+              [&](DxUi::Panel& root)
+        {
+            mover = root.AddChild<DxUi::Button>(L"Near");
+            mover->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+            distant = root.AddChild<DxUi::Button>(L"Far");
+            distant->SetBounds(D2D1::RectF(220.0f, 80.0f, 380.0f, 110.0f));
+        });
+        scene.control = mover;
+        scene.centre  = D2D1::Point2F(90.0f, 28.0f);
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        const auto landedNear                     = [&]
+        {
+            const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*mover);
+            return started && (started->scalar == nullptr || started->scalar->IsAtRest());
+        };
+        // Not a focus ring fade: a focus change itself repaints the whole view (ControlHost::SetFocusControl), with or without
+        // motion, on both hosts.
+        fromRest("Button hover fade", scene, *distant, [&] { ControlMotionCatalog::Hover(scene, true); }, landedNear);
+        require(mover->IsHovered(), "the button is hovered");
+        probe.Clear();
+        fromRest("Button hover fade out", scene, *distant, [&] { ControlMotionCatalog::Hover(scene, false); }, landedNear);
+        require(! mover->IsHovered(), "the button is no longer hovered");
+        DxUi::Detail::InstallMotionProbe(previous);
+
+        // A wake whose tick declares nothing: one tick asked of the settled far button runs, and nothing is painted.
+        require(idle(scene), "the settled view asks for nothing before the single tick");
+        DxUi::MotionScheduleAccess::RequestOnce(ControlMotionCatalog::View(scene).Controls(), *distant);
+        require(! idle(scene), "one tick asked of a settled control asks the application for a frame");
+        const uint64_t ticksBefore  = DxUi::Detail::Work().frame.tickCalls;
+        const uint64_t fullBefore   = DxUi::Detail::Work().frame.paintRegionFull;
+        const uint64_t pixelsBefore = DxUi::Detail::Work().frame.pixelsPainted;
+        TabsFrames(scene, 1u);
+        const uint64_t pixels = DxUi::Detail::Work().frame.pixelsPainted - pixelsBefore;
+        std::cout << "  single tick from rest: ticks " << DxUi::Detail::Work().frame.tickCalls - ticksBefore << ", whole-region frames "
+                  << DxUi::Detail::Work().frame.paintRegionFull - fullBefore << ", pixels " << pixels << '\n';
+        require(DxUi::Detail::Work().frame.tickCalls > ticksBefore, "the frame after the wake runs the tick");
+        require(DxUi::Detail::Work().frame.paintRegionFull == fullBefore && pixels == 0u, "a tick that declares nothing paints nothing");
+        require(idle(scene), "after the single tick the view asks for nothing again");
+    }
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -979,6 +1116,8 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestSliderMouseAfterTouchKeepsTheShownLook(gpu), "W5.4 Slider: a mouse after a touch retargets to the hover look from the look shown (fixes 2, L1)");
     Check(TestHiddenPanelProgressSweepIsNotTicked(gpu), "W5.4: an indeterminate ProgressBar in a hidden panel is not ticked, and sweeps again once shown");
     Check(TestRequestOnceKeepsMotionTags(gpu), "W5.4: RequestOnce keeps the motion tags of the control's request (fixes 2, L3)");
+    Check(TestMotionFromRestRepaintsTheMoverOnly(gpu),
+          "a motion begun from rest wakes the application without repainting the whole view, on its first frame as on the later ones");
     Check(TestTabControlDragRepaintsTheHeaderBandOnly(gpu),
           "W5.9 TabControl: a reorder drag repaints the header band only and only on a slot change; a DPI change ends it with the order unchanged");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
