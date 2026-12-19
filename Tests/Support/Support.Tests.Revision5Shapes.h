@@ -78,6 +78,7 @@ struct Element
     MarkdownTask task{};
     MarkdownAlignment alignment{};
     bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
+    CalloutTone calloutTone{};
     std::size_t rows{}, columns{};
     unsigned imageWidth{}, imageHeight{};
     std::wstring name, destination, title;
@@ -212,6 +213,7 @@ inline Semantic Flatten(const SemanticDocument& document)
         copy.nativeHtml         = element.nativeHtml;
         copy.wiki               = element.wiki;
         copy.disclosureExpanded = element.disclosureExpanded;
+        copy.calloutTone        = element.calloutTone;
         copy.rows               = element.rows;
         copy.columns            = element.columns;
         copy.imageWidth         = element.imageWidth;
@@ -397,6 +399,7 @@ inline std::uint64_t Hash(const Semantic& document) noexcept
         digest.Value(element.nativeHtml);
         digest.Value(element.wiki);
         digest.Value(element.disclosureExpanded);
+        digest.Value(element.calloutTone);
         digest.Value(element.rows);
         digest.Value(element.columns);
         digest.Value(element.imageWidth);

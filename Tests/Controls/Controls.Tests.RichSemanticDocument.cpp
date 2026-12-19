@@ -2200,8 +2200,8 @@ static_assert(Twin<decltype(E::role), decltype(SemanticElement::role)> && Twin<d
                   Twin<decltype(E::tableHeader), decltype(SemanticElement::tableHeader)> &&
                   Twin<decltype(E::nativeHtml), decltype(SemanticElement::nativeHtml)> && Twin<decltype(E::wiki), decltype(SemanticElement::wiki)> &&
                   Twin<decltype(E::disclosureExpanded), decltype(SemanticElement::disclosureExpanded)> &&
-                  Twin<decltype(E::rows), decltype(SemanticElement::rows)> && Twin<decltype(E::columns), decltype(SemanticElement::columns)> &&
-                  Twin<decltype(E::imageWidth), decltype(SemanticElement::imageWidth)> &&
+                  Twin<decltype(E::calloutTone), decltype(SemanticElement::calloutTone)> && Twin<decltype(E::rows), decltype(SemanticElement::rows)> &&
+                  Twin<decltype(E::columns), decltype(SemanticElement::columns)> && Twin<decltype(E::imageWidth), decltype(SemanticElement::imageWidth)> &&
                   Twin<decltype(E::imageHeight), decltype(SemanticElement::imageHeight)> && Twin<decltype(E::name), decltype(SemanticElement::name)> &&
                   Twin<decltype(E::destination), decltype(SemanticElement::destination)> && Twin<decltype(E::title), decltype(SemanticElement::title)>,
               "every SemanticElement field has its revision-5 twin");
@@ -2209,7 +2209,7 @@ static_assert(Twin<decltype(H::element), decltype(SemanticHeading::element)> && 
                   Twin<decltype(H::source), decltype(SemanticHeading::source)> && Twin<decltype(H::target), decltype(SemanticHeading::target)> &&
                   Twin<decltype(H::name), decltype(SemanticHeading::name)> && Twin<decltype(H::slug), decltype(SemanticHeading::slug)>,
               "every SemanticHeading field has its revision-5 twin");
-static_assert(FieldCount<SemanticElement>() == 23u && FieldCount<E>() == 23u, "SemanticElement has no field without a twin");
+static_assert(FieldCount<SemanticElement>() == 24u && FieldCount<E>() == 24u, "SemanticElement has no field without a twin");
 static_assert(FieldCount<SemanticHeading>() == 6u && FieldCount<H>() == 6u, "SemanticHeading has no field without a twin");
 } // namespace Revision5FieldChecks
 void TestRevision5ShapesReadEveryPublishedValue()
@@ -2264,7 +2264,7 @@ void TestRevision5ShapesReadEveryPublishedValue()
         const auto& b = document->Elements()[index];
         Require(a.role == b.role && a.source == b.source && a.display == b.display && a.parent == b.parent && a.firstChild == b.firstChild &&
                     a.nextSibling == b.nextSibling && a.syntaxNode == b.syntaxNode && a.blockIdentity == b.blockIdentity && a.name == b.name &&
-                    a.destination == b.destination && a.title == b.title && a.rows == b.rows && a.columns == b.columns,
+                    a.destination == b.destination && a.title == b.title && a.rows == b.rows && a.columns == b.columns && a.calloutTone == b.calloutTone,
                 "a flattened element reads its element");
     }
     // The digest sees a change of one unit of one string.
@@ -2273,6 +2273,46 @@ void TestRevision5ShapesReadEveryPublishedValue()
     changed.elements.back().name += L'x';
     Require(Revision5Shapes::Hash(changed) != Revision5Shapes::Hash(shape) && Revision5Shapes::Hash(*document) == Revision5Shapes::Hash(shape),
             "the digest covers element names and reproduces itself");
+}
+void TestRichPaperCitationFigureAndSectionNote()
+{
+    using namespace DxUi::RichText;
+    constexpr std::wstring_view source = L"## Findings\n\nSee \\ref:{fig:trace} for @maier_2025 and [@maier_2025].[^1]\n\n"
+                                         L"![Vector trace \\label{fig:trace}](<trace.svg>)\n\n"
+                                         L"> [!NOTE]\n> Repeat it.\n\n> [!INFO]\n> Record it.\n\n"
+                                         L"> [!WARNING]\n> Watch it.\n\n> [!STOP]\n> End the trial.\n\n"
+                                         L"## Discussion\n\n`@maier_2025` is literal, as is \\@maier_2025.\n\n[^1]: The note belongs to Findings.\n";
+    const auto syntax                  = RichSemanticDocumentTests::Parse(source, MarkdownProfile::RichMarkdown);
+    auto heading                       = std::make_shared<PaperHeading>();
+    heading->citationStyle             = PaperCitationStyle::Apa;
+    heading->appendReferences          = true;
+    heading->references                = std::make_shared<const std::vector<PaperReference>>(
+        std::initializer_list<PaperReference>{{L"maier_2025", L"Maier", L"2025", L"Maier, K. (2025). Vector traces."}});
+    SemanticBuilder builder;
+    builder.SetPaperHeading(heading);
+    builder.Begin(syntax);
+    const auto result  = RichSemanticDocumentTests::Complete(builder, *syntax);
+    const auto display = result->Map().Display();
+    Require(display.find(L"See Figure 1 for Maier (2025) and (Maier, 2025).") != display.npos && display.find(L"Figure 1. Vector trace") != display.npos &&
+                display.find(L"Maier, K. (2025). Vector traces.") != display.npos,
+            "manuscript projections render either citation form, a numbered figure and one bibliography entry");
+    Require(display.find(L"The note belongs to Findings.") < display.find(L"Discussion") &&
+                display.find(L"@maier_2025 is literal, as is @maier_2025.") != display.npos,
+            "section footnotes and escaped or code citation literals retain their semantic ownership");
+    const auto elements = result->Elements();
+    const auto link     = std::ranges::find(elements, std::wstring_view(L"Figure 1"), &SemanticElement::name);
+    const auto image    = std::ranges::find(elements, SemanticRole::Image, &SemanticElement::role);
+    Require(link != elements.end() && image != elements.end() && image->name == L"Vector trace" &&
+                result->NavigationTarget(static_cast<std::size_t>(link - elements.begin())) == image->source,
+            "the cross-reference navigates to the exact authored figure span");
+    std::vector<CalloutTone> tones;
+    for (const auto& element : elements)
+        if (element.role == SemanticRole::Callout)
+            tones.push_back(element.calloutTone);
+    Require(tones == std::vector{CalloutTone::Note, CalloutTone::Information, CalloutTone::Warning, CalloutTone::Stop} &&
+                display.find(L"\u24d8 Information") != display.npos,
+            "retained callout elements carry the four statuses in source order");
+    RichSemanticDocumentTests::CheckGraph(*result);
 }
 namespace
 {
@@ -2755,6 +2795,7 @@ void RunRichSemanticDocumentTests()
     DXUI_RUN_TEST(TestSemanticRecordMemberReferencesOutliveTheExpression);
     DXUI_RUN_TEST(TestMarkdownSliceInBlockCoversEveryOwnRange);
     DXUI_RUN_TEST(TestRevision5ShapesReadEveryPublishedValue);
+    DXUI_RUN_TEST(TestRichPaperCitationFigureAndSectionNote);
     DXUI_RUN_TEST(TestRichSemanticCalloutBodyLiteralHtml);
     DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1Rich);
     DXUI_RUN_TEST(TestSemanticProjectionEditFuzzSeed1RichOptional);

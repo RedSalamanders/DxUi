@@ -113,8 +113,8 @@ inline bool SameElement(const Revision5Shapes::Element& a, const Revision5Shapes
     return a.role == b.role && a.source == b.source && a.display == b.display && a.taskMarker == b.taskMarker && a.parent == b.parent &&
            a.firstChild == b.firstChild && a.nextSibling == b.nextSibling && a.blockIdentity == b.blockIdentity && a.syntaxNode == b.syntaxNode &&
            a.heading == b.heading && a.task == b.task && a.alignment == b.alignment && a.tableHeader == b.tableHeader && a.nativeHtml == b.nativeHtml &&
-           a.wiki == b.wiki && a.disclosureExpanded == b.disclosureExpanded && a.rows == b.rows && a.columns == b.columns && a.imageWidth == b.imageWidth &&
-           a.imageHeight == b.imageHeight && a.name == b.name && a.destination == b.destination && a.title == b.title;
+           a.wiki == b.wiki && a.disclosureExpanded == b.disclosureExpanded && a.calloutTone == b.calloutTone && a.rows == b.rows && a.columns == b.columns &&
+           a.imageWidth == b.imageWidth && a.imageHeight == b.imageHeight && a.name == b.name && a.destination == b.destination && a.title == b.title;
 }
 inline bool SameParagraph(const SemanticParagraph& a, const SemanticParagraph& b) noexcept
 {

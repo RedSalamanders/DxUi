@@ -6,6 +6,8 @@
 #include <DxUi/RichImage.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <cstring>
 #include <shlwapi.h>
 #include <wil/com.h>
@@ -381,16 +383,85 @@ public:
     }
 };
 } // namespace Detail
+namespace
+{
+float SvgLength(std::wstring_view value) noexcept
+{
+    if (value.empty() || value.size() >= 48u)
+        return 0.f;
+    std::array<char, 48u> ascii{};
+    std::ranges::transform(value, ascii.begin(), [](wchar_t unit) { return static_cast<char>(unit); });
+    const auto* end = ascii.data() + value.size();
+    float length{};
+    const auto number = std::from_chars(ascii.data(), end, length);
+    if (number.ec != std::errc{} || ! std::isfinite(length) || length <= 0.f)
+        return 0.f;
+    const std::string_view unit(number.ptr, end);
+    if (unit.empty() || unit == "px")
+        return length;
+    if (unit == "pt")
+        return length * (96.f / 72.f);
+    if (unit == "in")
+        return length * 96.f;
+    if (unit == "mm")
+        return length * (96.f / 25.4f);
+    if (unit == "cm")
+        return length * (96.f / 2.54f);
+    return 0.f;
+}
+
+std::array<float, 2u> SvgViewBoxSize(std::wstring_view value) noexcept
+{
+    if (value.empty() || value.size() >= 128u)
+        return {};
+    std::array<char, 128u> ascii{};
+    std::ranges::transform(value, ascii.begin(), [](wchar_t unit) { return static_cast<char>(unit); });
+    const auto* cursor = ascii.data();
+    const auto* end    = cursor + value.size();
+    std::array<float, 4u> dimensions{};
+    const auto separators = [&]
+    {
+        while (cursor != end && (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\r' || *cursor == ','))
+            ++cursor;
+    };
+    for (auto& dimension : dimensions)
+    {
+        separators();
+        const auto number = std::from_chars(cursor, end, dimension);
+        if (number.ec != std::errc{} || ! std::isfinite(dimension))
+            return {};
+        cursor = number.ptr;
+    }
+    separators();
+    return cursor == end && dimensions[2] > 0.f && dimensions[3] > 0.f ? std::array{dimensions[2], dimensions[3]} : std::array<float, 2u>{};
+}
+} // namespace
+
 HRESULT RichImage::CreateSvg(unsigned width,
                              unsigned height,
                              std::span<const std::byte> encoded,
                              std::shared_ptr<const RichImage>& output,
                              const std::atomic_bool* cancellation) noexcept
+{
+    return CreateSvgImpl(width, height, false, encoded, output, cancellation);
+}
+
+HRESULT RichImage::DecodeSvg(std::span<const std::byte> encoded, std::shared_ptr<const RichImage>& output, const std::atomic_bool* cancellation) noexcept
+{
+    return CreateSvgImpl(0u, 0u, true, encoded, output, cancellation);
+}
+
+HRESULT RichImage::CreateSvgImpl(unsigned width,
+                                 unsigned height,
+                                 bool intrinsic,
+                                 std::span<const std::byte> encoded,
+                                 std::shared_ptr<const RichImage>& output,
+                                 const std::atomic_bool* cancellation) noexcept
 try
 {
     Failure::Scope failureScope;
     ++::DxUi::Detail::Work().rich.imageDecodes;
-    if (! Detail::DimensionsAllowed(width, height) || encoded.empty() || encoded.size() > MaximumSvgBytes)
+    if ((! intrinsic && ! Detail::DimensionsAllowed(width, height)) || encoded.empty() || encoded.size() > MaximumSvgBytes)
         return E_INVALIDARG;
     if (Detail::Cancelled(cancellation))
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -440,6 +511,8 @@ try
                                                 L"fill-rule",
                                                 L"transform"};
     std::size_t count{}, pathUnits{};
+    float intrinsicWidth{}, intrinsicHeight{};
+    std::array<float, 2u> viewBox{};
     bool root{};
     XmlNodeType node{};
     HRESULT result{};
@@ -476,6 +549,15 @@ try
                 }
                 if (! attributeNamespace.empty() || std::ranges::find(attributes, attribute) == std::end(attributes))
                     return E_INVALIDARG;
+                if (intrinsic && depth == 0u)
+                {
+                    if (attribute == L"width")
+                        intrinsicWidth = SvgLength(contents);
+                    else if (attribute == L"height")
+                        intrinsicHeight = SvgLength(contents);
+                    else if (attribute == L"viewBox")
+                        viewBox = SvgViewBoxSize(contents);
+                }
                 if (attribute == L"d" || attribute == L"points")
                 {
                     if (contents.size() > MaximumSvgPathUnits - pathUnits)
@@ -498,6 +580,19 @@ try
         return FAILED(result) ? result : E_INVALIDARG;
     if (Detail::Cancelled(cancellation))
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (intrinsic)
+    {
+        if (intrinsicWidth <= 0.f || intrinsicHeight <= 0.f)
+        {
+            intrinsicWidth  = viewBox[0];
+            intrinsicHeight = viewBox[1];
+        }
+        if (! std::isfinite(intrinsicWidth) || ! std::isfinite(intrinsicHeight) || intrinsicWidth <= 0.f || intrinsicHeight <= 0.f)
+            return E_INVALIDARG;
+        const auto scale = (std::min)(1.f, 2048.f / (std::max)(intrinsicWidth, intrinsicHeight));
+        width            = static_cast<unsigned>((std::max)(1.f, std::round(intrinsicWidth * scale)));
+        height           = static_cast<unsigned>((std::max)(1.f, std::round(intrinsicHeight * scale)));
+    }
     auto staged = std::shared_ptr<const RichImage>(new RichImage(width, height, encoded));
     if (Detail::Cancelled(cancellation))
         return HRESULT_FROM_WIN32(ERROR_CANCELLED);

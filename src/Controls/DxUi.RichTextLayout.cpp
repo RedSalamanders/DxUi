@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <dwrite_1.h>
+#include <dwrite_3.h>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -204,7 +205,8 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
         options.locale.size() > 255 || ! IsValidUtf16(options.locale) ||
         (options.readingDirection != DWRITE_READING_DIRECTION_LEFT_TO_RIGHT && options.readingDirection != DWRITE_READING_DIRECTION_RIGHT_TO_LEFT) ||
         (options.textAlignment != DWRITE_TEXT_ALIGNMENT_LEADING && options.textAlignment != DWRITE_TEXT_ALIGNMENT_TRAILING &&
-         options.textAlignment != DWRITE_TEXT_ALIGNMENT_CENTER) ||
+         options.textAlignment != DWRITE_TEXT_ALIGNMENT_CENTER &&
+         ! (semanticDisplay && options.paper && options.textAlignment == DWRITE_TEXT_ALIGNMENT_JUSTIFIED)) ||
         (documentSpacing && (! std::isfinite(documentSpacing->size) || documentSpacing->size < fontSize)) ||
         ! std::ranges::all_of(options.headingFontSizeDip, validHeadingSize) || ! std::ranges::all_of(options.headingLineHeightMultiplier, validHeadingHeight) ||
         ! validSpacing(options.paragraphSpacingAfterLines, 4.0f) || ! validSpacing(options.listItemSpacingDip, 256.0f) ||
@@ -365,7 +367,16 @@ HRESULT Detail::PreparedLayoutAccess::Prepare(PreparedLayout& owner,
         spacing = *documentSpacing;
     else
         AccumulateLineSpacing(spacing, projection.runs, options);
-    if (lineHeight > 0.0f || spacing.scripts)
+    if (semanticDisplay && options.paper)
+    {
+        // A tall formula or figure must affect only its own line.
+        wil::com_ptr<IDWriteTextLayout3> proportional;
+        RETURN_IF_FAILED(layout->QueryInterface(IID_PPV_ARGS(proportional.put())));
+        const auto scale = lineHeight > 0.f ? lineHeight : 1.f;
+        const DWRITE_LINE_SPACING leading{DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, scale, scale, .5f, DWRITE_FONT_LINE_GAP_USAGE_DISABLED};
+        RETURN_IF_FAILED(proportional->SetLineSpacing(&leading));
+    }
+    else if (lineHeight > 0.0f || spacing.scripts)
     {
         const auto size = spacing.size;
         // Font-relative line height matches a document's 16/1.65 typography.

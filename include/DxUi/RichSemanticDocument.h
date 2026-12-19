@@ -50,6 +50,14 @@ enum class SemanticRole
     DefinitionDescription,
     Abbreviation
 };
+enum class CalloutTone : std::uint8_t
+{
+    Default,
+    Note,
+    Warning,
+    Stop,
+    Information
+};
 // A record read from SemanticDocument::Elements() (API revision 6): a value with absolute positions and indices, whose
 // name, destination and title are views borrowed from the publication (keep the SemanticDocument alive while you use
 // them; copy into a std::wstring to keep one longer).
@@ -64,6 +72,7 @@ struct SemanticElement
     MarkdownTask task{};
     MarkdownAlignment alignment{};
     bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
+    CalloutTone calloutTone{};
     std::size_t rows{}, columns{};
     unsigned imageWidth{}, imageHeight{}; // Authored DIP size; zero means intrinsic.
     std::wstring_view name, destination, title;
@@ -228,7 +237,7 @@ private:
     std::shared_ptr<const MarkdownSyntax> _syntax;
     std::shared_ptr<const AccessibilityLabels> _labels;
     std::uint64_t _identity{};
-    bool _hasCallouts{}, _hasPropertiesBody{};
+    bool _hasCallouts{}, _hasPropertiesBody{}, _hasPaperFigures{};
     SemanticDisplayMap _map;
     // Optional document-level state keeps native graphs out of ordinary inline
     // values and unrelated controls. No SDK/host resource belongs to semantics.
