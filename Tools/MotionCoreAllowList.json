@@ -6,14 +6,14 @@
       "symbol": "EvaluateEasing",
       "identifier": "EvaluateEasing",
       "kind": "E",
-      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library controls no longer call it except the Tree"
+      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library's controls no longer call it"
     },
     {
       "file": "include/DxUi/DxUi.h",
       "symbol": "EvaluateEasing",
       "identifier": "EvaluateEasing",
       "kind": "E",
-      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library controls no longer call it except the Tree"
+      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library's controls no longer call it"
     },
     {
       "file": "src/Controls/DxUi.Controls.cpp",
@@ -133,41 +133,6 @@
       "identifier": "kCascadeHoverDelayMs",
       "kind": "T",
       "reason": "not a transition: the delay before a hovered submenu item opens its cascade, not a timed change of a drawn value"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_expanderAnimations",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_treeExpanderAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_expanderAnimations",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_treeExpanderAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "EvaluateEasing",
-      "kind": "E",
-      "reason": "later slice: Tree expander chevron and row slide on expand and collapse"
     },
     {
       "file": "src/Controls/DxUi.WindowHost.cpp",

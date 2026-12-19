@@ -414,7 +414,7 @@ inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
     const int backFrames = settle();
     Check(backFrames > 1 && tree->GetFirstVisibleItemIndex() == 0u, "and whole notches back scroll the rows back over several frames");
 
-    // Row 0's chevron turns (240 ms) while it shows; the same notches then scroll it away. Once the spring lands, the frames
+    // Row 0's chevron turns (spring.control, about 420 ms) while it shows; the same notches then scroll it away. Once the spring lands, the frames
     // stop: the chevron, still turning when the spring is shorter than it, keeps none of its own.
     Check(tree->RequestExpandedState(0u, true), "row 0's chevron turns");
     static_cast<void>(view.Advance(at += 16u));
@@ -422,7 +422,7 @@ inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
     Wheel(view, -360.0f);
     view.Frame();
     const int withChevron = settle();
-    const bool meaningful = springFrames * 16 < 240;
+    const bool meaningful = springFrames * 16 < 420;
     std::cout << "  whole notch: spring alone " << springFrames << " frames (back " << backFrames << "), with the turning chevron scrolled away " << withChevron
               << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "\n";
     Check(view.View().GetAnimationRequest().kind == Kind::None && withChevron <= springFrames + 1,

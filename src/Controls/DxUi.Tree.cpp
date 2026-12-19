@@ -8,6 +8,7 @@
 #include "DxUi.ScrollMotion.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <iterator>
@@ -288,11 +289,6 @@ struct TreeResolvedRowVisuals final
     visuals.focus               = focus.color;
     visuals.showFocus           = focus.shown;
     return visuals;
-}
-
-[[nodiscard]] float Lerp(float from, float to, float t) noexcept
-{
-    return from + ((to - from) * std::clamp(t, 0.0f, 1.0f));
 }
 
 [[nodiscard]] D2D1_COLOR_F WithAlpha(const D2D1_COLOR_F& color, float alpha) noexcept
@@ -866,19 +862,46 @@ void Tree::InvalidateTreeTextMeasurementCaches() const noexcept
 }
 
 // The Tree's motion (W5.4): the scrollbar's track and thumb hot strengths under spring.micro (a field at rest shows
-// _verticalScrollbarHotRest instead). The block is released once every field rests.
+// _verticalScrollbarHotRest instead), and the expander chevrons that turn, each a progress from collapsed (0) to expanded (1)
+// under spring.control in one of kChevronSlots slots, with the item it turns for. Only a turning chevron holds a slot (a slot
+// at rest is free); a turn that finds every slot busy lands the chevron nearest its landing and takes its slot, so the block
+// never grows and a frame allocates nothing. The block is released once every field rests.
 struct Tree::Motion final
 {
+    static constexpr size_t kChevronSlots = 4u;
+
     Detail::AnimatedFloat verticalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
     Detail::AnimatedFloat verticalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
+    std::array<Detail::AnimatedFloat, kChevronSlots> chevron{};
+    std::array<uint64_t, kChevronSlots> chevronItem{};
 
+    // Every field: landings, the release at rest.
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(verticalTrackHot, verticalThumbHot);
+        return function(verticalTrackHot, verticalThumbHot, chevron[0], chevron[1], chevron[2], chevron[3]);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
+        return function(verticalTrackHot, verticalThumbHot, chevron[0], chevron[1], chevron[2], chevron[3]);
+    }
+    static_assert(kChevronSlots == 4u, "Apply passes four chevron slots");
+    // The scrollbar's fields alone: they advance and ask their wake through the motion core. The chevrons do not (W3.4: a
+    // chevron the last paint did not draw keeps no frames), Tree::Tick advances them.
+    template <typename Function> decltype(auto) ApplyScrollbar(Function&& function)
+    {
         return function(verticalTrackHot, verticalThumbHot);
+    }
+    template <typename Function> decltype(auto) ApplyScrollbar(Function&& function) const
+    {
+        return function(verticalTrackHot, verticalThumbHot);
+    }
+    // The slot of the chevron turning for `itemId`, if any.
+    [[nodiscard]] const Detail::AnimatedFloat* TurningChevron(uint64_t itemId) const noexcept
+    {
+        for (size_t slot = 0u; slot < kChevronSlots; ++slot)
+            if (! chevron[slot].IsAtRest() && chevronItem[slot] == itemId)
+                return &chevron[slot];
+        return nullptr;
     }
 };
 
@@ -1679,7 +1702,7 @@ try
     else
     {
         ClearTreeExpansionAnimation();
-        std::erase_if(_expanderAnimations, [&](const ExpanderAnimationState& animation) { return animation.itemId == item.id; });
+        LandExpanderTurn(item.id, item.expanded != expanded);
     }
     if (selfLifetime.expired() || ! guard.IsCurrent())
         return false;
@@ -1717,7 +1740,7 @@ try
         {
             // M1: a refused or failed toggle changes nothing: no chevron turns (nor one for an item that is gone) and its
             // picture goes with this call. A glide in flight goes on, unless the count moved (round 3: it cannot follow that).
-            std::erase_if(_expanderAnimations, [&](const ExpanderAnimationState& animation) { return animation.itemId == item.id; });
+            LandExpanderTurn(item.id, false);
             if (afterCount != count)
                 ClearTreeExpansionAnimation();
             return false;
@@ -1997,9 +2020,9 @@ void Tree::Paint(ControlHost& host) const
     bool paintedTurningChevron = false;
     const auto isTurning       = [this, nowTickMs, &theme](uint64_t itemId) noexcept
     {
-        return ! theme.reducedMotion && std::ranges::any_of(_expanderAnimations, [itemId, nowTickMs](const ExpanderAnimationState& animation) noexcept {
-            return animation.itemId == itemId && ElapsedTickMs(animation.startTickMs, nowTickMs) < _treeExpanderAnimationDurationMs;
-        });
+        // W5.4: a chevron turns until its spring.control field lands.
+        const Detail::AnimatedFloat* const chevron = ! theme.reducedMotion && _motion ? _motion->TurningChevron(itemId) : nullptr;
+        return chevron && Detail::AnimationClockUs(nowTickMs) < chevron->SettleUs();
     };
     // One row record per thread, reused from paint to paint: its strings keep their storage, so a model that assigns into
     // them (rather than replacing the record) lets a repaint allocate nothing (W5.6: FX11's whole-view frames).
@@ -2354,16 +2377,14 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     // of them settles. Chevrons count only while the last paint drew a turning one (Tick keeps no frames for the others).
     loop         = false;
     settleTickMs = 0u;
-    // W5.4: the motion block's fields (the scrollbar's hot colour).
+    // W5.4: the motion block's scrollbar fields (the hot colour).
     if (_motion)
-        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
+        _motion->ApplyScrollbar([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
     if (host.GetTheme().reducedMotion)
         return;
-    if (_paintedTurningChevron)
-    {
-        for (const ExpanderAnimationState& animation : _expanderAnimations)
-            settleTickMs = (std::max)(settleTickMs, animation.startTickMs + _treeExpanderAnimationDurationMs);
-    }
+    // W5.4: the chevrons' fields (spring.control), while the last paint drew one turning.
+    if (_paintedTurningChevron && _motion)
+        Detail::StateAnimatedMotion(loop, settleTickMs, _motion->chevron[0], _motion->chevron[1], _motion->chevron[2], _motion->chevron[3]);
     if (HasActiveTreeExpansionAnimation())
     {
         // The spring's settle (572 ms for a 280 DIP band), not the landing: the glide lands at its first frame at rest, about 300
@@ -2437,44 +2458,53 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
     }
-    // W5.4: the motion block's fields (the scrollbar's hot colour) advance in one call, which repaints the Tree on a frame where
-    // one moves and asks their next wake; under reduced motion they land. Once every field rests the block goes.
-    bool fieldsMoving = false;
+    // W5.4: the motion block's scrollbar fields (the hot colour) advance in one call, which repaints the Tree on a frame where
+    // one moves and asks their next wake; under reduced motion they land. The chevrons' fields land at their landing instant
+    // (at once under reduced motion) and ask no wake of their own: a chevron the last paint did not draw (its row collapsed
+    // away or scrolled out of the viewport) needs no frames (W3.4), its field is sampled on the host's clock, and the paint
+    // that shows its row again asks for ticks if it still turns. Once every field rests the block goes.
+    bool fieldsMoving          = false;
+    bool chevronsTurning       = false;
+    bool chevronLanded         = false;
+    const bool chevronsPainted = _paintedTurningChevron;
     if (_motion)
     {
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
-        fieldsMoving = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+        fieldsMoving = _motion->ApplyScrollbar([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
         if (lifetime.expired())
             return false;
+        if (_motion)
+        {
+            const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
+            const MotionPolicy policy = Detail::HostMotionPolicy(host);
+            for (Detail::AnimatedFloat& chevron : _motion->chevron)
+            {
+                if (chevron.IsAtRest())
+                    continue;
+                // One that started on a clock ahead of this one lands (as AdvanceAnimated lands a field).
+                if (chevron.StartsAfter(nowUs))
+                    chevron.Land();
+                else
+                    static_cast<void>(chevron.Advance(nowUs, policy));
+                chevronsTurning = chevronsTurning || ! chevron.IsAtRest();
+                chevronLanded   = chevronLanded || chevron.IsAtRest();
+            }
+        }
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
     if (host.GetTheme().reducedMotion)
     {
         ClearTreeExpansionAnimation();
-        _expanderAnimations.clear();
+        // A chevron that reduced motion landed shows its end.
+        if (chevronLanded && chevronsPainted)
+            Invalidate(host);
         return false;
     }
 
-    bool hasActiveAnimation = false;
-    bool needsFinalRepaint  = false;
-    // A chevron the last paint did not draw (its row collapsed away or scrolled out of the viewport) needs no frames (W3.4):
-    // it is computed from its stamp, and the paint that shows its row again asks for ticks if it still turns.
-    const bool chevronsPainted = _paintedTurningChevron;
-    auto animationIt           = _expanderAnimations.begin();
-    while (animationIt != _expanderAnimations.end())
-    {
-        // A chevron turns for its whole duration from its stamp. The tick at its start (the first after a pause in ticking)
-        // shows its first frame rather than ending it.
-        if (ElapsedTickMs(animationIt->startTickMs, nowTickMs) < _treeExpanderAnimationDurationMs)
-        {
-            hasActiveAnimation = hasActiveAnimation || chevronsPainted;
-            ++animationIt;
-            continue;
-        }
-
-        needsFinalRepaint = needsFinalRepaint || chevronsPainted;
-        animationIt       = _expanderAnimations.erase(animationIt);
-    }
+    // The tick at a chevron's start (the first after a pause in ticking) shows its first frame; the tick that lands it repaints
+    // its end and asks for nothing more.
+    bool hasActiveAnimation = chevronsTurning && chevronsPainted;
+    bool needsFinalRepaint  = chevronLanded && chevronsPainted;
 
     if (HasActiveTreeExpansionAnimation())
     {
@@ -4872,23 +4902,23 @@ bool Tree::ToggleExpanded(size_t visibleIndex)
 
 float Tree::ComputeExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept
 {
-    const auto it = std::find_if(_expanderAnimations.begin(), _expanderAnimations.end(), [itemId](const ExpanderAnimationState& animation) {
-        return animation.active && animation.itemId == itemId;
-    });
-    if (it == _expanderAnimations.end())
-    {
+    // W5.4: the chevron's spring.control field on the host's clock while it turns (a trace of overshoot past either end, which
+    // the chevron's rotation shows); the item's state otherwise.
+    const Detail::AnimatedFloat* const chevron = _motion ? _motion->TurningChevron(itemId) : nullptr;
+    if (! chevron)
         return expanded ? 1.0f : 0.0f;
-    }
+    return chevron->Sample(Detail::AnimationClockUs(nowTickMs)).value;
+}
 
-    if (nowTickMs <= it->startTickMs)
-    {
-        return it->fromProgress;
-    }
-
-    const uint64_t elapsedMs    = nowTickMs - it->startTickMs;
-    const float transition      = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(_treeExpanderAnimationDurationMs), 0.0f, 1.0f);
-    const float easedTransition = EvaluateEasing(EasingCurve::PointToPoint, transition);
-    return Lerp(it->fromProgress, it->toProgress, easedTransition);
+void Tree::LandExpanderTurn(uint64_t itemId, bool changed) noexcept
+{
+    if (_motion)
+        for (size_t slot = 0u; slot < Motion::kChevronSlots; ++slot)
+            if (_motion->chevronItem[slot] == itemId)
+                _motion->chevron[slot].Land();
+    if (changed)
+        Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringControl);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Tree::StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExpanded) noexcept
@@ -4898,40 +4928,42 @@ void Tree::StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExp
         return;
     }
 
-    // The chevron turns on its host's animation clock; with no host nothing ticks it, so it shows its state at once.
+    // The chevron turns on its host's animation clock under spring.control (W5.4). With no host, before the Tree's first paint
+    // or on a Tree disabled or hidden, it shows its state at once (one landing, no tick).
     ControlHost* const host = GetHost();
-    if (! host)
+    if (Detail::StateChangeLandsAtOnce(host, *this))
     {
-        std::erase_if(_expanderAnimations, [itemId](const ExpanderAnimationState& animation) noexcept { return animation.itemId == itemId; });
+        LandExpanderTurn(itemId, true);
         return;
     }
-    const uint64_t nowTickMs = host->GetAnimationTickMs();
+    const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
 
-    // Capture current visual progress before removing existing animation for smooth reversal.
-    float currentProgress = fromExpanded ? 1.0f : 0.0f;
-    const auto existingIt = std::find_if(
-        _expanderAnimations.begin(), _expanderAnimations.end(), [itemId](const ExpanderAnimationState& animation) { return animation.itemId == itemId; });
-    if (existingIt != _expanderAnimations.end())
+    // The slot: the item's own while it turns (a reversal continues from its value and velocity), else a free one starting from
+    // the state before, else the one nearest its landing, landed first.
+    Motion& motion = EnsureMotion();
+    size_t slot    = Motion::kChevronSlots;
+    for (size_t index = 0u; index < Motion::kChevronSlots && slot == Motion::kChevronSlots; ++index)
+        if (! motion.chevron[index].IsAtRest() && motion.chevronItem[index] == itemId)
+            slot = index;
+    for (size_t index = 0u; index < Motion::kChevronSlots && slot == Motion::kChevronSlots; ++index)
+        if (motion.chevron[index].IsAtRest())
+            slot = index;
+    if (slot == Motion::kChevronSlots)
     {
-        currentProgress = ComputeExpanderProgress(itemId, fromExpanded, nowTickMs);
-        _expanderAnimations.erase(existingIt);
+        slot = 0u;
+        for (size_t index = 1u; index < Motion::kChevronSlots; ++index)
+            if (motion.chevron[index].SettleUs() < motion.chevron[slot].SettleUs())
+                slot = index;
+        motion.chevron[slot].Land();
     }
-
-    const float targetProgress = toExpanded ? 1.0f : 0.0f;
-    try
-    {
-        _expanderAnimations.push_back(ExpanderAnimationState{.itemId       = itemId,
-                                                             .fromExpanded = fromExpanded,
-                                                             .toExpanded   = toExpanded,
-                                                             .fromProgress = currentProgress,
-                                                             .toProgress   = targetProgress,
-                                                             .startTickMs  = nowTickMs,
-                                                             .active       = true});
-    }
-    catch (const std::bad_alloc&)
-    {
-        Failure::FailAllocation();
-    }
+    Detail::AnimatedFloat& chevron = motion.chevron[slot];
+    if (chevron.IsAtRest() || motion.chevronItem[slot] != itemId)
+        chevron.Snap(fromExpanded ? 1.0f : 0.0f);
+    motion.chevronItem[slot] = itemId;
+    if (chevron.StartsAfter(nowUs))
+        chevron.Land();
+    chevron.Retarget(toExpanded ? 1.0f : 0.0f, Detail::MotionToken::SpringControl, nowUs, Detail::HostMotionPolicy(*host));
+    Detail::NoteMotion(*this, &chevron, &chevron, Detail::MotionToken::SpringControl, nowUs, chevron.IsAtRest(), Detail::MotionFieldKind::Scalar);
     // Every path that turns a chevron asks for ticks, a UI Automation Expand included. Its row is taken as drawn until a
     // paint says otherwise.
     _paintedTurningChevron = true;

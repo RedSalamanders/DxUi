@@ -11,3 +11,8 @@
     or drag change, where the old linear transition took 140 ms per full span; the resting colours are unchanged, and an
     in-between colour takes a transition brush instead of a keyed brush per frame. The allow list loses the
     scrollbar's seven entries.
+  - The `Tree` expander chevron turns under `spring.control` in the `Tree`'s motion block (four slots, held only while a
+    chevron turns), a row of the control motion catalog: the spring lands about 420 ms after an expand or collapse with a
+    trace of overshoot, where the old turn took 240 ms on a cubic-bezier, and a reversal keeps its velocity; the resting
+    chevrons are unchanged, and a chevron out of view still keeps no frames. The rows' glide is unchanged. The allow list
+    loses the chevron's five entries, and the library's controls no longer call `EvaluateEasing`.

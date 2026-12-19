@@ -345,6 +345,49 @@ inline void HoverTreeScrollbarThumb(Scene& scene, bool on)
     static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
 }
 
+// The Tree's expander chevron (W5.4, second slice): a folder with no children, so its expand turns its chevron alone (no row
+// glides); its delegate applies the toggle at once.
+class CatalogFolderTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 1u;
+    }
+    void GetVisibleItem(size_t /*visibleIndex*/, DxUi::TreeItemData& outItem) const override
+    {
+        outItem.id          = 1u;
+        outItem.text        = L"Motion";
+        outItem.hasChildren = true;
+        outItem.expanded    = expanded;
+    }
+    void OnTreeToggleExpanded(uint64_t /*itemId*/, bool expand) override
+    {
+        expanded = expand;
+        if (tree)
+            tree->NotifyDataChanged();
+    }
+    bool expanded    = false;
+    DxUi::Tree* tree = nullptr;
+};
+
+inline DxUi::Control* MakeCatalogFolderTree(DxUi::Panel& parent)
+{
+    static CatalogFolderTreeModel model;
+    auto* const tree = parent.AddChild<DxUi::Tree>();
+    model.expanded   = false;
+    model.tree       = tree;
+    tree->SetModel(&model);
+    tree->SetDelegate(&model);
+    return tree;
+}
+
+// The folder expands, then collapses.
+inline void ExpandFolder(Scene& scene, bool on)
+{
+    static_cast<void>(As<DxUi::Tree>(scene).RequestExpandedState(0u, on));
+}
+
 inline DxUi::Control* MakeFocusableSwatch(DxUi::Panel& parent)
 {
     auto* const swatch = parent.AddChild<DxUi::ColorSwatch>(0xFF3080C0u);
@@ -575,6 +618,8 @@ constexpr std::array kRows{
     // on the thumb warms the track and the thumb, two fields.
     Row{"Grid scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogWideGrid, FillScene, HoverGridScrollbarThumb, 2u, CatalogTheme::Light, 0u, true},
     Row{"Tree scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogTree, None, HoverTreeScrollbarThumb, 2u},
+    // The Tree's expander chevron turns under spring.control (a 240 ms cubic-bezier(0.55, 0.55, 0, 1) of its own before).
+    Row{"Tree expander chevron", MotionToken::SpringControl, MakeCatalogFolderTree, None, ExpandFolder},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)

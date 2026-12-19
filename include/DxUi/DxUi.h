@@ -6587,6 +6587,9 @@ private:
     void RefreshAccessibilitySnapshot() const noexcept;
     [[nodiscard]] float ComputeExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
     void StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExpanded) noexcept;
+    // An expand or collapse whose chevron does not turn (W5.4): a chevron turning for `itemId` lands; `changed` notes one
+    // landing for the change.
+    void LandExpanderTurn(uint64_t itemId, bool changed) noexcept;
     [[nodiscard]] std::optional<size_t> FindNextTypeaheadMatch(std::wstring_view prefix) const noexcept;
     [[nodiscard]] float GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
     // W5.5: the rows' glide after an expand or collapse of the item at `row` (Specs/UI/UI_ControlsAndLayout.md, "Layout
@@ -6711,19 +6714,7 @@ private:
     mutable std::optional<ScrollAnchor> _scrollAnchor;
     float _dragThumbOffsetDip = 0.0f;
     std::wstring _typeaheadBuffer;
-    uint64_t _lastTypeaheadTickMs                              = 0u;
-    static constexpr uint64_t _treeExpanderAnimationDurationMs = 240u;
-    struct ExpanderAnimationState final
-    {
-        uint64_t itemId      = 0u;
-        bool fromExpanded    = false;
-        bool toExpanded      = false;
-        float fromProgress   = 0.0f;
-        float toProgress     = 1.0f;
-        uint64_t startTickMs = 0u;
-        bool active          = false;
-    };
-    std::vector<ExpanderAnimationState> _expanderAnimations{};
+    uint64_t _lastTypeaheadTickMs = 0u;
     // W5.5: the rows' glide (recorder, toggled item, collapse ghost), held only while it moves; null at rest.
     std::unique_ptr<Detail::TreeLayoutTransition, Detail::TreeLayoutTransitionDeleter> _layoutTransition;
     // The translation of the world transform the Tree was last painted under (a collapse's ghost is rendered at the change,
@@ -6775,8 +6766,9 @@ private:
         float thumb = 0.0f;
     };
     ScrollbarHotRest _verticalScrollbarHotRest{};
-    // Motion (W5.4): the scrollbar's hot strengths (spring.micro), defined in src/Controls/DxUi.Tree.cpp. Allocated by the
-    // first change that moves on a host; released once every field rests.
+    // Motion (W5.4): the scrollbar's hot strengths (spring.micro) and the turning expander chevrons (spring.control, a few
+    // slots), defined in src/Controls/DxUi.Tree.cpp. Allocated by the first change that moves on a host; released once every
+    // field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

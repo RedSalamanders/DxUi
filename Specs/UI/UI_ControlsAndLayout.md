@@ -390,6 +390,19 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     the control as the frames of the old transition did, the landing frame included; under reduced motion, before the
     first paint, without a host, disabled or hidden, it lands at once (one landing per strength) and asks for no tick.
     The `Grid` row's allocation clause is checked in Release only, as the sort glyph's.
+  - `Tree` expander chevron: `spring.control`, a row of the catalog itself ("Tree expander chevron"). An expand or collapse
+    the `Tree` animates turns its row's chevron by one progress from collapsed (0) to expanded (1) in the `Tree`'s motion
+    block, which holds a chevron only while it turns, in one of four slots with the item it turns for: a reversal
+    continues the item's own slot from where it shows, with its velocity; a turn that finds the four slots busy lands
+    the chevron nearest its landing and takes its slot, so the block never grows. The chevron turned for 240 ms on a
+    cubic-bezier(0.55, 0.55, 0, 1) before, restarted from rest by a reversal; the spring passes its end by a trace, which
+    the rotation shows, and lands about 420 ms after the change; its resting angles are unchanged. A change makes one
+    start; its frames repaint the `Tree` as the old turn's did, the landing frame included, and only while the last paint
+    drew a turning chevron ("Unseen motion" of `Rendering_Win32Host.md`: a chevron collapsed away or scrolled out of the
+    viewport keeps no frames and is sampled on the host's clock when shown again). Under reduced motion, before the first
+    paint, without a host, disabled or hidden, the chevron shows its state at once (one landing) and asks for no tick; a
+    refused toggle lands its chevron where the model puts it. The rows' expand and collapse glide is unchanged ("Tree
+    expansion and collapse motion").
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

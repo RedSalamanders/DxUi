@@ -7,6 +7,7 @@
 // uses Check and Hr from there.
 #include "Controls/DxUi.LayoutTransition.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
+#include "Support/Motion.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <cstring>
@@ -849,6 +850,8 @@ struct GlidePlay
     size_t toggleAllocations     = 0u; // C++ allocations of the toggle and its own frame
     int64_t worstNewLayoutExcess = 0;  // over the animated frames: the most a frame allocated beyond kAllocationsPerNewLayout a layout
     size_t ticksAfterSettle      = 0u;
+    uint64_t chevronLandsMs      = 0u; // from the toggle to the instant its chevron lands (spring.control, W5.4)
+    uint64_t lastTickMs          = 0u; // the last frame that ticked
     size_t heldBytes             = 0u; // the glide's block and buffers, after the toggle
     uint64_t ghostBytes          = 0u;
     uint64_t settleMs            = 0u;   // from the toggle to the frame at which the glide had landed
@@ -943,6 +946,7 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
 {
     namespace Fx11 = PerformanceFixtures::Fx11;
     GlidePlay play;
+    const uint64_t toggleUs = glide.NowUs(); // the host's clock at the toggle: the chevron's start
     {
         const DxUi::Detail::WorkCounterScope scope;
         const bool wasCounting   = countAllocations;
@@ -960,6 +964,13 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
     play.ghostBytes   = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
     bool landed       = false;
     uint64_t landedMs = 0u;
+    // The toggled row's chevron turns beside the glide under spring.control (W5.4), from rest over one span, and lands after
+    // it: its ticks are its own until the frame that lands it, and none may follow that frame.
+    DxUi::Detail::MotionValue chevron(expand ? 0.0f : 1.0f, DxUi::Detail::MotionToken::SpringControl);
+    chevron.Retarget(expand ? 1.0f : 0.0f, 0u, DxUi::MotionPolicy{false});
+    const uint64_t chevronLandsMs = (chevron.SettleUs() + 999u) / 1'000u;
+    play.chevronLandsMs           = chevronLandsMs;
+    uint64_t previousUs           = toggleUs; // the host's clock at the frame before
     for (size_t step = 1u; step < 1'000u; ++step)
     {
         const bool movingBefore = glide.Moving();
@@ -1004,9 +1015,12 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
                 play.settleMs = landedMs;
             }
         }
-        else if (ticked)
+        if (ticked)
+            play.lastTickMs = Fx11::FrameTimeMs(rate, step);
+        if (! movingBefore && ticked && previousUs - toggleUs >= chevron.SettleUs())
             ++play.ticksAfterSettle;
-        if (landed && Fx11::FrameTimeMs(rate, step) >= landedMs + 300u)
+        previousUs = glide.NowUs();
+        if (landed && Fx11::FrameTimeMs(rate, step) >= (std::max)(landedMs, chevronLandsMs) + 300u)
             break;
     }
     Check(landed, "the glide lands");
@@ -1068,11 +1082,11 @@ inline void TestTreeGlideGateOnFx11()
                 std::cout << "W5.5 gate: " << (expand ? "expand" : "collapse") << " of row " << row << " at " << rate << " Hz: lands after " << play.settleMs
                           << " ms, " << play.animatedFrames << " animated frames, " << play.allocations << " allocations in " << play.allocatingFrames
                           << " frames (" << play.allocatingLayoutFree << " without a new text layout), " << play.textLayoutsCreated << " text layouts created, "
-                          << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle, glide " << play.heldBytes
-                          << " bytes, ghost " << play.ghostBytes << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx
-                          << " px; the toggle's frame read " << play.toggleReads << " rows (bound " << toggleReadBound << ") and allocated "
-                          << play.toggleAllocations << " times; worst animated frame " << play.worstNewLayoutExcess << " allocations beyond "
-                          << kAllocationsPerNewLayout << " a new layout\n";
+                          << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle (chevron lands at " << play.chevronLandsMs
+                          << " ms, last tick at " << play.lastTickMs << " ms), glide " << play.heldBytes << " bytes, ghost " << play.ghostBytes
+                          << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx << " px; the toggle's frame read " << play.toggleReads
+                          << " rows (bound " << toggleReadBound << ") and allocated " << play.toggleAllocations << " times; worst animated frame "
+                          << play.worstNewLayoutExcess << " allocations beyond " << kAllocationsPerNewLayout << " a new layout\n";
                 // W5.5 (review M4): what a kept or copied row record would show. A toggle reads the toggled item and the rows its
                 // picture shows (H1: at most a viewport's and one more per band, twice), never the folder's or the model's rows,
                 // and its own frame's allocations do not grow with the folder (TestTreeGlideCostDoesNotGrowWithTheFolder).

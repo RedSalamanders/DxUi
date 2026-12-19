@@ -472,6 +472,7 @@ inline void TestTreeChevronTurnsOnRowsNotReady()
         delegate.fixture = &fixture;
         fixture.tree->SetDelegate(&delegate);
         fixture.tree->Paint(fixture.host);
+        MarkPaintedForTest(*fixture.tree); // W5.4: the windowless host paints nothing; the expand below follows a first paint
         Require(fixture.tree->RequestExpandedState(0u, true) && fixture.model.rows[0].expanded, "the row expands in place");
         fixture.tree->Paint(fixture.host);
         uint64_t lateTicks = 0u;
