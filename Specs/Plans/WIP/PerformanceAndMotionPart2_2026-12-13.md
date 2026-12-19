@@ -293,8 +293,8 @@ source file do not run at the same time.
         disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
         that reason and not for the fault.
     - [ ] `Grid` visible rows glide after a sort or an insert.
-    - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
-      on a branch of its own (two commits), NOT on this branch yet: one animated scalar under `spring.spatial`
+    - [x] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
+      (two commits), on this branch the same day: one animated scalar under `spring.spatial`
       per tab, held only during a drag and its glide; the value is the tab's drawn leading edge and its target
       the tab's place at rest; hit testing, UI Automation and the slot arithmetic read the places at rest.
       Escape, lost capture and reordering turned off glide back; the drop lets the glides go on; a structural
@@ -302,13 +302,18 @@ source file do not run at the same time.
       (the worker's runs; seven failed with the glide turned off, the reduced motion one passes either way).
       Measured by it (Debug, WARP, 60 Hz, a move of 76 DIP): half way at 128 ms, landed at 528 ms, overshoot
       1.51 DIP; per glide frame 0 allocations, 0 measure or arrange, 0 whole-view frames, the page never painted.
-      - [ ] On this branch since 19 December 2026, after the host's correction (the entry "A motion that starts
+      - [x] On this branch since 19 December 2026, after the host's correction (the entry "A motion that starts
         from idle" under "Checks owed across items"). Without that correction the existing test
         `TestTabControlDragRepaintsTheHeaderBandOnly` failed with the glide ("page paints 1, whole-region frames
         1"): the slot change now starts a motion, and on the embedded host a motion begun from idle repainted
         the whole view. With both, by the host correction's worker: that test and the eight glide tests pass in
-        Debug. The format check and the motion core check pass on the merged commit (the conductor). Not done:
-        the conductor's own runs of the suites (in flight).
+        Debug. The conductor's runs on the merged commit (`c1332335b`): the suites `Embedded` (which holds the
+        glide's eight tests and that test), `Control`, `Accessibility` and `WindowHost` pass whole in Debug,
+        `Embedded` and `Animation` whole in Release; the glide's lines are the worker's in both (76 DIP: half
+        way at 128 ms, landed at 528 ms; 0 allocations, 0 whole-region frames, the page never painted). The
+        format check and the motion core check pass. The suite `Animation` did not finish in Debug: a slow
+        test of the catalog ran out of its time before the end, no check having failed (the entry "The
+        window-host motion catalog" under "Checks owed across items"). Not run by the conductor: the sanitizer.
   - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5: the tile `StackPanel / Mid
     glide` (18 December 2026), four buttons of which the first is taken out, held at progress 0.5 by a seam of the
     diagnostics builds (`Detail::SetLayoutGlideFrozenForTest`). Receipt:
@@ -771,6 +776,18 @@ source file do not run at the same time.
 - [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
   transition and of a `StackPanel` glide.
+- [ ] The window-host motion catalog outgrows the time a test may take. The suite `Animation` runs every row of
+  the control motion catalog on a real window host in three tests, one per theme
+  (`TestControlMotionCatalogOnWindowHostLight`, `Dark`, `HighContrast`), and the runner ends a test after 300 s.
+  The conductor's runs of 19 December 2026, other builds running: in Debug 208, 216 and 163 s with 43 rows, then
+  269, 275 and 166 s with 47 rows; in Release 216, 225 and 166 s with 47 rows (so the time is not the
+  compiler's: about 4.5 to 6 s a row); and once, in Debug with 47 rows, the Light test was ended at 300 s two
+  rows from its end, no check having failed. A test ended so ends the program: the 150 tests registered after
+  it did not run. The catalog has 49 rows now and gains rows with every control given motion.
+  - [ ] A worker is on it (launched on 19 December 2026): where a row's time goes, a cut where one is plainly
+    safe, and each theme's test split by row so that no part comes near the limit, with a check that every
+    row still runs once. The limit itself is not raised.
+  - [ ] Owed after it: the suite `Animation` whole in Debug on this branch.
 - [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
   `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout,
   and `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for
@@ -857,7 +874,7 @@ source file do not run at the same time.
   header band) without. The wake needs the application's callback and the frame epoch, not the whole region
   (`ControlHost::RequestRegionFrame` does that much). Older than part 2. Not established: the same on a window
   host (its branch of the function was not traced).
-  - [ ] Corrected by a worker on 19 December 2026 and on this branch: the wake of the embedded host asks for a
+  - [x] Corrected by a worker on 19 December 2026 and on this branch: the wake of the embedded host asks for a
     frame through `ControlHost::RequestRegionFrame` and marks no region (one line of the host); the
     accessibility declaration, the timeline's new start and the published wake are as before. New test
     `TestMotionFromRestRepaintsTheMoverOnly` (embedded host, a view of 400 by 120: a `TabControl` selection
@@ -867,7 +884,12 @@ source file do not run at the same time.
     fail with the correction taken out). A window host already repainted the mover only: the test
     `TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost` (suite `Animation`) shows it for a hover fade and a tab
     slide. The worker's runs: 19 suites whole in Debug (`WindowHost` and `Rendering` among them), the new tests
-    in Release and with the sanitizer; no existing test changed. Not done: the conductor's own runs (in flight).
+    in Release and with the sanitizer; no existing test changed. The conductor's runs on the merged commit
+    (`c1332335b`): the suites `Embedded`, `Control`, `Accessibility` and `WindowHost` whole in Debug,
+    `Embedded` and `Animation` whole in Release; the embedded test prints the same numbers in both (23,600,
+    6,972 and 6,972 of 48,000 pixels, 0 for the tick), and the window-host test passes in Release. In Debug the
+    window-host test did not run in the conductor's round (the suite `Animation` stopped before it on a slow
+    test's time limit, see "The window-host motion catalog" below); the worker ran it in Debug.
   - [ ] Seen by the same worker, not corrected: a focus change repaints the whole view by itself
     (`ControlHost::SetFocusControl` ends with an invalidation that names no control), on a window host too, with
     or without a focus ring fade. Every Tab key press or click that moves the focus is a whole frame. Seen on a
@@ -1289,8 +1311,8 @@ source file do not run at the same time.
       ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag through the bounds
       change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a drag (no test shows a
       jump); touch and pen reach the same handlers, and no test drives them.
-    - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built and on this branch since
-      19 December 2026; the conductor's runs are in flight (see `W5.5`).
+    - [x] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built and on this branch since
+      19 December 2026, with the conductor's runs (see `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
     - [ ] 4: the picture in a compositor layer (needs `W5.9`).
     - [ ] 5: the keys.
