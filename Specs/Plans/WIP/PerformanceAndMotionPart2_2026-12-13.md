@@ -191,11 +191,32 @@ source file do not run at the same time.
         catalog prints that the clause was not checked and the number counted (1,540 over the row's frames).
       - [ ] Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that
         are reused), which would let the clause hold in Debug too. No user of a Release build sees a difference.
-    - [ ] The scrollbar hot color: a worker is on it (launched on 19 December 2026), and on the `Tree` expander
-      chevron after it if its budget allows. The spinner and the marquee: not started. They share the sort
-      glyph's traps (a change before the first paint lands at once; a disabled control must land its values; an
-      in-between colour must be one of the paint's transition brushes; a `Grid` row takes the row flag above).
-    - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
+    - [ ] The scrollbar hot color of the `Grid` and the `Tree` (track and thumb) moves under `spring.micro`
+      through the motion core. Built by a worker on 19 December 2026 and on this branch. Each scrollbar has two
+      hot strengths, the track's and the thumb's, one animated field each in its control's motion block (the
+      `Tree` gains a block; the `Grid`'s also holds the sort glyph), held only while one moves. The control
+      keeps the targets the last change left (8 bytes per scrollbar), which a field at rest shows. A change
+      makes one start per strength whose target changes. The strengths land about 220 ms after the change (the
+      old transition was linear, one full span per 140 ms, on a clock of its own); the resting colours are
+      unchanged, and an in-between colour is drawn through the paint's transition brushes. Under reduced
+      motion, before the first paint, without a host, disabled or hidden, a change lands at once.
+      - Two rows of the catalog ("Grid scrollbar hot colour" with the row flag above, "Tree scrollbar hot
+        colour" without it: the `Tree`'s paint passes the allocation clause in Debug too). Seven entries left
+        the allow list. The public structure `ScrollbarAnimationState` stays declared and is no longer used by
+        the library; no public or protected member was removed.
+      - Two older tests changed with it, `TestGridScrollbarFeedbackFollowsHoverAndDragState` and
+        `TestTreeScrollbarFeedbackFollowsHoverAndDragState`: they drove a private clock through `Tick` with
+        times of their own and now drive the host's animation clock; each still requires frames while the
+        colour moves, a landing, and no tick after it.
+      - Not changed, read in the code and not measured: a frame of the colour repaints the whole control, as a
+        frame of the old transition did (the scrollbar alone would be enough).
+      - The worker's runs: the catalog (49 rows, 0 failed) and the two tests in Debug, in Release and with the
+        sanitizer; 19 suites whole in Debug; its new tests seen failing on the library before the change. Not
+        done: the conductor's own runs (in flight).
+    - [ ] The `Tree` expander chevron, then the `Grid` spinner and marquee: a worker is on them (launched on
+      19 December 2026). They share the traps met so far (a change before the first paint lands at once; a
+      disabled control must land its values; an in-between colour must be one of the paint's transition brushes;
+      a `Grid` row takes the row flag above; a block made on demand does not know the value shown before it).
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
     - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
