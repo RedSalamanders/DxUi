@@ -263,6 +263,12 @@ void OnCleanThread(const std::function<void()>& body)
     std::thread thread([&]
     {
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        // The paired baseline of the hidden release at the next message: DXUI_A17_RELEASE_INSIDE_HIDE=1 releases inside the hide.
+        std::array<wchar_t, 4u> inside{};
+        const bool insideHide =
+            GetEnvironmentVariableW(L"DXUI_A17_RELEASE_INSIDE_HIDE", inside.data(), static_cast<DWORD>(inside.size())) != 0u && inside[0] == L'1';
+        DxUi::SetHiddenReleaseAtNextMessageForTest(! insideHide);
+        const auto restore = wil::scope_exit([] { DxUi::SetHiddenReleaseAtNextMessageForTest(true); });
         body();
     });
     thread.join();
