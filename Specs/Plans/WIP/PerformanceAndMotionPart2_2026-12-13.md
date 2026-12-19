@@ -191,7 +191,7 @@ source file do not run at the same time.
         catalog prints that the clause was not checked and the number counted (1,540 over the row's frames).
       - [ ] Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that
         are reused), which would let the clause hold in Debug too. No user of a Release build sees a difference.
-    - [ ] The scrollbar hot color of the `Grid` and the `Tree` (track and thumb) moves under `spring.micro`
+    - [x] The scrollbar hot color of the `Grid` and the `Tree` (track and thumb) moves under `spring.micro`
       through the motion core. Built by a worker on 19 December 2026 and on this branch. Each scrollbar has two
       hot strengths, the track's and the thumb's, one animated field each in its control's motion block (the
       `Tree` gains a block; the `Grid`'s also holds the sort glyph), held only while one moves. The control
@@ -211,8 +211,12 @@ source file do not run at the same time.
       - Not changed, read in the code and not measured: a frame of the colour repaints the whole control, as a
         frame of the old transition did (the scrollbar alone would be enough).
       - The worker's runs: the catalog (49 rows, 0 failed) and the two tests in Debug, in Release and with the
-        sanitizer; 19 suites whole in Debug; its new tests seen failing on the library before the change. Not
-        done: the conductor's own runs (in flight).
+        sanitizer; 19 suites whole in Debug; its new tests seen failing on the library before the change.
+      - The conductor's runs on this branch (`b03c0ade1`, 19 December 2026): the suites `Grid`, `Tree`,
+        `Animation`, `Accessibility` and `Embedded` pass whole in Debug, and `Embedded`, `Animation`, `Grid`
+        and `Tree` whole in Release. The catalog reports 49 rows and 0 failed in both; the two `Grid` rows'
+        allocation clause is checked in Release and reported as not checked in Debug. The format check and
+        the motion core check pass. Not run by the conductor: the sanitizer.
     - [ ] The `Tree` expander chevron, then the `Grid` spinner and marquee: a worker is on them (launched on
       19 December 2026). They share the traps met so far (a change before the first paint lands at once; a
       disabled control must land its values; an in-between colour must be one of the paint's transition brushes;
@@ -805,7 +809,10 @@ source file do not run at the same time.
   - [ ] A worker is on it (launched on 19 December 2026): where a row's time goes, a cut where one is plainly
     safe, and each theme's test split by row so that no part comes near the limit, with a check that every
     row still runs once. The limit itself is not raised.
-  - [ ] Owed after it: the suite `Animation` whole in Debug on this branch.
+  - [x] The suite `Animation` whole in Debug on this branch: it passed in the conductor's next round
+    (`b03c0ade1`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
+    and 172 s in Release. So the tests registered after them, which the stopped run had not reached, ran in
+    Debug on the code of the host correction and of the tab reorder glide too. The margin is what it was.
 - [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
   `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout,
   and `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for
