@@ -6561,6 +6561,9 @@ private:
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbHitRect() const noexcept;
     // A declared scrollbar repaint, marking the scroll when the offset moved (W8.3).
     void InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept;
+    // A change of the hovered row alone: a declared repaint of the row that lost the hover and of the row that gained it, each
+    // as Paint clips it (a row out of view repaints nothing); the whole Tree during a glide.
+    void InvalidateHoverRows(ControlHost& host, std::optional<size_t> previousRow, std::optional<size_t> row) const noexcept;
     void InvalidateTreeTextMeasurementCaches() const noexcept;
     [[nodiscard]] float MeasureCachedBadgeTextWidthDip(const ControlHost& host, std::wstring_view badgeText) const noexcept;
     [[nodiscard]] std::wstring ResolveCachedTreeTooltipText(const ControlHost& host,

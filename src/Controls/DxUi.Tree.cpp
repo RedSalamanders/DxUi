@@ -2659,9 +2659,15 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     if (! guard.IsCurrent())
         return true;
 
-    if ((previousHoveredIndex != _hoveredVisibleIndex || previousHotPart != _verticalScrollbarHotPart || tooltipChanged) && ! tooltipRepainted)
+    // A change of the hovered row alone repaints the two rows concerned; a scrollbar's hot state or a tooltip repaints the whole
+    // Tree, and a tooltip the host shows repaints the host.
+    if ((previousHotPart != _verticalScrollbarHotPart || tooltipChanged) && ! tooltipRepainted)
     {
         Invalidate(host);
+    }
+    else if (previousHoveredIndex != _hoveredVisibleIndex && ! tooltipRepainted)
+    {
+        InvalidateHoverRows(host, previousHoveredIndex, _hoveredVisibleIndex);
     }
     return hit.zone != HitZone::None;
 }
@@ -2678,6 +2684,10 @@ bool Tree::OnMouseLeave(ControlHost& host)
         return false;
     }
 
+    // A hovered row alone (no hot scrollbar part, no thumb drag) repaints only that row when the pointer leaves. Not while the
+    // host resets its interaction state: the whole Tree is invalidated then, which asks the model nothing.
+    const std::optional<size_t> previousHoveredIndex = _hoveredVisibleIndex;
+    const bool rowHoverOnly = hadHover && ! hadHotScrollbar && ! _dragVerticalThumb && ! ControlModelQueryAccess::IsResettingInteractionState(host);
     _hoveredVisibleIndex.reset();
     UpdateScrollbarHotState(HitInfo{});
     SyncScrollbarAnimation(host);
@@ -2686,7 +2696,11 @@ bool Tree::OnMouseLeave(ControlHost& host)
     const bool tooltipChanged = host.BeginTooltipHideDelay();
     if (lifetime.expired() || GetHost() != originalHost)
         return true;
-    if (hadHover || hadHotScrollbar || _dragVerticalThumb || tooltipChanged)
+    if (rowHoverOnly && ! tooltipChanged)
+    {
+        InvalidateHoverRows(host, previousHoveredIndex, std::nullopt);
+    }
+    else if (hadHover || hadHotScrollbar || _dragVerticalThumb || tooltipChanged)
     {
         Invalidate(host);
     }
@@ -3153,6 +3167,40 @@ void Tree::InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept
         NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
     const AttestedInvalidation declared(&host);
     Invalidate(host);
+}
+
+// A change of the hovered row alone repaints the row that lost the hover and the row that gained it, as the Grid's hover rows
+// (Grid::InvalidateHoverRows). Each row is its layout rectangle (ComputeItemLayoutMetrics) clipped to the viewport, as Paint
+// clips it: the hover's fill, the focus ring (whose colour follows the fill) and every other colour the hover changes lie inside
+// it, and a row out of view repaints nothing. Laid from the scroll offset, with no row read. During a glide the rows are drawn
+// away from their places, so the whole Tree repaints. Declared: the hovered row is not in the Tree's accessibility record, so
+// the repaint changes nothing a screen reader reads (one attestation covers one invalidation).
+void Tree::InvalidateHoverRows(ControlHost& host, std::optional<size_t> previousRow, std::optional<size_t> row) const noexcept
+{
+    const Failure::Scope outerFailureScope;
+    if (HasActiveTreeExpansionAnimation())
+    {
+        const AttestedInvalidation declared(&host);
+        Invalidate(host);
+        return;
+    }
+    const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const D2D1_RECT_F contentRect = GetContentRect();
+    if (! guard.IsCurrent())
+        return;
+    const Detail::ListExtents rows = TreeRows(_rowHeightDip);
+    for (const std::optional<size_t>& index : {previousRow, row})
+    {
+        if (! index)
+            continue;
+        const float rowTop        = TreeRowTopDip(contentRect.top, rows, static_cast<uint64_t>(*index), _verticalScrollDip);
+        const D2D1_RECT_F visible = D2D1::RectF(
+            contentRect.left + 2.0f, (std::max)(rowTop, contentRect.top), contentRect.right - 2.0f, (std::min)(rowTop + _rowHeightDip, contentRect.bottom));
+        if (visible.right <= visible.left || visible.bottom <= visible.top)
+            continue;
+        const AttestedInvalidation declared(&host);
+        PaintExtentAccess::InvalidateInk(host, *this, visible);
+    }
 }
 
 bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta, UINT /*modifiers*/)

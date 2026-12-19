@@ -2751,6 +2751,146 @@ __declspec(noinline) inline void TestInteractionResetAsksNoModel(GraphicsFixture
     std::cout << "PASS Grid close round: a reset of the interaction state asks no model (detach, root replaced, ResetInteractionState)\n";
 }
 
+// A Tree of 36 rows in view at 1280x720 (rows of 20 DIP, the least a row may be, over 200 rows), regions on, the frame verifier off, at 96 DPI.
+struct TreeHoverView final
+{
+    CountingEveryCallTreeModel model; // outlives the view
+    PaintRegionTests::SmallView probe;
+    DxUi::Tree* tree = nullptr;
+    explicit TreeHoverView(GraphicsFixture& gpu, bool dark) : probe(gpu)
+    {
+        probe.width  = 1280u;
+        probe.height = 720u;
+        probe.view.Controls().SetTheme(IncrementalParity::ParityTheme(dark));
+        auto root = std::make_unique<DxUi::Panel>();
+        tree      = root->AddChild<DxUi::Tree>();
+        tree->SetRowHeightDip(20.0f);
+        tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 1280.0f, 720.0f));
+        tree->SetModel(&model);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 1280.0f, 720.0f));
+        probe.view.Controls().SetRoot(std::move(root));
+        static_cast<void>(probe.Frame());
+    }
+    TreeHoverView(const TreeHoverView&)            = delete;
+    TreeHoverView& operator=(const TreeHoverView&) = delete;
+    TreeHoverView(TreeHoverView&&)                 = delete;
+    TreeHoverView& operator=(TreeHoverView&&)      = delete;
+    ~TreeHoverView()                               = default;
+    void Pointer(DxUi::PointerAction action, D2D1_POINT_2F dip)
+    {
+        DxUi::PointerEvent event{};
+        event.xPixels = std::round(dip.x);
+        event.yPixels = std::round(dip.y);
+        event.action  = action;
+        static_cast<void>(probe.view.DispatchPointer(event));
+    }
+    // The visible part of a row's rectangle as the Tree paints it, in device pixels snapped outward, and its pixel count.
+    [[nodiscard]] uint64_t RowPixels(size_t row) const
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        if (! rect)
+            return 0u;
+        // The viewport: the Tree's bounds less its 2 DIP inset (GetContentRect).
+        const float top    = (std::max)(rect->top, 2.0f);
+        const float bottom = (std::min)(rect->bottom, 718.0f);
+        if (bottom <= top)
+            return 0u;
+        const auto span = [](float low, float high) { return static_cast<uint64_t>(std::ceil(high) - std::floor(low)); };
+        return span(rect->left, rect->right) * span(top, bottom);
+    }
+    [[nodiscard]] D2D1_POINT_2F RowPoint(size_t row, float fraction = 0.5f) const
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Check(rect.has_value(), "the row to hover is in view");
+        return D2D1::Point2F(rect->left + 40.0f, rect->top + (rect->bottom - rect->top) * fraction);
+    }
+    [[nodiscard]] std::vector<uint8_t> ReadSurface()
+    {
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(probe.view.DebugReadSurfaceForTest(surface), "the Tree view's surface read");
+        return std::move(surface.bgraPixels);
+    }
+    // The picture of the same state painted whole from nothing (no region, no retained state); the next frame is incremental.
+    [[nodiscard]] std::vector<uint8_t> FreshSurface()
+    {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        probe.view.DebugDropRetainedStateForTest();
+        static_cast<void>(probe.Frame());
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        DxUi::Detail::SetFreshPreparationForTest(false);
+        return ReadSurface();
+    }
+};
+
+// A change of the Tree's hovered row alone repaints the row the pointer left and the row it entered, each clipped to the
+// viewport, and nothing else: after a move from one row to another, a leave, and a move onto a row scrolled half out of view,
+// the frame repaints no more pixels than those rows (snapped outward to device pixels), and its picture equals a whole fresh
+// paint of the same state pixel for pixel, in the light and the dark theme.
+__declspec(noinline) inline void TestTreeHoverRepaintsItsRows(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    for (const bool dark : {false, true})
+    {
+        TreeHoverView view(gpu, dark);
+        const char* const themeName = dark ? "dark" : "light";
+        // A bound of 0: the host's own hover change (the pointer enters or leaves the Tree) repaints the whole Tree; only the
+        // picture is checked, and the count is printed.
+        const auto step = [&](std::string_view what, uint64_t boundPixels, auto&& change)
+        {
+            change();
+            const DxUi::Detail::WorkCounters work = view.probe.Frame();
+            const std::vector<uint8_t> frame      = view.ReadSurface();
+            const std::vector<uint8_t> fresh      = view.FreshSurface();
+            std::cout << "  Tree hover, " << themeName << ", " << what << ": " << work.frame.pixelsPainted << " pixels repainted (bound " << boundPixels
+                      << "), " << work.frame.paintRegionRects << " region rectangles, " << work.frame.paintRegionFull << " whole frames\n";
+            if (boundPixels != 0u && (work.frame.paintRegionFull != 0u || work.frame.pixelsPainted == 0u || work.frame.pixelsPainted > boundPixels))
+                failures.push_back(std::format("{}, {}: {} pixels repainted, {} whole frames, bound {} pixels",
+                                               themeName,
+                                               what,
+                                               work.frame.pixelsPainted,
+                                               work.frame.paintRegionFull,
+                                               boundPixels));
+            if (frame != fresh)
+                failures.push_back(std::format("{}, {}: the frame differs from a whole fresh paint", themeName, what));
+        };
+        size_t visibleRows = 0u;
+        while (view.tree->GetVisibleItemHitRect(visibleRows))
+            ++visibleRows;
+        std::cout << "  Tree hover, " << themeName << ": " << visibleRows << " rows in view at 1280x720\n";
+        Check(visibleRows >= 36u, "the Tree shows at least 36 rows");
+        step("the pointer enters the Tree onto row 10", 0u, [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u)); });
+        step("row 10 to row 11", view.RowPixels(10u) + view.RowPixels(11u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(11u)); });
+        step("row 11 to row 30", view.RowPixels(11u) + view.RowPixels(30u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(30u)); });
+        // The pointer leaves row 30 for the Tree's top inset, over the Tree and over no row.
+        step("row 30 left for no row", view.RowPixels(30u), [&] { view.Pointer(DxUi::PointerAction::Move, D2D1::Point2F(40.0f, 1.0f)); });
+        step("no row to row 5", view.RowPixels(5u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(5u)); });
+        step("the pointer leaves the Tree from row 5", 0u, [&] { view.Pointer(DxUi::PointerAction::Leave, D2D1::Point2F(-1.0f, -1.0f)); });
+        step("the pointer enters the Tree onto row 3", 0u, [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(3u)); });
+        // The first row scrolled half out of view: the hover onto it, and back off it, repaint inside the viewport only.
+        view.tree->DebugSetVerticalScrollOffset(10.0);
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FreshSurface());
+        step("row 3 to row 0, half out of view", view.RowPixels(3u) + view.RowPixels(0u), [&] {
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(0u, 0.75f));
+        });
+        step("row 0, half out of view, to row 1", view.RowPixels(0u) + view.RowPixels(1u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(1u)); });
+        step("row 1 to row 0, half out of view", view.RowPixels(0u) + view.RowPixels(1u), [&] {
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(0u, 0.75f));
+        });
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "a change of the Tree's hovered row repaints its two rows alone, inside the viewport, as a fresh paint draws them");
+    std::cout << "PASS a change of the Tree's hovered row repaints the row left and the row entered alone, clipped to the viewport, "
+                 "equal to a fresh paint (light, dark)\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
@@ -2758,6 +2898,7 @@ inline void Run(GraphicsFixture& gpu)
     TestGridHoverCountsBetweenPixels(gpu);
     TestGridHoverKeepsTheAnimatedCellsAnswer(gpu);
     TestInteractionResetAsksNoModel(gpu);
+    TestTreeHoverRepaintsItsRows(gpu);
 }
 } // namespace GridCutRegions
 

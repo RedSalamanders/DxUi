@@ -1706,6 +1706,17 @@ one. Such a row shows only its part inside: its fill, focus ring, text, badge an
 same applies to rows an expansion or collapse animates. The reorder marker is clipped 1 DIP past the viewport, inside
 the inset, so an insertion line on the edge keeps its full 2 DIP.
 
+### Tree row hover
+
+A change of the hovered row alone (the pointer moves from one row to another, or onto a row or off every row while it
+stays over the tree) repaints the row that lost the hover and the row that gained it, each its row rectangle clipped to
+the viewport as paint clips it, and nothing else: the hover's fill and the focus ring whose colour follows that fill lie
+inside it, and a row out of view repaints nothing. The repaint reads no row and is declared for UI Automation, since the
+hovered row is not part of the tree's record. A change that also moves the scrollbar's hot part, changes the tooltip,
+comes during an expansion's glide (the rows are drawn away from their places) or comes while the host resets its
+interaction state repaints the whole tree. When the pointer enters or leaves the tree itself, the host's own hover change
+repaints the whole tree; the tree's leave adds only its hovered row to that.
+
 ### Tree expansion and collapse motion
 
 Tree expansion and collapse retain their model, selection, focus, delegate and accessibility semantics at any model size.
