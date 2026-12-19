@@ -724,8 +724,13 @@ source file do not run at the same time.
     the part 2 branch: the test passes alone (two runs), and the whole suite `WindowHost` passes ("All DxUi tests
     passed.", no failure line). Before the correction, the 210 tests registered after it passed when run by name.
     On a desktop of one scale the test is unchanged; not run on one.
-  - [ ] The correction is on this branch only; `main` still has the fault. Whether it goes to `main` in a pull
-    request of its own is the developer's call.
+  - [ ] The correction is on this branch only; `main` still has the fault. Decided by the developer on 19 December
+    2026 ("Yes, own PR"): it goes to `main` in a pull request of its own, ahead of the rest of part 2. Its branch,
+    `ej/dxui-hidden-release-crash-20261219`, is cut from `main` and holds the correction's nine commits alone; the
+    files they touch are then identical to this branch's. To do: its proof (the whole validation, `WindowHost` in
+    Debug, in Release and under the sanitizer), a Release comparison with `main` of what a hidden window gives
+    back on this machine (pull request 409 measured that on another Radeon), the push and the pull request. The
+    merge is the developer's. This plan's text stays on the part 2 branch: that pull request does not touch it.
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker is on both.
   - [ ] A minimized or hidden window on a composition swap chain appears to keep 10 MiB of video memory in Release.
@@ -737,7 +742,9 @@ source file do not run at the same time.
     `TestVideoMemoryReleaseStepsOnHardware` say the same of a minimize: in Release the library's release leaves
     19,652,608 B, still there 30 compositor frames later, where a flush made by hand 5 compositor frames after the
     release returns 10,485,760 B. The `HwndSwapChain`, the default mode, returns its memory in both
-    configurations. Not established: the cause (the conductor's reading, not proven: the library's flush runs
+    configurations. Pull request 409 added the shrink of a hidden chain for this very case and measured, on another
+    Radeon (860M), a hidden composition window falling to its closed reference in Release; on this machine it does
+    not, whether the shrink runs inside the hide or one message later. Not established: the cause (the conductor's reading, not proven: the library's flush runs
     before the compositor has let go of the chain, and nothing flushes again while the window is unseen), whether
     `main` shows it, and whether another adapter does. To do: the cause by experiment; a test that fails every
     time the memory is kept and never because of its baseline; then the correction, or, if every correction needs
