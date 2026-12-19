@@ -188,7 +188,7 @@ void TestRichDocumentUnicodeCodecRejections()
     std::wstring maximum(Document::MaximumUnits, L'x');
     maximum.back() = L'\0';
     Require(DecodeUtf8(EncodeUtf8(maximum)) == maximum && Document(maximum).Length() == Document::MaximumUnits,
-            "counted NUL remains valid at the unchanged 65,536-unit source limit");
+            "counted NUL remains valid at the document source limit");
     Document nulDocument(counted);
     nulDocument.SetSelection({1u, 2u});
     Require(nulDocument.ReplaceSelection(L"z") && nulDocument.Undo() && nulDocument.Text() == counted && nulDocument.Redo() && nulDocument.Text() == L"azb",

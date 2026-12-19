@@ -7,6 +7,9 @@
 #include <shlobj.h>
 namespace RichImagePathTests
 {
+// Each U+6771 adds one label unit and three percent-encoded UTF-8 bytes of three units each.
+inline constexpr std::size_t kOversizedEncodedNameUnits = DxUi::RichText::Document::MaximumUnits / 10u + 1u;
+
 template <typename Check> inline void Paths(Check&& check)
 {
     using namespace DxUi::RichText::Detail;
@@ -121,7 +124,11 @@ template <typename Check> inline void Paths(Check&& check)
     check(uniqueBeforePadding && uniqueBeforePadding->table, "nonempty cell end before padded row boundary is unique");
     const auto paddedEnd = contextAt(L"a | b | c\n- | - | -\n| x\n", L"\n");
     check(! paddedEnd, "shared row-end ACP refuses table insertion without a geometry site");
-    check(! BuildMarkdownFileReference(L"", L"C:\\" + std::wstring(22000u, L'\u6771') + L".png"), "encoded source capacity must fail");
+    const auto longImage = BuildMarkdownFileReference(L"", L"C:\\" + std::wstring(22000u, L'\u6771') + L".png");
+    check(longImage && longImage->size() > 65536u && longImage->size() <= DxUi::RichText::Document::MaximumUnits,
+          "encoded image source past the previous document limit fits within manuscript capacity");
+    check(! BuildMarkdownFileReference(L"", L"C:\\" + std::wstring(kOversizedEncodedNameUnits, L'\u6771') + L".png"),
+          "encoded image source beyond manuscript capacity is refused");
 }
 template <typename Check> inline void FileReferences(Check&& check)
 {
@@ -154,7 +161,11 @@ template <typename Check> inline void FileReferences(Check&& check)
     }
     for (const auto* invalid : {L"report.pdf", L"C:report.pdf", L"https://example.invalid/report.pdf", L"C:\\NUL.pdf", L"C:\\report.pdf:stream"})
         check(! BuildMarkdownFileReference(L"C:\\docs\\note.md", invalid), "non-absolute, remote and ambiguous file references remain literal");
-    check(! BuildMarkdownFileReference(L"", L"C:\\" + std::wstring(22000u, L'\u6771') + L".pdf"), "encoded file-link capacity must fail");
+    const auto longLink = BuildMarkdownFileReference(L"", L"C:\\" + std::wstring(22000u, L'\u6771') + L".pdf");
+    check(longLink && longLink->size() > 65536u && longLink->size() <= DxUi::RichText::Document::MaximumUnits,
+          "encoded file link past the previous document limit fits within manuscript capacity");
+    check(! BuildMarkdownFileReference(L"", L"C:\\" + std::wstring(kOversizedEncodedNameUnits, L'\u6771') + L".pdf"),
+          "encoded file link beyond manuscript capacity is refused");
 }
 
 template <typename Prepare, typename Check> inline void RetainedFileReferences(DxUi::RichTextEditor& editor, Prepare&& prepare, Check&& check)
