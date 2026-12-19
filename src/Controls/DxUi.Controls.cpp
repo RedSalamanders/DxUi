@@ -1638,19 +1638,20 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
             host->SetFocusControl(nullptr);
         if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
             return {};
+        // W5.5: with the layout transition on, the child's picture is made now, while it is still this panel's and drawn; the
+        // next layout pass fades it out where it was drawn. Its paint is application code: it may retire this panel or the
+        // child, or put the focus or a capture back into the child. It runs before the guards below, which then keep such a
+        // child in place (the picture of a child that stays is released by the next pass).
+        if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        {
+            PaintExtentAccess::CaptureRemovedChild(*this, *requested);
+            if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
+                return {};
+        }
         // Preserve focus/capture restored by the callback instead of detaching its live target.
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(requested, focused))
             return {};
         if (Control* captured = host->_capturedControl; captured && IsControlInTree(requested, captured))
-            return {};
-    }
-
-    // W5.5: with the layout transition on, the child's picture is made now, while it is still this panel's and drawn; the next
-    // layout pass fades it out where it was drawn. Its paint is application code: it may retire this panel or the child.
-    if (_sideState && _sideState->layoutGlide) [[unlikely]]
-    {
-        PaintExtentAccess::CaptureRemovedChild(*this, *requested);
-        if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
             return {};
     }
 
