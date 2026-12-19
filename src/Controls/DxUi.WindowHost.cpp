@@ -779,77 +779,6 @@ template <typename... Args> void TraceWindowHostDiagnostics(std::wstring_view ev
     return mutex;
 }
 
-// The windows DestroyWindow is tearing down on this thread, noted by a thread CBT hook (HCBT_DESTROYWND comes before the hide
-// DestroyWindow sends). The hook is held while a native host of the thread is attached. A hide sent by DestroyWindow must not
-// resize an HwndSwapChain's buffers: on Windows 11 DXGI ends the process with a fast fail inside ResizeBuffers.
-struct WindowDestroyNotice
-{
-    HHOOK hook   = nullptr;
-    size_t users = 0u;
-    std::array<HWND, 16u> destroying{};
-    size_t count = 0u;
-};
-
-[[nodiscard]] WindowDestroyNotice& GetWindowDestroyNotice() noexcept
-{
-    thread_local WindowDestroyNotice notice;
-    return notice;
-}
-
-// Forgets the windows whose destruction has ended.
-void PruneWindowDestroyNotice(WindowDestroyNotice& notice) noexcept
-{
-    size_t kept = 0u;
-    for (size_t index = 0u; index < notice.count; ++index)
-        if (IsWindow(notice.destroying[index]) != FALSE)
-            notice.destroying[kept++] = notice.destroying[index];
-    notice.count = kept;
-}
-
-LRESULT CALLBACK NoteWindowDestroy(int code, WPARAM wp, LPARAM lp) noexcept
-{
-    if (code == HCBT_DESTROYWND)
-    {
-        WindowDestroyNotice& notice = GetWindowDestroyNotice();
-        PruneWindowDestroyNotice(notice);
-        // Nesting deeper than the list (owned windows destroyed by their owner) keeps the newest window in the last slot.
-        notice.destroying[std::min(notice.count, notice.destroying.size() - 1u)] = reinterpret_cast<HWND>(wp);
-        notice.count                                                             = std::min(notice.count + 1u, notice.destroying.size());
-    }
-    return CallNextHookEx(nullptr, code, wp, lp);
-}
-
-void RetainWindowDestroyNotice() noexcept
-{
-    WindowDestroyNotice& notice = GetWindowDestroyNotice();
-    if (notice.users++ != 0u)
-        return;
-    notice.hook = SetWindowsHookExW(WH_CBT, NoteWindowDestroy, nullptr, GetCurrentThreadId());
-    if (! notice.hook)
-        Debug::Warning(L"DxUi::ControlHost: the window destruction hook is unavailable ({}); a hide keeps shrinking its chain", GetLastError());
-}
-
-void ReleaseWindowDestroyNotice() noexcept
-{
-    WindowDestroyNotice& notice = GetWindowDestroyNotice();
-    if (notice.users == 0u || --notice.users != 0u)
-        return;
-    if (notice.hook)
-        static_cast<void>(UnhookWindowsHookEx(notice.hook));
-    notice = {};
-}
-
-// Whether DestroyWindow is tearing down the window or one of its ancestors on this thread.
-[[nodiscard, maybe_unused]] bool IsWindowBeingDestroyed(HWND hwnd) noexcept
-{
-    WindowDestroyNotice& notice = GetWindowDestroyNotice();
-    PruneWindowDestroyNotice(notice);
-    for (size_t index = 0u; index < notice.count; ++index)
-        if (notice.destroying[index] == hwnd || IsChild(notice.destroying[index], hwnd) != FALSE)
-            return true;
-    return false;
-}
-
 struct WindowHostAttachment
 {
     ControlHost* host;
@@ -2034,7 +1963,6 @@ bool ControlHost::Attach(HWND hwnd, const AttachOptions& options) noexcept
     _hwnd                     = hwnd;
     _presentationMode         = options.presentationMode;
     _batchInitialRootChildren = options.batchInitialRootChildren;
-    RetainWindowDestroyNotice(); // released by Detach, which every failure below calls
     if (! InitPostedPayloadWindow(_hwnd))
     {
         Debug::Error(L"DxUi::ControlHost: bounded posted-payload window registry is exhausted ({})", GetLastError());
@@ -2170,8 +2098,6 @@ void ControlHost::Detach(bool processExit) noexcept
     _compositionContent       = CompositionContent::None;
     _attachmentOwnerThreadId  = 0u;
     _hwnd                     = nullptr;
-    if (hadAttachment)
-        ReleaseWindowDestroyNotice();
 
     // The one place a host leaves the dispatcher. A wake in progress learns through its stack frame that this host is
     // gone and does not touch it again; the schedule is dropped with the tree.

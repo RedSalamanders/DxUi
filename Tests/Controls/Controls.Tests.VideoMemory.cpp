@@ -18,11 +18,13 @@
 #include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/FramePacing.Tests.Hooks.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
+#include "Support/WindowMessages.h"
 #include "Support/WorkCounters.h"
 
 #include <crtdbg.h>
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <functional>
 #include <iostream>
@@ -1462,11 +1464,26 @@ struct TransitionCounters
         "released {} trims {} clears {} flushes {} chains {}", counters.released, counters.trims, counters.clears, counters.flushes, counters.chains);
 }
 
-// Runs one transition on the application's window and compares its counters with the contract's.
+// A hide releases at the WindowHost.HiddenRelease message it posts. The negative control (run alone, by name):
+// DXUI_A17_DROP_HIDDEN_RELEASE=1 removes that message before it is dispatched, so a hide releases nothing.
+void DropHiddenReleasesIfAsked(HWND hwnd)
+{
+    std::array<wchar_t, 4u> value{};
+    if (GetEnvironmentVariableW(L"DXUI_A17_DROP_HIDDEN_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 0u || value[0] != L'1')
+        return;
+    const UINT message = DxUi::WndMsg::WindowHostHiddenRelease().value;
+    MSG dropped{};
+    while (message != 0u && PeekMessageW(&dropped, hwnd, message, message, PM_REMOVE) != FALSE)
+        std::cout << "  [TRANSITION] negative control: the hidden release message is dropped\n";
+}
+
+// Runs one transition on the application's window and compares its counters with the contract's. The pump after it
+// dispatches the release a hide posts.
 void RunTransition(Application& application, const char* what, const std::function<void()>& transition, const TransitionCounters& expected, int& mismatches)
 {
     const WorkCounterScope scope;
     transition();
+    DropHiddenReleasesIfAsked(application.Hwnd());
     application.Pump();
     const WorkCounters work = scope.Delta();
     const TransitionCounters actual{
