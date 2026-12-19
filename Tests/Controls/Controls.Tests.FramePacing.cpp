@@ -1259,12 +1259,12 @@ size_t DispatchHiddenReleases(HWND hwnd)
     return count;
 }
 
-// The negative control (run alone, by name): DXUI_A17_RELEASE_INSIDE_HIDE=1 releases inside the hide, as before the release
+// The negative control (run alone, by name): DXUI_TEST_RELEASE_INSIDE_HIDE=1 releases inside the hide, as before the release
 // moved to the message the hide posts.
 [[nodiscard]] bool ReleaseInsideHideRequested()
 {
     std::array<wchar_t, 4u> value{};
-    return GetEnvironmentVariableW(L"DXUI_A17_RELEASE_INSIDE_HIDE", value.data(), static_cast<DWORD>(value.size())) != 0u && value[0] == L'1';
+    return GetEnvironmentVariableW(L"DXUI_TEST_RELEASE_INSIDE_HIDE", value.data(), static_cast<DWORD>(value.size())) != 0u && value[0] == L'1';
 }
 
 [[nodiscard]] bool DefaultAdapterIsHardware()
@@ -1288,7 +1288,7 @@ void OnEachAdapter(const char* what, const std::function<void(bool forceWarp)>& 
             std::cout << "    [CAPABILITY SKIP] " << what << ": no hardware adapter\n";
             continue;
         }
-        std::cout << "    [A17] " << what << " on " << (forceWarp ? "WARP" : "the default hardware adapter")
+        std::cout << "    [W9.2] " << what << " on " << (forceWarp ? "WARP" : "the default hardware adapter")
                   << (insideHide ? ", released inside the hide (negative control)" : "") << '\n'
                   << std::flush;
         std::thread([&]
