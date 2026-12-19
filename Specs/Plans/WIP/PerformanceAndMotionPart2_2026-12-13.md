@@ -283,6 +283,14 @@ source file do not run at the same time.
       delays and the accessibility events keep their instants, only the picture fades), then on the `MenuBar`
       item highlight (`spring.micro`) (launched on 19 December 2026). The popups are not in it. The suite
       `Menu` takes the focus and is owed for the `MenuBar` (with the developer's agreement).
+    - [ ] Slice three, third group: a worker is on the `Tree` row hover (launched on 19 December 2026). First
+      a change of the hovered row repaints its two rows alone, as the `Grid` does (read in the code: it
+      repaints the whole `Tree` today, so a fade would repaint the whole control at every frame). Then the
+      hover fill fades in and out under `spring.micro`, each fading row in a slot of the motion block as the
+      chevrons are. The conductor's choices, to confirm on the built result: only the fill moves; where a
+      row's text colour depends on its hover (rainbow mode) the hover lands at once; a selected row shows
+      its selection as today. A gate that counts the cost of one hover change is not changed by the worker:
+      it stops and reports. Not in its brief: the selection highlight, the reorder drop glide, the `Grid`.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
