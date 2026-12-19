@@ -840,7 +840,7 @@ void ReleaseWindowDestroyNotice() noexcept
 }
 
 // Whether DestroyWindow is tearing down the window or one of its ancestors on this thread.
-[[nodiscard]] bool IsWindowBeingDestroyed(HWND hwnd) noexcept
+[[nodiscard, maybe_unused]] bool IsWindowBeingDestroyed(HWND hwnd) noexcept
 {
     WindowDestroyNotice& notice = GetWindowDestroyNotice();
     PruneWindowDestroyNotice(notice);
@@ -7592,9 +7592,10 @@ void ControlHost::DiscardSizeDependentResources(const std::wstring_view reason) 
                    HasActiveTextInput() ? L"true" : L"false");
     PrepareForSwapChainResize();
     ReleaseFramePacerChain();
-    // A hide sent by DestroyWindow releases the chain without the shrink: DXGI ends the process inside ResizeBuffers on an
-    // HwndSwapChain whose window is being destroyed (seen on Windows 11, WARP and hardware adapters).
-    if (reason == L"hidden" && _swapChain && (_swapChainWidthPx > 1u || _swapChainHeightPx > 1u) && ! IsWindowBeingDestroyed(_hwnd))
+    // A hide shrinks only at the WindowHost.HiddenRelease message it posted (ReleaseVideoMemoryWhileUnseen), never inside the
+    // hide: DXGI ends the process inside ResizeBuffers on an HwndSwapChain whose window is being destroyed (seen on Windows 11,
+    // WARP and hardware adapters), and a window DestroyWindow hides is destroyed before that message arrives.
+    if (reason == L"hidden" && _swapChain && (_swapChainWidthPx > 1u || _swapChainHeightPx > 1u))
     {
         // W9.2: an immediate hide can leave the first flip's buffers charged to the retained device. The visual, target
         // and pacer are detached. Retire the large buffers without presenting again or waiting for the compositor.
