@@ -1089,9 +1089,13 @@ source file do not run at the same time.
         - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
           the suites `WindowHost` and `Rendering` whole in Debug; the 25 video memory tests but the message
           orders one in Release; both tests seen failing on the unchanged library with the new bound.
-        - Not run: the sanitizer, the change selection check, the compiler-free validation, the 40 spells
-          after the change. The conductor's runs of that commit are queued (`WindowHost` with the sanitizer,
-          the 25 tests in Release).
+        - The conductor's runs of that commit (20 December 2026): the suite `WindowHost` whole with the
+          sanitizer and, in Release, the 25 video memory tests but the message orders one, by name: all pass.
+          In both, each of the two composition cases (hide, minimize) leaves 503,808 B at the first of its six
+          spells and 0 B at each later one (20,701,184 to 21,204,992 B with the sanitizer, 19,652,608 to
+          20,156,416 B in Release). The format check and the motion core check pass on it.
+        - Not run by anyone: the change selection check, the compiler-free validation, the 40 spells after
+          the change.
     - [x] The tests were not honest: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
       depended on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
