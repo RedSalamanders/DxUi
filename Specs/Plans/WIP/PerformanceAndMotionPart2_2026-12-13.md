@@ -1018,10 +1018,18 @@ source file do not run at the same time.
   93 tiles have a whole frame in each of the three themes, the pictures that differ from the first capture are
   exactly those 93, and the placeholder receipt of `W10.3` is still identical at 100, 150 and 200%. The pictures
   and hashes of the `W5.13` receipt are the first capture's: at 175% they show the cut for those tiles.
-- [ ] In `FX9` on the embedded host every frame of the `Grid`'s scroll paints the whole view (1,280 by 720;
+- [x] In `FX9` on the embedded host every frame of the `Grid`'s scroll paints the whole view (1,280 by 720;
   `frame.paintRegionFull` in 1,200 of 1,200 steps, in part 1's receipt of 2 December 2026 as in the `async` one), so
   the `Tree` beside it, which does not change, is painted and its 26 rows read at every frame (31,200 content
-  reads). Read in the receipts; why the frames are whole was not looked at.
+  reads). Read in the receipts.
+  - Explained on 19 December 2026, from the code and the scene, not by a run: it is the rule that a paint region
+    above half the view becomes the whole view (`PaintExtentAccess`, `src/Controls/DxUi.cpp`: "a full repaint
+    costs about as much and needs no clip per rectangle"). The scene gives the `Grid` 66% of the width: 832 by
+    704 of 1,280 by 720, 63.6% of the view, and a scroll repaints the `Grid`. Not a fault of the `Grid` nor of
+    the host.
+  - [ ] Open, not planned: the rule counts area, not what the rest costs. Here the rest is a `Tree` of 26 rows,
+    painted at every scroll frame of its neighbour. A scroll that moves pixels instead of repainting them is
+    `W0.10`'s subject and would change this first.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
   - Where the two figures come from (read on 19 December 2026): the figure is the retained bytes of the `Grid`'s
