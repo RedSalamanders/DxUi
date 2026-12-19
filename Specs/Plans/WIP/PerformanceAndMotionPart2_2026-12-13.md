@@ -1041,7 +1041,17 @@ source file do not run at the same time.
     WARP, no window), then the specification's sentence with the present figures and a word on what the
     2,048 B are.
 - [ ] The embedded host delivers a pointer move twice.
-- [ ] UI Automation raises no bounds-changed event for rich elements.
+  - Read in the code on 19 December 2026: for a move with nothing captured, `EmbeddedHost::DispatchPointer`
+    (`src/Rendering/Embedded.cpp`) calls `ControlHost::UpdateHover`, which itself hands the move to the hovered
+    control, and then hands it to the control under the pointer again in its own dispatch. A window host hands
+    it once (through `UpdateHover` alone). Seen in part 1's `FX9` receipt: a `Grid` hover step asks its model
+    two hover queries on the embedded host.
+  - [ ] A worker is on it (launched on 19 December 2026): the counts on both hosts first, then one delivery per
+    move with a truthful return value.
+- [ ] UI Automation raises no bounds-changed event for rich elements: a move of a `RichTextEditor` by a transform
+  or a scroll raises the event for the control's own fragment and the password reveal button only, not for its
+  semantic and annotation elements, so a client that keeps their rectangles is not told (they are right when
+  asked). Older than this work. Not assigned.
 - [ ] Thumb sizes at 150 and 175%.
 - [ ] Found while proving part 1 with the sanitizer (13 December 2026):
   - [x] The `Grid` asked its model from its pointer leave (`Grid::OnMouseLeave` (`src/Controls/DxUi.Grid.cpp:6948`))
