@@ -916,10 +916,6 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
    On a hide, after detaching the target and retiring the pacer, it asks DXGI to shrink larger buffers to 1x1 with the
    original chain flags. This returns the full-size allocation when the first flip has yet to reach the compositor.
    The host releases the chain even if the resize fails. It makes no extra present, compositor wait or recovery wake.
-   The hide that `DestroyWindow` sends before `WM_DESTROY` releases the chain without the shrink: DXGI ends the process
-   inside `ResizeBuffers` on an `HwndSwapChain` whose window is being destroyed (seen on Windows 11). The host learns of
-   the destruction from a thread `WH_CBT` hook (`HCBT_DESTROYWND`), held while a native host of the thread is attached;
-   the hide of a window whose ancestor is being destroyed counts as well.
 3. It submits the chain's destruction with a `Flush` of the shared stack's immediate context after the release, on every
    path: Direct3D destroys a released object only at a flush, and the flush inside the release runs before the chain is
    released. When step 4 runs, its `Flush` is that flush and none is added.
@@ -928,6 +924,24 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
    then `IDXGIDevice3::Trim`. A visible host or an open popup on the thread keeps the stack untrimmed, so it never loses
    Direct2D's caches between two of its frames; the host then makes step 3's `Flush` alone, with no `ClearState` and no
    `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the stack itself is kept.
+
+A minimize gives the memory back inside its `WM_SIZE`. A hide gives it back one message later: it posts the host a
+message of its own (`RedSalamanders.DxUi.WindowHost.HiddenRelease.v1`), and the steps above run when the window receives
+it, if the host is still attached to that window and the window is still hidden. `DestroyWindow` hides a shown window
+before `WM_DESTROY`, and DXGI ends the process with a fast fail inside `ResizeBuffers` on an `HwndSwapChain` whose window
+is being destroyed (seen on Windows 11, on WARP and on hardware adapters). A destroyed window never receives the message,
+and `WM_DESTROY` and a detach cancel it, so a window destroyed while shown, or hidden and destroyed before its next
+message, releases its chain at its detach (`WM_NCDESTROY` included), without the shrink. A show before the message keeps
+the chain; a minimize meanwhile releases at once and the message then does nothing; the hides of one unseen spell post
+one message; a hide made inside a frame is posted when that frame ends (below). The price: a hidden window's chain stays
+allocated until its thread dispatches that message. DxUi installs no hook on the application's thread for this.
+
+What is left: the message still reaches a window being destroyed when a handler pumps messages (a modal dialog, a
+message box, a menu or drag loop, any `PeekMessage` with `PM_REMOVE`) after the hide `DestroyWindow` sends and before
+the window's `WM_DESTROY`: in the application's handling of that hide's `WM_WINDOWPOSCHANGED`, of the activation
+messages `DestroyWindow` sends between the two (`WM_NCACTIVATE`, `WM_ACTIVATE`, `WM_KILLFOCUS`, `WM_ACTIVATEAPP`), or, for
+a child host hidden just before an ancestor is destroyed, in that ancestor's `WM_DESTROY` handler, which runs before the
+child's. The shrink then runs on a window being destroyed, as before this rule.
 
 A host releases once for each time it is unseen: a host that has released stays released, and a hide of an already
 minimized window, a show that leaves it minimized and a repeated hide release, flush and trim nothing, until the host has a
@@ -943,7 +957,8 @@ flight from the moment its resources are ensured until its render returns; a mes
 anything the frame re-enters (a control's `Paint` that hides, minimizes, resizes or destroys its own window, a sent
 message, a nested message pump). As with a whole-frame requirement raised while a frame runs (it is the next frame's), what
 such a message asks for is recorded and carried out when the frame has ended: the unseen release (only if the window is
-still minimized or hidden then), the discard of the chain and target (a zero size, a detach, a device loss), the discard of
+still minimized or hidden then; a hide's release is then posted, as any hide's is, since a frame can end inside a nested
+message pump), the discard of the chain and target (a zero size, a detach, a device loss), the discard of
 the device resources (a detach, a device loss) and the target a DPI change lets go. While any of these is owed, the frame
 ends without presenting, as a frame whose tree changed under its paint does, so it never presents through a chain that no
 longer exists and the next frame is whole. A detach during the frame also keeps the tree that frame paints until it ends. A
@@ -969,9 +984,10 @@ hardware). The developer decided on 29 November 2026: "Keep the device". The sta
 A real hide now holds the host's [frame schedule](#frame-schedule) at once, as a minimize does (before W9.2 a host hidden
 with `SW_HIDE` noticed it at its next wake): releasing the chain therefore hands no every-frame request to a timer.
 
-The release runs only on those two messages. It arms no timer and no wait, and a minimized or hidden host still wakes
-for nothing ([frame schedule](#frame-schedule)). A redraw-blocked window keeps its chain. `WM_SETREDRAW TRUE` after
-a redraw block requests a whole repaint so that changes made while redraw was suppressed reach the window.
+The release runs only on those two messages (a hide's at the message it posts). It arms no timer and no wait, and a
+minimized or hidden host still wakes for nothing ([frame schedule](#frame-schedule)). A redraw-blocked window keeps its
+chain. `WM_SETREDRAW TRUE` after a redraw block requests a whole repaint so that changes made while redraw was
+suppressed reach the window.
 A child host whose top-level window is minimized keeps its chain too: it receives no message at the restore, so it
 could not present a frame in time. Both are stated limits, measured in the
 [receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.2/README.md).
