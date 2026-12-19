@@ -168,9 +168,10 @@ source file do not run at the same time.
       child glides in X and in Y; in a `FormPanel` the rows below a field that grows glide. Not tested: a layout pass
       that stops midway (only passes refused before any bounds are set); the size of the two panels before the change
       was not measured (the new flag sits in existing padding by reading).
-    - [ ] A removed child fades out as a short-lived picture from `W5.6`'s snapshot. Built on 18 December 2026 for
+    - [x] A removed child fades out as a short-lived picture from `W5.6`'s snapshot. Built on 18 December 2026 for
       the three panels with the layout transition on (`StackPanel`, `FlexPanel`, `FormPanel`, through their shared
-      block); not ticked until the conductor's run and the point below are done.
+      block). The conductor's runs on 19 December 2026, in Debug: the suites `Embedded`, `Control` and `Animation`
+      pass whole on the fade's commits, and the panel glide tests pass whole with the correction below.
       - How: the picture is made inside `Panel::TakeChild`, while the child is still the panel's
         (`PaintExtentAccess::CaptureRemovedChild`, through the page snapshot's renderer on a context of the block's
         own). After the call the panel holds ids and the picture, never a pointer to the child. The next layout
@@ -190,11 +191,18 @@ source file do not run at the same time.
       - Not tested: the glide on the window host (the embedded host and the gallery only); a hardware adapter; a
         panel under a transform that is not a translation (no picture is made: read, not tested).
         `ClearChildren` removes at once by design, and the specification says so.
-      - [ ] Found by the conductor in the code, not shown by a test: the child's picture is painted (application
-        code) after the last focus and capture guards of `Panel::TakeChild` and before the slot is released. The
-        lifetimes and the host are checked again after it; a focus or a capture that the paint puts into the child
-        is not. To correct: make the picture before those two last guards, with a test of a child whose paint
-        takes the focus.
+      - [x] Found by the conductor in the code: the child's picture was painted (application code) after the last
+        focus and capture guards of `Panel::TakeChild` and before the slot is released. The lifetimes and the host
+        were checked again after it; a focus or a capture that the paint put into the child was not. Corrected on
+        19 December 2026: the picture is made before those two guards. Test 31 of the panel glide tests
+        (`TestStackRemovedChildPaintTakingFocusIsKept`, a child whose paint takes the focus), run by the conductor
+        in Debug without and with the correction: without it the removal returned the child, out of its panel and
+        holding the focus (the test fails on that); with it the removal returns nothing, the child stays in its
+        panel with the focus, and the next pass releases the picture already made (32,000 bytes).
+      - Learned from that test, and now in the specification: a control outside the library that does not declare
+        where it paints (`DeclarePaintOverhang`) has no bounded painted extent, so no picture is made for it: it
+        disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
+        that reason and not for the fault.
     - [ ] `Grid` visible rows glide after a sort or an insert.
     - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
   - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5: the tile `StackPanel / Mid
@@ -506,14 +514,14 @@ source file do not run at the same time.
       row (static; their colours follow `ResolveGridPlaceholderVisualStyle`, compared by reading). The published
       gallery sheet under `docs` gains the two tiles at its next republication, not done here. Debug and the
       sanitizer were not captured.
-      - [ ] Seen in the pictures (six looked at, at 200%): a failed row differs from a pending one by colour or
+      - [x] Seen in the pictures (six looked at, at 200%): a failed row differs from a pending one by colour or
         brightness only. Light: bar `EEC8C8` against `E3E3E3`. Dark: `4E4244` against `393A3C`, hard to tell
         apart. High Contrast: outline `FFFFFF` against `707070`. The specification states exactly that
         (`errorText` at 20 %, an `errorText` outline in High Contrast); the failed text of part 1 reaches UI
         Automation, not the picture. Decided by the developer on 18 December 2026 ("Yes, show the text"): a failed
         row draws its failed text ("Unavailable", or the application's translation) in the error colour, in the
-        `Grid` and in the `Tree`. Built on 19 December 2026; not ticked until the conductor's run of the suites
-        is in.
+        `Grid` and in the `Tree`. Built on 19 December 2026. The conductor's run the same day, in Debug: the suites
+        `Grid`, `Tree`, `Accessibility` and `Theme` pass whole, and so does the `FX9` asynchronous rows gate.
         - What a failed row draws: its failed text and no bar. The `Grid` draws one text for the row, from the
           leading edge of the visible columns, inset as a cell's content, on one line ended by an ellipsis, and no
           column separator in that row (the text crosses the cells). The `Tree` draws it at the label's place. A
@@ -684,13 +692,28 @@ source file do not run at the same time.
     part 2 branch: that test and the fuzz test pass (the fuzz test twice), and so do the two tests of the hidden
     release that pull request 409 added (`TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce`,
     `TestNativeSurfaceBackdropReleasedWhenHidden`). Not run in Release or under the sanitizer.
-  - [ ] The thread hook goes (decided by the developer on 18 December 2026: "No, shrink later"). It is a mechanism
-    every application of the library would carry on its UI thread, and another hook of the chain that refuses the
-    destruction would leave the window noted, its later hides then skipping the shrink. In its place a hide does
-    not shrink inside the message: the host posts itself a message and shrinks when it arrives, which a destroyed
-    window never receives; the memory of a hidden window's chain is released one message later. To do: build it;
-    show the destruction of a shown window, the fuzz test and the hidden release of pull request 409 with it; then
-    remove the hook. The hook stays until that is shown.
+  - [x] The thread hook is gone (decided by the developer on 18 December 2026: "No, shrink later"; built on 18 and
+    19 December 2026). It was a mechanism every application of the library would carry on its UI thread, and
+    another hook of the chain that refused the destruction would have left the window noted, its later hides then
+    skipping the shrink. In its place a hide releases nothing inside its message: the host posts itself a
+    registered message (`RedSalamanders.DxUi.WindowHost.HiddenRelease.v1`) and releases, shrinks and trims when it
+    arrives, if it is still attached to that window and the window is still hidden. A destroyed window never
+    receives it, and `WM_DESTROY` and a detach cancel it: such a window releases at its detach, without the
+    shrink. A minimize still releases inside its message. The price: a hidden window's chain stays allocated until
+    its thread dispatches that message. No `SetWindowsHookEx` call is left under `src` or `include`.
+    - Tests: `TestFramePacingDestroyWindowReleasesWithoutShrink` (shown windows destroyed for real, in both modes)
+      and the new `TestFramePacingHiddenReleaseAtNextMessage` (a hide then a destroy with no message between, a
+      hide then a detach, a hide then a show, two hides in one unseen spell, a child host whose parent is
+      destroyed, a hide from inside a frame), each on WARP and on the hardware adapter. Two switches give the
+      paired baselines, by name: `DXUI_TEST_RELEASE_INSIDE_HIDE=1` releases inside the hide as before, and
+      `DXUI_TEST_DROP_HIDDEN_RELEASE=1` removes the posted message so that a hide releases nothing.
+    - The conductor's run on 19 December 2026, in Debug: `WindowHost` (the fuzz test and the video memory tests
+      among them), `Rendering` and `Control` pass whole. In Release `WindowHost` does not pass on this machine: see
+      the two Release failures below, both of which touch nothing of this change by what is known so far.
+    - What is left, and the specification says so: the message still reaches a window being destroyed when a
+      handler pumps messages (a modal dialog, a menu or drag loop) between the hide `DestroyWindow` sends and that
+      window's `WM_DESTROY`; the shrink then runs on a window being destroyed, as before. Not run by the conductor
+      on the branch: the sanitizer (it is part of the proof round on the merged tip).
   - [x] The fast fail hid a second failure of the suite on this machine: `TestVideoMemoryRestoreToAnotherSize`
     (`Tests/Controls/Controls.Tests.VideoMemory.cpp`, from pull request 409) required a client of 960 by 690 and
     got 639 by 458, alone too, with and without the correction. Cause, from a line the test now prints: the window
@@ -703,6 +726,28 @@ source file do not run at the same time.
     On a desktop of one scale the test is unchanged; not run on one.
   - [ ] The correction is on this branch only; `main` still has the fault. Whether it goes to `main` in a pull
     request of its own is the developer's call.
+- [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
+  found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker is on both.
+  - [ ] A minimized or hidden window on a composition swap chain appears to keep 10 MiB of video memory in Release.
+    `TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware`, run alone: it fails 1 time of 5 on the branch and 3
+    of 5 on the commit before the hidden release moved to the next message, so the failure is older than that
+    move. Every one of the ten runs prints `shown 19652608 B, hidden 19652608 B` for the composition chain; the
+    test passes when its baseline (the same window closed) keeps 19,652,608 B too, and fails when the baseline
+    falls to 9,166,848 B. In Debug the hidden window falls to 10,215,424 B. The report-only steps of
+    `TestVideoMemoryReleaseStepsOnHardware` say the same of a minimize: in Release the library's release leaves
+    19,652,608 B, still there 30 compositor frames later, where a flush made by hand 5 compositor frames after the
+    release returns 10,485,760 B. The `HwndSwapChain`, the default mode, returns its memory in both
+    configurations. Not established: the cause (the conductor's reading, not proven: the library's flush runs
+    before the compositor has let go of the chain, and nothing flushes again while the window is unseen), whether
+    `main` shows it, and whether another adapter does. To do: the cause by experiment; a test that fails every
+    time the memory is kept and never because of its baseline; then the correction, or, if every correction needs
+    a wake or a wait while the window is unseen, the options for the developer.
+  - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
+    in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
+    second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
+    `HwndSwapChain` for the first. That order releases nothing. Two other builds were running. A worker had seen
+    the same test fail once in Release the day before. Not established: how often, whether `main` shows it, and
+    whether the library or the test is at fault.
 - [ ] The `Grid` header's bottom line shows only beyond the last column: `Grid::Paint` draws the line over the
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
