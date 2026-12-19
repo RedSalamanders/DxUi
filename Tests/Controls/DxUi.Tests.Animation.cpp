@@ -5,6 +5,7 @@
 #include "Controls.Tests.FrameSchedule.h"
 #include "Controls.Tests.HostControlRegressions.h"
 #include "Controls.Tests.LayoutTransition.h"
+#include "Controls.Tests.MenuSliderMotion.h"
 #include "Controls.Tests.MotionValue.h"
 #include "Controls.Tests.ScrollMotion.h"
 #include "Controls.Tests.UnseenMotion.h"
@@ -2078,6 +2079,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight);
     DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark);
     DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast);
+    RunMenuSliderMotionTests();
     DXUI_RUN_TEST(TestSliderHoverAndPressAnimationRequestsTicksUntilSettled);
     DXUI_RUN_TEST(TestSliderTouchDragShowsTouchHaloUntilItEnds);
     DXUI_RUN_TEST(TestSliderTouchHaloStaysInsideItsPaintBoundsAndBehindOverlays);

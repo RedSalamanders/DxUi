@@ -73,6 +73,7 @@
   "Tests/Controls/Controls.Tests.MenuPopupReadiness.cpp",
   "Tests/Controls/Controls.Tests.MenuPopupReadiness.h",
   "Tests/Controls/Controls.Tests.MenuPopupRows.h",
+  "Tests/Controls/Controls.Tests.MenuSliderMotion.h",
   "Tests/Controls/Controls.Tests.MetadataCorpus.h",
   "Tests/Controls/Controls.Tests.MotionValue.cpp",
   "Tests/Controls/Controls.Tests.MotionValue.h",

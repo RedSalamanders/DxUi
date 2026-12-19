@@ -2650,6 +2650,46 @@ private:
     struct Popup;
     std::unique_ptr<Popup> _popup;
 };
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// Tests only (W5.4): a menu popup's slider item with no window, device or focus (DxUi.Menu.cpp), beside MenuPopupRowsForTest.
+// It builds a popup over `items` with `theme` at 96 DPI and a `menuWidthDip` wide viewport, and the popup's content control on
+// its windowless host, counted as painted (a popup is on screen before a pointer reaches it), so the thumb moves as it does on
+// screen. The host's animation clock is the test's. Press, Move and Release drive the slider as the popup's pointer handlers
+// do (BeginSliderInteraction, UpdateSliderInteractionAtPoint, the drag's end without a command). Frame sets the clock and runs
+// one wake of the content control as the host's schedule runs a due request: the request is taken, the Tick runs, and a Tick
+// that asks for more is put back; it returns whether a tick is still asked. Positions are in stops, as
+// ContextMenuPopupDebugState reads them (TryGetMenuPopupState).
+class MenuPopupSliderForTest final
+{
+public:
+    MenuPopupSliderForTest(std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip);
+    ~MenuPopupSliderForTest();
+    MenuPopupSliderForTest(const MenuPopupSliderForTest&)            = delete;
+    MenuPopupSliderForTest& operator=(const MenuPopupSliderForTest&) = delete;
+
+    [[nodiscard]] const Control* Content() const noexcept;
+    void SetClockMs(uint64_t nowTickMs) noexcept;
+    void SetReducedMotion(bool reducedMotion) noexcept;
+    void Press(size_t itemIndex, D2D1_POINT_2F pointDip) noexcept;
+    void Move(D2D1_POINT_2F pointDip) noexcept;
+    void Release() noexcept;
+    bool Frame(uint64_t nowTickMs) noexcept;
+    [[nodiscard]] bool TickAsked() const noexcept;
+    [[nodiscard]] uint32_t Value(size_t itemIndex) const;
+    [[nodiscard]] float ShownPosition(size_t itemIndex) const;  // sliderAnimatedPositions
+    [[nodiscard]] float TargetPosition(size_t itemIndex) const; // sliderTargetPositions
+    // The thumb's position as its motion has it at the host's clock, before the paint holds it inside the track.
+    [[nodiscard]] float MotionPosition() const noexcept;
+    [[nodiscard]] D2D1_POINT_2F StopPointDip(size_t itemIndex, uint32_t stopIndex) const noexcept; // a stop's centre on the track
+    [[nodiscard]] D2D1_RECT_F TrackRectDip(size_t itemIndex) const noexcept;
+    [[nodiscard]] D2D1_RECT_F ThumbRectDip(size_t itemIndex) const noexcept; // the thumb as the popup's paint draws it now
+
+private:
+    struct Popup;
+    std::unique_ptr<Popup> _popup;
+};
+#endif
 } // namespace Detail
 
 inline constexpr PCWSTR kNativeAccessibilityTargetProperty = L"DxUi.ControlHost";

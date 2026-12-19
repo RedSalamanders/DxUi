@@ -6349,6 +6349,10 @@ void RunMenuModalLoop(MenuController& controller)
 
 } // anonymous namespace
 
+#if DXUI_ENABLE_DIAGNOSTICS
+bool TryGetMenuPopupState(const MenuPopup& popup, ContextMenuPopupDebugState& outState) noexcept;
+#endif
+
 namespace Detail
 {
 // W5.2's animated color registry (DxUi.AnimatedAssignment.h): the row highlight through the menu's own resolvers.
@@ -6454,6 +6458,167 @@ float MenuPopupRowsForTest::RevealItem(size_t index) noexcept
     _popup->popup.EnsureItemVisible(index);
     return _popup->popup.scrollOffsetDip;
 }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+struct MenuPopupSliderForTest::Popup
+{
+    Popup()                        = default;
+    Popup(const Popup&)            = delete;
+    Popup& operator=(const Popup&) = delete;
+    Popup(Popup&&)                 = delete;
+    Popup& operator=(Popup&&)      = delete;
+    ~Popup()                       = default;
+
+    MenuPopup popup;
+    MenuContentControl* content = nullptr;
+};
+
+MenuPopupSliderForTest::MenuPopupSliderForTest(std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip)
+    : _popup(std::make_unique<Popup>())
+{
+    MenuPopup& popup = _popup->popup;
+    // As a popup's creation sets it up (CreateMenuPopup): its own items, the thumb of its first slider item at rest on its value.
+    popup.ownedItems.assign(items.begin(), items.end());
+    popup.items     = popup.ownedItems.data();
+    popup.itemCount = popup.ownedItems.size();
+    popup.dpi       = USER_DEFAULT_SCREEN_DPI;
+    popup.host.SetTheme(theme);
+    popup.host.DebugSetAnimationClockForTest(uint64_t{0u});
+    for (size_t itemIndex = 0u; itemIndex < popup.itemCount; ++itemIndex)
+    {
+        const MenuFlyoutItem& item = popup.ownedItems[itemIndex];
+        if (item.kind == MenuItemKind::Slider && ! item.sliderStops.empty())
+        {
+            popup.sliderThumb = MenuPopup::SliderThumbMotion{
+                .itemIndex = itemIndex,
+                .position  = AnimatedFloat(static_cast<float>(ClampSliderValue(item)), MotionToken::SpringControl),
+            };
+            break;
+        }
+    }
+    popup.RebuildRows();
+    popup.contentHeightDip = popup.RowsContentHeightDip();
+    popup.menuWidthDip     = menuWidthDip;
+    popup.menuHeightDip    = popup.contentHeightDip;
+    popup.windowWidthDip   = menuWidthDip;
+    popup.windowHeightDip  = popup.contentHeightDip;
+    popup.ClampScrollOffset();
+    auto content    = std::make_unique<MenuContentControl>();
+    content->popup  = &popup;
+    _popup->content = content.get();
+    content->SetBounds(D2D1::RectF(0.0f, 0.0f, popup.windowWidthDip, popup.windowHeightDip));
+    popup.host.SetRoot(std::move(content));
+    PaintExtentAccess::MarkPaintedForTest(*_popup->content);
+}
+
+MenuPopupSliderForTest::~MenuPopupSliderForTest() = default;
+
+const Control* MenuPopupSliderForTest::Content() const noexcept
+{
+    return _popup->content;
+}
+
+void MenuPopupSliderForTest::SetClockMs(uint64_t nowTickMs) noexcept
+{
+    _popup->popup.host.DebugSetAnimationClockForTest(nowTickMs);
+}
+
+void MenuPopupSliderForTest::SetReducedMotion(bool reducedMotion) noexcept
+{
+    ThemePalette theme  = _popup->popup.host.GetTheme();
+    theme.reducedMotion = reducedMotion;
+    _popup->popup.host.SetTheme(theme);
+}
+
+void MenuPopupSliderForTest::Press(size_t itemIndex, D2D1_POINT_2F pointDip) noexcept
+{
+    BeginSliderInteraction(_popup->popup, itemIndex, pointDip);
+}
+
+void MenuPopupSliderForTest::Move(D2D1_POINT_2F pointDip) noexcept
+{
+    MenuPopup& popup = _popup->popup;
+    if (popup.draggingSliderItemIndex.has_value())
+        UpdateSliderInteractionAtPoint(popup, popup.draggingSliderItemIndex.value(), pointDip);
+}
+
+void MenuPopupSliderForTest::Release() noexcept
+{
+    _popup->popup.draggingSliderItemIndex.reset();
+}
+
+bool MenuPopupSliderForTest::Frame(uint64_t nowTickMs) noexcept
+{
+    ControlHost& host = _popup->popup.host;
+    host.DebugSetAnimationClockForTest(nowTickMs);
+    if (! TickAsked())
+        return false;
+    // The schedule takes the due request, runs the Tick, and puts a Tick that asks for more back as the next frame's request.
+    host.CancelAnimation(*_popup->content);
+    if (_popup->content->Tick(host, nowTickMs))
+        host.RequestAnimation(*_popup->content);
+    return TickAsked();
+}
+
+bool MenuPopupSliderForTest::TickAsked() const noexcept
+{
+    return _popup->popup.host.DebugScheduleHoldsControlForTest(_popup->content);
+}
+
+uint32_t MenuPopupSliderForTest::Value(size_t itemIndex) const
+{
+    ContextMenuPopupDebugState state;
+    static_cast<void>(TryGetMenuPopupState(_popup->popup, state));
+    return itemIndex < state.sliderValues.size() ? state.sliderValues[itemIndex] : 0u;
+}
+
+float MenuPopupSliderForTest::ShownPosition(size_t itemIndex) const
+{
+    ContextMenuPopupDebugState state;
+    static_cast<void>(TryGetMenuPopupState(_popup->popup, state));
+    return itemIndex < state.sliderAnimatedPositions.size() ? state.sliderAnimatedPositions[itemIndex] : 0.0f;
+}
+
+float MenuPopupSliderForTest::TargetPosition(size_t itemIndex) const
+{
+    ContextMenuPopupDebugState state;
+    static_cast<void>(TryGetMenuPopupState(_popup->popup, state));
+    return itemIndex < state.sliderTargetPositions.size() ? state.sliderTargetPositions[itemIndex] : 0.0f;
+}
+
+float MenuPopupSliderForTest::MotionPosition() const noexcept
+{
+    const MenuPopup& popup = _popup->popup;
+    if (! popup.sliderThumb)
+        return 0.0f;
+    return popup.sliderThumb->position.Sample(AnimationClockUs(popup.host.GetAnimationTickMs())).value;
+}
+
+D2D1_POINT_2F MenuPopupSliderForTest::StopPointDip(size_t itemIndex, uint32_t stopIndex) const noexcept
+{
+    const MenuPopup& popup  = _popup->popup;
+    const D2D1_RECT_F track = GetSliderTrackRect(GetVisibleItemRect(popup, itemIndex));
+    const size_t stopCount  = popup.items[itemIndex].sliderStops.size();
+    const float t           = stopCount <= 1u ? 0.0f : static_cast<float>(stopIndex) / static_cast<float>(stopCount - 1u);
+    const bool rightToLeft  = popup.flowDirection == FlowDirection::RightToLeft;
+    return D2D1::Point2F(rightToLeft ? std::lerp(track.right, track.left, t) : std::lerp(track.left, track.right, t), (track.top + track.bottom) * 0.5f);
+}
+
+D2D1_RECT_F MenuPopupSliderForTest::TrackRectDip(size_t itemIndex) const noexcept
+{
+    return GetSliderTrackRect(GetVisibleItemRect(_popup->popup, itemIndex));
+}
+
+D2D1_RECT_F MenuPopupSliderForTest::ThumbRectDip(size_t itemIndex) const noexcept
+{
+    // The paint's own rectangle (MenuContentControl::Paint).
+    const MenuPopup& popup = _popup->popup;
+    return ResolveSliderThumbRectDip(GetSliderTrackRect(GetVisibleItemRect(popup, itemIndex)),
+                                     ShownSliderThumbPosition(popup, itemIndex),
+                                     popup.items[itemIndex].sliderStops.size(),
+                                     popup.flowDirection == FlowDirection::RightToLeft);
+}
+#endif
 } // namespace Detail
 
 void DismissAsyncMenusForProcessExit() noexcept
