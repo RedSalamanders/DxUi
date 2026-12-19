@@ -217,12 +217,37 @@ source file do not run at the same time.
         and `Tree` whole in Release. The catalog reports 49 rows and 0 failed in both; the two `Grid` rows'
         allocation clause is checked in Release and reported as not checked in Debug. The format check and
         the motion core check pass. Not run by the conductor: the sanitizer.
-    - [ ] The `Tree` expander chevron, then the `Grid` spinner and marquee: a worker is on them (launched on
-      19 December 2026). They share the traps met so far (a change before the first paint lands at once; a
-      disabled control must land its values; an in-between colour must be one of the paint's transition brushes;
-      a `Grid` row takes the row flag above; a block made on demand does not know the value shown before it).
-    - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
-      highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
+    - [ ] The `Tree` expander chevron (`spring.control`), built by a worker on 19 December 2026 and on this
+      branch. Up to four chevrons turn at once, each a progress from collapsed to expanded in a slot of the
+      `Tree`'s motion block with the item it turns for. A fifth turn within the time a turn lasts (about
+      420 ms, the worker's figure) lands the one nearest its landing and takes its slot, so the block never
+      grows and a frame allocates nothing; four is the worker's choice. A reversal continues from its value
+      and velocity (the old turn, 240 ms on a curve of its own, started again from rest), and the turn passes
+      its end by the spring's small overshoot, as the `Button` disclosure does. The chevrons still ask frames
+      only while the last paint drew one turning (`W3.4`). Under reduced motion, before the first paint,
+      without a host, disabled or hidden, a change lands at once. The `Tree` no longer calls
+      `EvaluateEasing`; five entries left the allow list.
+      - One row of the catalog ("Tree expander chevron"; its allocation clause passes in Debug too).
+      - Three older tests changed with it. `TestTreeChevronTurnsOnRowsNotReady` marks its `Tree` painted (on
+        its windowless host the turn landed at once). The `W5.5` check "no tick after the glide settles" now
+        counts the ticks after both the glide and the chevron landed: it held only because the old chevron
+        ended before the glide, and the spring outlasts it. `TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch`
+        changes a printed threshold only.
+      - Not changed, read in the code and not measured: a frame of the turn repaints the whole `Tree`, as a
+        frame of the old turn did.
+      - The worker's runs: the catalog (50 rows, 148 runs in three themes, 0 failed) and
+        `TestTreeChevronTurnsOnRowsNotReady` in Debug, in Release and with the sanitizer; the row seen failing
+        on the library before the change; 19 suites whole in Debug.
+      - [ ] Not done: the conductor's runs on this branch (queued).
+    - [ ] The `Grid` spinner and marquee (`curve.loop`, `steps` for the spinner): not started, the worker
+      stopped at its budget after the chevron. Their two entries are the last "later slice" entries of the
+      allow list. They share the traps met so far (a change before the first paint lands at once; a disabled
+      control must land its values; an in-between colour must be one of the paint's transition brushes; a
+      `Grid` row takes the row flag above; a block made on demand does not know the value shown before it).
+      Noted by the worker for this point: `Grid::Tick` repaints the whole `Grid` at every frame while a
+      spinner shows, although its picture changes only every 120 ms.
+    - `Tree` hover and selection highlight (`spring.micro`; the expander chevron is done, above), reorder drop
+      glide (`spring.spatial`).
     - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
       marquee (`curve.loop`, `steps` for the spinner); rows after sort and column resize and reorder drop are `W5.5`.
     - `ComboBox` popup open and close (`spring.spatial` offset and `curve.fade`) and item highlight (`spring.micro`).
