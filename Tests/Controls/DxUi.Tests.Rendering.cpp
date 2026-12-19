@@ -3713,6 +3713,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestPointerHitWindowDifferentialMatchesTheUncachedHitTest);
     DXUI_RUN_TEST(TestPointerHitWheelUsesDeliveredModifierState);
     DXUI_RUN_TEST(TestPointerHitWindowResultNeverOutlivesItsControl);
+    DXUI_RUN_TEST(TestPointerHitWindowMoveReachesItsControlOnce);
     DXUI_RUN_TEST(TestPointerHitWindowUnreportedControlIsNeverReused);
     DXUI_RUN_TEST(TestPointerHitPlainLabelsAreNotPrepared);
     DXUI_RUN_TEST(TestPointerHitWindowCursorQueryUsesTheDeliveredPoint);

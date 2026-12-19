@@ -1861,15 +1861,20 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         }
         // A captured control receives its event once through the dispatch below. A synthetic hover Move here
         // would advance the same draft twice and could mutate pane geometry before the actual captured event.
+        // An uncaptured Move is delivered once, by the hover update, as a window host's WM_MOUSEMOVE is: the dispatch below
+        // does not deliver it again, and DispatchPointer reports whether the hovered control handled it.
+        std::optional<bool> hoverMoveHandled;
         if (! _host._capturedControl)
         {
-            _host.UpdateHover(point, modifiers);
+            const bool handled = _host.UpdateHover(point, modifiers);
+            if (event.action == PointerAction::Move)
+                hoverMoveHandled = handled;
             if (! InputIsCoherent(true))
-                return false;
+                return hoverMoveHandled.value_or(false); // a move delivered and handled is reported so
         }
         auto* target = _host._capturedControl ? _host._capturedControl : _host.HitTestControl(point);
         if (! InputIsCoherent(true) || ! target)
-            return false;
+            return hoverMoveHandled.value_or(false);
         // One control serves one pointer at a time (W5.8): the mouse's or a new primary contact's press, move or release on a
         // control a contact's capture slot holds is consumed.
         if (! _host._capturedControl && _host.HoldsAnyPointerCapture(target) &&
@@ -1902,7 +1907,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         // W5.3: a position in the target's own coordinates (a singular transform on its way delivers nothing).
         const auto local = RenderEffectsAccess::PointFor(target, point);
         if (! local && event.action != PointerAction::Cancel && event.action != PointerAction::Leave)
-            return false;
+            return hoverMoveHandled.value_or(false);
         switch (event.action)
         {
             case PointerAction::MiddleDown:
@@ -1974,7 +1979,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 }
                 return handled;
             }
-            case PointerAction::Move: return target->OnMouseMove(_host, *local, modifiers);
+            case PointerAction::Move: return hoverMoveHandled ? *hoverMoveHandled : target->OnMouseMove(_host, *local, modifiers);
             case PointerAction::Up:
             {
                 // The gesture ends with its last button: a middle button still held keeps the capture for its release.

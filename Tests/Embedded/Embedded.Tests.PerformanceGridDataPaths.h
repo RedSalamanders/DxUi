@@ -324,8 +324,8 @@ __declspec(noinline) inline void TestFx9GridHoverAllocatesNothingOfItsOwn()
 // W10.1 slice E (G2 on a hover change; alone: --test-grid-hover-rows): FX9's hover phase over its lean variant. Each step after
 // the first moves the hovered row between two Grid rows and changes nothing else, so its frame repaints a region (never the
 // whole view), the Tree beside the Grid is neither painted nor asked for a row, and the Grid asks its model for the cells of the
-// two rows concerned and for the hovered cell (Grid::OnMouseMove's tooltip query, made twice per move on the embedded host:
-// once from ControlHost::UpdateHover, once from EmbeddedHost::DispatchPointer), nothing more. No hover step lays text out
+// two rows concerned and for the hovered cell (Grid::OnMouseMove's tooltip query, once per move: the embedded host delivers a
+// move once, through ControlHost::UpdateHover, as a window host does), nothing more. No hover step lays text out
 // again, and a whole frame after them creates no cell layout or glyph run: the region paints released nothing they did not
 // draw. Every build.
 __declspec(noinline) inline void TestFx9GridHoverRepaintsOnlyItsRows()
@@ -350,7 +350,7 @@ __declspec(noinline) inline void TestFx9GridHoverRepaintsOnlyItsRows()
     }
     instance.Step(Fx9::kHoverPhase, 0u);
     Hr(instance.Frame(device), "FX9 first hover frame");
-    constexpr size_t kHoverQueries = 2u; // the hovered cell, once per OnMouseMove call
+    constexpr size_t kHoverQueries = 1u; // the hovered cell, once per OnMouseMove call: one call per move
     const uint64_t viewPixels      = uint64_t(variant.width) * variant.height;
     for (size_t step = 1u; step < Fx9::kHoverSteps; ++step)
     {

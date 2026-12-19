@@ -29,7 +29,9 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace PointerHitDifferential
@@ -440,5 +442,88 @@ template <typename Scene> StepRecord Step(Scene& scene, SceneSlots& slots, Log& 
                                Describe(scene.Host().GetFocusControl()),
                                cursors);
     return record;
+}
+
+// One pointer move, one OnMouseMove (Specs/UI/UI_InputAndAccessibility.md, the embedded host's dispatch): the same cases on
+// both hosts, the window host's WM_MOUSEMOVE being the reference. `move(dip)` dispatches one move and returns what the
+// host reports for it (the embedded host's DispatchPointer result; nothing for a window message).
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+// A recorder that answers its moves with `handles`.
+class MoveProbe final : public Recorder
+{
+public:
+    MoveProbe(std::wstring name, Log& log, bool handlesMoves) : Recorder(std::move(name), log, false), _handles(handlesMoves)
+    {
+        DeclareHitTestReported(); // a declaration covers exactly its class
+    }
+    bool OnMouseMove(DxUi::ControlHost& host, D2D1_POINT_2F point, UINT modifiers) override
+    {
+        static_cast<void>(Recorder::OnMouseMove(host, point, modifiers));
+        return _handles;
+    }
+
+private:
+    bool _handles = false;
+};
+#pragma warning(pop)
+
+struct MoveDeliveryCase final
+{
+    std::string name;
+    size_t handlerMoves  = 0u; // moves heard by the probe that handles its moves
+    size_t declinerMoves = 0u; // moves heard by the probe that declines them
+    size_t disabledMoves = 0u; // moves heard by the disabled probe
+    std::optional<bool> reported;
+};
+
+// `log` outlives the scene: detaching a scene still reports hover changes to the probes.
+template <class Scene, class MoveFunction> [[nodiscard]] std::vector<MoveDeliveryCase> RunMoveDeliveryCases(Scene& scene, Log& log, MoveFunction&& move)
+{
+    auto root      = std::make_unique<DxUi::Panel>();
+    auto* handler  = root->AddChild<MoveProbe>(L"handler", log, true);
+    auto* decliner = root->AddChild<MoveProbe>(L"decliner", log, false);
+    auto* disabled = root->AddChild<MoveProbe>(L"disabled", log, true);
+    handler->SetBounds(D2D1::RectF(20.0f, 20.0f, 200.0f, 80.0f));
+    decliner->SetBounds(D2D1::RectF(20.0f, 100.0f, 200.0f, 160.0f));
+    disabled->SetBounds(D2D1::RectF(240.0f, 20.0f, 420.0f, 80.0f));
+    disabled->SetEnabled(false);
+    scene.SetRoot(std::move(root));
+    scene.Frame();
+    const auto movesOf = [&log](std::string_view name)
+    {
+        const std::string line = std::format("{} move", name);
+        return static_cast<size_t>(std::count(log.lines.begin(), log.lines.end(), line));
+    };
+    std::vector<MoveDeliveryCase> cases;
+    const auto step = [&](std::string name, D2D1_POINT_2F dip)
+    {
+        log.lines.clear();
+        MoveDeliveryCase result;
+        result.name     = std::move(name);
+        result.reported = move(dip);
+        scene.Frame();
+        result.handlerMoves  = movesOf("handler");
+        result.declinerMoves = movesOf("decliner");
+        result.disabledMoves = movesOf("disabled");
+        cases.push_back(std::move(result));
+    };
+    const D2D1_POINT_2F background = D2D1::Point2F(300.0f, 220.0f); // the root panel only
+    step("over nothing (first)", background);
+    step("entering the handler", D2D1::Point2F(100.0f, 50.0f));
+    step("over the handler", D2D1::Point2F(110.0f, 50.0f));
+    step("leaving the handler for the decliner", D2D1::Point2F(100.0f, 130.0f));
+    step("over the decliner", D2D1::Point2F(110.0f, 130.0f));
+    step("over the disabled probe", D2D1::Point2F(330.0f, 50.0f));
+    step("over nothing", background);
+    // A captured control: its moves reach it, wherever the pointer is.
+    step("entering the handler again", D2D1::Point2F(100.0f, 50.0f));
+    scene.Down(D2D1::Point2F(100.0f, 50.0f));
+    scene.Frame();
+    step("captured, over the handler", D2D1::Point2F(120.0f, 50.0f));
+    step("captured, over the decliner", D2D1::Point2F(100.0f, 130.0f));
+    scene.Up(D2D1::Point2F(100.0f, 130.0f));
+    scene.Frame();
+    return cases;
 }
 } // namespace PointerHitDifferential

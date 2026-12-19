@@ -259,7 +259,8 @@ bounds to the next explicit Prepare, including transition pages; no resize or an
 executes this layout before rendering, and a reentrant pending replacement keeps the frame unpublished.
 Flow, density and Tree/Grid metric changes revoke prepared hit geometry. Pointer dispatch rechecks coherence after
 pruning, uncaptured hover callbacks and hit testing, so a reentrant change cannot retarget the current Down against an
-old surface. Captured controls receive each event once directly; a completed drag handler may invalidate sibling pane
+old surface. Captured controls receive each event once directly; an uncaptured move is delivered once, by the hover
+update (see [input and accessibility](../UI/UI_InputAndAccessibility.md)); a completed drag handler may invalidate sibling pane
 layout and retains its draft through the following preparation while its captured bounds and effective state survive.
 Color-only theme changes outside painting keep dirty-pixel pointer input available; in-paint palette replacement
 rejects the mixed frame.

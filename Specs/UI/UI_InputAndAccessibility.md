@@ -1152,7 +1152,11 @@ application's window procedure as well; an embedded host refreshes it before eac
 never by changing the user's setting.
 
 EmbeddedHost dispatches pointer Down/Move/Up/Wheel/Leave/Cancel, keyboard down/up and character events to its retained
-tree, with stale-focus/capture pruning. A second Down on the same control within the system double-click interval and a
+tree, with stale-focus/capture pruning. A `Move` reaches a control once, as a window host's `WM_MOUSEMOVE` does: with no
+captured control, the hover update delivers it to the hovered control and the dispatch does not deliver it again, and
+`DispatchPointer` returns that control's `OnMouseMove` result, false when no control received the move (none under the
+pointer, one not enabled, or a hover callback that changed the tree first); a captured control receives it through the
+dispatch alone. A move on a control a contact's capture slot holds is consumed and returns true. A second Down on the same control within the system double-click interval and a
 16 DIP slop calls `OnMouseDoubleClick` (word selection, row activation) instead of `OnMouseDown`. Pointer Down/Move/Up/Wheel switch the host to pointer modality so keyboard-only
 focus chrome does not appear on a touch. They also record the event's `PointerEvent::pointer` (the mouse when the
 application names none), which `ControlHost::GetPointerDetails` reports to the control that handles it (see

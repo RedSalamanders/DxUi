@@ -11478,7 +11478,7 @@ void ControlHost::AskEffectHoverWake() noexcept
         OnFrameScheduleChanged();
 }
 
-void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
+bool ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
 {
     _supplementalTooltipModifiers    = modifiers;
     _supplementalTooltipNeedsResolve = false;
@@ -11498,14 +11498,14 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
     };
     PruneStaleInteractionState();
     if (! current())
-        return;
+        return false;
     Control* target = _capturedControl;
     if (! target)
     {
         target = HitTestControl(pointDip);
     }
     if (! current())
-        return;
+        return false;
     const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
     const bool hoverChanged                 = _hoveredControl != target;
     const auto requestHoverFrame            = wil::scope_exit([&]() noexcept
@@ -11529,13 +11529,13 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
             static_cast<void>(TryControlCallback([&] { oldHover->OnHoverChanged(*this, false); }));
             revalidateHover(oldHover, oldHoverLifetime);
             if (! current())
-                return;
+                return false;
             if (Control* const liveOldHover = RevalidateDispatchedControl(oldHoverLifetime, _root.get(), oldHover))
             {
                 static_cast<void>(TryControlCallback([&] { liveOldHover->OnMouseLeave(*this); }));
                 revalidateHover(oldHover, oldHoverLifetime);
                 if (! current())
-                    return;
+                    return false;
             }
         }
         _hoveredControl = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
@@ -11547,9 +11547,11 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
             static_cast<void>(TryControlCallback([&] { newHover->OnHoverChanged(*this, true); }));
             revalidateHover(newHover, newHoverLifetime);
             if (! current())
-                return;
+                return false;
         }
     }
+    // The move's one delivery: whether the hovered control handled it is what an embedded host's DispatchPointer reports.
+    bool moveHandled = false;
     // A control a contact's capture slot holds moves only with that contact (W5.8): another pointer's hover move over it (the
     // mouse, a hovering pen, a consumed press) changes its hover but never drives its gesture.
     if (_hoveredControl && (_capturedControl || ! HoldsAnyPointerCapture(_hoveredControl)))
@@ -11557,12 +11559,13 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
         Control* const moveTarget                   = _hoveredControl;
         const std::weak_ptr<int> moveTargetLifetime = moveTarget->GetLifetimeToken();
         if (const auto local = RenderEffectsAccess::PointFor(moveTarget, pointDip)) // W5.3: in the target's own coordinates
-            static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, *local, modifiers); }));
+            static_cast<void>(TryControlCallback([&] { moveHandled = moveTarget->OnMouseMove(*this, *local, modifiers); }));
         revalidateHover(moveTarget, moveTargetLifetime);
         if (! current())
-            return;
+            return moveHandled;
     }
     UpdateSupplementalTooltipTarget(pointDip);
+    return moveHandled;
 }
 
 std::wstring_view ControlHost::SupplementalTooltipText(Control* target, D2D1_POINT_2F pointDip, bool* richTitle) noexcept

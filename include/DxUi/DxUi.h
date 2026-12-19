@@ -9013,7 +9013,9 @@ private:
     void EndPointerHitEvent() noexcept;
     [[nodiscard]] WindowHostCursorKind ResolveCursorKindForPoint(D2D1_POINT_2F pointDip) noexcept;
     [[nodiscard]] HCURSOR ResolveCursorHandle(WindowHostCursorKind cursorKind) const noexcept;
-    void UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
+    // Updates the hover and delivers the move to the hovered control (a pointer move's one delivery on either host when nothing
+    // is captured). Returns whether that control handled the move: false when no control received it.
+    bool UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
     // W5.3: a native mouse message's part in the resting mouse (a contact's frame, a leave and a non-client move forget it).
     void NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool contactFrame) noexcept;
     // W5.3: a transform or clip effect moved: the next tick stage resolves the hover again at the resting mouse. The mark only

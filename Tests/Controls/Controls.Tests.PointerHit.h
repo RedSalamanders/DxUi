@@ -8,6 +8,7 @@ void TestPointerHitFx10WindowPreparesNoPlainLabelAndSearchesNoTree();
 void TestPointerHitWindowDifferentialMatchesTheUncachedHitTest();
 void TestPointerHitWheelUsesDeliveredModifierState();
 void TestPointerHitWindowResultNeverOutlivesItsControl();
+void TestPointerHitWindowMoveReachesItsControlOnce();
 void TestPointerHitWindowUnreportedControlIsNeverReused();
 void TestPointerHitPlainLabelsAreNotPrepared();
 void TestPointerHitWindowCursorQueryUsesTheDeliveredPoint();

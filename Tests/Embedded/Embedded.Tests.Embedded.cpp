@@ -2697,6 +2697,7 @@ __declspec(noinline) static int RunFunctionalTests()
         EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();
         EmbeddedPointerHit::TestPointerHitEmbeddedDifferentialMatchesTheUncachedHitTest(gpu);
         EmbeddedPointerHit::TestPointerHitEmbeddedResultNeverOutlivesItsControl(gpu);
+        EmbeddedPointerHit::TestPointerHitEmbeddedMoveReachesItsControlOnce(gpu);
         EmbeddedPointerHit::TestPointerHitEmbeddedEverySiteMovesTheRevision(gpu);
         return 0;
     }
@@ -3064,6 +3065,7 @@ __declspec(noinline) static int RunFunctionalTests()
     EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();
     EmbeddedPointerHit::TestPointerHitEmbeddedDifferentialMatchesTheUncachedHitTest(gpu);
     EmbeddedPointerHit::TestPointerHitEmbeddedResultNeverOutlivesItsControl(gpu);
+    EmbeddedPointerHit::TestPointerHitEmbeddedMoveReachesItsControlOnce(gpu);
     EmbeddedPointerHit::TestPointerHitEmbeddedEverySiteMovesTheRevision(gpu);
     FormatBrushCacheTests::RunAll(gpu);
     AssignSetterGate::TestAssignEqualityOnEmbeddedSuite();
