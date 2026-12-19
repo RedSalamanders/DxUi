@@ -112,13 +112,13 @@ inline void PrintProfile(const char* what, const MoveProfile& profile, float dis
 // The C++ heap allocations made on this thread while counting (the Debug CRT's hook; not counted elsewhere, nor under the
 // address sanitizer, whose allocator the hook does not see).
 #if defined(_DEBUG) && ! defined(__SANITIZE_ADDRESS__)
-inline constexpr bool kCountsAllocations = true;
+#define DXUI_MENU_SLIDER_COUNTS_ALLOCATIONS 1
 #else
-inline constexpr bool kCountsAllocations = false;
+#define DXUI_MENU_SLIDER_COUNTS_ALLOCATIONS 0
 #endif
+#if DXUI_MENU_SLIDER_COUNTS_ALLOCATIONS
 inline thread_local uint64_t t_allocations  = 0u;
 inline thread_local bool t_countAllocations = false;
-#if defined(_DEBUG)
 inline int CountAllocation(int type, void*, size_t, int, long, const unsigned char*, int) noexcept
 {
     if (t_countAllocations && (type == _HOOK_ALLOC || type == _HOOK_REALLOC))
@@ -326,12 +326,9 @@ inline void TestMenuSliderThumbStaysInTheTrackAtTheEnds()
 inline void TestMenuSliderMoveAllocatesNothing()
 {
     using namespace MenuSliderMotionTests;
-    if constexpr (! kCountsAllocations)
-    {
-        std::printf("Menu slider allocations: not counted in this configuration (the Debug CRT's hook, without the sanitizer).\n");
-        return;
-    }
-#if defined(_DEBUG)
+#if ! DXUI_MENU_SLIDER_COUNTS_ALLOCATIONS
+    std::printf("Menu slider allocations: not counted in this configuration (the Debug CRT's hook, without the sanitizer).\n");
+#else
     MenuPopupSliderForTest popup(SliderItems(5u, 1u), Theme(), kMenuWidthDip);
     uint64_t nowMs = kStartMs;
     popup.SetClockMs(nowMs);
