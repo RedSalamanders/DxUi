@@ -1,10 +1,53 @@
 #pragma once
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <initializer_list>
+#include <string>
 
 namespace DxUi::RichText
 {
+// Physical page geometry in 96-DPI units. A source range before wideUntil
+// uses the entire printable width. Subsequent content reads down each column.
+struct PaperLayout
+{
+    float widthDip{}, heightDip{};
+    float leftDip{}, topDip{}, rightDip{}, bottomDip{};
+    float columnGapDip{}, pageGapDip{};
+    unsigned columns = 1u;
+    std::size_t wideUntil{};
+    float viewScale                                    = 1.f;
+    bool operator==(const PaperLayout&) const noexcept = default;
+
+    [[nodiscard]] float WidthFor(bool wide) const noexcept
+    {
+        const auto width = widthDip - leftDip - rightDip;
+        return wide || columns == 1u ? width : (width - columnGapDip) * .5f;
+    }
+
+    [[nodiscard]] bool IsValid() const noexcept
+    {
+        const auto extent = [](float value) { return std::isfinite(value) && value >= 0.f && value <= 16384.f; };
+        return (columns == 1u || columns == 2u) && extent(widthDip) && extent(heightDip) && extent(leftDip) && extent(topDip) && extent(rightDip) &&
+               extent(bottomDip) && extent(columnGapDip) && extent(pageGapDip) && WidthFor(false) >= 1.f && heightDip - topDip - bottomDip >= 1.f &&
+               std::isfinite(viewScale) && viewScale >= .125f && viewScale <= 4.f;
+    }
+};
+
+struct PreparedPaperPages
+{
+    std::size_t count{};
+    float widthDip{}, heightDip{}, strideDip{};
+};
+
+struct PaperHeading
+{
+    std::wstring title                                  = std::wstring(0u, L' ');
+    std::wstring authors                                = std::wstring(0u, L' ');
+    std::wstring titleFontFamily                        = std::wstring(0u, L' ');
+    bool operator==(const PaperHeading&) const noexcept = default;
+};
+
 // Semantic presentation only. Source text, Markdown parsing and edit history are
 // independent of this opt-in document style; Default retains the legacy layout.
 enum class MarkdownPresentationStyle

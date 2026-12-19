@@ -71,13 +71,14 @@ inline bool SameLayoutOptions(const LayoutOptions& a, const LayoutOptions& b, La
 {
     return a.tableOverflow == b.tableOverflow && a.tabStopDip == b.tabStopDip && a.widthDip == b.widthDip && a.fontSizeDip == b.fontSizeDip && a.dpi == b.dpi &&
            a.codeFontSizeDip == b.codeFontSizeDip && a.lineHeightMultiplier == b.lineHeightMultiplier && a.headingScaleStep == b.headingScaleStep &&
-           a.fontFamily == b.fontFamily && a.codeFontFamily == b.codeFontFamily && a.headingFontSizeDip == b.headingFontSizeDip &&
-           a.headingLineHeightMultiplier == b.headingLineHeightMultiplier && a.paragraphSpacingAfterLines == b.paragraphSpacingAfterLines &&
-           a.listItemSpacingDip == b.listItemSpacingDip && a.semanticSpacing == b.semanticSpacing && a.locale == b.locale &&
-           a.readingDirection == b.readingDirection && a.textAlignment == b.textAlignment && a.wrap == b.wrap &&
-           (use == LayoutOptionsUse::Text ||
-            (a.autoParagraphDirection == b.autoParagraphDirection && a.markdownPresentation == b.markdownPresentation && a.codeCopyAction == b.codeCopyAction &&
-             a.mathFontFamily == b.mathFontFamily && a.diagramLabelWidthDip == b.diagramLabelWidthDip && a.mathAbsoluteUnitScale == b.mathAbsoluteUnitScale &&
-             a.strikeCompletedTasks == b.strikeCompletedTasks));
+           a.fontFamily == b.fontFamily && a.codeFontFamily == b.codeFontFamily && a.headingFontFamily == b.headingFontFamily &&
+           a.headingFontSizeDip == b.headingFontSizeDip && a.headingLineHeightMultiplier == b.headingLineHeightMultiplier &&
+           a.paragraphSpacingAfterLines == b.paragraphSpacingAfterLines && a.listItemSpacingDip == b.listItemSpacingDip &&
+           a.semanticSpacing == b.semanticSpacing && a.locale == b.locale && a.readingDirection == b.readingDirection && a.textAlignment == b.textAlignment &&
+           a.wrap == b.wrap &&
+           (use == LayoutOptionsUse::Text || (a.paper == b.paper && a.paperHeading == b.paperHeading && a.autoParagraphDirection == b.autoParagraphDirection &&
+                                              a.markdownPresentation == b.markdownPresentation && a.codeCopyAction == b.codeCopyAction &&
+                                              a.mathFontFamily == b.mathFontFamily && a.diagramLabelWidthDip == b.diagramLabelWidthDip &&
+                                              a.mathAbsoluteUnitScale == b.mathAbsoluteUnitScale && a.strikeCompletedTasks == b.strikeCompletedTasks));
 }
 } // namespace DxUi::RichText::Detail

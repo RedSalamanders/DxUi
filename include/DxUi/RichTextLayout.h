@@ -28,7 +28,8 @@ struct LayoutOptions
     std::array<float, 6> headingLineHeightMultiplier{};
     std::wstring fontFamily                   = L"Segoe UI";
     std::wstring codeFontFamily               = L"Consolas";
-    std::wstring locale                       = L"en-us"; // Empty uses DirectWrite's default, as ControlHost does.
+    std::wstring headingFontFamily            = std::wstring(0u, L' '); // Empty inherits the body family.
+    std::wstring locale                       = L"en-us";               // Empty uses DirectWrite's default, as ControlHost does.
     DWRITE_READING_DIRECTION readingDirection = DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
     DWRITE_TEXT_ALIGNMENT textAlignment       = DWRITE_TEXT_ALIGNMENT_LEADING;
     // Semantic-only minimum gaps. Null/null preserves legacy 8-DIP box gaps.
@@ -50,6 +51,8 @@ struct LayoutOptions
     bool autoParagraphDirection = false; // Semantic paragraphs use first-strong text with host fallback.
     float mathAbsoluteUnitScale = 1.0f;  // Semantic pt dimensions scale independently of font overrides.
     bool strikeCompletedTasks   = false; // Semantic checked-item body only; source and task marker are unchanged.
+    std::optional<PaperLayout> paper;
+    std::shared_ptr<const PaperHeading> paperHeading;
 };
 struct CaretGeometry
 {

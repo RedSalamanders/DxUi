@@ -148,9 +148,68 @@ void TestRichMarkdownHeadingBackspaceBeforePreparation()
         ViewMode::Rich, L"Before\r\n\r\n# Title\r\n\r\nAfter\r\n", L"Before\r\n\r\n# itle\r\n\r\nAfter\r\n", L"Before\r\n\r\nitle\r\n\r\nAfter\r\n", 12u, 10u);
     check(ViewMode::Rich, L"> ### XXTitle ###\r\n", L"> ### Title ###\r\n", L"> Title \r\n", 6u, 2u, 2u);
     check(ViewMode::Rich, L"Title\r\n=====\r\n\r\nAfter\r\n", L"itle\r\n=====\r\n\r\nAfter\r\n", L"itle\r\n\r\nAfter\r\n", 0u, 0u);
-    check(ViewMode::Rich, L"# T\n", L"# \n", L"\n", 2u, 0u);
     check(ViewMode::Rich, L"\\# Title\n", L"\\# itle\n", L"\\#itle\n", 3u, 2u);
     check(ViewMode::Source, L"# Title\n", L"# itle\n", L"#itle\n", 2u, 1u);
+}
+void TestRichMarkdownHeadingEraseUsesVisibleContent()
+{
+    using namespace DxUi::RichText;
+    AttachedHostWindow window;
+    auto& host         = window.Host();
+    auto root          = std::make_unique<DxUi::RichTextEditor>();
+    auto* const editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetBounds(D2D1::RectF(0.f, 0.f, 440.f, 220.f));
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(editor, false);
+
+    constexpr std::wstring_view source = L"## **Abstract** ##\r\n\r\nBody\r\n";
+    constexpr std::array<UINT, 2u> eraseKeys{VK_BACK, VK_DELETE};
+    for (const bool backwardsSelection : {false, true})
+        for (const auto erase : eraseKeys)
+        {
+            editor->SetText(std::wstring(source));
+            Require(PrepareNativeContentForTests(host), "prepare the visual heading selection");
+            editor->SetSelection({5u, 5u});
+            const UINT start = backwardsSelection ? VK_END : VK_HOME;
+            const UINT end   = backwardsSelection ? VK_HOME : VK_END;
+            Require(editor->OnKeyDown(host, start, 0u) && editor->OnKeyDown(host, end, MK_SHIFT), "extend the selection by visible heading edges");
+            const auto selection = editor->GetSelection();
+            Require(selection.Start() <= 5u && selection.End() >= 13u && (selection.anchor > selection.caret) == backwardsSelection,
+                    "the keyboard selects the visible title in the requested direction");
+            Require(editor->OnKeyDown(host, erase, 0u) && editor->GetText() == L"\r\n\r\nBody\r\n" && editor->GetSelection() == Selection{0u, 0u},
+                    "erasing the complete visual title also removes its heading and inline markers");
+            Require(editor->Undo() && editor->GetText() == source && editor->GetSelection() == selection,
+                    "undo restores markup, CRLF and the directed selection");
+        }
+
+    for (const auto erase : eraseKeys)
+    {
+        editor->SetText(L"> ## X ##\n");
+        Require(PrepareNativeContentForTests(host), "prepare a single-character quoted heading");
+        const auto caret = erase == VK_BACK ? 6u : 5u;
+        editor->SetSelection({caret, caret});
+        Require(editor->OnKeyDown(host, erase, 0u) && editor->GetText() == L"> \n" && editor->GetSelection() == Selection{2u, 2u},
+                "the final heading character and its markers are one deletion inside the quote");
+        Require(editor->Undo() && editor->GetText() == L"> ## X ##\n" && editor->GetSelection() == Selection{caret, caret},
+                "one undo recovers the heading and quote boundary");
+    }
+
+    for (const bool settle : {false, true})
+    {
+        editor->SetText(L"NoteX\r\n\r\n## Abstract ##\r\n");
+        Require(PrepareNativeContentForTests(host), "prepare the paragraph followed by a heading");
+        editor->SetSelection({4u, 4u});
+        Require(editor->OnKeyDown(host, VK_DELETE, 0u) && editor->GetText() == L"Note\r\n\r\n## Abstract ##\r\n",
+                "the first Delete only erases the visible character");
+        if (settle)
+            Require(PrepareNativeContentForTests(host), "settle heading join comparison");
+        Require(editor->OnKeyDown(host, VK_DELETE, 0u) && editor->GetText() == L"Note Abstract\r\n" && editor->GetSelection() == Selection{4u, 4u},
+                "Delete joins the heading's text without exposing its opening or closing markers");
+        Require(editor->Undo() && editor->GetText() == L"Note\r\n\r\n## Abstract ##\r\n" && editor->GetSelection() == Selection{4u, 4u},
+                "the join is one reversible structural edit");
+    }
 }
 void TestRichMarkdownTaskBackspaceBeforePreparation()
 {
@@ -258,6 +317,7 @@ void RunRichSemanticTests()
     DXUI_RUN_TEST(TestRichMarkdownNativeStructuralCommands);
     DXUI_RUN_TEST(TestRichMarkdownNativeHostStructuralRouting);
     DXUI_RUN_TEST(TestRichMarkdownHeadingBackspaceBeforePreparation);
+    DXUI_RUN_TEST(TestRichMarkdownHeadingEraseUsesVisibleContent);
     DXUI_RUN_TEST(TestRichMarkdownTaskBackspaceBeforePreparation);
     DXUI_RUN_TEST(TestRichMarkdownEnterAfterHeading);
 }

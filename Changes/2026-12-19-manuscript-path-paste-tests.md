@@ -1,0 +1,1 @@
+- Check encoded image and file-link paste both below and above the expanded manuscript source limit.

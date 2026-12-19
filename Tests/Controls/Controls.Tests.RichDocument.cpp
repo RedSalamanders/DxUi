@@ -188,7 +188,7 @@ void TestRichDocumentUnicodeCodecRejections()
     std::wstring maximum(Document::MaximumUnits, L'x');
     maximum.back() = L'\0';
     Require(DecodeUtf8(EncodeUtf8(maximum)) == maximum && Document(maximum).Length() == Document::MaximumUnits,
-            "counted NUL remains valid at the unchanged 65,536-unit source limit");
+            "counted NUL remains valid at the document source limit");
     Document nulDocument(counted);
     nulDocument.SetSelection({1u, 2u});
     Require(nulDocument.ReplaceSelection(L"z") && nulDocument.Undo() && nulDocument.Text() == counted && nulDocument.Redo() && nulDocument.Text() == L"azb",
@@ -426,9 +426,10 @@ void TestRichDocumentEmptyMovedSnapshotsAndCrossNodeJoins()
 }
 void TestRichDocumentMaximumFragmentationAndRepeatedRootCollapse()
 {
-    Document document(std::wstring(32768u, L'a'));
+    constexpr auto alternatingPairs = Document::MaximumUnits / 2u;
+    Document document(std::wstring(alternatingPairs, L'a'));
     std::wstring expected;
-    for (size_t index = 0u; index < 32768u; ++index)
+    for (size_t index = 0u; index < alternatingPairs; ++index)
     {
         const auto position = index * 2u + 1u;
         document.Replace(position, position, L"X", {0u, 0u});
@@ -459,6 +460,56 @@ void TestRichDocumentMaximumFragmentationAndRepeatedRootCollapse()
         Require(document.Text() == L"aX", "repeated root collapse preserves both surviving ends");
     }
     Require(maximum.Text() == expected, "a maximum snapshot survives deep cuts and subsequent history retirement");
+}
+
+void TestRichDocumentManuscriptBufferBoundaries()
+{
+    constexpr size_t oldLimit = 65536u, manuscriptLimit = 262144u;
+    Require(Document::MaximumUnits == manuscriptLimit, "the admitted manuscript has the agreed UTF-16 limit");
+    for (const size_t units : {oldLimit - 1u, oldLimit, oldLimit + 1u, manuscriptLimit - 1u, manuscriptLimit})
+    {
+        std::wstring source(units, L'界');
+        source.replace(9u, 2u, L"\r\n");
+        if (units > oldLimit)
+            source.replace(oldLimit - 1u, 2u, L"\r\n");
+        if (units > 2u * oldLimit)
+        {
+            source.replace(2u * oldLimit - 2u, 2u, L"\U0001f600");
+            source.replace(3u * oldLimit - 1u, 1u, L"\r");
+        }
+        Document opened(source);
+        const auto snapshot = opened.Snapshot();
+        Require(snapshot.Length() == units && snapshot.Text() == source, "large reads retain exact source at both document boundaries");
+        Require(snapshot.LineStart(1u) == 11u, "an earlier CRLF retains its indexed line start");
+        if (units > oldLimit)
+        {
+            Require(! snapshot.IsBoundary(oldLimit) && snapshot.LineStart(2u) == oldLimit + 1u, "a CRLF at the old limit is one break");
+            Require(snapshot.Slice(oldLimit - 2u, oldLimit + 1u) == L"界\r\n", "a cross-buffer range returns its exact Unicode source");
+        }
+        if (units > 2u * oldLimit)
+        {
+            Require(! snapshot.IsBoundary(2u * oldLimit - 1u) && snapshot.UnitAt(2u * oldLimit - 2u) == L'\xd83d' && snapshot.LineStart(3u) == 3u * oldLimit,
+                    "a surrogate pair and a later isolated CR keep their full-width source positions");
+        }
+        Document pasted;
+        // Force the large insertion through a nontrivial splice with live text
+        // on both sides, rather than only testing the reset/whole-root path.
+        pasted.Reset(L"AB");
+        pasted.SetSelection({2u, 1u});
+        const auto inserted = units == manuscriptLimit ? units - 2u : (std::min)(units, manuscriptLimit - 2u);
+        const std::wstring_view middle(source.data(), inserted);
+        bool changed{};
+        Require(pasted.TryReplace(1u, 1u, middle, {1u + inserted, 1u + inserted}, changed) == SourceResult::Success && changed &&
+                    pasted.Text() == L"A" + std::wstring(middle) + L"B",
+                "a multi-buffer paste publishes one complete source revision");
+        Require(pasted.Undo() && pasted.Text() == L"AB" && pasted.GetSelection() == Selection{2u, 1u} && pasted.Redo() &&
+                    pasted.GetSelection() == Selection{1u + inserted, 1u + inserted},
+                "large paste keeps directed selection and exact undo/redo");
+        Require(opened.TryReset(source + L'界') == (units == manuscriptLimit ? SourceResult::CapacityExceeded : SourceResult::Success),
+                "the SDK rejects one unit over the manuscript limit");
+        if (units == manuscriptLimit)
+            Require(opened.Snapshot().IsSameRevision(snapshot), "overflow retains the manuscript revision");
+    }
 }
 
 void TestRichDocumentBorrowedInputLifetime()
@@ -535,5 +586,6 @@ void RunRichDocumentTests()
     DXUI_RUN_TEST(TestRichDocumentPersistentSplitMergeOracle);
     DXUI_RUN_TEST(TestRichDocumentEmptyMovedSnapshotsAndCrossNodeJoins);
     DXUI_RUN_TEST(TestRichDocumentMaximumFragmentationAndRepeatedRootCollapse);
+    DXUI_RUN_TEST(TestRichDocumentManuscriptBufferBoundaries);
     DXUI_RUN_TEST(TestRichDocumentBorrowedInputLifetime);
 }

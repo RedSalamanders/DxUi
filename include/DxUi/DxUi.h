@@ -16,6 +16,7 @@
 #define DXUI_HAS_INTRINSIC_LAYOUT 1
 #define DXUI_HAS_CHECKED_CONTROL_ALLOCATION 1
 #define DXUI_HAS_FAILURE_POLICY 1
+#define DXUI_HAS_RICH_PAPER_LAYOUT 1
 
 #include <array>
 #include <atomic>
@@ -4212,8 +4213,9 @@ struct RichTextEditorAppearance
     std::array<float, 6> headingLineHeightMultiplier{};
     // Explicit size construction lets Debug iterator-proxy allocation fail
     // normally instead of terminating inside the STL's noexcept empty ctor.
-    std::wstring bodyFontFamily = std::wstring(0u, L' '); // Empty inherits the host body family.
-    std::wstring codeFontFamily = std::wstring(0u, L' '); // Empty inherits the host monospace family.
+    std::wstring bodyFontFamily    = std::wstring(0u, L' '); // Empty inherits the host body family.
+    std::wstring codeFontFamily    = std::wstring(0u, L' '); // Empty inherits the host monospace family.
+    std::wstring headingFontFamily = std::wstring(0u, L' '); // Empty inherits the body family.
     // Semantic-only minimum gaps; either override credits real blank-source
     // caret lines. Unset paragraph gap is then an 8-DIP minimum. Null/null
     // preserves the existing 8-DIP gap after every semantic box.
@@ -4228,6 +4230,8 @@ struct RichTextEditorAppearance
     RichText::MarkdownEnterPolicy enterPolicy                = RichText::MarkdownEnterPolicy::RawNewline;
     bool autoParagraphDirection                              = false; // Opt in to first-strong semantic paragraphs.
     bool strikeCompletedTasks                                = false; // Presentation only; never inserts source strikethrough syntax.
+    std::optional<RichText::PaperLayout> paper;                       // Only the rendered rich view uses fixed pages.
+    std::shared_ptr<const RichText::PaperHeading> paperHeading;
 };
 struct RichTextSourceHighlight
 {
@@ -4704,6 +4708,7 @@ public:
     // mutation, reflow, resource creation, worker or printer dialog. Returns
     // false if the prepared layout cannot be drawn, including native failure.
     [[nodiscard]] bool TryDrawPreparedPage(ControlHost& host, D2D1_RECT_F destination, float sourceTopDip, const RichText::ExportDrawing& drawing) const;
+    [[nodiscard]] std::optional<RichText::PreparedPaperPages> TryGetPreparedPaperPages(const ControlHost& host) const noexcept;
     void DrawPreparedPage(ControlHost& host, D2D1_RECT_F destination, float sourceTopDip, const RichText::ExportDrawing& drawing) const;
     // Display word containing the caret, mapped to exact source-owned ranges.
     // Generated display text may have no source; transformed objects retain

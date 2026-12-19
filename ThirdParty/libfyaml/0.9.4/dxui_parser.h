@@ -22,6 +22,7 @@ extern "C"
     const struct fy_tag* dxui_fy_guard_tag_next(struct fy_document_state* state, void** previous);
     int dxui_fy_guard_tag_is_default(struct fy_document_state* state, const struct fy_tag* tag);
     enum fy_scalar_style dxui_fy_guard_scalar_style(struct fy_token* token);
+    int dxui_fy_guard_token_range(struct fy_token* token, size_t* first, size_t* last);
 
 #ifdef __cplusplus
 }

@@ -2825,6 +2825,14 @@ selects, so the answers are the full scan's (`TryVisibleRangeByFullScan` and `Tr
 the reference: 10,824 windows over a document of paragraphs, a list, a table, a quote, an image and three fences, in both
 presentations and both reading directions, no difference).
 
+For stacked caret boxes with line-height hints, the bottom search starts at the exact first visible
+line plus the estimated viewport span. Both boundaries still use DirectWrite caret geometry.
+
+Semantic source-to-display range mapping uses the existing block index to visit local blocks whose
+source can intersect the request. Nonlocal blocks and the tail also contribute in display order so
+relocated footnotes and repeated source retain their geometry. Adjacent pieces coalesce to the same
+ranges as the public span sequence. Range lookup adds no retained index.
+
 The line numbers and language badges of numbered code fences are layouts shared through one cache per semantic geometry
 (`CodeLayoutCache`, registered as `RichTextEditor.codeLayoutCache`). A number layout is keyed by its digits, the gutter format
 (width, code font family and size, line height, tab stop, locale, alignment, wrap), the reading direction and the DPI;
