@@ -1313,19 +1313,23 @@ struct PreparedSemanticGeometry::State
     bool codeChipsAvailable = true;
     bool markedText{};
     std::size_t reusedBoxes{};
-    const SemanticBox& BoxAt(std::size_t position) const
+    std::size_t BoxIndexAt(std::size_t position) const
     {
         if (position > document->Map().DisplayLength() || boxes.empty())
             Failure::FailContract(E_INVALIDARG);
         if (glyphBoxes.empty())
-            return *boxes.front();
+            return 0u;
         auto found = std::lower_bound(
             glyphBoxes.begin(), glyphBoxes.end(), position, [&](auto index, auto offset) { return boxes[index]->paragraph.display.last <= offset; });
         if (found == glyphBoxes.end())
             found = std::prev(glyphBoxes.end());
         else if (boxes[*found]->paragraph.display.first > position && found != glyphBoxes.begin())
             --found;
-        return *boxes[*found];
+        return *found;
+    }
+    const SemanticBox& BoxAt(std::size_t position) const
+    {
+        return *boxes[BoxIndexAt(position)];
     }
     bool Belongs(const SemanticBox& box, std::size_t source) const noexcept
     {
@@ -1362,9 +1366,7 @@ struct PreparedSemanticGeometry::State
                 if (owner.role != SemanticRole::Paragraph || owner.source.first != owner.source.last)
                     return i; // Generated backlinks cannot steal a shared source seam.
             }
-        const auto* chosen = &BoxAt(document->Map().ToDisplay(source));
-        const auto found   = std::find_if(boxes.begin(), boxes.end(), [&](const auto& box) { return box.get() == chosen; });
-        return static_cast<std::size_t>(found - boxes.begin());
+        return BoxIndexAt(document->Map().ToDisplay(source));
     }
     std::size_t NearestBox(float x, float y) const
     {
@@ -4914,13 +4916,25 @@ HRESULT PreparedSemanticGeometry::TryVisibleCodeElements(float top, float bottom
     const auto& state = *_state;
     std::vector<std::size_t> result(0u);
     const auto elements = state.document->Elements();
-    state.paintElements.ForEach(top,
-                                bottom,
-                                [&](std::size_t index)
+    const auto collect  = [&](float first, float last)
     {
-        if (elements[index].role == SemanticRole::Code)
-            result.push_back(index);
-    });
+        state.paintElements.ForEach(first,
+                                    last,
+                                    [&](std::size_t index)
+        {
+            if (elements[index].role == SemanticRole::Code)
+                result.push_back(index);
+        });
+    };
+    if (state.paper)
+    {
+        state.paper->VisitVisible(top, bottom, [&](const PaperSpan&, float first, float last) { collect(first, last); });
+        // A fenced block can intersect multiple columns or pages.
+        std::ranges::sort(result);
+        result.erase(std::ranges::unique(result).begin(), result.end());
+    }
+    else
+        collect(top, bottom);
     output.swap(result);
     return S_OK;
 }

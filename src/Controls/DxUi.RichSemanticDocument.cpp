@@ -1498,16 +1498,43 @@ SourceResult SemanticDisplayMap::TryDisplayRanges(MarkdownRange source, std::vec
         return SourceResult::InvalidRange;
     std::vector<MarkdownRange> result(0u);
     if (source.first != source.last)
-        for (const auto& span : Spans())
+    {
+        const auto appendBlock = [&](const Detail::SemanticBlockRef& block)
         {
-            const auto first = std::max(source.first, span.source.first), last = std::min(source.last, span.source.last);
-            if (span.kind == DisplaySpanKind::Generated || first >= last)
-                continue;
-            Detail::AppendMappedRange(result,
-                                      Detail::AtomicSpan(span.kind)
-                                          ? span.display
-                                          : MarkdownRange{span.display.first + first - span.source.first, span.display.first + last - span.source.first});
+            const auto displayBase = block.base[Detail::BaseDisplay];
+            for (const auto& span : block.entry->body->spans)
+            {
+                const auto sourceStart = block.Source(span.source.first);
+                const auto first = std::max(source.first, sourceStart), last = std::min(source.last, block.Source(span.source.last));
+                if (span.kind == DisplaySpanKind::Generated || first >= last)
+                    continue;
+                const auto displayStart = displayBase + span.display.first;
+                Detail::AppendMappedRange(result,
+                                          Detail::AtomicSpan(span.kind) ? MarkdownRange{displayStart, displayBase + span.display.last}
+                                                                        : MarkdownRange{displayStart + first - sourceStart, displayStart + last - sourceStart});
+            }
+        };
+        // Local blocks map only their own source. Each piece still contributes in display order,
+        // and adjacent pieces coalesce just as their merged public span would.
+        const auto& index = *_index;
+        const auto tail   = index.AtBlock(index.blocks);
+        auto block        = tail;
+        if (! index.root.empty() && index.root.front().base[Detail::BaseSource] < source.last)
+        {
+            std::size_t hint{};
+            block = index.Find(Detail::BaseSource, std::max(source.first, std::size_t{index.root.front().base[Detail::BaseSource]}), hint);
         }
+        // Nonlocal blocks and the tail can carry repetitions or relocated footnote content.
+        auto nonLocal = index.nonLocal.begin();
+        for (; nonLocal != index.nonLocal.end() && *nonLocal < block.block; ++nonLocal)
+            appendBlock(index.AtBlock(*nonLocal));
+        for (; block.block < index.blocks && block.base[Detail::BaseSource] < source.last; block = index.Next(block))
+            appendBlock(block);
+        for (; nonLocal != index.nonLocal.end(); ++nonLocal)
+            if (*nonLocal >= block.block)
+                appendBlock(index.AtBlock(*nonLocal));
+        appendBlock(tail);
+    }
     output.swap(result);
     return SourceResult::Success;
 }

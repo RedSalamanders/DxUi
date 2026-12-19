@@ -25,6 +25,49 @@
 
 namespace
 {
+void TestSemanticDisplayRangesMatchPublicSpans()
+{
+    using namespace DxUi::RichText;
+    std::wstring source = L"\n\n**Lead** &amp; body [^note].\n\n[^note]: Footnote word.\n\n";
+    for (unsigned paragraph = 0u; paragraph < 300u; ++paragraph)
+        source += L"Plain *emphasis* and `inline code`.\n\n";
+    source += L"Last &lt;entry&gt;.\n";
+    const auto document = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
+    const auto& map     = document->Map();
+    const auto footnote = source.find(L"Footnote");
+    const auto footer   = map.DisplayRanges({footnote, footnote + 8u});
+    std::wstring displayBuffer;
+    Require(footer.size() == 1u && map.DisplayText(footer.front(), displayBuffer) == L"Footnote", "a relocated footnote still maps to its painted text");
+
+    const auto reference = [&](MarkdownRange requested)
+    {
+        std::vector<MarkdownRange> result;
+        for (const auto& span : map.Spans())
+        {
+            const auto start = std::max(requested.first, span.source.first), end = std::min(requested.last, span.source.last);
+            if (span.kind == DisplaySpanKind::Generated || end <= start)
+                continue;
+            const MarkdownRange visible = span.kind == DisplaySpanKind::Source
+                                              ? MarkdownRange{span.display.first + start - span.source.first, span.display.first + end - span.source.first}
+                                              : span.display;
+            if (! result.empty() && visible.first == result.back().last)
+                result.back().last = visible.last;
+            else
+                result.push_back(visible);
+        }
+        return result;
+    };
+    const auto middle = source.size() / 2u, lastEntity = source.find(L"&lt;");
+    for (const auto range : {MarkdownRange{0u, 3u},
+                             MarkdownRange{4u, 19u},
+                             MarkdownRange{footnote - 4u, footnote + 12u},
+                             MarkdownRange{middle - 19u, middle + 23u},
+                             MarkdownRange{lastEntity + 1u, lastEntity + 2u},
+                             MarkdownRange{0u, source.size()},
+                             MarkdownRange{source.size(), source.size()}})
+        Require(map.DisplayRanges(range) == reference(range), "indexed range mapping matches the public span scan for partial and cross-block ranges");
+}
+
 std::wstring MathLeafText(const DxUi::RichText::MathNode& root)
 {
     std::wstring text;
@@ -2699,6 +2742,7 @@ void TestSemanticExactSourceLeafEndingInLoneCr()
 }
 void RunRichSemanticDocumentTests()
 {
+    DXUI_RUN_TEST(TestSemanticDisplayRangesMatchPublicSpans);
     DXUI_RUN_TEST(TestSemanticExactSourceLeafEndingInLoneCr);
     DXUI_RUN_TEST(TestSemanticBlocksAreSharedAcrossEdits);
     DXUI_RUN_TEST(TestSemanticIndexLeavesStayBounded);
