@@ -122,17 +122,40 @@ source file do not run at the same time.
       shown after the caret timeout (`SPI_GETCARETTIMEOUT`). `curve.blink` is a fixed 1,060 ms token and can
       express neither. The allow-list entry `kDefaultCaretBlinkTimeMs` is the fallback when `GetCaretBlinkTime`
       fails; its reason now says "not a transition". The row "the caret's `curve.blink`" below is closed by this.
-    - [ ] The `MenuPopup` slider item (`spring.control`): not moved yet. Its 160 ms ease-out lives on the
-      popup's window and its behaviour tests are in the focus-taking suite `Menu` alone
+    - [ ] The `MenuPopup` slider item (`spring.control`). Its 160 ms ease-out lived on the popup's window and its
+      behaviour tests are in the focus-taking suite `Menu` alone
       (`TestMenuGraphicalSliderSupportsClickDragAndAnimation` and two more). Decided by the developer on 19
       December 2026 ("Yes, move it"): the slider item moves on `spring.control`, like the library's other value
-      indicators, and the timing change is accepted (the thumb takes about 300 ms and passes its stop by a trace,
-      where it took 160 ms and stopped). To do: the move, with tests that take no focus (the popup's rows already
-      have such a seam, `MenuPopupRowsForTest`); the allow-list entry `kSliderAnimationDurationMs` removed; the
-      specification and a changelog fragment that names the visible change; then one run of the suite `Menu`,
-      for which the developer is asked.
-    Slice two, second half, not started: the scrollbar hot color, the `Tree` expander chevron, the `Grid` sort
-    glyph, the spinner and the marquee.
+      indicators, and the timing change is accepted. Built the same day: the thumb's position is one animated
+      value of the motion core under `spring.control`, started on the popup's content control, which ticks it,
+      repaints the popup while it moves and asks no tick once it lands exactly on its stop. A stop changed in
+      flight keeps the position and the velocity; under reduced motion the thumb lands at once. The drawn position
+      is held between the first and the last stop, as `Slider` holds its own, so the thumb and the filled part of
+      the track never leave the track. The value and its label change at once, as before. The private duration,
+      the private ease-out and three allow-list entries are gone (`kSliderAnimationDurationMs` and the two of
+      `SetSliderAnimationTarget`, now `MoveSliderThumb`). No public API changed. The specification and a changelog
+      fragment state the visible change.
+      - What a user sees, by the author's measurement at 60 Hz: for one stop the thumb reaches the stop at 250 ms
+        and rests at 433 ms, where it took 160 ms, and passes the stop by 0.005 of a stop (0.28 DIP); from the
+        first to the last of five stops it rests at 483 ms, with 0.02 of a stop (1.1 DIP) held inside the track.
+      - Tests, in the suite `Animation` (`Controls.Tests.MenuSliderMotion.h`), through a seam of the diagnostics
+        builds that drives the popup's slider with no window and no focus (`Detail::MenuPopupSliderForTest`): one
+        start, an exact landing and no tick after it; `G14` at 30, 60, 144 and 240 Hz (14, 27, 65 and 108 frames,
+        error 0); a stop changed in flight keeps the velocity; reduced motion; the thumb stays in the track at
+        the ends. Their author saw these five fail on the old code; the sixth, 0 allocations over a move, passed
+        on the old code too (a guard; it counts in Debug without the sanitizer only). The author's runs: the six
+        tests in Debug, in Release and under the sanitizer, the suites `Animation` and `Control` whole in Debug,
+        and the gallery at 100% in three themes, 282 tiles of 282 identical (no tile shows a menu slider).
+      - Limits: the seam proves that the landing frame is ticked and asks no tick; it does not watch a real paint
+        of that frame. The catalog has no row for it: the test stands beside the catalog. A second slider item
+        pressed while the first one's thumb still moves puts the first thumb on its value at once, as before the
+        change (one motion per popup; read in the code, not tested).
+      - [ ] Not run: the focus-taking suite `Menu`. Its author read the three tests and changed no assertion
+        (they ask that the shown position is below its target right after a press, which a spring that has just
+        started gives). One run is to be asked of the developer. Not done either: the conductor's own run of the
+        suites `Animation` and `Control` on this branch.
+    Slice two, second half, started on 19 December 2026 (a worker is on it): the scrollbar hot color, the `Tree`
+    expander chevron, the `Grid` sort glyph, the spinner and the marquee.
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
@@ -140,7 +163,7 @@ source file do not run at the same time.
       glyph (`Grid::SetSortSpec` (`src/Controls/DxUi.Grid.cpp:2267`)) (`spring.micro`), spinner and
       marquee (`curve.loop`, `steps` for the spinner); rows after sort and column resize and reorder drop are `W5.5`.
     - `ComboBox` popup open and close (`spring.spatial` offset and `curve.fade`) and item highlight (`spring.micro`).
-    - `MenuPopup` open and close, row highlight and slider item; `MenuBar` item highlight.
+    - `MenuPopup` open and close and row highlight (its slider item is done, above); `MenuBar` item highlight.
     - `TooltipLayer` (`TooltipLayer::SetTooltip` (`src/Controls/DxUi.Controls.cpp:14775`)) show and hide (`curve.fade`,
       with the tooltip state machine).
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` (clock owned by `W3.2`):
