@@ -832,17 +832,20 @@ source file do not run at the same time.
   - [ ] Corrected by a worker on 19 December 2026 and on this branch: the wake of the embedded host asks for a
     frame through `ControlHost::RequestRegionFrame` and marks no region (one line of the host); the
     accessibility declaration, the timeline's new start and the published wake are as before. New test
-    `TestMotionFromRestRepaintsTheMoverOnly` (embedded host: a `TabControl` selection slide, a `Button` focus
-    fade and a hover fade, each begun from rest): before, each first frame was whole (48,000 of 48,000 pixels, a
-    far control painted); after, 23,600, 6,972 and 6,972 pixels, and a wake whose tick changes nothing paints 0
-    pixels (the worker's numbers). A window host already repainted the mover only: the test
+    `TestMotionFromRestRepaintsTheMoverOnly` (embedded host, a view of 400 by 120: a `TabControl` selection
+    slide, a `Button` hover fade in and out, and one tick asked of a settled control, each begun from rest):
+    before, each first frame was whole (48,000 of 48,000 pixels, a far control painted); after, 23,600, 6,972
+    and 6,972 pixels, and the tick that changes nothing paints 0 pixels (the worker's numbers; it saw the test
+    fail with the correction taken out). A window host already repainted the mover only: the test
     `TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost` (suite `Animation`) shows it for a hover fade and a tab
-    slide. The worker's runs: the suites `Embedded`, `Animation`, `Control` and `Accessibility` whole in Debug,
-    the new tests in Release and with the sanitizer. Not done: the conductor's own runs (in flight).
+    slide. The worker's runs: 19 suites whole in Debug (`WindowHost` and `Rendering` among them), the new tests
+    in Release and with the sanitizer; no existing test changed. Not done: the conductor's own runs (in flight).
   - [ ] Seen by the same worker, not corrected: a focus change repaints the whole view by itself
-    (`ControlHost::SetFocusControl` invalidates without naming a control), on a window host too, with or without
-    a focus ring fade. Every Tab key press or click that moves the focus is a whole frame. Not measured beyond
-    the test's one case; older than part 2.
+    (`ControlHost::SetFocusControl` ends with an invalidation that names no control), on a window host too, with
+    or without a focus ring fade. Every Tab key press or click that moves the focus is a whole frame. Seen on a
+    window host: 1 present, none partial, a far control painted. Both new tests leave the focus fade out for
+    that reason. Older than part 2. A correction has to find first what else draws from the focus (a selection
+    shown as inactive, a default button, a container that shows the focus inside it).
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
   same day; the second is a fault of its test and is corrected, the first waits for a decision.
