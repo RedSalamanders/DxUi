@@ -771,11 +771,16 @@ the recorder's ghost of a new id (never the child's), so it fades on `curve.fade
 centre at its drawn place, drawn below the children while the siblings glide; it takes no input, no focus and is not
 in UI Automation (the tree of controls is final at the removal). A change during the fade follows the recorder: the
 fades of the earlier pictures go on, a second removal adds its own picture at full strength where that child was
-drawn, and the siblings continue from their drawn places and velocities. A pass that still shows the child (its removal
-was refused after the picture was made) drops the picture. No picture is made, and the child disappears at once as
-before, when the transition is off, under reduced motion, before the panel's first glide pass or its first paint, while
-it is hidden or in no host, for a child the last pass did not show, when the panel's last paint was not under a
-translation, or when the picture would take the panel's pictures past the page snapshot budget (16 MiB of pixel bytes
+drawn, and the siblings continue from their drawn places and velocities. The picture is made after the removal has taken
+the focus out of the child and before its last focus and capture checks: the child's `Paint` is application code, and a
+child whose paint puts the focus or a capture back into its subtree stays in its panel (`TakeChild` returns nothing).
+A pass that still shows the child (its removal was refused after the picture was made) drops the picture. No picture is
+made, and the child disappears at once as before, when the transition is off, under reduced motion, before the panel's
+first glide pass or its first paint, while it is hidden or in no host, for a child the last pass did not show, for a
+child whose painted extent is not bounded (an undeclared control or an unbounded reach,
+[Painted extent](#painted-extent): a control of a class outside the library fades only if that class calls
+`DeclarePaintOverhang`, and the removal does not call the `Paint` of one that does not), when the panel's last paint was
+not under a translation, or when the picture would take the panel's pictures past the page snapshot budget (16 MiB of pixel bytes
 per panel, `kPageSnapshotBudgetBytes`; a picture's bytes are its device pixels times 4). A pass made for another size,
 DPI, flow direction or density drops the pictures (the change lands). A picture is released when its fade ends, when
 the glide lands for any cause above (hidden, another host, a DPI change, its own size, reduced motion, the setter
