@@ -541,7 +541,10 @@ source file do not run at the same time.
 
     Corrected on 18 December 2026: this plan first asked to compare the two ways with each other, which says
     nothing about the cause (part 1 had measured them identical for a stroke). Widening the device-scale paint to
-    `ScrollPanel` content is NOT decided: the developer wants numbers first.
+    `ScrollPanel` content is NOT decided: the developer wants numbers first. A worker is measuring them
+    (launched on 20 December 2026), today's library against a prototype that is not committed: whether the
+    content is rigid while it scrolls by whole device pixels at 125, 150 and 175%, whether the pictures at rest
+    change, what a scroll frame costs, and what changes for an application's own paint code.
   - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
     reading): a test comment said the
     two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
