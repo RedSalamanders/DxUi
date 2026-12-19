@@ -848,7 +848,10 @@ source file do not run at the same time.
       Release and 39 to 74 s with the sanitizer (48, 47 and 47 rows in Light, Dark and High Contrast).
     - Not looked for: a few rows spend 2 to 4 s of a Debug run in the message drain (`Grid` sort glyph, the
       `PageIndicator` and `TabControl` focus rings).
-    - [ ] Not done: the conductor's own run of the suite `Animation` with the split (queued).
+    - [x] The conductor's run of the suite `Animation` with the split (`88497e73f`, 19 December 2026): it
+      passes whole in Debug and in Release. The cover test reports 48, 47 and 47 rows in parts of 12, 12, 12,
+      12 (Light) and 12, 11, 12, 12 (Dark, High Contrast), and every part reports 0 failed. The format check
+      and the motion core check pass. Not run by the conductor: the sanitizer.
   - [x] The suite `Animation` whole in Debug on this branch: it passed in the conductor's next round
     (`b03c0ade1`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
     and 172 s in Release. So the tests registered after them, which the stopped run had not reached, ran in
