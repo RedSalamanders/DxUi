@@ -1,5 +1,6 @@
 #include <DxUi/Failure.h>
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.PointerContacts.h"
 
@@ -59,36 +60,35 @@ constexpr float kMenuPaddingBottomDip = 4.0f;
 constexpr float kMenuMinWidthDip      = 128.0f;
 constexpr float kMenuMaxWidthDip      = 456.0f;
 // W5.12: the popup window is the surface's tight bounds; DWM draws the shadow outside it (ApplyPopupWindowSystemBackdrop).
-constexpr float kMenuShadowLeftDip            = 0.0f;
-constexpr float kMenuShadowTopDip             = 0.0f;
-constexpr float kMenuShadowRightDip           = 0.0f;
-constexpr float kMenuShadowBottomDip          = 0.0f;
-constexpr float kIconAreaWidthDip             = 28.0f;
-constexpr float kTextLeftPaddingDip           = 36.0f;
-constexpr float kTextToAccelGapDip            = 16.0f;
-constexpr float kAccelRightPaddingDip         = 16.0f;
-constexpr float kChevronRightPaddingDip       = 12.0f;
-constexpr float kChevronAreaWidthDip          = 24.0f;
-constexpr float kItemHoverRadiusDip           = 4.0f;
-constexpr float kItemHoverInsetDip            = 4.0f;
-constexpr float kIconSlotLeftInsetDip         = kMenuBorderDip + kItemHoverInsetDip + 2.0f;
-constexpr float kIconSlotWidthDip             = kIconAreaWidthDip - kItemHoverInsetDip - 2.0f;
-constexpr float kSeparatorHeightDip           = 9.0f; // 1px line + 4 DIP margin above/below
-constexpr float kSeparatorMarginDip           = 4.0f;
-constexpr float kSliderItemHeightDip          = 72.0f;
-constexpr float kSliderTrackInsetDip          = 16.0f;
-constexpr float kSliderTrackTopDip            = 50.0f;
-constexpr float kSliderTrackHeightDip         = 2.0f;
-constexpr float kSliderStopMinExtentDip       = 8.0f;
-constexpr float kSliderStopMaxExtentDip       = 20.0f;
-constexpr float kSliderStopCornerRadiusDip    = 2.0f;
-constexpr uint64_t kSliderAnimationDurationMs = 160u;
-constexpr float kSliderMenuMinWidthDip        = 260.0f;
-constexpr float kSubmenuVerticalOffsetDip     = 4.0f;
-constexpr float kCascadeHoverDelayMs          = 400;
-constexpr float kTextMeasureWidthDip          = 1024.0f;
-constexpr float kDescriptionPaddingDip        = 8.0f;
-constexpr float kDescriptionGapDip            = 3.0f;
+constexpr float kMenuShadowLeftDip         = 0.0f;
+constexpr float kMenuShadowTopDip          = 0.0f;
+constexpr float kMenuShadowRightDip        = 0.0f;
+constexpr float kMenuShadowBottomDip       = 0.0f;
+constexpr float kIconAreaWidthDip          = 28.0f;
+constexpr float kTextLeftPaddingDip        = 36.0f;
+constexpr float kTextToAccelGapDip         = 16.0f;
+constexpr float kAccelRightPaddingDip      = 16.0f;
+constexpr float kChevronRightPaddingDip    = 12.0f;
+constexpr float kChevronAreaWidthDip       = 24.0f;
+constexpr float kItemHoverRadiusDip        = 4.0f;
+constexpr float kItemHoverInsetDip         = 4.0f;
+constexpr float kIconSlotLeftInsetDip      = kMenuBorderDip + kItemHoverInsetDip + 2.0f;
+constexpr float kIconSlotWidthDip          = kIconAreaWidthDip - kItemHoverInsetDip - 2.0f;
+constexpr float kSeparatorHeightDip        = 9.0f; // 1px line + 4 DIP margin above/below
+constexpr float kSeparatorMarginDip        = 4.0f;
+constexpr float kSliderItemHeightDip       = 72.0f;
+constexpr float kSliderTrackInsetDip       = 16.0f;
+constexpr float kSliderTrackTopDip         = 50.0f;
+constexpr float kSliderTrackHeightDip      = 2.0f;
+constexpr float kSliderStopMinExtentDip    = 8.0f;
+constexpr float kSliderStopMaxExtentDip    = 20.0f;
+constexpr float kSliderStopCornerRadiusDip = 2.0f;
+constexpr float kSliderMenuMinWidthDip     = 260.0f;
+constexpr float kSubmenuVerticalOffsetDip  = 4.0f;
+constexpr float kCascadeHoverDelayMs       = 400;
+constexpr float kTextMeasureWidthDip       = 1024.0f;
+constexpr float kDescriptionPaddingDip     = 8.0f;
+constexpr float kDescriptionGapDip         = 3.0f;
 #if DXUI_MENU_SINK_DIAGNOSTICS
 constexpr uint64_t kMenuLoopTraceRepeatFlushCount = 1024u;
 #endif
@@ -1048,13 +1048,12 @@ struct MenuPopup
     ScrollbarHotPart scrollbarHotPart = ScrollbarHotPart::None;
 
     std::optional<size_t> draggingSliderItemIndex;
-    struct SliderStopAnimation
+    // The slider item whose thumb the popup draws from `position` (W5.4: the thumb's place in stops, a motion-core value under
+    // spring.control, moved through the popup's content control and ticked by it; at rest exactly on the item's value).
+    struct SliderThumbMotion
     {
         std::optional<size_t> itemIndex;
-        float startPosition  = 0.0f;
-        float targetPosition = 0.0f;
-        uint64_t startTickMs = 0u;
-        bool active          = false;
+        Detail::AnimatedFloat position{0.0f, Detail::MotionToken::SpringControl};
     };
 
     struct ArmedSubmenuTimer
@@ -1071,8 +1070,7 @@ struct MenuPopup
         uint64_t ownershipRevision = 0u;
     };
 
-    std::optional<SliderStopAnimation> sliderAnimation;
-    float sliderAnimatedPosition         = 0.0f;
+    std::optional<SliderThumbMotion> sliderThumb;
     uint64_t sliderDragTargetChangeCount = 0u;
     size_t lastPaintedItemCount          = 0u;
     std::chrono::steady_clock::time_point sliderInteractionStartedAt{};
@@ -1639,69 +1637,62 @@ void InvalidatePopup(MenuPopup& popup) noexcept
     return std::lerp(kSliderStopMinExtentDip, kSliderStopMaxExtentDip, normalized);
 }
 
-void SetSliderAnimationTarget(MenuPopup& popup, float targetPosition) noexcept
+// The thumb's place in stops as the popup draws the slider item at `itemIndex`: at rest the item's value; while the thumb moves
+// (W5.4, spring.control) the motion's sample at the host's clock (a harness capture's frozen progress included), its trace of
+// overshoot held inside the track at the first and the last stop, as Slider holds its own (Slider::GetDisplayedNormalizedValue).
+[[nodiscard]] float ShownSliderThumbPosition(const MenuPopup& popup, size_t itemIndex) noexcept
+{
+    const MenuFlyoutItem& item = popup.items[itemIndex];
+    const float value          = static_cast<float>(ClampSliderValue(item));
+    if (! popup.sliderThumb || popup.sliderThumb->itemIndex != std::optional<size_t>{itemIndex})
+    {
+        return value;
+    }
+    const float maxPosition = static_cast<float>((std::max)(size_t{1u}, item.sliderStops.size()) - 1u);
+    return std::clamp(Detail::ShownValue(&popup.host, popup.sliderThumb->position), 0.0f, maxPosition);
+}
+
+// The thumb's rectangle on `trackRect` at `position` (in stops, already held inside the track) among `stopCount` stops.
+[[nodiscard]] D2D1_RECT_F ResolveSliderThumbRectDip(const D2D1_RECT_F& trackRect, float position, size_t stopCount, bool rightToLeft) noexcept
+{
+    const float trackCenterY = (trackRect.top + trackRect.bottom) * 0.5f;
+    const float t            = stopCount <= 1u ? 0.0f : std::clamp(position / static_cast<float>(stopCount - 1u), 0.0f, 1.0f);
+    const float thumbX       = rightToLeft ? std::lerp(trackRect.right, trackRect.left, t) : std::lerp(trackRect.left, trackRect.right, t);
+    const float thumbExtent  = std::lerp(kSliderStopMinExtentDip, kSliderStopMaxExtentDip, t);
+    return D2D1::RectF(thumbX - thumbExtent * 0.5f, trackCenterY - thumbExtent * 0.5f, thumbX + thumbExtent * 0.5f, trackCenterY + thumbExtent * 0.5f);
+}
+
+void MoveSliderThumb(MenuPopup& popup, float targetPosition) noexcept
 {
     const float maxPosition   = popup.draggingSliderItemIndex.has_value() && popup.draggingSliderItemIndex.value() < popup.itemCount
                                     ? static_cast<float>((std::max)(size_t{1u}, popup.items[popup.draggingSliderItemIndex.value()].sliderStops.size()) - 1u)
                                     : targetPosition;
     const float clampedTarget = std::clamp(targetPosition, 0.0f, maxPosition);
-    if (! popup.sliderAnimation)
+    if (! popup.sliderThumb)
     {
-        popup.sliderAnimatedPosition = clampedTarget;
-        popup.sliderAnimation        = MenuPopup::SliderStopAnimation{
-            .startPosition  = clampedTarget,
-            .targetPosition = clampedTarget,
-        };
+        popup.sliderThumb = MenuPopup::SliderThumbMotion{.position = Detail::AnimatedFloat(clampedTarget, Detail::MotionToken::SpringControl)};
         return;
     }
 
-    if (std::fabs(popup.sliderAnimation->targetPosition - clampedTarget) <= 0.0001f)
+    Detail::AnimatedFloat& position = popup.sliderThumb->position;
+    if (std::fabs(position.Target() - clampedTarget) <= 0.0001f)
     {
         const Failure::Scope outerFailureScope;
         return;
     }
 
-    popup.sliderAnimation->startPosition  = popup.sliderAnimatedPosition;
-    popup.sliderAnimation->targetPosition = clampedTarget;
-    popup.sliderAnimation->startTickMs    = popup.host.GetAnimationTickMs();
-    popup.sliderAnimation->active         = ! popup.host.GetTheme().reducedMotion;
-    if (! popup.sliderAnimation->active)
+    // W5.4: the thumb moves on spring.control from where it shows, its velocity kept when a drag changes the stop in flight;
+    // under reduced motion it lands at once and asks no tick. The popup's content control is the control the motion belongs
+    // to: its Tick advances the position and repaints the popup, and a landing asks it for nothing more.
+    if (Control* const content = popup.host.GetRoot())
     {
-        popup.sliderAnimatedPosition = clampedTarget;
+        static_cast<void>(Detail::MoveAnimated(*content, position, clampedTarget, Detail::MotionToken::SpringControl, false, Control::Affects::None));
     }
-    else if (Control* const content = popup.host.GetRoot())
+    else
     {
-        // The popup's content control ticks the slider.
-        popup.host.RequestAnimation(*content);
+        position.Snap(clampedTarget);
     }
     InvalidatePopup(popup);
-}
-
-[[nodiscard]] bool AdvanceSliderAnimation(MenuPopup& popup, uint64_t nowTickMs) noexcept
-{
-    if (! popup.sliderAnimation || ! popup.sliderAnimation->active)
-    {
-        return false;
-    }
-
-    if (popup.host.GetTheme().reducedMotion)
-    {
-        popup.sliderAnimatedPosition  = popup.sliderAnimation->targetPosition;
-        popup.sliderAnimation->active = false;
-        return false;
-    }
-
-    const uint64_t elapsedMs     = ElapsedTickMs(popup.sliderAnimation->startTickMs, nowTickMs);
-    const float progress         = std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(kSliderAnimationDurationMs), 0.0f, 1.0f);
-    const float inverse          = 1.0f - progress;
-    const float eased            = 1.0f - (inverse * inverse * inverse);
-    popup.sliderAnimatedPosition = std::lerp(popup.sliderAnimation->startPosition, popup.sliderAnimation->targetPosition, eased);
-    if (progress >= 1.0f)
-    {
-        popup.sliderAnimatedPosition  = popup.sliderAnimation->targetPosition;
-        popup.sliderAnimation->active = false;
-    }
-    return popup.sliderAnimation->active;
 }
 
 void UpdateSliderInteractionAtPoint(MenuPopup& popup, size_t itemIndex, D2D1_POINT_2F pointDip) noexcept
@@ -1718,7 +1709,7 @@ void UpdateSliderInteractionAtPoint(MenuPopup& popup, size_t itemIndex, D2D1_POI
     }
 
     const uint32_t stopIndex = HitTestSliderStop(item, GetVisibleItemRect(popup, itemIndex), pointDip, popup.flowDirection == FlowDirection::RightToLeft);
-    if (stopIndex == ClampSliderValue(item) && popup.sliderAnimation.has_value())
+    if (stopIndex == ClampSliderValue(item) && popup.sliderThumb.has_value())
     {
         return;
     }
@@ -1726,7 +1717,7 @@ void UpdateSliderInteractionAtPoint(MenuPopup& popup, size_t itemIndex, D2D1_POI
     item.sliderValue     = stopIndex;
     item.acceleratorText = item.sliderStops[stopIndex].text;
     ++popup.sliderDragTargetChangeCount;
-    SetSliderAnimationTarget(popup, static_cast<float>(stopIndex));
+    MoveSliderThumb(popup, static_cast<float>(stopIndex));
 }
 
 void BeginSliderInteraction(MenuPopup& popup, size_t itemIndex, D2D1_POINT_2F pointDip) noexcept
@@ -1739,14 +1730,12 @@ void BeginSliderInteraction(MenuPopup& popup, size_t itemIndex, D2D1_POINT_2F po
     popup.draggingSliderItemIndex     = itemIndex;
     popup.sliderDragTargetChangeCount = 0u;
     popup.sliderInteractionStartedAt  = std::chrono::steady_clock::now();
-    if (! popup.sliderAnimation || popup.sliderAnimation->itemIndex != std::optional<size_t>{itemIndex})
+    if (! popup.sliderThumb || popup.sliderThumb->itemIndex != std::optional<size_t>{itemIndex})
     {
-        const float currentPosition  = static_cast<float>(ClampSliderValue(popup.items[itemIndex]));
-        popup.sliderAnimatedPosition = currentPosition;
-        popup.sliderAnimation        = MenuPopup::SliderStopAnimation{
-            .itemIndex      = itemIndex,
-            .startPosition  = currentPosition,
-            .targetPosition = currentPosition,
+        // Another slider item's thumb, at rest on its value: the motion now belongs to this item, at rest on its value.
+        popup.sliderThumb = MenuPopup::SliderThumbMotion{
+            .itemIndex = itemIndex,
+            .position  = Detail::AnimatedFloat(static_cast<float>(ClampSliderValue(popup.items[itemIndex])), Detail::MotionToken::SpringControl),
         };
     }
     UpdateSliderInteractionAtPoint(popup, itemIndex, pointDip);
@@ -3153,14 +3142,13 @@ public:
 
     bool Tick(ControlHost& host, uint64_t nowTickMs) override
     {
-        if (! popup || ! popup->sliderAnimation || ! popup->sliderAnimation->active)
+        if (! popup || ! popup->sliderThumb)
         {
             return false;
         }
-        const bool active = AdvanceSliderAnimation(*popup, nowTickMs);
-        // The animated slider position moved this tick, including the tick that settles it on its target.
-        Invalidate(host);
-        return active;
+        // W5.4: the slider item's thumb, the popup's one motion-core value. A frame in which it moved repaints the popup, the
+        // frame that lands it on its stop included; once landed it asks for no tick.
+        return Detail::AdvanceAnimated(*this, host, nowTickMs, popup->sliderThumb->position);
     }
 
     void Paint(ControlHost& host) const override
@@ -3313,11 +3301,9 @@ public:
                 const size_t stopCount = item.sliderStops.size();
                 if (activeBrush && stopCount > 0u)
                 {
-                    const uint32_t sliderValue   = ClampSliderValue(item);
-                    const float trackCenterY     = (trackRect.top + trackRect.bottom) * 0.5f;
-                    const float animatedPosition = popup->sliderAnimation && popup->sliderAnimation->itemIndex == std::optional<size_t>{i}
-                                                       ? popup->sliderAnimatedPosition
-                                                       : static_cast<float>(sliderValue);
+                    const float trackCenterY = (trackRect.top + trackRect.bottom) * 0.5f;
+                    // Inside [first stop, last stop]: the thumb and the active part of the track stay in the track (W5.4).
+                    const float animatedPosition = ShownSliderThumbPosition(*popup, i);
                     const float activeT          = stopCount <= 1u ? 0.0f : animatedPosition / static_cast<float>(stopCount - 1u);
                     const float activeX          = popup->flowDirection == FlowDirection::RightToLeft ? std::lerp(trackRect.right, trackRect.left, activeT)
                                                                                                       : std::lerp(trackRect.left, trackRect.right, activeT);
@@ -3350,13 +3336,8 @@ public:
                         }
                     }
 
-                    const float animatedT   = stopCount <= 1u ? 0.0f : std::clamp(animatedPosition / static_cast<float>(stopCount - 1u), 0.0f, 1.0f);
-                    const float thumbX      = popup->flowDirection == FlowDirection::RightToLeft ? std::lerp(trackRect.right, trackRect.left, animatedT)
-                                                                                                 : std::lerp(trackRect.left, trackRect.right, animatedT);
-                    const float thumbExtent = std::lerp(kSliderStopMinExtentDip, kSliderStopMaxExtentDip, animatedT);
                     const D2D1_ROUNDED_RECT thumbRect{
-                        D2D1::RectF(
-                            thumbX - thumbExtent * 0.5f, trackCenterY - thumbExtent * 0.5f, thumbX + thumbExtent * 0.5f, trackCenterY + thumbExtent * 0.5f),
+                        ResolveSliderThumbRectDip(trackRect, animatedPosition, stopCount, popup->flowDirection == FlowDirection::RightToLeft),
                         kSliderStopCornerRadiusDip,
                         kSliderStopCornerRadiusDip,
                     };
@@ -3953,12 +3934,9 @@ bool CreateMenuPopupWindow(MenuController& controller,
         const auto& item = popup->ownedItems[itemIndex];
         if (item.kind == MenuItemKind::Slider && ! item.sliderStops.empty())
         {
-            const float initialPosition   = static_cast<float>(ClampSliderValue(item));
-            popup->sliderAnimatedPosition = initialPosition;
-            popup->sliderAnimation        = MenuPopup::SliderStopAnimation{
-                .itemIndex      = itemIndex,
-                .startPosition  = initialPosition,
-                .targetPosition = initialPosition,
+            popup->sliderThumb = MenuPopup::SliderThumbMotion{
+                .itemIndex = itemIndex,
+                .position  = Detail::AnimatedFloat(static_cast<float>(ClampSliderValue(item)), Detail::MotionToken::SpringControl),
             };
             break;
         }
@@ -6755,11 +6733,11 @@ bool TryGetMenuPopupState(const MenuPopup& popup, ContextMenuPopupDebugState& ou
         {
             outState.sliderValues.push_back(ClampSliderValue(popup.items[itemIndex]));
             outState.sliderStopCounts.push_back(static_cast<uint32_t>(popup.items[itemIndex].sliderStops.size()));
-            const bool ownsAnimation = popup.sliderAnimation && popup.sliderAnimation->itemIndex == std::optional<size_t>{itemIndex};
-            outState.sliderAnimatedPositions.push_back(ownsAnimation ? popup.sliderAnimatedPosition
-                                                                     : static_cast<float>(ClampSliderValue(popup.items[itemIndex])));
-            outState.sliderTargetPositions.push_back(ownsAnimation ? popup.sliderAnimation->targetPosition
-                                                                   : static_cast<float>(ClampSliderValue(popup.items[itemIndex])));
+            // The position the thumb is drawn at now (W5.4: on spring.control, held inside the track) and the stop it moves to.
+            const bool ownsThumb = popup.sliderThumb && popup.sliderThumb->itemIndex == std::optional<size_t>{itemIndex};
+            outState.sliderAnimatedPositions.push_back(ShownSliderThumbPosition(popup, itemIndex));
+            outState.sliderTargetPositions.push_back(ownsThumb ? popup.sliderThumb->position.Target()
+                                                               : static_cast<float>(ClampSliderValue(popup.items[itemIndex])));
             outState.sliderDragging.push_back(popup.draggingSliderItemIndex == std::optional<size_t>{itemIndex});
             std::vector<float> visualExtents;
             visualExtents.reserve(popup.items[itemIndex].sliderStops.size());

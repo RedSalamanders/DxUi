@@ -178,31 +178,10 @@
     },
     {
       "file": "src/Controls/DxUi.Menu.cpp",
-      "symbol": "kSliderAnimationDurationMs",
-      "identifier": "kSliderAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: MenuPopup slider item (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Menu.cpp",
       "symbol": "kCascadeHoverDelayMs",
       "identifier": "kCascadeHoverDelayMs",
       "kind": "T",
       "reason": "not a transition: the delay before a hovered submenu item opens its cascade, not a timed change of a drawn value"
-    },
-    {
-      "file": "src/Controls/DxUi.Menu.cpp",
-      "symbol": "SetSliderAnimationTarget",
-      "identifier": "SetSliderAnimationTarget",
-      "kind": "T",
-      "reason": "later slice: MenuPopup slider item (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Menu.cpp",
-      "symbol": "UpdateSliderInteractionAtPoint",
-      "identifier": "SetSliderAnimationTarget",
-      "kind": "T",
-      "reason": "later slice: MenuPopup slider item (spring.control)"
     },
     {
       "file": "src/Controls/DxUi.Scrollbar.cpp",
