@@ -1974,6 +1974,62 @@ inline void TestStackGlideFrozenSeam(GraphicsFixture& gpu)
     view.stack->SetLayoutTransitionEnabled(false);
 }
 
+// ---- 31. A child whose paint takes the focus while its picture is made is not taken out -------------------------------------
+// A paint is application code. The picture of a removed child is made inside Panel::TakeChild, so a paint that puts the focus on
+// the child must meet the same guard as a focus or capture callback that does: the removal is refused and the child keeps the
+// focus (the host never holds the focus on a control outside its tree).
+class FocusTakingBlock final : public DxUi::Control
+{
+public:
+    FocusTakingBlock()                                   = default;
+    FocusTakingBlock(const FocusTakingBlock&)            = delete;
+    FocusTakingBlock& operator=(const FocusTakingBlock&) = delete;
+    FocusTakingBlock(FocusTakingBlock&&)                 = delete;
+    FocusTakingBlock& operator=(FocusTakingBlock&&)      = delete;
+    ~FocusTakingBlock() override                         = default;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (armed)
+            host.SetFocusControl(const_cast<FocusTakingBlock*>(this));
+    }
+    bool armed = false;
+};
+
+inline void TestStackRemovedChildPaintTakingFocusIsKept(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    FocusTakingBlock* const taker = view.stack->AddChild<FocusTakingBlock>();
+    taker->SetFocusable(true);
+    view.stack->SetChildExtent(taker, 40.0f);
+    view.stack->ApplyLayout();
+    view.Frame();
+    static_cast<void>(view.Settle());
+    view.stack->ApplyLayout();
+    view.Frame();
+    DxUi::ControlHost& host              = view.view.Controls();
+    const bool focusBefore               = host.GetFocusControl() != nullptr;
+    taker->armed                         = true;
+    std::unique_ptr<DxUi::Control> taken = TakeOut(*view.stack, taker);
+    taker->armed                         = false;
+    bool stillChild                      = false;
+    for (const std::unique_ptr<DxUi::Control>& slot : view.stack->GetChildren())
+        stillChild = stillChild || slot.get() == taker;
+    const DxUi::Control* const focused = host.GetFocusControl();
+    const uint64_t made                = PictureBytes(*view.stack);
+    std::cout << "W5.5 test 31: focus before the removal " << focusBefore << "; the removal returned " << (taken ? "the child" : "nothing") << ", the child is "
+              << (stillChild ? "still" : "no longer") << " in its panel, the focus is "
+              << (focused == taker ? "on the child"
+                  : focused        ? "elsewhere"
+                                   : "nowhere")
+              << ", picture " << made << " bytes\n";
+    Check(! focusBefore && focused == taker, "W5.5 test 31: the child's paint took the focus while its picture was made");
+    Check(! taken && stillChild, "W5.5 test 31: a child whose paint took the focus during its removal stays in its panel, with the focus");
+    view.stack->ApplyLayout();
+    view.Frame();
+    Check(PictureBytes(*view.stack) == 0u, "W5.5 test 31: the picture made for a removal that was refused is released by the next pass");
+    host.SetFocusControl(nullptr); // before `taken` goes, so that the focus never names a destroyed control when the guard is missing
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -2005,6 +2061,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestFlexAndFormRemovedChildFadesOut", &TestFlexAndFormRemovedChildFadesOut},
     {L"TestStackRemovedChildRegionFramesMatchWholeFrames", &TestStackRemovedChildRegionFramesMatchWholeFrames},
     {L"TestStackGlideFrozenSeam", &TestStackGlideFrozenSeam},
+    {L"TestStackRemovedChildPaintTakingFocusIsKept", &TestStackRemovedChildPaintTakingFocusIsKept},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
