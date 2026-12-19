@@ -156,12 +156,22 @@ source file do not run at the same time.
         the suites `Animation` and `Control` pass whole.
     Slice two, second half, started on 19 December 2026: the scrollbar hot color, the `Tree` expander chevron,
     the `Grid` sort glyph, the spinner and the marquee.
-    - [ ] The `Grid` sort glyph (`spring.micro`): coded, not committed. A first worker moved the 140 ms linear
-      cross-fade onto one animated scalar of a motion block the `Grid` holds only while it moves, and stopped at
-      its budget: by its report the new catalog row "Grid sort glyph" passes in Release (it failed on the old
-      code), and in Debug one clause fails, "0 allocations over the row's frames". Its working diff is kept, and
-      a second worker finishes the point from it. Nothing of it is on this branch and the conductor has run
-      nothing of it.
+    - [ ] The `Grid` sort glyph (`spring.micro`), built on 19 December 2026 by two workers and on this branch
+      (the first stopped at its budget with the move coded; the second found why one clause failed in Debug,
+      below, and finished). The glyph's cross-fade is one progress from 0 to 1 in a motion block the `Grid` holds
+      only while it moves, with the two sort states it fades between; each sort change starts it again from 0
+      (`Grid::SetSortSpec` (`src/Controls/DxUi.Grid.cpp:2324`)). It was a private linear fade of 140 ms; under
+      `spring.micro` (critically damped, never past 1) it lands about 220 ms after the change. Before the first
+      paint, with no host, disabled, hidden, under reduced motion, or when neither state sorts, it lands at once
+      with no tick (`Grid::OnEnabledChanged` is a new protected override). The in-between glyph colour is one of
+      the paint's transition brushes: a keyed brush per frame otherwise, which the worker saw fail the allocation
+      clause in Release with the scope taken out. A frame of the motion repaints the whole `Grid`, as the old
+      tick did. Catalog row "Grid sort glyph"; three allow-list entries removed; one old test changed
+      (`TestGridTickReturnsTrueForSortGlyphTransition`: the control is marked painted first, and its settled
+      samples move from 200 and 400 ms to 300 and 500 ms after the change).
+      - The worker's runs: the catalog in Debug, Release and with the sanitizer (47 rows, 0 failed); the suites
+        `Grid`, `Animation`, `Accessibility` and `Embedded` whole in Debug; the tooling checks.
+      - [ ] Not done: the conductor's own runs on this branch (in flight on 19 December 2026).
       - Cause of the Debug failure, from the second worker's trace of every counted allocation (the conductor
         read the stacks): none is in the glyph's or the motion's code. Every paint of a `Grid` constructs standard
         strings (the cell it borrows for the paint, swapped in and out, and the row style the model returns), and
@@ -171,17 +181,19 @@ source file do not run at the same time.
         the `Grid`'s other allocation checks already use (`Embedded.Tests.PerformanceGridDataPaths.h`: counted in
         builds whose standard library adds no such proxy): a row says that its control's paint constructs
         standard containers, and its allocation clause is then required in those builds only, with a printed
-        line elsewhere. Every other row keeps the clause in every configuration.
+        line elsewhere. Every other row keeps the clause in every configuration. Built so: the row flag
+        `paintConstructsStandardContainers`, set on the `Grid` row alone; in Debug and under the sanitizer the
+        catalog prints that the clause was not checked and the number counted (1,540 over the row's frames).
       - [ ] Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that
         are reused), which would let the clause hold in Debug too. No user of a Release build sees a difference.
-    - [ ] The scrollbar hot color, the spinner and the marquee, the `Tree` expander chevron: not started. They wait
-      for the sort glyph, whose traps they share (a change before the first paint lands at once; a disabled
-      control must land its values; an in-between colour must be one of the paint's transition brushes).
+    - [ ] The scrollbar hot color: a worker is on it (launched on 19 December 2026), and on the `Tree` expander
+      chevron after it if its budget allows. The spinner and the marquee: not started. They share the sort
+      glyph's traps (a change before the first paint lands at once; a disabled control must land its values; an
+      in-between colour must be one of the paint's transition brushes; a `Grid` row takes the row flag above).
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
-    - `Grid` hover and selection highlight and sort
-      glyph (`Grid::SetSortSpec` (`src/Controls/DxUi.Grid.cpp:2267`)) (`spring.micro`), spinner and
+    - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
       marquee (`curve.loop`, `steps` for the spinner); rows after sort and column resize and reorder drop are `W5.5`.
     - `ComboBox` popup open and close (`spring.spatial` offset and `curve.fade`) and item highlight (`spring.micro`).
     - `MenuPopup` open and close and row highlight (its slider item is done, above); `MenuBar` item highlight.
