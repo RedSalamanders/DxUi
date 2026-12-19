@@ -860,12 +860,16 @@ source file do not run at the same time.
     - What a user of the library loses: in the composition swap chain mode (not the default), about 10 MiB for
       each minimized or hidden 1080p window, until its next show; seen on this adapter, in Release. An
       `HwndSwapChain` window is not affected. WARP reports no video memory and cannot be judged.
-    - [ ] To decide (the developer), since each correction waits or wakes while the window is unseen and nothing
-      was built: (a) wait for the commit inside the release: the memory returns at once, and the UI thread is
-      blocked about 47 ms at each minimize or hide of such a window; (b) clear the content at once and release the
-      chain later, from one posted message or one timer after the commit has completed: nothing blocks, one wake
-      while unseen, and not proven to return the memory (only a wait made before the release did); (c) accept it,
-      name the exception in the specification and make the tests say so.
+    - [x] Decided by the developer on 19 December 2026: "Accept and document". The three ways put to the
+      developer, since each correction waits or wakes while the window is unseen and nothing was built: (a) wait
+      for the commit inside the release: the memory returns at once, and the UI thread is blocked about 47 ms at
+      each minimize or hide of such a window; (b) clear the content at once and release the chain later, from one
+      posted message or one timer after the commit has completed: nothing blocks, one wake while unseen, and not
+      proven to return the memory (only a wait made before the release did); (c) accept it, name the exception
+      in the specification and make the tests say so. The developer chose (c). Way (b) stays a possible later
+      item, not planned.
+    - [ ] The exception named in the specification and in the hosting guide, and the two tests made to say what
+      is true for each swap chain mode (a worker, launched on 19 December 2026).
     - [ ] The tests are not honest yet: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
       depend on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
