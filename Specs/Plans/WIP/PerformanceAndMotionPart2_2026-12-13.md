@@ -254,6 +254,10 @@ source file do not run at the same time.
       - [ ] A second worker finishes it (launched on 19 December 2026): the fixture, the five tests looked at
         again, one new test (after a blur the schedule empties when the look lands, and the timeline starts
         anew then), the proof not yet run, the commit. Then the `ComboBox` field and the `TagPicker` frame.
+    - [ ] Slice three, second group: a worker is on the tooltip's show and hide (`curve.fade`; the state, the
+      delays and the accessibility events keep their instants, only the picture fades), then on the `MenuBar`
+      item highlight (`spring.micro`) (launched on 19 December 2026). The popups are not in it. The suite
+      `Menu` takes the focus and is owed for the `MenuBar` (with the developer's agreement).
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
