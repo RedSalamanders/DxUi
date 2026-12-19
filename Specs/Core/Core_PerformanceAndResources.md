@@ -2819,6 +2819,9 @@ selects, so the answers are the full scan's (`TryVisibleRangeByFullScan` and `Tr
 the reference: 10,824 windows over a document of paragraphs, a list, a table, a quote, an image and three fences, in both
 presentations and both reading directions, no difference).
 
+For stacked caret boxes with line-height hints, the bottom search starts at the exact first visible
+line plus the estimated viewport span. Both boundaries still use DirectWrite caret geometry.
+
 Semantic source-to-display range mapping uses the existing block index to visit local blocks whose
 source can intersect the request. Nonlocal blocks and the tail also contribute in display order so
 relocated footnotes and repeated source retain their geometry. Adjacent pieces coalesce to the same

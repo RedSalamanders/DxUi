@@ -762,12 +762,21 @@ HRESULT PreparedLayout::TryVisibleRange(float top, float bottom, std::pair<std::
         return caret.y + caret.height > top;
     };
     const auto reachesBottom = [&](std::size_t index) { return box(index).y >= bottom; };
-    const auto firstVisible  = Detail::PreparedLayoutAccess::FirstLineWhere(count, Detail::PreparedLayoutAccess::LineHint(*this, top), meetsTop, failure);
+    const auto firstHint     = Detail::PreparedLayoutAccess::LineHint(*this, top);
+    const auto firstVisible  = Detail::PreparedLayoutAccess::FirstLineWhere(count, firstHint, meetsTop, failure);
     if (FAILED(failure))
         return failure;
+    if (firstVisible == count)
+    {
+        output = {0u, 0u};
+        return S_OK;
+    }
     // `reachesBottom` holds from some line on, and that line is not before the first visible one.
-    const auto stop = std::max(
-        firstVisible, Detail::PreparedLayoutAccess::FirstLineWhere(count, Detail::PreparedLayoutAccess::LineHint(*this, bottom), reachesBottom, failure));
+    // Measure the estimated viewport span from the actual first line so the second search
+    // avoids repeating accumulated drift between the line sums and DirectWrite's caret positions.
+    const auto bottomHint = Detail::PreparedLayoutAccess::LineHint(*this, bottom);
+    const auto stopHint   = _state->lineTops.empty() ? bottomHint : firstVisible + (bottomHint - firstHint);
+    const auto stop       = std::max(firstVisible, Detail::PreparedLayoutAccess::FirstLineWhere(count, stopHint, reachesBottom, failure));
     if (FAILED(failure))
         return failure;
     if (firstVisible >= stop)

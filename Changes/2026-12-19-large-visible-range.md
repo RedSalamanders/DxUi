@@ -1,0 +1,1 @@
+- Reuse the first visible line to reduce caret queries near the maximum semantic layout size.
