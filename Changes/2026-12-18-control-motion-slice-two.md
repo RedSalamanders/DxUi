@@ -6,3 +6,8 @@
   - The `Grid` sort glyph cross-fades under `spring.micro` in the `Grid`'s motion block, a row of the control motion
     catalog: the critically damped spring lands about 220 ms after a sort change, where the old linear fade took
     140 ms; its resting glyph is unchanged. The allow list loses the sort glyph's three entries.
+  - The `Grid` and `Tree` scrollbars' track and thumb hot colour moves under `spring.micro` in each control's motion
+    block (the `Tree` gains one), two rows of the control motion catalog: the strengths land about 220 ms after a hover
+    or drag change, where the old linear transition took 140 ms per full span; the resting colours are unchanged, and an
+    in-between colour takes a transition brush instead of a keyed brush per frame. The allow list loses the
+    scrollbar's seven entries.

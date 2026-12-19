@@ -1369,17 +1369,32 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
         return D2D1::Point2F(x, y);
     };
 
+    LargeGridModel model(10'000u, 64u, 96.0f);
+
     WindowHost host;
 
     EnableMotionForTest(host);
     const ThemePalette theme = MakeAnimatedTestThemePalette(true);
     host.SetTheme(theme);
-    Grid grid;
+    // W5.4: the hot colour moves in the Grid's motion block under spring.micro on its host's animation clock, held here so that
+    // starts, ticks and readings line up exactly; a Grid with no host, or not yet painted, lands a hover change at once.
+    auto ownedGrid = std::make_unique<Grid>();
+    Grid& grid     = *ownedGrid;
+    grid.SetModel(&model);
+    host.SetRoot(std::move(ownedGrid));
     grid.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
     grid.SetRowHeightDip(24.0f);
-
-    LargeGridModel model(10'000u, 64u, 96.0f);
-    grid.SetModel(&model);
+    MarkPaintedForTest(grid);
+    // The clock is set before a change (its start instant) and before each tick and reading. spring.micro (150 ms response,
+    // critically damped) lands about 220 ms after its start; the 140 ms linear transition before it settled at 140 ms.
+    const auto at     = [&](uint64_t tickMs) { host.DebugSetAnimationClockForTest(tickMs); };
+    const auto tickAt = [&](uint64_t tickMs)
+    {
+        at(tickMs);
+        return grid.Tick(host, tickMs);
+    };
+    uint64_t start = 1'000'000u;
+    at(start);
 
     GridScrollbarVisualState state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.hasVerticalScrollbar, "grid scrollbar feedback test exposes a vertical scrollbar");
@@ -1400,8 +1415,8 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
     Require(! state.verticalThumbHovered, "grid scrollbar feedback keeps the vertical thumb distinct from track hover");
     RequireFloatNear(state.verticalTrackHotProgress, 0.0f, 0.0001f, "grid vertical track hover begins from the current track progress");
     RequireFloatNear(state.verticalThumbHotProgress, 0.0f, 0.0001f, "grid vertical track hover begins from the current thumb progress");
-    Require(grid.Tick(host, 0u), "grid vertical track hover animation anchors on the first tick");
-    Require(grid.Tick(host, 35u), "grid vertical track hover animation continues mid-transition");
+    Require(tickAt(start), "grid vertical track hover animation asks for frames from its start");
+    Require(tickAt(start + 35u), "grid vertical track hover animation continues mid-transition");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.verticalTrackHotProgress > 0.0f && state.verticalTrackHotProgress < 1.0f,
             "grid vertical track hover exposes an in-flight track progress value");
@@ -1409,23 +1424,27 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
             "grid vertical track hover exposes an in-flight thumb warmup value");
     Require(state.verticalTrackArgb != PackColorForTest(theme.scrollbarTrack), "grid scrollbar feedback tints the vertical track mid-transition");
     Require(state.verticalThumbArgb != PackColorForTest(theme.scrollbarThumb), "grid scrollbar feedback warms the vertical thumb mid-transition");
-    Require(grid.Tick(host, 160u), "grid vertical track hover requests a final repaint when settling");
+    uint64_t invalidations = host.DebugGetInvalidateCount();
+    Require(! tickAt(start + 300u), "grid vertical track hover lands and asks for no further frame");
+    Require(host.DebugGetInvalidateCount() > invalidations, "grid vertical track hover repaints its landing frame");
     state = grid.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.verticalTrackHotProgress, 1.0f, 0.0001f, "grid vertical track hover settles to a fully warm track");
     RequireFloatNear(state.verticalThumbHotProgress, 0.45f, 0.0001f, "grid vertical track hover settles to the shared thumb warmup strength");
 
+    start += 1'000u;
+    at(start);
     const D2D1_POINT_2F verticalThumbPoint = thumbCenter(state.verticalThumbRect);
     Require(grid.OnMouseMove(host, verticalThumbPoint, 0), "grid scrollbar feedback handles vertical thumb hover");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.verticalThumbHovered, "grid scrollbar feedback marks the vertical thumb hovered");
     Require(! state.verticalTrackHovered, "grid scrollbar feedback clears vertical track hover when the thumb is hovered");
     RequireFloatNear(state.verticalThumbHotProgress, 0.45f, 0.0001f, "grid vertical thumb hover continues from the track-hover warmup level");
-    Require(grid.Tick(host, 160u), "grid vertical thumb-hover animation anchors on the current tick");
-    Require(grid.Tick(host, 230u), "grid vertical thumb-hover animation continues mid-transition");
+    Require(tickAt(start), "grid vertical thumb-hover animation asks for frames from its start");
+    Require(tickAt(start + 70u), "grid vertical thumb-hover animation continues mid-transition");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.verticalThumbHotProgress > 0.45f && state.verticalThumbHotProgress < 1.0f,
             "grid vertical thumb hover exposes an in-flight hot progress value");
-    Require(grid.Tick(host, 320u), "grid vertical thumb-hover animation requests a final repaint when settling");
+    Require(! tickAt(start + 300u), "grid vertical thumb-hover animation lands and asks for no further frame");
     state = grid.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.verticalThumbHotProgress, 1.0f, 0.0001f, "grid vertical thumb hover settles at the hot thumb strength");
     Require(state.verticalThumbArgb == PackColorForTest(theme.scrollbarThumbHot), "grid scrollbar feedback uses the hot vertical thumb color after settling");
@@ -1447,6 +1466,8 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
     Require(! state.verticalThumbDragging, "grid scrollbar feedback clears vertical thumb drag state on release");
     Require(state.verticalThumbHovered, "grid scrollbar feedback keeps the vertical thumb hot when the pointer releases over the thumb");
 
+    start += 1'000u;
+    at(start);
     const D2D1_POINT_2F horizontalTrackPoint = trackPointOutsideThumb(state.horizontalTrackRect, state.horizontalThumbRect, false);
     Require(grid.OnMouseMove(host, horizontalTrackPoint, 0), "grid scrollbar feedback handles horizontal track hover");
     state = grid.DebugGetScrollbarVisualState(theme);
@@ -1454,8 +1475,8 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
     Require(! state.horizontalThumbHovered, "grid scrollbar feedback keeps the horizontal thumb distinct from track hover");
     RequireFloatNear(state.horizontalTrackHotProgress, 0.0f, 0.0001f, "grid horizontal track hover begins from the current horizontal track progress");
     RequireFloatNear(state.horizontalThumbHotProgress, 0.0f, 0.0001f, "grid horizontal track hover begins from the current horizontal thumb progress");
-    Require(grid.Tick(host, 320u), "grid horizontal track hover animation anchors on the current tick");
-    Require(grid.Tick(host, 355u), "grid horizontal track hover animation continues mid-transition");
+    Require(tickAt(start), "grid horizontal track hover animation asks for frames from its start");
+    Require(tickAt(start + 35u), "grid horizontal track hover animation continues mid-transition");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.horizontalTrackHotProgress > 0.0f && state.horizontalTrackHotProgress < 1.0f,
             "grid horizontal track hover exposes an in-flight track progress value");
@@ -1463,17 +1484,20 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
             "grid horizontal track hover exposes an in-flight thumb warmup value");
     Require(state.horizontalTrackArgb != PackColorForTest(theme.scrollbarTrack), "grid scrollbar feedback tints the horizontal track mid-transition");
     Require(state.horizontalThumbArgb != PackColorForTest(theme.scrollbarThumb), "grid scrollbar feedback warms the horizontal thumb mid-transition");
-    Require(grid.Tick(host, 480u), "grid horizontal track hover requests a final repaint when settling");
+    // The vertical scrollbar, no longer hovered, fades out at the same time; both land by start + 300.
+    Require(! tickAt(start + 300u), "grid horizontal track hover lands and asks for no further frame");
     state = grid.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.horizontalTrackHotProgress, 1.0f, 0.0001f, "grid horizontal track hover settles to a fully warm track");
     RequireFloatNear(state.horizontalThumbHotProgress, 0.45f, 0.0001f, "grid horizontal track hover settles to the shared thumb warmup strength");
 
+    start += 1'000u;
+    at(start);
     Require(grid.OnMouseLeave(host), "grid scrollbar feedback handles mouse leave");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(! state.verticalTrackHovered && ! state.verticalThumbHovered, "grid scrollbar feedback clears vertical hover state on leave");
     Require(! state.horizontalTrackHovered && ! state.horizontalThumbHovered, "grid scrollbar feedback clears horizontal hover state on leave");
-    Require(grid.Tick(host, 480u), "grid scrollbar leave animation anchors on the first fade-out tick");
-    Require(grid.Tick(host, 515u), "grid scrollbar leave animation continues mid-transition");
+    Require(tickAt(start), "grid scrollbar leave animation asks for frames from its start");
+    Require(tickAt(start + 35u), "grid scrollbar leave animation continues mid-transition");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.verticalTrackHotProgress >= 0.0f && state.verticalTrackHotProgress < 1.0f, "grid scrollbar leave fades the vertical track back toward idle");
     Require(state.horizontalTrackHotProgress > 0.0f && state.horizontalTrackHotProgress < 1.0f,
@@ -1481,7 +1505,7 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
     Require(state.verticalThumbHotProgress >= 0.0f && state.verticalThumbHotProgress < 1.0f, "grid scrollbar leave fades the vertical thumb back toward idle");
     Require(state.horizontalThumbHotProgress > 0.0f && state.horizontalThumbHotProgress < 0.45f,
             "grid scrollbar leave fades the horizontal thumb back toward idle");
-    Require(grid.Tick(host, 640u), "grid scrollbar leave animation requests a final repaint when settling");
+    Require(! tickAt(start + 300u), "grid scrollbar leave animation lands and asks for no further frame");
     state = grid.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.verticalTrackHotProgress, 0.0f, 0.0001f, "grid scrollbar leave settles the vertical track back to idle");
     RequireFloatNear(state.verticalThumbHotProgress, 0.0f, 0.0001f, "grid scrollbar leave settles the vertical thumb back to idle");
@@ -1491,7 +1515,8 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
     Require(state.verticalThumbArgb == PackColorForTest(theme.scrollbarThumb), "grid scrollbar feedback restores the idle vertical thumb color on leave");
     Require(state.horizontalTrackArgb == PackColorForTest(theme.scrollbarTrack), "grid scrollbar feedback restores the idle horizontal track color on leave");
     Require(state.horizontalThumbArgb == PackColorForTest(theme.scrollbarThumb), "grid scrollbar feedback restores the idle horizontal thumb color on leave");
-    Require(! grid.Tick(host, 700u), "settled grid scrollbar animation stops requesting ticks");
+    invalidations = host.DebugGetInvalidateCount();
+    Require(! tickAt(start + 400u) && host.DebugGetInvalidateCount() == invalidations, "settled grid scrollbar animation stops requesting ticks and repaints");
 }
 
 void TestGridScrollbarReducedMotionSnapsFeedback()

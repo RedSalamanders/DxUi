@@ -1554,14 +1554,6 @@ void TestTreeScrollbarFeedbackFollowsHoverAndDragState()
         return D2D1::Point2F(x, y);
     };
 
-    WindowHost host;
-
-    EnableMotionForTest(host);
-    const ThemePalette theme = MakeAnimatedTestThemePalette(true);
-    host.SetTheme(theme);
-    Tree tree;
-    tree.SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 116.0f));
-
     MutableTreeModel model;
     model.SetVisibleItems({
         TreeItemData{.id = 1u, .text = L"One"},
@@ -1572,7 +1564,30 @@ void TestTreeScrollbarFeedbackFollowsHoverAndDragState()
         TreeItemData{.id = 6u, .text = L"Six"},
         TreeItemData{.id = 7u, .text = L"Seven"},
     });
+
+    WindowHost host;
+
+    EnableMotionForTest(host);
+    const ThemePalette theme = MakeAnimatedTestThemePalette(true);
+    host.SetTheme(theme);
+    // W5.4: the hot colour moves in the Tree's motion block under spring.micro on its host's animation clock, held here so that
+    // starts, ticks and readings line up exactly; a Tree with no host, or not yet painted, lands a hover change at once.
+    auto ownedTree = std::make_unique<Tree>();
+    Tree& tree     = *ownedTree;
     tree.SetModel(&model);
+    host.SetRoot(std::move(ownedTree));
+    tree.SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 116.0f));
+    MarkPaintedForTest(tree);
+    // The clock is set before a change (its start instant) and before each tick and reading. spring.micro (150 ms response,
+    // critically damped) lands about 220 ms after its start; the 140 ms linear transition before it settled at 140 ms.
+    const auto at     = [&](uint64_t tickMs) { host.DebugSetAnimationClockForTest(tickMs); };
+    const auto tickAt = [&](uint64_t tickMs)
+    {
+        at(tickMs);
+        return tree.Tick(host, tickMs);
+    };
+    uint64_t start = 1'000'000u;
+    at(start);
 
     TreeScrollbarVisualState state = tree.DebugGetScrollbarVisualState(theme);
     Require(state.hasVerticalScrollbar, "tree scrollbar feedback test exposes a vertical scrollbar");
@@ -1588,30 +1603,34 @@ void TestTreeScrollbarFeedbackFollowsHoverAndDragState()
     Require(! state.verticalThumbHovered, "tree scrollbar feedback keeps the thumb distinct from track hover");
     RequireFloatNear(state.verticalTrackHotProgress, 0.0f, 0.0001f, "tree scrollbar hover begins from the current track progress");
     RequireFloatNear(state.verticalThumbHotProgress, 0.0f, 0.0001f, "tree scrollbar hover begins from the current thumb progress");
-    Require(tree.Tick(host, 0u), "tree scrollbar hover animation anchors on the first tick");
-    Require(tree.Tick(host, 35u), "tree scrollbar hover animation continues mid-transition");
+    Require(tickAt(start), "tree scrollbar hover animation asks for frames from its start");
+    Require(tickAt(start + 35u), "tree scrollbar hover animation continues mid-transition");
     state = tree.DebugGetScrollbarVisualState(theme);
     Require(state.verticalTrackHotProgress > 0.0f && state.verticalTrackHotProgress < 1.0f, "tree scrollbar hover exposes an in-flight track progress value");
     Require(state.verticalThumbHotProgress > 0.0f && state.verticalThumbHotProgress < 0.45f, "tree scrollbar hover exposes an in-flight thumb warmup value");
     Require(state.verticalTrackArgb != PackColorForTest(theme.scrollbarTrack), "tree scrollbar hover tints the track mid-transition");
     Require(state.verticalThumbArgb != PackColorForTest(theme.scrollbarThumb), "tree scrollbar hover warms the thumb mid-transition");
-    Require(tree.Tick(host, 160u), "tree scrollbar hover requests a final repaint when it settles");
+    uint64_t invalidations = host.DebugGetInvalidateCount();
+    Require(! tickAt(start + 300u), "tree scrollbar hover lands and asks for no further frame");
+    Require(host.DebugGetInvalidateCount() > invalidations, "tree scrollbar hover repaints its landing frame");
     state = tree.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.verticalTrackHotProgress, 1.0f, 0.0001f, "tree scrollbar hover settles to a fully warm track");
     RequireFloatNear(state.verticalThumbHotProgress, 0.45f, 0.0001f, "tree scrollbar hover settles to the shared thumb warmup strength");
 
+    start += 1'000u;
+    at(start);
     const D2D1_POINT_2F verticalThumbPoint = thumbCenter(state.verticalThumbRect);
     Require(tree.OnMouseMove(host, verticalThumbPoint, 0), "tree scrollbar feedback handles thumb hover");
     state = tree.DebugGetScrollbarVisualState(theme);
     Require(state.verticalThumbHovered, "tree scrollbar feedback marks the thumb hovered");
     Require(! state.verticalTrackHovered, "tree scrollbar feedback clears track hover when the thumb is hovered");
     RequireFloatNear(state.verticalThumbHotProgress, 0.45f, 0.0001f, "tree scrollbar thumb hover continues from the track-hover warmup level");
-    Require(tree.Tick(host, 160u), "tree scrollbar thumb-hover animation anchors on the current tick");
-    Require(tree.Tick(host, 230u), "tree scrollbar thumb-hover animation continues mid-transition");
+    Require(tickAt(start), "tree scrollbar thumb-hover animation asks for frames from its start");
+    Require(tickAt(start + 70u), "tree scrollbar thumb-hover animation continues mid-transition");
     state = tree.DebugGetScrollbarVisualState(theme);
     Require(state.verticalThumbHotProgress > 0.45f && state.verticalThumbHotProgress < 1.0f,
             "tree scrollbar thumb hover exposes an in-flight hot progress value");
-    Require(tree.Tick(host, 320u), "tree scrollbar thumb-hover animation requests a final repaint when settling");
+    Require(! tickAt(start + 300u), "tree scrollbar thumb-hover animation lands and asks for no further frame");
     state = tree.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.verticalThumbHotProgress, 1.0f, 0.0001f, "tree scrollbar thumb hover settles at the hot thumb strength");
     Require(state.verticalThumbArgb == PackColorForTest(theme.scrollbarThumbHot), "tree scrollbar feedback uses the hot thumb color after settling");
@@ -1633,23 +1652,26 @@ void TestTreeScrollbarFeedbackFollowsHoverAndDragState()
     Require(! state.verticalThumbDragging, "tree scrollbar feedback clears drag state on release");
     Require(state.verticalThumbHovered, "tree scrollbar feedback keeps the thumb hot when the pointer releases over the thumb");
 
+    start += 1'000u;
+    at(start);
     Require(tree.OnMouseLeave(host), "tree scrollbar feedback handles mouse leave");
     state = tree.DebugGetScrollbarVisualState(theme);
     Require(! state.verticalTrackHovered && ! state.verticalThumbHovered, "tree scrollbar feedback clears hover state on leave");
     RequireFloatNear(state.verticalTrackHotProgress, 1.0f, 0.0001f, "tree scrollbar leave starts from the previously hot track state");
     RequireFloatNear(state.verticalThumbHotProgress, 1.0f, 0.0001f, "tree scrollbar leave starts from the previously hot thumb state");
-    Require(tree.Tick(host, 320u), "tree scrollbar leave animation anchors on the first fade-out tick");
-    Require(tree.Tick(host, 355u), "tree scrollbar leave animation continues mid-transition");
+    Require(tickAt(start), "tree scrollbar leave animation asks for frames from its start");
+    Require(tickAt(start + 35u), "tree scrollbar leave animation continues mid-transition");
     state = tree.DebugGetScrollbarVisualState(theme);
     Require(state.verticalTrackHotProgress > 0.0f && state.verticalTrackHotProgress < 1.0f, "tree scrollbar leave exposes an in-flight track fade-out value");
     Require(state.verticalThumbHotProgress > 0.0f && state.verticalThumbHotProgress < 1.0f, "tree scrollbar leave exposes an in-flight thumb fade-out value");
-    Require(tree.Tick(host, 480u), "tree scrollbar leave animation requests a final repaint when settling");
+    Require(! tickAt(start + 300u), "tree scrollbar leave animation lands and asks for no further frame");
     state = tree.DebugGetScrollbarVisualState(theme);
     RequireFloatNear(state.verticalTrackHotProgress, 0.0f, 0.0001f, "tree scrollbar leave settles back to the idle track state");
     RequireFloatNear(state.verticalThumbHotProgress, 0.0f, 0.0001f, "tree scrollbar leave settles back to the idle thumb state");
     Require(state.verticalTrackArgb == PackColorForTest(theme.scrollbarTrack), "tree scrollbar feedback restores the idle track color on leave");
     Require(state.verticalThumbArgb == PackColorForTest(theme.scrollbarThumb), "tree scrollbar feedback restores the idle thumb color on leave");
-    Require(! tree.Tick(host, 540u), "settled tree scrollbar animation stops requesting ticks");
+    invalidations = host.DebugGetInvalidateCount();
+    Require(! tickAt(start + 400u) && host.DebugGetInvalidateCount() == invalidations, "settled tree scrollbar animation stops requesting ticks and repaints");
 }
 
 void TestTreeFocusVisualsRespectKeyboardFocusVisibilityAndHighContrast()

@@ -3035,17 +3035,37 @@ struct ScrollbarAnimationTargets
     float thumb = 0.0f;
 };
 
+namespace Detail
+{
+class AnimatedFloat;
+}
+
 [[nodiscard]] ResolvedScrollbarVisuals ResolveScrollbarVisuals(const ThemePalette& theme, bool trackHovered, bool thumbHovered, bool thumbDragging) noexcept;
 [[nodiscard]] ResolvedScrollbarVisuals ResolveScrollbarVisuals(const ThemePalette& theme,
                                                                ScrollbarAnimationTargets targets,
                                                                float trackHotStrength,
                                                                float thumbHotStrength) noexcept;
 [[nodiscard]] ScrollbarAnimationTargets ResolveScrollbarAnimationTargets(bool trackHovered, bool thumbHovered, bool thumbDragging) noexcept;
-void UpdateScrollbarAnimation(
-    ControlHost& host, const Control& owner, ScrollbarAnimationState& animation, bool trackHovered, bool thumbHovered, bool thumbDragging) noexcept;
-// When a scrollbar transition reaches its targets on the host's clock (W3.4); now when none runs.
-[[nodiscard]] uint64_t ScrollbarAnimationSettleTickMs(const ControlHost& host, const ScrollbarAnimationState& animation) noexcept;
-[[nodiscard]] bool AdvanceScrollbarAnimation(const ControlHost& host, ScrollbarAnimationState& animation, uint64_t nowTickMs) noexcept;
+[[nodiscard]] constexpr bool SameScrollbarTargets(ScrollbarAnimationTargets a, ScrollbarAnimationTargets b) noexcept
+{
+    return a.track == b.track && a.thumb == b.thumb;
+}
+// The hot colour of a Grid or Tree scrollbar (W5.4): its track's and its thumb's hot strengths, each an animated scalar under
+// spring.micro in the owning control's motion block (DxUi.Scrollbar.cpp). The owner keeps the targets the last change left
+// (`rest`), which a field at rest, or no block, shows.
+// - MoveScrollbarHot moves one scrollbar's two fields from `from` (a field at rest starts there) to `to`, each a start under
+//   spring.micro, or, when `land`, a landing; it routes nothing (the caller repaints the scrollbar). Returns false when the
+//   application code a start can run destroyed the owner: nothing of it may be read then.
+// - NoteScrollbarHotLandings notes one landing per field whose target changed, for a change that lands with no block.
+// - ShownScrollbarHot is the strength Paint draws: the field on the host's clock while it moves, else `target`.
+[[nodiscard]] bool MoveScrollbarHot(Control& owner,
+                                    Detail::AnimatedFloat& track,
+                                    Detail::AnimatedFloat& thumb,
+                                    ScrollbarAnimationTargets from,
+                                    ScrollbarAnimationTargets to,
+                                    bool land) noexcept;
+void NoteScrollbarHotLandings(const Control& owner, ScrollbarAnimationTargets from, ScrollbarAnimationTargets to) noexcept;
+[[nodiscard]] float ShownScrollbarHot(const ControlHost* host, const Detail::AnimatedFloat* field, float target) noexcept;
 
 [[nodiscard]] float ComputeScrollbarPageStepDip(const D2D1_RECT_F& trackRect,
                                                 ScrollbarOrientation orientation,
@@ -3065,6 +3085,14 @@ void UpdateScrollbarAnimation(
                                                        float scrollExtentDip) noexcept;
 
 void PaintScrollbar(ControlHost& host, const D2D1_RECT_F& trackRect, const D2D1_RECT_F& thumbRect, const ResolvedScrollbarVisuals& visuals) noexcept;
+// A Grid or Tree scrollbar whose hot colour may be in flight (W5.4): `visuals` drawn from the shown strengths, `rest` from their
+// targets. A colour that differs from its rest is in between: drawn through one of the paint's transition brushes, never a
+// keyed brush per frame (TransitionBrushScope).
+void PaintScrollbar(ControlHost& host,
+                    const D2D1_RECT_F& trackRect,
+                    const D2D1_RECT_F& thumbRect,
+                    const ResolvedScrollbarVisuals& visuals,
+                    const ResolvedScrollbarVisuals& rest) noexcept;
 
 // Lines one wheel notch scrolls in Grid, Tree and TextField: the user's SPI_GETWHEELSCROLLLINES setting (3 when it cannot
 // be read), read at first use, again whenever a window host receives WM_SETTINGCHANGE and before each wheel event an

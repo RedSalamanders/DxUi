@@ -378,6 +378,18 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     The row's allocation clause (no C++ allocation over its frames) is checked in builds whose standard library adds no
     checked-iterator proxies (Release): a Grid paint constructs strings on every paint, which Debug and sanitizer builds
     count; the catalog prints the count there instead.
+  - `Grid` and `Tree` scrollbar track and thumb hot colour: `spring.micro`, rows of the catalog itself ("Grid scrollbar hot
+    colour", "Tree scrollbar hot colour"). Each scrollbar (the `Grid`'s two, the `Tree`'s one) moves two hot strengths, the
+    track's and the thumb's, toward the targets its hover and drag give (track 1 when the pointer is on the track or the
+    thumb or the thumb is dragged; thumb 1 when it is hovered or dragged, 0.45 when the track alone is hovered; 0 at
+    rest), one field each in the control's motion block, started from where it shows by each change. A change makes one
+    start per strength whose target changes (the pointer onto the thumb from outside: two). The colours are the resting
+    ones blended by the strengths, as before; an in-between colour is drawn through the paint's transition brushes. The
+    strengths moved linearly at one full span per 140 ms before, ticked from their own last tick; the critically damped
+    spring lands about 220 ms after the change, without passing its end, sampled on the host's clock. Its frames repaint
+    the control as the frames of the old transition did, the landing frame included; under reduced motion, before the
+    first paint, without a host, disabled or hidden, it lands at once (one landing per strength) and asks for no tick.
+    The `Grid` row's allocation clause is checked in Release only, as the sort glyph's.
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

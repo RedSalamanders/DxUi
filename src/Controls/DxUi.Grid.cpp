@@ -1990,20 +1990,25 @@ void Grid::ReleaseCellTextResources() noexcept
 }
 
 // The Grid's motion (W5.4): the sort glyph's cross-fade progress from `sortFrom` (0) to `sortTo` (1) under spring.micro, a
-// critically damped spring that never passes 1. The block is released once the progress rests.
+// critically damped spring that never passes 1, and each scrollbar's track and thumb hot strengths under spring.micro (a
+// field at rest shows the Grid's _...ScrollbarHotRest instead). The block is released once every field rests.
 struct Grid::Motion final
 {
     Detail::AnimatedFloat sortGlyph{1.0f, Detail::MotionToken::SpringMicro};
     GridSortSpec sortFrom{};
     GridSortSpec sortTo{};
+    Detail::AnimatedFloat verticalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat verticalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat horizontalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat horizontalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(sortGlyph);
+        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
-        return function(sortGlyph);
+        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot);
     }
 };
 
@@ -2051,13 +2056,19 @@ void Grid::OnHidden() noexcept
     // not painted has no next paint to release the ones it used last, so it returns them all until it is shown again.
     ReleaseCellTextResources();
     CancelRowWant(); // W10.3: a hidden Grid wants no rows; shown again, its next paint asks for them
+    // W5.4: a hidden Grid is not ticked; its motion (the sort glyph, the scrollbars' hot colour) lands, its block goes at the
+    // next tick.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     Control::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Grid::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
-    // Nothing keeps moving on a disabled Grid (W5.4): the sort glyph lands, and its block goes at the next tick.
+    // Nothing keeps moving on a disabled Grid (W5.4): the sort glyph and the scrollbars' hot colour land, and the block goes at
+    // the next tick.
     if (! enabled && _motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     Detail::ReleaseMotionAtNextTick(*this, _motion);
@@ -3921,10 +3932,14 @@ GridScrollbarVisualState Grid::DebugGetScrollbarVisualState(const ThemePalette& 
         ResolveScrollbarAnimationTargets(state.verticalTrackHovered, state.verticalThumbHovered, state.verticalThumbDragging);
     const ScrollbarAnimationTargets horizontalTargets =
         ResolveScrollbarAnimationTargets(state.horizontalTrackHovered, state.horizontalThumbHovered, state.horizontalThumbDragging);
-    state.verticalTrackHotProgress   = theme.reducedMotion ? verticalTargets.track : _verticalScrollbarAnimation.trackProgress;
-    state.verticalThumbHotProgress   = theme.reducedMotion ? verticalTargets.thumb : _verticalScrollbarAnimation.thumbProgress;
-    state.horizontalTrackHotProgress = theme.reducedMotion ? horizontalTargets.track : _horizontalScrollbarAnimation.trackProgress;
-    state.horizontalThumbHotProgress = theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress;
+    // W5.4: the motion block's fields on the host's animation clock while they move.
+    const ControlHost* const host = GetHost();
+    const auto shown              = [&](Detail::AnimatedFloat Motion::* field, float target) noexcept
+    { return theme.reducedMotion ? target : ShownScrollbarHot(host, _motion ? &((*_motion).*field) : nullptr, target); };
+    state.verticalTrackHotProgress   = shown(&Motion::verticalTrackHot, verticalTargets.track);
+    state.verticalThumbHotProgress   = shown(&Motion::verticalThumbHot, verticalTargets.thumb);
+    state.horizontalTrackHotProgress = shown(&Motion::horizontalTrackHot, horizontalTargets.track);
+    state.horizontalThumbHotProgress = shown(&Motion::horizontalThumbHot, horizontalTargets.thumb);
 
     const ResolvedScrollbarVisuals verticalVisuals =
         ResolveScrollbarVisuals(theme, verticalTargets, state.verticalTrackHotProgress, state.verticalThumbHotProgress);
@@ -6099,12 +6114,17 @@ void Grid::Paint(ControlHost& host) const
             const bool verticalThumbHovered = _verticalScrollbarHotPart == ScrollbarHotPart::Thumb;
             const ScrollbarAnimationTargets verticalTargets =
                 ResolveScrollbarAnimationTargets(verticalTrackHovered, verticalThumbHovered, _pointerGesture.IsVerticalThumbDrag());
+            // W5.4: the hot strengths in flight in the motion block, their targets at rest.
             const ResolvedScrollbarVisuals visuals =
                 ResolveScrollbarVisuals(theme,
                                         verticalTargets,
-                                        theme.reducedMotion ? verticalTargets.track : _verticalScrollbarAnimation.trackProgress,
-                                        theme.reducedMotion ? verticalTargets.thumb : _verticalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, verticalScrollbar, insideBorder(GetVerticalThumbRect()), visuals);
+                                        ShownScrollbarHot(&host, _motion ? &_motion->verticalTrackHot : nullptr, verticalTargets.track),
+                                        ShownScrollbarHot(&host, _motion ? &_motion->verticalThumbHot : nullptr, verticalTargets.thumb));
+            PaintScrollbar(host,
+                           verticalScrollbar,
+                           insideBorder(GetVerticalThumbRect()),
+                           visuals,
+                           ResolveScrollbarVisuals(theme, verticalTargets, verticalTargets.track, verticalTargets.thumb));
         }
         const D2D1_RECT_F horizontalScrollbar = GetHorizontalScrollbarRect();
         if (! guard.IsCurrent())
@@ -6120,9 +6140,13 @@ void Grid::Paint(ControlHost& host) const
             const ResolvedScrollbarVisuals visuals =
                 ResolveScrollbarVisuals(theme,
                                         horizontalTargets,
-                                        theme.reducedMotion ? horizontalTargets.track : _horizontalScrollbarAnimation.trackProgress,
-                                        theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, horizontalScrollbar, insideBorder(GetHorizontalThumbRect()), visuals);
+                                        ShownScrollbarHot(&host, _motion ? &_motion->horizontalTrackHot : nullptr, horizontalTargets.track),
+                                        ShownScrollbarHot(&host, _motion ? &_motion->horizontalThumbHot : nullptr, horizontalTargets.thumb));
+            PaintScrollbar(host,
+                           horizontalScrollbar,
+                           insideBorder(GetHorizontalThumbRect()),
+                           visuals,
+                           ResolveScrollbarVisuals(theme, horizontalTargets, horizontalTargets.track, horizontalTargets.thumb));
         }
     }
     catch (const std::bad_alloc&)
@@ -6299,8 +6323,8 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
 
 void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // What the last Tick found looping (spinners, busy headers), the motion block's fields (W5.4: the sort glyph), and the
-    // scrollbar transitions' settle time.
+    // What the last Tick found looping (spinners, busy headers), the motion block's fields (W5.4: the sort glyph and the
+    // scrollbars' hot colour), and the scroll motion's settle time.
     loop         = _motionLooping && ! host.GetTheme().reducedMotion;
     settleTickMs = 0u;
     if (_motion)
@@ -6309,10 +6333,6 @@ void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
         return;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
         settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
-    if (_verticalScrollbarAnimation.active)
-        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
-    if (_horizontalScrollbarAnimation.active)
-        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _horizontalScrollbarAnimation));
 }
 
 bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -6342,8 +6362,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent())
             return false;
     }
-    // W5.4: the motion block's fields (the sort glyph) advance in one call, which repaints the Grid on a frame where one moves
-    // and asks their next wake; under reduced motion they land. Once every field rests the block goes.
+    // W5.4: the motion block's fields (the sort glyph, the scrollbars' hot colour) advance in one call, which repaints the Grid
+    // on a frame where one moves and asks their next wake; under reduced motion they land. Once every field rests the block goes.
     bool fieldsMoving = false;
     if (_motion)
     {
@@ -6357,9 +6377,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     }
 
-    const bool verticalScrollbarAnimating   = AdvanceScrollbarAnimation(host, _verticalScrollbarAnimation, nowTickMs);
-    const bool horizontalScrollbarAnimating = AdvanceScrollbarAnimation(host, _horizontalScrollbarAnimation, nowTickMs);
-    const bool animatedVisibleCells         = _animatedVisibleCells.has_value() ? *_animatedVisibleCells : HasAnimatedVisibleCells();
+    const bool animatedVisibleCells = _animatedVisibleCells.has_value() ? *_animatedVisibleCells : HasAnimatedVisibleCells();
     if (! guard.IsCurrent())
     {
         return false;
@@ -6370,11 +6388,11 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    const bool ticking   = headerBusy || animatedVisibleCells || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    const bool ticking   = headerBusy || animatedVisibleCells;
     const bool needsTick = ticking || scrollMoving || fieldsMoving;
-    // Spinners and busy headers loop; the scrollbars are transitions (StateMotion, W3.4).
+    // Spinners and busy headers loop (StateMotion, W3.4).
     _motionLooping = headerBusy || animatedVisibleCells;
-    // Spinners, busy headers and scrollbar transitions paint from the tick time.
+    // Spinners and busy headers paint from the tick time.
     if (ticking)
     {
         Invalidate(host);
@@ -6581,20 +6599,38 @@ bool Grid::UpdateScrollbarHotState(const HitInfo& hit) noexcept
     return _verticalScrollbarHotPart != previousVerticalHotPart || _horizontalScrollbarHotPart != previousHorizontalHotPart;
 }
 
-void Grid::SyncScrollbarAnimation(ControlHost& host) noexcept
+void Grid::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
 {
-    UpdateScrollbarAnimation(host,
-                             *this,
-                             _verticalScrollbarAnimation,
-                             _verticalScrollbarHotPart == ScrollbarHotPart::Track,
-                             _verticalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _pointerGesture.IsVerticalThumbDrag());
-    UpdateScrollbarAnimation(host,
-                             *this,
-                             _horizontalScrollbarAnimation,
-                             _horizontalScrollbarHotPart == ScrollbarHotPart::Track,
-                             _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _pointerGesture.IsHorizontalThumbDrag());
+    // W5.4: each scrollbar's hot strengths move from the targets the last change left to the new ones under spring.micro, in
+    // the motion block (one start per field whose target changed). With no host, before the first paint, disabled, hidden or
+    // under reduced motion they land at once (one landing per such field, no tick). The caller repaints the scrollbar.
+    const ScrollbarAnimationTargets vertical = ResolveScrollbarAnimationTargets(
+        _verticalScrollbarHotPart == ScrollbarHotPart::Track, _verticalScrollbarHotPart == ScrollbarHotPart::Thumb, _pointerGesture.IsVerticalThumbDrag());
+    const ScrollbarAnimationTargets horizontal = ResolveScrollbarAnimationTargets(_horizontalScrollbarHotPart == ScrollbarHotPart::Track,
+                                                                                  _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb,
+                                                                                  _pointerGesture.IsHorizontalThumbDrag());
+    const ScrollbarAnimationTargets verticalFrom{_verticalScrollbarHotRest.track, _verticalScrollbarHotRest.thumb};
+    const ScrollbarAnimationTargets horizontalFrom{_horizontalScrollbarHotRest.track, _horizontalScrollbarHotRest.thumb};
+    const bool verticalChanged   = ! SameScrollbarTargets(verticalFrom, vertical);
+    const bool horizontalChanged = ! SameScrollbarTargets(horizontalFrom, horizontal);
+    if (! verticalChanged && ! horizontalChanged)
+        return;
+    _verticalScrollbarHotRest   = {vertical.track, vertical.thumb};
+    _horizontalScrollbarHotRest = {horizontal.track, horizontal.thumb};
+    const bool land             = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    if (land && ! _motion)
+    {
+        NoteScrollbarHotLandings(*this, verticalFrom, vertical);
+        NoteScrollbarHotLandings(*this, horizontalFrom, horizontal);
+        return;
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    Motion& motion                    = EnsureMotion();
+    if (verticalChanged && ! MoveScrollbarHot(*this, motion.verticalTrackHot, motion.verticalThumbHot, verticalFrom, vertical, land))
+        return;
+    if (horizontalChanged && ! MoveScrollbarHot(*this, motion.horizontalTrackHot, motion.horizontalThumbHot, horizontalFrom, horizontal, land))
+        return;
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,

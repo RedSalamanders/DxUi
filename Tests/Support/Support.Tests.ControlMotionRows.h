@@ -245,6 +245,106 @@ inline void SortColumn(Scene& scene, bool on)
     As<DxUi::Grid>(scene).SetSortSpec({0u, on ? DxUi::SortDirection::Ascending : DxUi::SortDirection::None});
 }
 
+// The scrollbars' hot colour (W5.4, second slice): a Grid whose one column is wider than the scene, over the whole scene, and a
+// Tree with more rows than it shows. The change puts the pointer on the scrollbar's thumb (its track and its thumb warm: two
+// fields), then takes it away.
+class CatalogWideGridModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 20u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t /*columnIndex*/) const override
+    {
+        DxUi::GridColumnDesc column;
+        column.id       = L"name";
+        column.title    = L"Name";
+        column.widthDip = 600.0f;
+        return column;
+    }
+    void GetCellData(size_t /*rowIndex*/, size_t /*columnIndex*/, DxUi::GridCellData& outCell) const override
+    {
+        outCell.kind = DxUi::GridCellKind::Text;
+        outCell.text = L"Motion";
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId < 20u ? std::optional<size_t>(static_cast<size_t>(rowId)) : std::nullopt;
+    }
+};
+
+inline DxUi::Control* MakeCatalogWideGrid(DxUi::Panel& parent)
+{
+    static CatalogWideGridModel model;
+    auto* const grid = parent.AddChild<DxUi::Grid>();
+    grid->SetModel(&model);
+    return grid;
+}
+
+// The whole scene (200 x 60 DIP): the header (32 DIP) leaves room for the horizontal scrollbar under one row.
+inline void FillScene(Scene& scene)
+{
+    scene.control->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 60.0f));
+}
+
+class CatalogTreeModel final : public DxUi::ITreeModel
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 10u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& outItem) const override
+    {
+        outItem.id   = visibleIndex + 1u;
+        outItem.text = L"Motion";
+    }
+};
+
+inline DxUi::Control* MakeCatalogTree(DxUi::Panel& parent)
+{
+    static CatalogTreeModel model;
+    auto* const tree = parent.AddChild<DxUi::Tree>();
+    tree->SetModel(&model);
+    return tree;
+}
+
+[[nodiscard]] inline D2D1_POINT_2F CentreOf(const D2D1_RECT_F& rect) noexcept
+{
+    return D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
+}
+
+// The pointer on the Grid's horizontal scrollbar thumb, then away.
+inline void HoverGridScrollbarThumb(Scene& scene, bool on)
+{
+    if (! on)
+    {
+        Pointer(scene, DxUi::PointerAction::Leave);
+        return;
+    }
+    const D2D1_RECT_F thumb = As<DxUi::Grid>(scene).DebugGetScrollbarVisualState(scene.port->Controls().GetTheme()).horizontalThumbRect;
+    const D2D1_POINT_2F at  = CentreOf(thumb);
+    static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
+}
+
+// The pointer on the Tree's scrollbar thumb, then away.
+inline void HoverTreeScrollbarThumb(Scene& scene, bool on)
+{
+    if (! on)
+    {
+        Pointer(scene, DxUi::PointerAction::Leave);
+        return;
+    }
+    const D2D1_RECT_F thumb = As<DxUi::Tree>(scene).DebugGetScrollbarVisualState(scene.port->Controls().GetTheme()).verticalThumbRect;
+    const D2D1_POINT_2F at  = CentreOf(thumb);
+    static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
+}
+
 inline DxUi::Control* MakeFocusableSwatch(DxUi::Panel& parent)
 {
     auto* const swatch = parent.AddChild<DxUi::ColorSwatch>(0xFF3080C0u);
@@ -471,6 +571,10 @@ constexpr std::array kRows{
         Focus},
     // W5.4, the second slice: the Grid's sort glyph cross-fades under spring.micro (it ran its own 140 ms linear fade before).
     Row{"Grid sort glyph", MotionToken::SpringMicro, MakeCatalogGrid, None, SortColumn, 1u, CatalogTheme::Light, 0u, true},
+    // The scrollbars' track and thumb hot colour under spring.micro (a linear 140 ms transition of their own before): the pointer
+    // on the thumb warms the track and the thumb, two fields.
+    Row{"Grid scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogWideGrid, FillScene, HoverGridScrollbarThumb, 2u, CatalogTheme::Light, 0u, true},
+    Row{"Tree scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogTree, None, HoverTreeScrollbarThumb, 2u},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)

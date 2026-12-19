@@ -1,6 +1,7 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.AnimatedAssignment.h"
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.LayoutTransition.h"
 #include "DxUi.PageTransition.h"
@@ -864,10 +865,51 @@ void Tree::InvalidateTreeTextMeasurementCaches() const noexcept
     _tooltipOverflowCache.resolvedTooltipText.clear();
 }
 
+// The Tree's motion (W5.4): the scrollbar's track and thumb hot strengths under spring.micro (a field at rest shows
+// _verticalScrollbarHotRest instead). The block is released once every field rests.
+struct Tree::Motion final
+{
+    Detail::AnimatedFloat verticalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat verticalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(verticalTrackHot, verticalThumbHot);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(verticalTrackHot, verticalThumbHot);
+    }
+};
+
+void Tree::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+Tree::Motion& Tree::EnsureMotion() noexcept
+{
+    // The first motion allocates the block, its fields at rest (allocation failure is fatal).
+    static_cast<void>(Detail::EnsureMotionBlock(_motion));
+    return *_motion;
+}
+
+void Tree::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled Tree (W5.4): the scrollbar's hot colour lands, and its block goes at the next tick.
+    if (! enabled && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
 void Tree::PropagateHost(ControlHost* host) noexcept
 {
     if (GetHost() != host)
     {
+        // W5.4: a motion in flight lands where it goes (no host ticks it there); its block goes at the next tick.
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
         InvalidateTreeTextMeasurementCaches();
         // W5.5: a glide (and its ghost, a picture of the old host's device) does not follow the Tree to another host.
         ClearTreeExpansionAnimation();
@@ -883,6 +925,7 @@ void Tree::PropagateHost(ControlHost* host) noexcept
         }
     }
     Control::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Tree::OnHidden() noexcept
@@ -892,7 +935,11 @@ void Tree::OnHidden() noexcept
     // at rest. The next paint rebuilds nothing for it.
     ClearTreeExpansionAnimation();
     CancelRowWant(); // W10.3: a hidden Tree wants no rows; shown again, its next paint asks for them
+    // W5.4: the scrollbar's hot colour lands too; its block goes at the next tick.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     Control::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Tree::SetEmptyStateText(std::wstring text)
@@ -1880,8 +1927,11 @@ TreeScrollbarVisualState Tree::DebugGetScrollbarVisualState(const ThemePalette& 
     state.verticalThumbDragging = _dragVerticalThumb;
     const ScrollbarAnimationTargets targets =
         ResolveScrollbarAnimationTargets(state.verticalTrackHovered, state.verticalThumbHovered, state.verticalThumbDragging);
-    state.verticalTrackHotProgress = theme.reducedMotion ? targets.track : _verticalScrollbarAnimation.trackProgress;
-    state.verticalThumbHotProgress = theme.reducedMotion ? targets.thumb : _verticalScrollbarAnimation.thumbProgress;
+    // W5.4: the motion block's fields on the host's animation clock while they move.
+    state.verticalTrackHotProgress =
+        theme.reducedMotion ? targets.track : ShownScrollbarHot(GetHost(), _motion ? &_motion->verticalTrackHot : nullptr, targets.track);
+    state.verticalThumbHotProgress =
+        theme.reducedMotion ? targets.thumb : ShownScrollbarHot(GetHost(), _motion ? &_motion->verticalThumbHot : nullptr, targets.thumb);
 
     const ResolvedScrollbarVisuals visuals = ResolveScrollbarVisuals(theme, targets, state.verticalTrackHotProgress, state.verticalThumbHotProgress);
     state.verticalTrackArgb                = PackColor(visuals.track);
@@ -2288,11 +2338,13 @@ void Tree::Paint(ControlHost& host) const
         const bool trackHovered                 = _verticalScrollbarHotPart == ScrollbarHotPart::Track;
         const bool thumbHovered                 = _verticalScrollbarHotPart == ScrollbarHotPart::Thumb;
         const ScrollbarAnimationTargets targets = ResolveScrollbarAnimationTargets(trackHovered, thumbHovered, _dragVerticalThumb);
-        const ResolvedScrollbarVisuals visuals  = ResolveScrollbarVisuals(theme,
-                                                                          targets,
-                                                                          theme.reducedMotion ? targets.track : _verticalScrollbarAnimation.trackProgress,
-                                                                          theme.reducedMotion ? targets.thumb : _verticalScrollbarAnimation.thumbProgress);
-        PaintScrollbar(host, track, GetVerticalThumbRect(), visuals);
+        // W5.4: the hot strengths in flight in the motion block, their targets at rest.
+        const ResolvedScrollbarVisuals visuals =
+            ResolveScrollbarVisuals(theme,
+                                    targets,
+                                    ShownScrollbarHot(&host, _motion ? &_motion->verticalTrackHot : nullptr, targets.track),
+                                    ShownScrollbarHot(&host, _motion ? &_motion->verticalThumbHot : nullptr, targets.thumb));
+        PaintScrollbar(host, track, GetVerticalThumbRect(), visuals, ResolveScrollbarVisuals(theme, targets, targets.track, targets.thumb));
     }
 }
 
@@ -2302,6 +2354,9 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     // of them settles. Chevrons count only while the last paint drew a turning one (Tick keeps no frames for the others).
     loop         = false;
     settleTickMs = 0u;
+    // W5.4: the motion block's fields (the scrollbar's hot colour).
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
     if (host.GetTheme().reducedMotion)
         return;
     if (_paintedTurningChevron)
@@ -2316,8 +2371,6 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
         // time the motion is over; the recorder offers no first-arrival time to report instead.
         settleTickMs = (std::max)(settleTickMs, (_layoutTransition->recorder.SettleUs() + 999u) / 1'000u);
     }
-    if (_verticalScrollbarAnimation.active)
-        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
         settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
 }
@@ -2384,6 +2437,17 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
         scrollMoving = _scrollFeel && _scrollFeel->vertical.IsMoving();
     }
+    // W5.4: the motion block's fields (the scrollbar's hot colour) advance in one call, which repaints the Tree on a frame where
+    // one moves and asks their next wake; under reduced motion they land. Once every field rests the block goes.
+    bool fieldsMoving = false;
+    if (_motion)
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        fieldsMoving = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+        if (lifetime.expired())
+            return false;
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    }
     if (host.GetTheme().reducedMotion)
     {
         ClearTreeExpansionAnimation();
@@ -2429,14 +2493,13 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
         }
     }
 
-    hasActiveAnimation = AdvanceScrollbarAnimation(host, _verticalScrollbarAnimation, nowTickMs) || hasActiveAnimation;
     if (hasActiveAnimation || needsFinalRepaint)
     {
-        // Expander, expansion and scrollbar transitions paint from the tick time, including their settling frame. A motion
-        // that landed at this tick asks for that one repaint and no further tick (W5.5 gate: no tick after settle).
+        // Expander and expansion transitions paint from the tick time, including their settling frame. A motion that landed at
+        // this tick asks for that one repaint and no further tick (W5.5 gate: no tick after settle).
         Invalidate(host);
     }
-    return hasActiveAnimation || scrollMoving;
+    return hasActiveAnimation || scrollMoving || fieldsMoving;
 }
 
 bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
@@ -4165,14 +4228,27 @@ void Tree::UpdateScrollbarHotState(const HitInfo& hit) noexcept
     }
 }
 
-void Tree::SyncScrollbarAnimation(ControlHost& host) noexcept
+void Tree::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
 {
-    UpdateScrollbarAnimation(host,
-                             *this,
-                             _verticalScrollbarAnimation,
-                             _verticalScrollbarHotPart == ScrollbarHotPart::Track,
-                             _verticalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _dragVerticalThumb);
+    // W5.4: the scrollbar's hot strengths move from the targets the last change left to the new ones under spring.micro, in the
+    // motion block (one start per field whose target changed). With no host, before the first paint, disabled, hidden or under
+    // reduced motion they land at once (one landing per such field, no tick). The caller repaints the scrollbar.
+    const ScrollbarAnimationTargets targets = ResolveScrollbarAnimationTargets(
+        _verticalScrollbarHotPart == ScrollbarHotPart::Track, _verticalScrollbarHotPart == ScrollbarHotPart::Thumb, _dragVerticalThumb);
+    const ScrollbarAnimationTargets from{_verticalScrollbarHotRest.track, _verticalScrollbarHotRest.thumb};
+    if (SameScrollbarTargets(from, targets))
+        return;
+    _verticalScrollbarHotRest = {targets.track, targets.thumb};
+    const bool land           = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    if (land && ! _motion)
+    {
+        NoteScrollbarHotLandings(*this, from, targets);
+        return;
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    Motion& motion                    = EnsureMotion();
+    if (MoveScrollbarHot(*this, motion.verticalTrackHot, motion.verticalThumbHot, from, targets, land))
+        Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 std::optional<size_t> Tree::LookupVisibleIndex(uint64_t itemId) const noexcept

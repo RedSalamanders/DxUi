@@ -6462,6 +6462,8 @@ public:
     void PropagateHost(ControlHost* host) noexcept override;
     // A hidden tree is not ticked: an expand or collapse in flight lands, and releases its picture, when it is hidden.
     void OnHidden() noexcept override;
+    // Nothing keeps moving on a disabled tree (W5.4): the scrollbar's hot colour lands.
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
     enum class HitZone : uint8_t
@@ -6760,7 +6762,23 @@ private:
     mutable size_t _debugExpansionCaptureCount{};
 #endif
     ScrollbarHotPart _verticalScrollbarHotPart = ScrollbarHotPart::None;
-    ScrollbarAnimationState _verticalScrollbarAnimation{};
+    // The scrollbar's hot strengths (track, thumb) the last change left (W5.4): what Paint shows while no field of the motion
+    // block moves them.
+    struct ScrollbarHotRest final
+    {
+        float track = 0.0f;
+        float thumb = 0.0f;
+    };
+    ScrollbarHotRest _verticalScrollbarHotRest{};
+    // Motion (W5.4): the scrollbar's hot strengths (spring.micro), defined in src/Controls/DxUi.Tree.cpp. Allocated by the
+    // first change that moves on a host; released once every field rests.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    Motion& EnsureMotion() noexcept;
     bool _dragVerticalThumb = false;
     bool _reorderEnabled    = false;
     // The press landed on a row of a multi-selection: it keeps the selection while pointer is down, and a release that
@@ -7500,8 +7518,15 @@ private:
     GridPointerGesture _pointerGesture;
     ScrollbarHotPart _verticalScrollbarHotPart   = ScrollbarHotPart::None;
     ScrollbarHotPart _horizontalScrollbarHotPart = ScrollbarHotPart::None;
-    ScrollbarAnimationState _verticalScrollbarAnimation{};
-    ScrollbarAnimationState _horizontalScrollbarAnimation{};
+    // The scrollbars' hot strengths (track, thumb) the last change left (W5.4): what Paint shows while no field of the motion
+    // block moves them.
+    struct ScrollbarHotRest final
+    {
+        float track = 0.0f;
+        float thumb = 0.0f;
+    };
+    ScrollbarHotRest _verticalScrollbarHotRest{};
+    ScrollbarHotRest _horizontalScrollbarHotRest{};
     float _dragThumbOffsetDip = 0.0f;
     bool _headerBusy          = false;
     mutable std::optional<bool> _animatedVisibleCells;
@@ -7529,8 +7554,9 @@ private:
     size_t _debugLastHeaderReorderFromDisplayIndex             = 0u;
     size_t _debugLastHeaderReorderRawTargetDisplayIndex        = 0u;
     size_t _debugLastHeaderReorderNormalizedTargetDisplayIndex = 0u;
-    // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, defined in
-    // src/Controls/DxUi.Grid.cpp. Allocated by the first sort change that moves on a host; released once every field rests.
+    // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, and the scrollbars'
+    // hot strengths (spring.micro), defined in src/Controls/DxUi.Grid.cpp. Allocated by the first change that moves on a host;
+    // released once every field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

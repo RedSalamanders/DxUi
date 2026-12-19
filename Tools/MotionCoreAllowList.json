@@ -128,34 +128,6 @@
       "reason": "later slice: Grid marquee (curve.loop)"
     },
     {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "Grid",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "Grid",
-      "identifier": "_horizontalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Grid",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Grid",
-      "identifier": "_horizontalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
       "file": "src/Controls/DxUi.Menu.cpp",
       "symbol": "kCascadeHoverDelayMs",
       "identifier": "kCascadeHoverDelayMs",
@@ -163,25 +135,11 @@
       "reason": "not a transition: the delay before a hovered submenu item opens its cascade, not a timed change of a drawn value"
     },
     {
-      "file": "src/Controls/DxUi.Scrollbar.cpp",
-      "symbol": "kScrollbarInteractionAnimationDurationMs",
-      "identifier": "kScrollbarInteractionAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
       "file": "src/Controls/DxUi.Tree.cpp",
       "symbol": "Tree",
       "identifier": "_expanderAnimations",
       "kind": "T",
       "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
     },
     {
       "file": "src/Controls/DxUi.Tree.cpp",
@@ -196,13 +154,6 @@
       "identifier": "_expanderAnimations",
       "kind": "T",
       "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
     },
     {
       "file": "include/DxUi/DxUi.h",
