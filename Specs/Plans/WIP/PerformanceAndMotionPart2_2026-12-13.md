@@ -1024,6 +1024,14 @@ source file do not run at the same time.
   reads). Read in the receipts; why the frames are whole was not looked at.
 - [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
+  - Where the two figures come from (read on 19 December 2026): the figure is the retained bytes of the `Grid`'s
+    cell row divided by the visible cells (120 on `FX9` at 1,280 by 720). The `W9.4` receipts give 69,024 B, so
+    575 B; the `W10.1` receipts of 2 December give 71,072 B, so 592 B (and 71,488 B, 596 B, with one million
+    rows): 2,048 B more for the row since `W9.4`, not looked for. The specification's 471 B at 1080p and 4K
+    (87,296 B there) has no later receipt.
+  - [ ] To do: the same four receipts on the present build (queued behind the conductor's runs; embedded host,
+    WARP, no window), then the specification's sentence with the present figures and a word on what the
+    2,048 B are.
 - [ ] The embedded host delivers a pointer move twice.
 - [ ] UI Automation raises no bounds-changed event for rich elements.
 - [ ] Thumb sizes at 150 and 175%.
