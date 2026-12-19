@@ -1815,6 +1815,9 @@ void TrimNativeDeviceStack() noexcept;
 // Tests only (W9.2): false makes a minimized or hidden native host on the calling thread keep what it kept before W9.2 (the
 // paired baseline of a restore's and a show's cost); true, the default, is the product behaviour.
 void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept;
+// Tests only (W9.2): false makes a hide on the calling thread release inside the hide, as before the release moved to the
+// message the hide posts (the negative control of TestFramePacingDestroyWindowReleasesWithoutShrink); true is the product.
+void SetHiddenReleaseAtNextMessageForTest(bool atNextMessage) noexcept;
 // Tests only: the trim in parts (Direct2D ClearResources; ClearState and Flush; IDXGIDevice3::Trim), to read each part's return.
 void TrimNativeDeviceStackSteps(bool clearResources, bool flush, bool trim) noexcept;
 // Tests only, W9.2 diagnosis of what the native device stack's Direct2D device retains.

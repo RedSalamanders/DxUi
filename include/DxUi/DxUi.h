@@ -8693,6 +8693,9 @@ private:
     // W9.2: a native host whose own window was minimized or hidden releases its swap chain, then trims the thread's shared
     // device stack once no native host of the thread holds a swap chain (Rendering_Win32Host.md, "Video memory").
     void ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexcept;
+    // W9.2: the release itself (the compositor content, the chain, the trim), once per unseen spell; a hide reaches it from
+    // the WindowHost.HiddenRelease message it posted.
+    void ReleaseUnseenVideoMemoryNow(std::wstring_view reason) noexcept;
     void CommitPendingCompositionContent() noexcept;
     // True when it trimmed (no native host of the thread held a swap chain).
     static bool TrimSharedDeviceStackWhileUnseen() noexcept;
@@ -9439,6 +9442,9 @@ private:
     CompositionContent _compositionContent = CompositionContent::None;
     // W9.2: the host released its swap chain (and trimmed once) for being minimized or hidden and has had no chain since.
     bool _releasedWhileUnseen = false;
+    // W9.2: the identity of the WindowHost.HiddenRelease message a hide posted and the host has not yet received; 0 when none
+    // is pending. A hide releases at that message, never inside the hide (Rendering_Win32Host.md, "Video memory").
+    uint64_t _hiddenReleaseRequest = 0u;
     // W9.2: that release skipped the trim (another host of the thread held a chain); the trim is given once, when the last
     // window of the thread holding a chain closes.
     bool _unseenTrimOwed = false;
