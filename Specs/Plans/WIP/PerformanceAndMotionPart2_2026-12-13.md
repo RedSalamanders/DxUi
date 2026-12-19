@@ -744,9 +744,10 @@ source file do not run at the same time.
     release returns 10,485,760 B. The `HwndSwapChain`, the default mode, returns its memory in both
     configurations. Pull request 409 added the shrink of a hidden chain for this very case and measured, on another
     Radeon (860M), a hidden composition window falling to its closed reference in Release; on this machine it does
-    not, whether the shrink runs inside the hide or one message later. Not established: the cause (the conductor's reading, not proven: the library's flush runs
-    before the compositor has let go of the chain, and nothing flushes again while the window is unseen), whether
-    `main` shows it, and whether another adapter does. To do: the cause by experiment; a test that fails every
+    not, whether the shrink runs inside the hide or one message later. Not established: the cause (the
+    conductor's reading, not proven: the library's flush runs before the compositor has let go of the chain, and
+    nothing flushes again while the window is unseen), whether `main` shows it on this machine, and whether
+    another adapter does. To do: the cause by experiment; a test that fails every
     time the memory is kept and never because of its baseline; then the correction, or, if every correction needs
     a wake or a wait while the window is unseen, the options for the developer.
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
