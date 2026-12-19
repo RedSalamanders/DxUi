@@ -511,47 +511,154 @@ private:
 // embedded view (Support.Tests.ControlMotionRows.h): one start per field under the row's token, G14 at FX11's four rates, the
 // landing releasing the motion block, 0 ticks after it, and reduced motion. C++ allocations are counted by the Embedded suite
 // only. The pictures, transition brushes and first-paint checks run on the embedded view (Embedded.Tests.ControlMotionCatalog.h).
-// One test per theme, so each stays well inside the runner's per-test deadline (every frame is a window paint on WARP).
-void RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme theme, const char* themeName)
+// Each theme runs in kWindowCatalogParts tests, the rows of part p being the rows whose index in kRows is p modulo the part
+// count, so a row added tomorrow lands in a part without an edit here and each test stays far inside the runner's per-test
+// deadline (a frame waits on the swap chain's frame latency, about 5 ms on a window, so a row costs 3 to 11 s and the whole
+// catalog of a theme took 3.5 minutes in one test). The cover test below proves that the parts of a theme hold every row once.
+constexpr size_t kWindowCatalogParts = 4u;
+
+// A touch contact on a window arrives as WM_POINTER messages about a contact Windows knows (Controls.Tests.PointerContacts
+// injects one); the catalog's port sends mouse messages, so that row runs on the embedded view only.
+[[nodiscard]] bool RowRunsOnlyOnEmbeddedView(const ControlMotionCatalog::Row& row) noexcept
+{
+    return std::string_view(row.name) == "Slider touch halo";
+}
+
+// The indices in kRows of the rows that run on the window host in `theme` as part `part` (0-based) of kWindowCatalogParts.
+[[nodiscard]] std::vector<size_t> WindowCatalogRowsOfPart(ControlMotionCatalog::CatalogTheme theme, size_t part)
+{
+    using namespace ControlMotionCatalog;
+    std::vector<size_t> indices;
+    for (size_t index = 0u; index < kRows.size(); ++index)
+    {
+        Row themed = kRows[index];
+        if (index % kWindowCatalogParts == part && ! RowRunsOnlyOnEmbeddedView(kRows[index]) && RowInTheme(kRows[index], theme, themed))
+            indices.push_back(index);
+    }
+    return indices;
+}
+
+void RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme theme, const char* themeName, size_t part)
 {
     using namespace ControlMotionCatalog;
     size_t rows   = 0u;
     size_t failed = 0u;
-    for (const Row& row : kRows)
+    for (const size_t index : WindowCatalogRowsOfPart(theme, part))
     {
-        // A touch contact on a window arrives as WM_POINTER messages about a contact Windows knows (Controls.Tests.PointerContacts
-        // injects one); the catalog's port sends mouse messages, so that row runs on the embedded view only.
-        if (std::string_view(row.name) == "Slider touch halo")
-        {
-            std::cout << "  " << row.name << ": embedded view only (a touch contact is not a mouse message)\n";
-            continue;
-        }
-        Row themed = row;
-        if (! RowInTheme(row, theme, themed))
-            continue;
+        Row themed = kRows[index];
+        Require(RowInTheme(kRows[index], theme, themed), "a row of the part runs in the part's theme");
         Scene scene;
         scene.port = std::make_unique<WindowCatalogPort>();
         BuildOnPort(scene, themed);
         ++rows;
         failed += RunRow(themed, scene) ? 0u : 1u;
     }
-    std::cout << "  W5.4 control motion catalog on the window host, " << themeName << ": " << rows << " runs, " << failed << " failed\n";
+    std::cout << "  W5.4 control motion catalog on the window host, " << themeName << ", part " << part + 1u << " of " << kWindowCatalogParts << ": " << rows
+              << " runs, " << failed << " failed\n";
     Require(failed == 0u, "W5.4: every catalog row holds on the window host");
 }
 
-void TestControlMotionCatalogOnWindowHostLight()
+// Makes no window: every row that runs on the window host in a theme runs in exactly one part of that theme, and no part holds
+// a row that does not run there.
+void TestControlMotionCatalogOnWindowHostPartsCoverEveryRowOnce()
 {
-    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Light, "Light");
+    using namespace ControlMotionCatalog;
+    constexpr std::array<CatalogTheme, 3> themes{CatalogTheme::Light, CatalogTheme::Dark, CatalogTheme::HighContrast};
+    constexpr std::array<const char*, 3> themeNames{"Light", "Dark", "High Contrast"};
+    for (size_t themeIndex = 0u; themeIndex < themes.size(); ++themeIndex)
+    {
+        std::vector<size_t> timesRun(kRows.size(), 0u);
+        std::string sizes;
+        size_t expected = 0u;
+        for (size_t index = 0u; index < kRows.size(); ++index)
+        {
+            Row themed = kRows[index];
+            expected += (! RowRunsOnlyOnEmbeddedView(kRows[index]) && RowInTheme(kRows[index], themes[themeIndex], themed)) ? 1u : 0u;
+        }
+        for (size_t part = 0u; part < kWindowCatalogParts; ++part)
+        {
+            const std::vector<size_t> rows = WindowCatalogRowsOfPart(themes[themeIndex], part);
+            sizes += (part == 0u ? "" : ", ") + std::to_string(rows.size());
+            for (const size_t index : rows)
+            {
+                Require(index < kRows.size(), "a part names a row of the catalog");
+                ++timesRun[index];
+            }
+        }
+        size_t total = 0u;
+        for (size_t index = 0u; index < kRows.size(); ++index)
+        {
+            total += timesRun[index];
+            Row themed      = kRows[index];
+            const bool runs = ! RowRunsOnlyOnEmbeddedView(kRows[index]) && RowInTheme(kRows[index], themes[themeIndex], themed);
+            if (timesRun[index] != (runs ? 1u : 0u))
+                std::cout << "  FAIL " << themeNames[themeIndex] << ": row \"" << kRows[index].name << "\" runs in " << timesRun[index] << " parts, not "
+                          << (runs ? 1u : 0u) << '\n';
+            Require(timesRun[index] == (runs ? 1u : 0u), "every row of a theme runs in exactly one part of it, and no other row runs");
+        }
+        std::cout << "  window host catalog parts, " << themeNames[themeIndex] << ": " << total << " of " << expected << " rows in parts of " << sizes << '\n';
+        Require(total == expected, "the parts of a theme hold as many rows as the theme runs on the window host");
+    }
 }
 
-void TestControlMotionCatalogOnWindowHostDark()
+void TestControlMotionCatalogOnWindowHostLight1of4()
 {
-    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Dark, "Dark");
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Light, "Light", 0u);
 }
 
-void TestControlMotionCatalogOnWindowHostHighContrast()
+void TestControlMotionCatalogOnWindowHostLight2of4()
 {
-    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast");
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Light, "Light", 1u);
+}
+
+void TestControlMotionCatalogOnWindowHostLight3of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Light, "Light", 2u);
+}
+
+void TestControlMotionCatalogOnWindowHostLight4of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Light, "Light", 3u);
+}
+
+void TestControlMotionCatalogOnWindowHostDark1of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Dark, "Dark", 0u);
+}
+
+void TestControlMotionCatalogOnWindowHostDark2of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Dark, "Dark", 1u);
+}
+
+void TestControlMotionCatalogOnWindowHostDark3of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Dark, "Dark", 2u);
+}
+
+void TestControlMotionCatalogOnWindowHostDark4of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::Dark, "Dark", 3u);
+}
+
+void TestControlMotionCatalogOnWindowHostHighContrast1of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast", 0u);
+}
+
+void TestControlMotionCatalogOnWindowHostHighContrast2of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast", 1u);
+}
+
+void TestControlMotionCatalogOnWindowHostHighContrast3of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast", 2u);
+}
+
+void TestControlMotionCatalogOnWindowHostHighContrast4of4()
+{
+    RunControlMotionCatalogOnWindowHost(ControlMotionCatalog::CatalogTheme::HighContrast, "High Contrast", 3u);
 }
 
 // The window host's counterpart of the embedded host's motion from rest (Embedded.Tests.SelectionMotion.h): a motion begun from
@@ -2205,9 +2312,19 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestButtonHoverAnimationRequestsTicksUntilSettled);
     DXUI_RUN_TEST(TestButtonReducedMotionSnapsInteractionAnimation);
     DXUI_RUN_TEST(TestToggleStateBeforeFirstPaintLandsOnWindowHost);
-    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight);
-    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark);
-    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostPartsCoverEveryRowOnce);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight1of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight2of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight3of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostLight4of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark1of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark2of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark3of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostDark4of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast1of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast2of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast3of4);
+    DXUI_RUN_TEST(TestControlMotionCatalogOnWindowHostHighContrast4of4);
     DXUI_RUN_TEST(TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost);
     RunMenuSliderMotionTests();
     DXUI_RUN_TEST(TestSliderHoverAndPressAnimationRequestsTicksUntilSettled);

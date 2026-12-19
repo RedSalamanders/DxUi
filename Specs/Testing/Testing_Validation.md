@@ -731,7 +731,13 @@ the 816 tests of the 15 non-foreground suites took 2.5 s in x64 Debug (`TestColo
 2.4 s in x64 Release (`TestGridReleasesItsLayoutsWhenItStopsPainting`) and 7.5 s in x64 ASan Debug
 (`TestAttachedLargeGroupedGridLongRunScrollingStaysBoundedWithoutResizeChurn`), the slowest suite (Rendering) took 18 s, 17 s and
 33 s, and of the fixture suites `Gallery` took 5 s, 4.5 s and 10 s and `ButtonContrast`, `MenuTextLayoutResources` and
-`MenuExitLifetime` 3 s at most. 300 s is forty times the slowest ASan test and about five times a UI Automation client test that waits
+`MenuExitLifetime` 3 s at most. That measurement predates the control motion catalog on a window host (suite `Animation`): each
+of its rows runs hundreds of frames, each waiting on the swap chain's frame latency, so a row takes 3 to 11 s and one test per
+theme took 163 to 275 s in x64 Debug and Release on 2026-12-19, close to the deadline and once past it. The catalog therefore runs in
+four parts per theme (`TestControlMotionCatalogOnWindowHostLight1of4` and its siblings; a row belongs to the part of its index in
+the catalog modulo four), which took 33 to 80 s each in x64 Debug, Release and ASan Debug, and `TestControlMotionCatalogOnWindowHostPartsCoverEveryRowOnce`
+(no window) fails when a theme's parts miss a row or repeat one. A test that nears the deadline is split, never given a longer one.
+300 s is forty times the slowest ASan test and about five times a UI Automation client test that waits
 out its allowances (20 s to set up, 20 s to end and several 3 s notification waits), and it ends a hung job in five minutes
 instead of at the enclosing native-job limit. The foreground suites take the same deadline; the `[DONE]` durations of a foreground run show
 how close any of their tests comes. Native CI runs the official `build.ps1` first, then
