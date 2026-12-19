@@ -8,7 +8,8 @@ Tabbed pages with optional close and reorder.
 - **Reorder**: with reordering on, a drag past 6 DIP shows the tab in its target slot (midpoint rule, mirrored in
   right-to-left) and the order changes once, at the drop, with one `SetOnTabReordered(from, to)` call (none when the tab
   lands where it started). Escape, a lost capture or a change of the tabs or of the control cancels it. Near the edge of
-  an overflowing strip the strip scrolls at up to 600 DIP per second. A drag repaints the header band only.
+  an overflowing strip the strip scrolls at up to 600 DIP per second. A drag repaints the header band only. The tabs the
+  dragged tab passes glide to their new places (`spring.spatial`; at once under reduced motion).
 - **Accessibility**: a Tab element whose children are its tabs, TabItem elements named by their titles; the selected tab
   is its selection, which UI Automation's Select changes as a click does, and each tab reports its place among the
   visible tabs.

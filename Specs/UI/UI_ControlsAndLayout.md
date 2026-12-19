@@ -397,7 +397,17 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   the strip toward that edge in proportion to the depth, at most 600 DIP per second, also under reduced motion (it follows
   the pointer; it is no transition); the cached rectangles move in place, the slot follows the tabs moving under the
   pointer, and the scroll is marked as a geometry change for UI Automation. Touch and pen contacts reach the same
-  handlers.
+  handlers. The tabs a slot change passes glide to their new places (`W5.5`) instead of jumping: one `spring.spatial`
+  field per tab, sized when the drag starts (no later move or frame allocates), holds where the strip draws the tab's
+  leading edge along the strip's content, so the edge auto-scroll and the glide add up without a jump. Paint draws a
+  passed tab at its slot translated by the field's distance to it, snapped to whole device pixels; no frame lays out,
+  measures, arranges or builds geometry, and a glide frame invalidates the header band only. Hit testing, the slot
+  arithmetic and UI Automation read the tabs' slots, never the gliding places. A tab passed and passed back turns round
+  from the place and speed it has; the dragged tab is in its slot at once and a hidden tab has no place to glide. Escape,
+  losing the capture and `SetTabReorderingEnabled(false)` glide the passed tabs back; the drop goes on with the glides
+  in flight from where they are drawn; every other end lands every tab at once and leaves no glide state. Under reduced
+  motion every tab lands at once and no frame is asked; a window that cannot be seen holds the glide as it holds the
+  other control motions.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the
@@ -751,7 +761,8 @@ at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the tok
 after 884 ms instead of 1,334 ms.
 Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
 form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
-glide below; the other panels, the `TabControl` tab reorder and the `Grid` rows are later slices of `W5.5`.
+glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the other
+panels and the `Grid` rows are later slices of `W5.5`.
 
 **Panels.** A panel glides its children through one block it shares with every panel (`DxUi.PanelLayoutGlide.h`): the
 recorder, one entry per shown child (its address, its lifetime token and a stable id) and the last pass's bounds, pixel
