@@ -755,7 +755,8 @@ source file do not run at the same time.
     back on this machine (pull request 409 measured that on another Radeon), the push and the pull request. The
     merge is the developer's. This plan's text stays on the part 2 branch: that pull request does not touch it.
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
-  found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker is on both.
+  found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
+  same day; the second is a fault of its test and is corrected, the first waits for a decision.
   - [ ] A minimized or hidden window on a composition swap chain appears to keep 10 MiB of video memory in Release.
     `TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware`, run alone: it fails 1 time of 5 on the branch and 3
     of 5 on the commit before the hidden release moved to the next message, so the failure is older than that
@@ -772,11 +773,32 @@ source file do not run at the same time.
     kept its 19,652,608 B in 8 runs of 8 and the test failed 4 times of 8; on this branch (`9e0d80486`) it kept
     them in 8 of 8 and the test failed 3 times of 8. The conductor read three of the `main` runs in their logs. So
     `main` shows it on this machine: the fault is older than part 2, and the correction of the destroyed window
-    neither brings it nor removes it. Not established: the cause (the conductor's reading, not proven: the
-    library's flush runs before the compositor has let go of the chain, and nothing flushes again while the window
-    is unseen), and whether another adapter does. To do: the cause by experiment; a test that fails every time
-    the memory is kept and never because of its baseline; then the correction, or, if every correction needs a
-    wake or a wait while the window is unseen, the options for the developer.
+    neither brings it nor removes it.
+    - Cause, from the worker's experiments (Release, this adapter; temporary code, not kept): the compositor still
+      holds the swap chain when the library releases it. The chain has 2 references before the release and still 2
+      after `SetContent(nullptr)` and `Commit`; the release, a flush, the trim, 30 compositor frames and a second
+      flush then return nothing. So the conductor's first reading (a flush made too early) was wrong. With
+      `IDCompositionDevice2::WaitForCommitCompletion` called after the commit and before the release, the UI thread
+      blocked 46.6 ms and the flush returned the 10,485,760 B (the conductor read both logs). Tried without a wait,
+      and returning nothing: no `SetContent(nullptr)`; the visual dropped and a second commit; a commit and a wait
+      made after the release. The memory comes back at the window's next show; while every window of the thread
+      stays unseen, nothing returns it.
+    - Not explained: why Debug returns it at once (2 references after the commit there too; the D3D debug layer
+      forced on in Release changes nothing; the commit and the release are 0.23 ms apart in Release and 0.84 ms in
+      Debug), and why the Radeon of pull request 409 returned it. Not tried on another adapter.
+    - What a user of the library loses: in the composition swap chain mode (not the default), about 10 MiB for
+      each minimized or hidden 1080p window, until its next show; seen on this adapter, in Release. An
+      `HwndSwapChain` window is not affected. WARP reports no video memory and cannot be judged.
+    - [ ] To decide (the developer), since each correction waits or wakes while the window is unseen and nothing
+      was built: (a) wait for the commit inside the release: the memory returns at once, and the UI thread is
+      blocked about 47 ms at each minimize or hide of such a window; (b) clear the content at once and release the
+      chain later, from one posted message or one timer after the commit has completed: nothing blocks, one wake
+      while unseen, and not proven to return the memory (only a wait made before the release did); (c) accept it,
+      name the exception in the specification and make the tests say so.
+    - [ ] The tests are not honest yet: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
+      depend on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
+      commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
+      added one report-only row to `TestVideoMemoryReleaseStepsOnHardware` (the second flush, after the frames).
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
     second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
@@ -785,7 +807,19 @@ source file do not run at the same time.
     test alone, each run a process of its own, other builds running: it failed 7 times of 12 at `main`
     (`1bf93a1ac`) and 5 of 12 on this branch (`9e0d80486`), every time on this one order and with the same numbers
     (the conductor read one `main` run in its log). So `main` shows it on this machine and it is older than part
-    2. Not established: whether the library or the test is at fault, and what the rate is on a quiet machine.
+    2. On the crash correction's own branch (`9598f7625`), the conductor's eight runs: 4 failed, the same way.
+    - Cause (the worker, 19 December 2026): the test reads too early; the library is not at fault. The order
+      removes the frame-latency object (`DebugSetFramePacerWaitableForTest(nullptr)` does not give the chain's own
+      object back), so its frame is presented unpaced. The specification says of such a present that it "does not
+      block under latency 1 but queues" ("Frame pacing"): it queues behind the scene's first frame when the
+      compositor has not taken that frame yet, and the window then shows the older frame for one more compositor
+      frame. The library promises the whole frame at the first read for paced frames, and the host never
+      presents without a unit outside this seam.
+    - Corrected in the test: the order first awaits a frame credit, which retires the scene's first frame. What
+      it requires is unchanged (the whole frame at the first read, for every order). The worker's loop of that
+      order with the correction: 0 of 200 first reads differ (the conductor read the line). Its loop without the
+      correction did not run (a fault of its script), so the rates above are the evidence for "without".
+    - Not done: the conductor's Release runs with the correction; the rate on a quiet machine.
 - [ ] The `Grid` header's bottom line shows only beyond the last column: `Grid::Paint` draws the line over the
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
