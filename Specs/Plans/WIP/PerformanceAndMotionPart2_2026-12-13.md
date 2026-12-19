@@ -1029,13 +1029,33 @@ source file do not run at the same time.
       - What a user of the library loses today, on such hardware: 2 MiB of video memory and about as much of
         the process's own memory at every hide or minimize of the last shown window, never returned while the
         application runs. Forty of them cost 84 MiB.
-      - [ ] To do, a worker is on it (launched on 19 December 2026): whether another adapter does the same
-        (through an embedded host on a device made on the other adapter of this machine, where the application
-        chooses the device); what the call returns on a scene rich in text and effects, where Direct2D's caches
-        can reach their cap of 32 MiB; whether a call that spares what was used lately
-        (`ClearResources` with a time) returns the rest without the growth. Then the correction, if one way
-        stops the growth and loses nothing measured; if every way loses something, the numbers go to the
-        developer. The specification's paragraph and the tests' 3 MiB a spell change with it.
+      - [x] Looked for by a third worker on 19 December 2026 (its report; the conductor read its commit, not
+        its logs): whether another adapter does the same, what the call returns on a scene rich in text and
+        effects, and whether a call that spares what was used lately returns the rest without the growth.
+        - Other adapters, through an embedded host on a device of each (20 calls of clear, flush, trim and
+          frame): the AMD Radeon leaves 241,664 B once on the `FX13` scene and nothing on a rich scene; the
+          NVIDIA RTX 5080 and WARP show no trend. So the growth needs the window host's path (swap chain and
+          present).
+        - It needs content too. Of scenes of one control each, only a `Checkbox` or a `Toggle` with its text
+          grew (2,097,152 B a spell); an empty scene, `Label`, `TextField`, `Button`, `Slider`, `ProgressBar`
+          and a `Checkbox` without text did not. The Direct2D resource was not named.
+        - What the call returns while the window is hidden: 2,621,440 to 2,883,584 B on a 1080p scene made to
+          fill Direct2D's caches (text in 8 families and 16 sizes, 40 gradients, a blur, a shadow, transient
+          surfaces): 15,962,112 B with the call, 18,845,696 B without. On `FX13`, nothing measurable.
+        - A call that spares what was used in the last 1, 5 or 30 s does not remove the growth: a window left
+          idle longer than that before its hide grows as today.
+      - [ ] Built on the branch `pm2/unseen-trim-clear` (`2018693de`), NOT on this branch: the unseen trim
+        without the Direct2D clear. The six spells of each test then leave 503,808 B once and nothing after;
+        the tests require every show within 1 MiB of the level before the first spell and count no clear. It
+        loses what the clear returned while unseen, the 2,883,584 B above on a rich scene (bounded in
+        principle by the 32 MiB texture cap), so the choice goes to the developer: asked on 19 December 2026,
+        not answered yet.
+        - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
+          the suites `WindowHost` and `Rendering` whole in Debug; the 25 video memory tests but the message
+          orders one in Release; both tests seen failing on the unchanged library with the new bound.
+        - Not run: the sanitizer, the change selection check, the compiler-free validation, the 40 spells
+          after the change. The conductor's runs of that commit are queued (`WindowHost` with the sanitizer,
+          the 25 tests in Release).
     - [x] The tests were not honest: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
       depended on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
