@@ -156,7 +156,7 @@ source file do not run at the same time.
         the suites `Animation` and `Control` pass whole.
     Slice two, second half, started on 19 December 2026: the scrollbar hot color, the `Tree` expander chevron,
     the `Grid` sort glyph, the spinner and the marquee.
-    - [ ] The `Grid` sort glyph (`spring.micro`), built on 19 December 2026 by two workers and on this branch
+    - [x] The `Grid` sort glyph (`spring.micro`), built on 19 December 2026 by two workers and on this branch
       (the first stopped at its budget with the move coded; the second found why one clause failed in Debug,
       below, and finished). The glyph's cross-fade is one progress from 0 to 1 in a motion block the `Grid` holds
       only while it moves, with the two sort states it fades between; each sort change starts it again from 0
@@ -171,7 +171,10 @@ source file do not run at the same time.
       samples move from 200 and 400 ms to 300 and 500 ms after the change).
       - The worker's runs: the catalog in Debug, Release and with the sanitizer (47 rows, 0 failed); the suites
         `Grid`, `Animation`, `Accessibility` and `Embedded` whole in Debug; the tooling checks.
-      - [ ] Not done: the conductor's own runs on this branch (in flight on 19 December 2026).
+      - The conductor's runs on this branch (`000c88314`) the same day: the suites `Grid`, `Animation`,
+        `Accessibility` and `Embedded` pass whole in Debug, and `Embedded` and `Grid` whole in Release. The catalog
+        reports 47 rows and 0 failed in both; the `Grid` row's allocation clause is checked in Release and
+        reported as not checked in Debug (1,540 counted). The format check and the motion core check pass.
       - Cause of the Debug failure, from the second worker's trace of every counted allocation (the conductor
         read the stacks): none is in the glyph's or the motion's code. Every paint of a `Grid` constructs standard
         strings (the cell it borrows for the paint, swapped in and out, and the row style the model returns), and
