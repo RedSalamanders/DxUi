@@ -263,10 +263,10 @@ void OnCleanThread(const std::function<void()>& body)
     std::thread thread([&]
     {
         const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
-        // The paired baseline of the hidden release at the next message: DXUI_A17_RELEASE_INSIDE_HIDE=1 releases inside the hide.
+        // The paired baseline of the hidden release at the next message: DXUI_TEST_RELEASE_INSIDE_HIDE=1 releases inside the hide.
         std::array<wchar_t, 4u> inside{};
         const bool insideHide =
-            GetEnvironmentVariableW(L"DXUI_A17_RELEASE_INSIDE_HIDE", inside.data(), static_cast<DWORD>(inside.size())) != 0u && inside[0] == L'1';
+            GetEnvironmentVariableW(L"DXUI_TEST_RELEASE_INSIDE_HIDE", inside.data(), static_cast<DWORD>(inside.size())) != 0u && inside[0] == L'1';
         DxUi::SetHiddenReleaseAtNextMessageForTest(! insideHide);
         const auto restore = wil::scope_exit([] { DxUi::SetHiddenReleaseAtNextMessageForTest(true); });
         body();
@@ -1471,11 +1471,11 @@ struct TransitionCounters
 }
 
 // A hide releases at the WindowHost.HiddenRelease message it posts. The negative control (run alone, by name):
-// DXUI_A17_DROP_HIDDEN_RELEASE=1 removes that message before it is dispatched, so a hide releases nothing.
+// DXUI_TEST_DROP_HIDDEN_RELEASE=1 removes that message before it is dispatched, so a hide releases nothing.
 void DropHiddenReleasesIfAsked(HWND hwnd)
 {
     std::array<wchar_t, 4u> value{};
-    if (GetEnvironmentVariableW(L"DXUI_A17_DROP_HIDDEN_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 0u || value[0] != L'1')
+    if (GetEnvironmentVariableW(L"DXUI_TEST_DROP_HIDDEN_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 0u || value[0] != L'1')
         return;
     const UINT message = DxUi::WndMsg::WindowHostHiddenRelease().value;
     MSG dropped{};
