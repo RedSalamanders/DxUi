@@ -274,11 +274,13 @@ source file do not run at the same time.
       (the worker's runs; seven failed with the glide turned off, the reduced motion one passes either way).
       Measured by it (Debug, WARP, 60 Hz, a move of 76 DIP): half way at 128 ms, landed at 528 ms, overshoot
       1.51 DIP; per glide frame 0 allocations, 0 measure or arrange, 0 whole-view frames, the page never painted.
-      - [ ] Not integrated: with it the existing test `TestTabControlDragRepaintsTheHeaderBandOnly` fails ("page
-        paints 1, whole-region frames 1"). The slot change now starts a motion, and on the embedded host a motion
-        that starts from idle repaints the whole view (the entry "A motion that starts from idle" under "Checks
-        owed across items"). The correction of the host comes first; then the two commits and the conductor's
-        runs. Not run by the worker: the whole suites, `validate.ps1`, the motion core check.
+      - [ ] On this branch since 19 December 2026, after the host's correction (the entry "A motion that starts
+        from idle" under "Checks owed across items"). Without that correction the existing test
+        `TestTabControlDragRepaintsTheHeaderBandOnly` failed with the glide ("page paints 1, whole-region frames
+        1"): the slot change now starts a motion, and on the embedded host a motion begun from idle repainted
+        the whole view. With both, by the host correction's worker: that test and the eight glide tests pass in
+        Debug. The format check and the motion core check pass on the merged commit (the conductor). Not done:
+        the conductor's own runs of the suites (in flight).
   - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5: the tile `StackPanel / Mid
     glide` (18 December 2026), four buttons of which the first is taken out, held at progress 0.5 by a seam of the
     diagnostics builds (`Detail::SetLayoutGlideFrozenForTest`). Receipt:
@@ -827,8 +829,20 @@ source file do not run at the same time.
   header band) without. The wake needs the application's callback and the frame epoch, not the whole region
   (`ControlHost::RequestRegionFrame` does that much). Older than part 2. Not established: the same on a window
   host (its branch of the function was not traced).
-  - [ ] A worker corrects it (launched on 19 December 2026): the wake without the whole region, a test that
-    fails before, and what a window host does.
+  - [ ] Corrected by a worker on 19 December 2026 and on this branch: the wake of the embedded host asks for a
+    frame through `ControlHost::RequestRegionFrame` and marks no region (one line of the host); the
+    accessibility declaration, the timeline's new start and the published wake are as before. New test
+    `TestMotionFromRestRepaintsTheMoverOnly` (embedded host: a `TabControl` selection slide, a `Button` focus
+    fade and a hover fade, each begun from rest): before, each first frame was whole (48,000 of 48,000 pixels, a
+    far control painted); after, 23,600, 6,972 and 6,972 pixels, and a wake whose tick changes nothing paints 0
+    pixels (the worker's numbers). A window host already repainted the mover only: the test
+    `TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost` (suite `Animation`) shows it for a hover fade and a tab
+    slide. The worker's runs: the suites `Embedded`, `Animation`, `Control` and `Accessibility` whole in Debug,
+    the new tests in Release and with the sanitizer. Not done: the conductor's own runs (in flight).
+  - [ ] Seen by the same worker, not corrected: a focus change repaints the whole view by itself
+    (`ControlHost::SetFocusControl` invalidates without naming a control), on a window host too, with or without
+    a focus ring fade. Every Tab key press or click that moves the focus is a whole frame. Not measured beyond
+    the test's one case; older than part 2.
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
   same day; the second is a fault of its test and is corrected, the first waits for a decision.
@@ -1218,8 +1232,8 @@ source file do not run at the same time.
       ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag through the bounds
       change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a drag (no test shows a
       jump); touch and pen reach the same handlers, and no test drives them.
-    - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built on a worker's branch on
-      19 December 2026, not integrated yet (see `W5.5`).
+    - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built and on this branch since
+      19 December 2026; the conductor's runs are in flight (see `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
     - [ ] 4: the picture in a compositor layer (needs `W5.9`).
     - [ ] 5: the keys.
