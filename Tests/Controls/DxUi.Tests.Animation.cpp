@@ -1175,6 +1175,7 @@ void TestGridTickReturnsTrueForSortGlyphTransition()
     grid.SetModel(&model);
     host.SetRoot(std::move(ownedGrid));
     grid.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
+    MarkPaintedForTest(grid); // W5.4: the windowless host paints nothing; a sort set before a first paint lands at once
 
     const uint64_t initialTick = 1'000'000u;
     host.DebugSetAnimationClockForTest(initialTick);
@@ -1206,14 +1207,16 @@ void TestGridTickReturnsTrueForSortGlyphTransition()
     Require(flipMidState.previousAlpha > 0.0f && flipMidState.previousAlpha < 1.0f, "sort glyph direction flip fades out the previous glyph");
     Require(grid.Tick(host, flipTick + 70u), "sort glyph direction flip continues requesting animation ticks mid-transition");
 
-    const GridSortGlyphVisualState settledState = grid.DebugGetSortGlyphVisualState(theme, 0u, flipTick + 200u);
+    // W5.4: spring.micro (150 ms response, critically damped) lands about 220 ms after its start (the 140 ms linear fade
+    // before it settled at 140 ms).
+    const GridSortGlyphVisualState settledState = grid.DebugGetSortGlyphVisualState(theme, 0u, flipTick + 300u);
     Require(! settledState.animating, "completed sort glyph transition stops animating");
     Require(settledState.currentDirection == SortDirection::Descending, "completed sort glyph transition preserves the final descending glyph");
     RequireFloatNear(settledState.currentAlpha, 1.0f, 0.0001f, "completed sort glyph transition leaves the final glyph fully visible");
     RequireFloatNear(settledState.previousAlpha, 0.0f, 0.0001f, "completed sort glyph transition clears the previous glyph");
-    Require(! grid.Tick(host, flipTick + 200u), "completed sort glyph transition stops requesting animation ticks");
+    Require(! grid.Tick(host, flipTick + 300u), "completed sort glyph transition stops requesting animation ticks");
     const uint64_t settledInvalidations = host.DebugGetInvalidateCount();
-    Require(! grid.Tick(host, flipTick + 400u) && host.DebugGetInvalidateCount() == settledInvalidations,
+    Require(! grid.Tick(host, flipTick + 500u) && host.DebugGetInvalidateCount() == settledInvalidations,
             "a settled sort glyph no longer repaints the grid on ticks other animations drive");
 }
 

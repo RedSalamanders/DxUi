@@ -7011,6 +7011,7 @@ public:
 protected:
     void PropagateHost(ControlHost* host) noexcept override;
     void OnHidden() noexcept override;
+    void OnEnabledChanged(bool enabled) noexcept override;
     void OnBoundsChanged() noexcept override;
 
 private:
@@ -7229,8 +7230,10 @@ private:
     mutable wil::com_ptr<IDWriteInlineObject> _cellEllipsis;
     [[nodiscard]] VisibleColumnSpan ComputeVisibleColumnSpan(float clipRightDip) const noexcept;
     [[nodiscard]] bool HasAnimatedVisibleCells() const;
-    [[nodiscard]] GridSortGlyphVisualState ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, uint64_t nowTickMs) const noexcept;
-    [[nodiscard]] float ComputeSortGlyphTransitionProgress(uint64_t nowTickMs) const noexcept;
+    // The sort glyphs of a column at a cross-fade progress (1: at rest, as the sort column rests).
+    [[nodiscard]] GridSortGlyphVisualState ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, float progress) const noexcept;
+    // The sort glyph's cross-fade progress as Paint shows it (W5.4: the motion block's field on the host's clock; 1 at rest).
+    [[nodiscard]] float GetShownSortGlyphProgress(const ControlHost& host) const noexcept;
     [[nodiscard]] std::optional<size_t> ResolveHeaderBusyColumn() const noexcept;
     bool UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
@@ -7501,13 +7504,15 @@ private:
     size_t _debugLastHeaderReorderFromDisplayIndex             = 0u;
     size_t _debugLastHeaderReorderRawTargetDisplayIndex        = 0u;
     size_t _debugLastHeaderReorderNormalizedTargetDisplayIndex = 0u;
-    struct SortGlyphTransitionState final
+    // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, defined in
+    // src/Controls/DxUi.Grid.cpp. Allocated by the first sort change that moves on a host; released once every field rests.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {
-        GridSortSpec from{};
-        GridSortSpec to{};
-        uint64_t startTickMs = 0u;
-        bool active          = false;
-    } _sortGlyphTransition{};
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    Motion& EnsureMotion() noexcept;
 };
 #pragma warning(pop)
 

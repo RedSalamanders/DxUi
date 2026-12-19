@@ -368,6 +368,16 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     the first and the last stop, so at the ends the thumb and the filled part of the track stay in the track, as `Slider`
     holds its own. Under reduced motion it makes no start and one landing, and asks for no tick
     (`Controls.Tests.MenuSliderMotion.h`, suite `Animation`).
+  - `Grid` sort glyph: `spring.micro`, a row of the catalog itself ("Grid sort glyph"). A sort change cross-fades the glyph
+    from the old sort state (column and direction) to the new one by one progress from 0 to 1 in the `Grid`'s motion block,
+    started again from 0 by each change; while it moves the glyph space of both columns stays reserved, and once it lands the
+    header draws exactly the resting sort column. The fade landed after 140 ms on a linear curve before; the critically
+    damped spring lands about 220 ms after the change, without passing its end. The change makes one start; the frames
+    repaint the `Grid` as the frames of its old fade did; under reduced motion, before the first paint, without a host, or
+    when neither state sorts, it lands at once and asks for no tick.
+    The row's allocation clause (no C++ allocation over its frames) is checked in builds whose standard library adds no
+    checked-iterator proxies (Release): a Grid paint constructs strings on every paint, which Debug and sanitizer builds
+    count; the catalog prints the count there instead.
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

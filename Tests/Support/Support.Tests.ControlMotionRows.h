@@ -105,6 +105,10 @@ struct Row final
     // Pixels the pictures frozen at 0 and 1 may differ from the pictures before and after the change by (FrozenPicturesFollow);
     // 0 for every row whose in-flight drawing is its drawing at rest. A row that sets it says why.
     size_t frozenEndSlack = 0u;
+    // The row's control constructs standard containers on every paint, so a Debug or sanitizer build (checked-iterator proxy per
+    // container) counts allocations a Release build does not: the Grid's cell loan and row style. Its allocation clause is
+    // required only where the library adds no proxies (the convention of Embedded.Tests.PerformanceGridDataPaths.h).
+    bool paintConstructsStandardContainers = false;
 };
 
 template <typename T> [[nodiscard]] T& As(Scene& scene) noexcept
@@ -193,6 +197,52 @@ template <bool Increase> DxUi::Control* MakeStepperButton(DxUi::Panel& parent)
     stepper->SetMinimum(0.0);
     stepper->SetMaximum(0.0);
     return Increase ? static_cast<DxUi::Control*>(&stepper->IncrementButton()) : static_cast<DxUi::Control*>(&stepper->DecrementButton());
+}
+
+// The Grid's rows (W5.4, second slice): one column whose header the row's change marks, over one text row. The model lives
+// for the whole program (the catalog builds a Grid per row and theme).
+class CatalogGridModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t /*columnIndex*/) const override
+    {
+        DxUi::GridColumnDesc column;
+        column.id       = L"name";
+        column.title    = L"Name";
+        column.widthDip = 140.0f;
+        return column;
+    }
+    void GetCellData(size_t /*rowIndex*/, size_t /*columnIndex*/, DxUi::GridCellData& outCell) const override
+    {
+        outCell.kind = DxUi::GridCellKind::Text;
+        outCell.text = L"Motion";
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId == 0u ? std::optional<size_t>(0u) : std::nullopt;
+    }
+};
+
+inline DxUi::Control* MakeCatalogGrid(DxUi::Panel& parent)
+{
+    static CatalogGridModel model;
+    auto* const grid = parent.AddChild<DxUi::Grid>();
+    grid->SetModel(&model);
+    return grid;
+}
+
+// The sort glyph's cross-fade: the column sorted ascending, then no longer sorted (the glyph fades in, then out).
+inline void SortColumn(Scene& scene, bool on)
+{
+    As<DxUi::Grid>(scene).SetSortSpec({0u, on ? DxUi::SortDirection::Ascending : DxUi::SortDirection::None});
 }
 
 inline DxUi::Control* MakeFocusableSwatch(DxUi::Panel& parent)
@@ -419,6 +469,8 @@ constexpr std::array kRows{
 },
         KeyboardModality,
         Focus},
+    // W5.4, the second slice: the Grid's sort glyph cross-fades under spring.micro (it ran its own 140 ms linear fade before).
+    Row{"Grid sort glyph", MotionToken::SpringMicro, MakeCatalogGrid, None, SortColumn, 1u, CatalogTheme::Light, 0u, true},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)
@@ -599,7 +651,16 @@ inline bool RunRow(const Row& row, Scene& scene)
         row.apply(scene, false);
         Settle(scene, 1'000u);
     }
-    require(! scene.port->CountsAllocations() || allocated == 0u, "0 allocations over the row's frames");
+#if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
+    constexpr bool kLibraryAddsNoProxies = true;
+#else
+    constexpr bool kLibraryAddsNoProxies = false;
+#endif
+    if (row.paintConstructsStandardContainers && ! kLibraryAddsNoProxies)
+        std::cout << "  " << row.name << ": allocation clause not checked here (checked-iterator proxies of the paint's containers), counted " << allocated
+                  << '\n';
+    else
+        require(! scene.port->CountsAllocations() || allocated == 0u, "0 allocations over the row's frames");
 
     // Reduced motion: the change lands at once, with no start and no tick.
     SetReducedMotion(scene, true);

@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
 #include "DxUi.ScrollMotion.h"
@@ -995,8 +996,6 @@ struct GroupLayoutView
 {
     return lhs.size() == rhs.size() && std::equal(lhs.begin(), lhs.end(), rhs.begin());
 }
-
-constexpr uint64_t kSortGlyphTransitionDurationMs = 140u;
 
 [[nodiscard]] D2D1_COLOR_F WithOpacity(const D2D1_COLOR_F& color, float opacity) noexcept
 {
@@ -1990,6 +1989,36 @@ void Grid::ReleaseCellTextResources() noexcept
     ++_cellDataReleases; // a use in progress (GridCellDataLoan) then ends without giving its buffers back
 }
 
+// The Grid's motion (W5.4): the sort glyph's cross-fade progress from `sortFrom` (0) to `sortTo` (1) under spring.micro, a
+// critically damped spring that never passes 1. The block is released once the progress rests.
+struct Grid::Motion final
+{
+    Detail::AnimatedFloat sortGlyph{1.0f, Detail::MotionToken::SpringMicro};
+    GridSortSpec sortFrom{};
+    GridSortSpec sortTo{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(sortGlyph);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(sortGlyph);
+    }
+};
+
+void Grid::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+Grid::Motion& Grid::EnsureMotion() noexcept
+{
+    // The first motion allocates the block, the glyph at rest on the sort column (allocation failure is fatal).
+    static_cast<void>(Detail::EnsureMotionBlock(_motion));
+    return *_motion;
+}
+
 void Grid::PropagateHost(ControlHost* host) noexcept
 {
     // The layouts and the ellipsis belong to the host whose text formats built them: a grid removed from it, or moved to
@@ -2008,8 +2037,12 @@ void Grid::PropagateHost(ControlHost* host) noexcept
             _rowState->pulseDueMs   = 0u;
             _rowState->placeholderRowRects.clear();
         }
+        // W5.4: a motion in flight lands where it goes (no host ticks it there); its block goes at the next tick.
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     }
     Control::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Grid::OnHidden() noexcept
@@ -2019,6 +2052,15 @@ void Grid::OnHidden() noexcept
     ReleaseCellTextResources();
     CancelRowWant(); // W10.3: a hidden Grid wants no rows; shown again, its next paint asks for them
     Control::OnHidden();
+}
+
+void Grid::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled Grid (W5.4): the sort glyph lands, and its block goes at the next tick.
+    if (! enabled && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Grid::CancelRowWant() const noexcept
@@ -2282,22 +2324,34 @@ void Grid::SetHeaderBusyColumn(std::optional<size_t> columnIndex) noexcept
 void Grid::SetSortSpec(const GridSortSpec& sortSpec) noexcept
 {
     const GridSortSpec previousSortSpec = _sortSpec;
-    // The glyph cross-fades on its host's animation clock; with no host nothing ticks it, so it moves at once.
+    // The glyph cross-fades from the old sort state to the new one under spring.micro (W5.4): one progress from 0 to 1 in the
+    // motion block, started again from 0 by each change. With no host, before the first paint, disabled, hidden or under
+    // reduced motion it lands at once (one landing, no tick).
     Assign(_sortSpec,
            sortSpec,
            Affects::Paint,
            [this, previousSortSpec, sortSpec]() noexcept
     {
-        const ControlHost* const host = GetHost();
-        if ((previousSortSpec.direction == SortDirection::None && sortSpec.direction == SortDirection::None) || ! host)
+        if (previousSortSpec.direction == SortDirection::None && sortSpec.direction == SortDirection::None)
         {
-            _sortGlyphTransition = {};
+            if (_motion)
+                _motion->sortGlyph.Snap(1.0f);
+            Detail::ReleaseMotionAtNextTick(*this, _motion);
             return;
         }
-        _sortGlyphTransition.from        = previousSortSpec;
-        _sortGlyphTransition.to          = sortSpec;
-        _sortGlyphTransition.startTickMs = host->GetAnimationTickMs();
-        _sortGlyphTransition.active      = true;
+        const bool land = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+        if (land && ! _motion)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            return;
+        }
+        Motion& motion  = EnsureMotion();
+        motion.sortFrom = previousSortSpec;
+        motion.sortTo   = sortSpec;
+        motion.sortGlyph.Snap(0.0f);
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        static_cast<void>(Detail::MoveAnimated(*this, motion.sortGlyph, 1.0f, Detail::MotionToken::SpringMicro, land, Affects::None));
+        Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
     });
 }
 
@@ -3843,7 +3897,9 @@ bool Grid::DebugGetCellVisualState(const ThemePalette& theme, size_t rowIndex, s
 
 GridSortGlyphVisualState Grid::DebugGetSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, uint64_t nowTickMs) const noexcept
 {
-    return ResolveSortGlyphVisualState(theme, columnIndex, nowTickMs);
+    // The glyph's progress on the animation clock at nowTickMs (W5.4: the motion block's field; 1 at rest).
+    const float progress = (! _motion || _motion->sortGlyph.IsAtRest()) ? 1.0f : _motion->sortGlyph.Sample(Detail::AnimationClockUs(nowTickMs)).value;
+    return ResolveSortGlyphVisualState(theme, columnIndex, progress);
 }
 
 GridScrollbarVisualState Grid::DebugGetScrollbarVisualState(const ThemePalette& theme) const noexcept
@@ -5335,6 +5391,7 @@ void Grid::Paint(ControlHost& host) const
         }
         const bool reducedMotion                     = theme.reducedMotion;
         const uint64_t animationTickMs               = reducedMotion ? 0u : host.GetAnimationTickMs();
+        const float sortGlyphProgress                = GetShownSortGlyphProgress(host); // W5.4: its own wake, no frame request
         bool needsAnimation                          = false;
         const std::optional<size_t> busyHeaderColumn = ResolveHeaderBusyColumn();
         const VisibleColumnSpan visibleColumns       = ComputeVisibleColumnSpan(bodyRect.right);
@@ -5397,12 +5454,11 @@ void Grid::Paint(ControlHost& host) const
             {
                 continue;
             }
-            const GridColumnDesc& column = *columnDesc;
-            const GridSortGlyphVisualState sortGlyphState =
-                ResolveSortGlyphVisualState(theme, columnIndex, reducedMotion ? _sortGlyphTransition.startTickMs : animationTickMs);
-            const bool drawBusyGlyph = busyHeaderColumn && busyHeaderColumn.value() == columnIndex;
-            float titleLeft          = visibleCellRect.left + 8.0f;
-            float titleRight         = visibleCellRect.right - 8.0f;
+            const GridColumnDesc& column                  = *columnDesc;
+            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(theme, columnIndex, sortGlyphProgress);
+            const bool drawBusyGlyph                      = busyHeaderColumn && busyHeaderColumn.value() == columnIndex;
+            float titleLeft                               = visibleCellRect.left + 8.0f;
+            float titleRight                              = visibleCellRect.right - 8.0f;
             if (sortGlyphState.reservesSpace)
             {
                 if (IsRightToLeft())
@@ -5447,19 +5503,20 @@ void Grid::Paint(ControlHost& host) const
                                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                                  false);
             }
+            // A glyph fading in or out draws an in-between colour: one of the paint's transition brushes (W5.4), never a
+            // keyed brush per frame.
+            const TransitionBrushScope transition(host, sortGlyphState.animating, TransitionBrushScope::NotedColors{});
             if (sortGlyphState.previousAlpha > 0.0f)
             {
-                DrawSortGlyph(
-                    host, visibleCellRect, sortGlyphState.previousDirection, WithOpacity(headerStyle.sortGlyph, sortGlyphState.previousAlpha), IsRightToLeft());
+                const D2D1_COLOR_F shown = WithOpacity(headerStyle.sortGlyph, sortGlyphState.previousAlpha);
+                Detail::NoteMovingColor(shown, headerStyle.sortGlyph);
+                DrawSortGlyph(host, visibleCellRect, sortGlyphState.previousDirection, shown, IsRightToLeft());
             }
             if (sortGlyphState.currentAlpha > 0.0f)
             {
-                DrawSortGlyph(
-                    host, visibleCellRect, sortGlyphState.currentDirection, WithOpacity(headerStyle.sortGlyph, sortGlyphState.currentAlpha), IsRightToLeft());
-            }
-            if (sortGlyphState.animating)
-            {
-                needsAnimation = true;
+                const D2D1_COLOR_F shown = WithOpacity(headerStyle.sortGlyph, sortGlyphState.currentAlpha);
+                Detail::NoteMovingColor(shown, headerStyle.sortGlyph);
+                DrawSortGlyph(host, visibleCellRect, sortGlyphState.currentDirection, shown, IsRightToLeft());
             }
         }
         dc->PopAxisAlignedClip();
@@ -6011,7 +6068,7 @@ void Grid::Paint(ControlHost& host) const
         // (HasAnimatedVisibleCells) only when no paint or tick has found the answer. A scroll of the Grid or of its viewport is a
         // whole paint, which sets the flag afresh, so a region paint can never take an animated cell out of view.
         // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
-        // found (spinners, busy header, sort glyph) goes on.
+        // found (spinners, busy header) goes on; the sort glyph moves in the motion block, which asks its own wakes (W5.4).
         if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))
         {
             // Spinners and busy headers loop (W3.4): an unseen Grid asks for no frames; the frame that shows it catches up.
@@ -6242,9 +6299,12 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
 
 void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // What the last Tick found looping (spinners, busy headers, the sort glyph), and the scrollbar transitions' settle time.
+    // What the last Tick found looping (spinners, busy headers), the motion block's fields (W5.4: the sort glyph), and the
+    // scrollbar transitions' settle time.
     loop         = _motionLooping && ! host.GetTheme().reducedMotion;
     settleTickMs = 0u;
+    if (_motion)
+        _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
     if (host.GetTheme().reducedMotion)
         return;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
@@ -6282,6 +6342,16 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent())
             return false;
     }
+    // W5.4: the motion block's fields (the sort glyph) advance in one call, which repaints the Grid on a frame where one moves
+    // and asks their next wake; under reduced motion they land. Once every field rests the block goes.
+    bool fieldsMoving = false;
+    if (_motion)
+    {
+        fieldsMoving = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+        if (! guard.IsCurrent())
+            return false;
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    }
     if (host.GetTheme().reducedMotion)
     {
         return false;
@@ -6294,27 +6364,20 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    _animatedVisibleCells         = animatedVisibleCells;
-    const bool sortGlyphAnimating = _sortGlyphTransition.active && ComputeSortGlyphTransitionProgress(nowTickMs) < 1.0f;
-    const bool headerBusy         = ResolveHeaderBusyColumn().has_value();
+    _animatedVisibleCells = animatedVisibleCells;
+    const bool headerBusy = ResolveHeaderBusyColumn().has_value();
     if (! guard.IsCurrent())
     {
         return false;
     }
-    const bool ticking   = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
-    const bool needsTick = ticking || scrollMoving;
-    // Spinners, busy headers and the sort glyph loop; the scrollbars are transitions (StateMotion, W3.4).
-    _motionLooping = headerBusy || animatedVisibleCells || sortGlyphAnimating;
-    // Spinners, busy headers, the sort glyph and scrollbar transitions paint from the tick time. A sort glyph that
-    // settles on this tick still needs its final frame, and this is the last tick the host issues for it.
-    if (ticking || _sortGlyphTransition.active)
+    const bool ticking   = headerBusy || animatedVisibleCells || verticalScrollbarAnimating || horizontalScrollbarAnimating;
+    const bool needsTick = ticking || scrollMoving || fieldsMoving;
+    // Spinners and busy headers loop; the scrollbars are transitions (StateMotion, W3.4).
+    _motionLooping = headerBusy || animatedVisibleCells;
+    // Spinners, busy headers and scrollbar transitions paint from the tick time.
+    if (ticking)
     {
         Invalidate(host);
-    }
-    if (! sortGlyphAnimating)
-    {
-        // A settled glyph paints like the resting sort column, so ticks other animations drive stop repainting it.
-        _sortGlyphTransition.active = false;
     }
     return needsTick;
 }
@@ -6424,22 +6487,19 @@ bool Grid::HasAnimatedVisibleCells() const
     }
 }
 
-float Grid::ComputeSortGlyphTransitionProgress(uint64_t nowTickMs) const noexcept
+float Grid::GetShownSortGlyphProgress(const ControlHost& host) const noexcept
 {
-    if (! _sortGlyphTransition.active)
-    {
+    if (! _motion || _motion->sortGlyph.IsAtRest())
         return 1.0f;
-    }
-
-    const uint64_t elapsedMs = ElapsedTickMs(_sortGlyphTransition.startTickMs, nowTickMs);
-    return std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(kSortGlyphTransitionDurationMs), 0.0f, 1.0f);
+    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->sortGlyph));
 }
 
-GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, uint64_t nowTickMs) const noexcept
+GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, float progress) const noexcept
 {
     GridSortGlyphVisualState state{};
     const bool currentColumnMatches = _sortSpec.direction != SortDirection::None && _sortSpec.columnIndex == columnIndex;
-    const float progress            = (_sortGlyphTransition.active && ! theme.reducedMotion) ? ComputeSortGlyphTransitionProgress(nowTickMs) : 1.0f;
+    if (! _motion || theme.reducedMotion)
+        progress = 1.0f;
     if (progress >= 1.0f)
     {
         // A settled or suppressed transition paints, and reserves title space, exactly like the resting sort column.
@@ -6452,18 +6512,21 @@ GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& t
         return state;
     }
 
-    const bool previousColumnMatches = _sortGlyphTransition.from.direction != SortDirection::None && _sortGlyphTransition.from.columnIndex == columnIndex;
-    const bool targetColumnMatches   = _sortGlyphTransition.to.direction != SortDirection::None && _sortGlyphTransition.to.columnIndex == columnIndex;
+    progress                         = Detail::ClampProgress(progress);
+    const GridSortSpec& from         = _motion->sortFrom;
+    const GridSortSpec& to           = _motion->sortTo;
+    const bool previousColumnMatches = from.direction != SortDirection::None && from.columnIndex == columnIndex;
+    const bool targetColumnMatches   = to.direction != SortDirection::None && to.columnIndex == columnIndex;
     state.reservesSpace              = previousColumnMatches || targetColumnMatches;
     state.animating                  = true;
     if (previousColumnMatches)
     {
-        state.previousDirection = _sortGlyphTransition.from.direction;
+        state.previousDirection = from.direction;
         state.previousAlpha     = 1.0f - progress;
     }
     if (targetColumnMatches)
     {
-        state.currentDirection = _sortGlyphTransition.to.direction;
+        state.currentDirection = to.direction;
         state.currentAlpha     = progress;
     }
     return state;
@@ -6886,7 +6949,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
             const GridColumnDesc& column     = *cachedColumn;
             const D2D1_RECT_F headerBounds   = D2D1::RectF(GetBounds().left, GetBounds().top, contentRect.right, GetBounds().top + _headerHeightDip);
             const D2D1_RECT_F headerClipRect = ClipRectToRect(hit.rectDip, headerBounds);
-            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, host.GetAnimationTickMs());
+            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, GetShownSortGlyphProgress(host));
             float titleRight                              = headerClipRect.right - 8.0f;
             if (sortGlyphState.reservesSpace)
             {

@@ -129,20 +129,6 @@
     },
     {
       "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "kSortGlyphTransitionDurationMs",
-      "identifier": "kSortGlyphTransitionDurationMs",
-      "kind": "T",
-      "reason": "later slice: Grid sort glyph (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "Grid",
-      "identifier": "_sortGlyphTransition",
-      "kind": "T",
-      "reason": "later slice: Grid sort glyph (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
       "symbol": "Grid",
       "identifier": "_verticalScrollbarAnimation",
       "kind": "T",
@@ -154,13 +140,6 @@
       "identifier": "_horizontalScrollbarAnimation",
       "kind": "T",
       "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Grid",
-      "identifier": "_sortGlyphTransition",
-      "kind": "T",
-      "reason": "later slice: Grid sort glyph (spring.micro)"
     },
     {
       "file": "include/DxUi/DxUi.h",
