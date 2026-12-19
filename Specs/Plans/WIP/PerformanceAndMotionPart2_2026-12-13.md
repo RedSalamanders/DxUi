@@ -232,6 +232,24 @@ source file do not run at the same time.
       below names looks that do not exist; the worker moves the frame and reports what the row would need. The
       suite `NativeTextInput` takes the focus and is owed for a change of the `TextField` (with the developer's
       agreement).
+      - The `TextField` part came back built and not committed (19 December 2026): one progress for the hover
+        and one for the focus under `spring.micro`; border and fill move between their two resting looks, the
+        accent bar fades by its opacity; in High Contrast the focus look lands at once, as the `Button`'s; the
+        control grows by 8 bytes at rest. Two rows of the catalog pass in Debug and in Release (51 rows, 0
+        failed; seen failing on the library before the change). Not run by that worker: the sanitizer, the
+        suites `Theme`, `Control` and `Embedded`. The `ComboBox` field and the `TagPicker` frame were not
+        started.
+      - What stopped it: the gate "`FX1` read-only ticks nothing on the window host"
+        (`TestFrameScheduleGatesOnWindowFixtures`). The first step of the fixture's read-only phase changes the
+        focus, and a focus change now ticks for about 220 ms on the field that loses it and on the one that
+        gains it. Decided by the conductor: the gate keeps its meaning and its number (a read-only field at
+        rest ticks nothing); the fixture makes the focus change in a step of its own before the phase, as its
+        warm phase already does for the editable field; what the focus change costs is stated in the
+        specification. Five older tests of the caret clock and of the frame schedule met the same fact and were
+        adapted by that worker (two let the look land first, three run in High Contrast).
+      - [ ] A second worker finishes it (launched on 19 December 2026): the fixture, the five tests looked at
+        again, one new test (after a blur the schedule empties when the look lands, and the timeline starts
+        anew then), the proof not yet run, the commit. Then the `ComboBox` field and the `TagPicker` frame.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
