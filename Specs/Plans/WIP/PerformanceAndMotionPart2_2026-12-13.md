@@ -1080,12 +1080,13 @@ source file do not run at the same time.
           surfaces): 15,962,112 B with the call, 18,845,696 B without. On `FX13`, nothing measurable.
         - A call that spares what was used in the last 1, 5 or 30 s does not remove the growth: a window left
           idle longer than that before its hide grows as today.
-      - [ ] Built on the branch `pm2/unseen-trim-clear` (`2018693de`), NOT on this branch: the unseen trim
-        without the Direct2D clear. The six spells of each test then leave 503,808 B once and nothing after;
-        the tests require every show within 1 MiB of the level before the first spell and count no clear. It
-        loses what the clear returned while unseen, the 2,883,584 B above on a rich scene (bounded in
-        principle by the 32 MiB texture cap), so the choice goes to the developer: asked on 19 December 2026,
-        not answered yet.
+      - [ ] Decided by the developer on 20 December 2026: "Drop the clear". The unseen trim without the
+        Direct2D clear, built by that worker (`2018693de`), is on this branch since that day (`318ce6554`).
+        The six spells of each test then leave 503,808 B once and nothing after; the tests require every
+        show within 1 MiB of the level before the first spell and count no clear. It loses what the clear
+        returned while unseen, the 2,883,584 B above on a rich scene (bounded in principle by the 32 MiB
+        texture cap): the two numbers the developer was given. The specification, the hosting guide and the
+        fragment say so. Not done: the conductor's runs on this branch (queued).
         - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
           the suites `WindowHost` and `Rendering` whole in Debug; the 25 video memory tests but the message
           orders one in Release; both tests seen failing on the unchanged library with the new bound.
@@ -1218,8 +1219,30 @@ source file do not run at the same time.
     control, and then hands it to the control under the pointer again in its own dispatch. A window host hands
     it once (through `UpdateHover` alone). Seen in part 1's `FX9` receipt: a `Grid` hover step asks its model
     two hover queries on the embedded host.
-  - [ ] A worker is on it (launched on 19 December 2026): the counts on both hosts first, then one delivery per
-    move with a truthful return value.
+  - [ ] Corrected by a worker and on this branch since 20 December 2026 (`7a9a7f7b4`): `ControlHost::UpdateHover`
+    returns whether the hovered control handled the move, and `DispatchPointer` reports that result for a move
+    with nothing captured instead of handing the move over again. Its return value keeps its meaning (a control
+    handled the move). A captured control, and a control another contact holds (the move is consumed and returns
+    true), are unchanged.
+    - The counts, by one scenario both hosts run (a control that handles its moves, one that declines them, a
+      disabled one): entering, over and leaving a control, 2 moves heard on the embedded host before and 1
+      after, 1 on a window host; over nothing or over a disabled control, 0 on both; captured, 1 on both.
+    - One case changed beside the count: when a hover callback changes the tree, the embedded host handed the
+      move to the control then under the pointer; it now hands none, as a window host does, and the next move
+      reaches that control.
+    - The `FX9` hover gate (`TestFx9GridHoverRepaintsOnlyItsRows`) now allows one hovered-cell query per move
+      where it allowed two: a hover step asks its model for 11 cells, 12 before. The `FX9` receipts in the
+      repository still hold the older figure; not recorded again.
+    - Not changed and not tested: during the hover's delivery the embedded host has not yet marked its contact
+      as dispatched, which a window host does for its whole message (it matters for press ownership, a menu
+      loop started from a move handler and contact moves). A move on a control another contact holds was read
+      in the code; no test covers it.
+    - The worker's runs: its two tests (`TestPointerHitEmbeddedMoveReachesItsControlOnce`, seen failing on the
+      library before the change; `TestPointerHitWindowMoveReachesItsControlOnce`, the reference) and the hover
+      gate in Debug, in Release and with the sanitizer; `Embedded`, `Control`, `Grid`, `Tree`, `Animation`,
+      `Accessibility`, `WindowHost` and `Rendering` whole in Debug; 19 suites whole in Debug after its
+      formatting.
+    - [ ] Not done: the conductor's runs on this branch (queued).
 - [ ] UI Automation raises no bounds-changed event for rich elements: a move of a `RichTextEditor` by a transform
   or a scroll raises the event for the control's own fragment and the password reveal button only, not for its
   semantic and annotation elements, so a client that keeps their rectangles is not told (they are right when
