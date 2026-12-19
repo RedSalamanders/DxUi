@@ -154,8 +154,17 @@ source file do not run at the same time.
         (they ask that the shown position is below its target right after a press, which a spring that has just
         started gives). One run is to be asked of the developer. Not done either: the conductor's own run of the
         suites `Animation` and `Control` on this branch.
-    Slice two, second half, started on 19 December 2026 (a worker is on it): the scrollbar hot color, the `Tree`
-    expander chevron, the `Grid` sort glyph, the spinner and the marquee.
+    Slice two, second half, started on 19 December 2026: the scrollbar hot color, the `Tree` expander chevron,
+    the `Grid` sort glyph, the spinner and the marquee.
+    - [ ] The `Grid` sort glyph (`spring.micro`): coded, not committed. A first worker moved the 140 ms linear
+      cross-fade onto one animated scalar of a motion block the `Grid` holds only while it moves, and stopped at
+      its budget: by its report the new catalog row "Grid sort glyph" passes in Release (it failed on the old
+      code), and in Debug one clause fails, "0 allocations over the row's frames", cause not found. Its working
+      diff is kept, and a second worker finishes the point from it (find the allocation by a trace, correct it,
+      the whole gate, one commit). Nothing of it is on this branch and the conductor has run nothing of it.
+    - [ ] The scrollbar hot color, the spinner and the marquee, the `Tree` expander chevron: not started. They wait
+      for the sort glyph, whose traps they share (a change before the first paint lands at once; a disabled
+      control must land its values; an in-between colour must be one of the paint's transition brushes).
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
     - `Tree` expander chevron (`spring.control`; the `Tree` still calls `EvaluateEasing`), hover and selection
       highlight (`spring.micro`), reorder drop glide (`spring.spatial`).
