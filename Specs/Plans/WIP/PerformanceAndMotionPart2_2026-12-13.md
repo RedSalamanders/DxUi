@@ -806,9 +806,20 @@ source file do not run at the same time.
   compiler's: about 4.5 to 6 s a row); and once, in Debug with 47 rows, the Light test was ended at 300 s two
   rows from its end, no check having failed. A test ended so ends the program: the 150 tests registered after
   it did not run. The catalog has 49 rows now and gains rows with every control given motion.
-  - [ ] A worker is on it (launched on 19 December 2026): where a row's time goes, a cut where one is plainly
-    safe, and each theme's test split by row so that no part comes near the limit, with a check that every
-    row still runs once. The limit itself is not raised.
+  - [x] Split by a worker and on this branch (19 December 2026): each theme runs in four tests
+    (`TestControlMotionCatalogOnWindowHostLight1of4` and its eleven siblings), a row belonging to the part of
+    its index in the catalog modulo four, so a new row needs no edit. Every check of every row runs as before
+    on a real window host. `TestControlMotionCatalogOnWindowHostPartsCoverEveryRowOnce` makes no window and
+    fails when a theme's parts miss a row or hold one twice (seen failing with one part's modulus altered).
+    The limit is not raised. Test code, one passage in `Specs/Testing/Testing_Validation.md` and a fragment.
+    - Where a row's time goes (measured by the worker, not kept in the code): 85 to 97% is the wait for the
+      swap chain's frame credit, about 5 ms a frame over 605 to 866 frames a row; making and showing the
+      window costs about 10 ms. Nothing was cut: that wait is what makes the frame a paced frame of the host.
+    - The worker's runs, suite `Animation` whole: the twelve parts took 38 to 80 s in Debug, 33 to 59 s in
+      Release and 39 to 74 s with the sanitizer (48, 47 and 47 rows in Light, Dark and High Contrast).
+    - Not looked for: a few rows spend 2 to 4 s of a Debug run in the message drain (`Grid` sort glyph, the
+      `PageIndicator` and `TabControl` focus rings).
+    - [ ] Not done: the conductor's own run of the suite `Animation` with the split (queued).
   - [x] The suite `Animation` whole in Debug on this branch: it passed in the conductor's next round
     (`b03c0ade1`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
     and 172 s in Release. So the tests registered after them, which the stopped run had not reached, ran in
