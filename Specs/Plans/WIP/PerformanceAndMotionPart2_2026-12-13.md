@@ -750,10 +750,20 @@ source file do not run at the same time.
   - [ ] The correction is on this branch only; `main` still has the fault. Decided by the developer on 19 December
     2026 ("Yes, own PR"): it goes to `main` in a pull request of its own, ahead of the rest of part 2. Its branch,
     `ej/dxui-hidden-release-crash-20261219`, is cut from `main` and holds the correction's nine commits alone; the
-    files they touch are then identical to this branch's. To do: its proof (the whole validation, `WindowHost` in
-    Debug, in Release and under the sanitizer), a Release comparison with `main` of what a hidden window gives
-    back on this machine (pull request 409 measured that on another Radeon), the push and the pull request. The
-    merge is the developer's. This plan's text stays on the part 2 branch: that pull request does not touch it.
+    files they touch are then identical to this branch's. Pushed on 19 December 2026 at `9598f7625` as pull request
+    415. This plan's text stays on the part 2 branch: that pull request does not touch it. To do: the merge, which
+    is the developer's; then `main` merged into this branch.
+    - The conductor's proof at `9598f7625`: `format.ps1 -Check`, the whole `validate.ps1`, the changelog check and
+      the documentation tests pass; `WindowHost`, `Rendering` and `Control` pass whole in Debug; `WindowHost`
+      passes whole under the sanitizer. In Release `WindowHost` stops at
+      `TestVideoMemoryMessageOrdersPresentWholeFrames` (the entry below; the same test fails on `main`): the 183
+      tests before it pass, the two new tests, the fuzz test and the restore test among them, and the 193 tests
+      registered after it pass when run by name.
+    - The comparison with `main` is in the entry below: both Release failures are on `main` on this machine, so
+      the pull request brings neither.
+    - `main` moved to `f5e4dca68` while the proof ran (three pull requests on rich text). The branch stays cut
+      from `1bf93a1ac`; it merges with the new `main` without conflict (two files touched by both), and the merged
+      result is left to the hosted checks. Not run by the conductor: any suite on that merged result.
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
   same day; the second is a fault of its test and is corrected, the first waits for a decision.
