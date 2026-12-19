@@ -1994,6 +1994,14 @@ visible cells only when no paint or tick has found the answer yet. A whole paint
 starts a text generation, sweeps and counts the animated cells as before. The frame verifier's reference paint and its
 repaint of a differing frame do none of this bookkeeping, whatever they cover.
 
+The header draws in this order: its fill, then each column header's fill, separator and title, then the line along its
+bottom edge (the Grid surface's header border, one hairline of the Grid's hairline width at the header's snapped bottom
+edge, over the whole header width). The line comes last, so it shows under every column header and beyond the last
+column, whatever fill a column header takes (plain, hovered, pressed, being dragged or being resized); the vertical
+separators between column headers end at it. It moves nothing: the header's height, the first row's top, the hit areas and
+the UI Automation rectangles do not depend on it. A paint whose clip misses the header draws none of it, the line included,
+and a paint of the region of one column header leaves the line whole.
+
 Rows have one height, so a row's top is its index less the rows of collapsed groups before it, times the row height,
 plus the group headers above it: the copy keeps the collapsed rows before each group, and a top, a visible ordinal and
 the row at an ordinal are binary searches over the groups. The vertical arithmetic (a row's top, the body height, the
