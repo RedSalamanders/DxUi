@@ -7724,9 +7724,8 @@ void ControlHost::CommitPendingCompositionContent() noexcept
 }
 
 // The thread's shared native device stack is DxUi's own device: nothing of an application lives on it. It is trimmed only
-// when no native host of the thread holds a swap chain (every window minimized, hidden or closed), so a visible host or an
-// open popup never loses Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references
-// and survives; ClearResources releases only what nothing references.
+// when no native host of the thread holds a swap chain (every window minimized, hidden or closed). It flushes and trims the
+// Direct3D device and keeps Direct2D's caches (TrimNativeDeviceStack).
 bool ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
 {
     const DWORD thread = GetCurrentThreadId();
@@ -7749,10 +7748,14 @@ namespace
 void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept;
 }
 
-// Product code: the unseen path above. The parts are tests-only (TrimNativeDeviceStackSteps).
+// Product code: the unseen path above. The parts are tests-only (TrimNativeDeviceStackSteps). The trim makes no Direct2D
+// ClearResources: on the AMD Radeon measured, every ClearResources followed by the next shown frame left 2,097,152 B of video
+// memory (and as much private memory) on the device until it was released, so a window hidden and shown again grew without
+// end; what the clear returned while unseen was at most 2,883,584 B, on a scene that filled Direct2D's caches (Rendering_Win32Host.md,
+// "Video memory").
 void TrimNativeDeviceStack() noexcept
 {
-    TrimNativeDeviceStackParts(true, true, true);
+    TrimNativeDeviceStackParts(false, true, true);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS

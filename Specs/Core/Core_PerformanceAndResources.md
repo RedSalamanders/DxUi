@@ -470,7 +470,7 @@ snapshot, delta and receipt.
   ([control object allocation](#control-object-allocation)). The [video memory](#video-memory) counters (`W9.2`):
   `swapChainsReleasedUnseen` counts the native swap chains released because their window was minimized or hidden;
   `deviceTrims` counts `IDXGIDevice3::Trim` calls on DxUi's own native device stack; `direct2dClears` counts
-  `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
+  `ID2D1Device::ClearResources` calls (`GraphicsDevice::ClearCachedResources`; the native stack's unseen trim makes none);
   `immediateContextFlushes` counts each `Flush` DxUi issues on a D3D11 immediate context it owns (a `ClearState` goes with it,
   except for the `Flush` that submits a released chain's destruction where the trim is skipped). An
   embedded view never adds to `deviceTrims` or `immediateContextFlushes`. `pageSnapshotBytes` counts the pixel bytes of
@@ -2196,7 +2196,7 @@ What is released when, and what coming back costs (plan item `W9.2`; behaviour i
 | Moment | Released | Coming back |
 | --- | --- | --- |
 | A native window minimized or hidden (a hidden one at the next message it receives after the hide; destroyed while shown, at its detach) | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content; the chain's destruction is submitted by a `Flush` of DxUi's own immediate context straight after the release | at the restore or show: one swap-chain creation and a whole frame. A hidden window kept its chain before W9.2, so an application that hides and shows a window often now pays that creation and frame on every show (measured in the receipt) |
-| The last native host of the thread minimized or hidden, or the last one holding a chain closed while another is minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
+| The last native host of the thread minimized or hidden, or the last one holding a chain closed while another is minimized or hidden | the driver's trimmable allocations on DxUi's own stack (`Trim`); Direct2D's caches stay (no `ClearResources`: on the AMD Radeon measured each one left 2,097,152 B behind) | nothing to create again: the next frame finds Direct2D's caches |
 | A hidden or zero-extent embedded view | its surface (`surfaceBytes` 0) | at the next visible preparation |
 | `GraphicsDevice::ClearCachedResources()` | Direct2D's unreferenced cached resources on DxUi's Direct2D device of the pool | at the next preparation that needs them |
 
@@ -2206,10 +2206,11 @@ return and what the next frame would then cost. Direct2D's texture caches on a t
 32 MiB, shared by every native host and popup of that thread. In `CompositionSwapChain` mode the compositor may still
 hold a released chain, so its memory can stay allocated until the window's next show (measured once: 10,485,760 B kept
 by a 1080p window in Release on an AMD Radeon); the mode promises no growth while unseen and, after the show, the
-level before the hide plus what the trim leaves ([contract](../Rendering/Rendering_Win32Host.md#video-memory)). On that
-Radeon every trim's `ClearResources` followed by a frame leaves 2,097,152 B on the device until the device is released
-(held below the Direct3D 11 runtime: no live object count grows), so repeated hides or minimizes add up there, in both
-modes. The `G13` minimized line (`<= 8 MiB` local video memory) is judged on a native window on hardware, in
+level before the first hide plus a one-time step ([contract](../Rendering/Rendering_Win32Host.md#video-memory)). On that
+Radeon every `ID2D1Device::ClearResources` of the native stack followed by a shown frame left 2,097,152 B on the device
+until the device was released (held below the Direct3D 11 runtime: no live object count grows), so repeated hides or
+minimizes added up in both modes while the trim made that call; it no longer does, and gives up what the clear returned
+while unseen (2,883,584 B on a 1080p scene that fills Direct2D's caches, nothing measurable on FX13). The `G13` minimized line (`<= 8 MiB` local video memory) is judged on a native window on hardware, in
 `HwndSwapChain` and in `CompositionSwapChain` mode (the receipt's 9,150,464 B was read in both), and is not met there: a D3D11 device that has presented keeps a driver-dependent
 floor of local video memory while it lives (on the hardware measured above the line on its own), so a minimized window
 reads above the line although its chain is returned; the numbers are in the receipt. An embedded view's process usage includes the application's own device and

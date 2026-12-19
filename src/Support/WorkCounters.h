@@ -278,7 +278,7 @@
 #define DXUI_WORK_COUNTERS_MEMORY(X)                                                                                                                           \
     X(memory, controlHeapSizeReads)     /* HeapSize calls control object allocation made, one per block allocated while an allocation sink was set. */         \
     X(memory, deviceTrims)              /* IDXGIDevice3::Trim calls DxUi made on its own native device stack (W9.2); never on an application's device. */      \
-    X(memory, direct2dClears)           /* ID2D1Device::ClearResources calls: the native stack's unseen trim and GraphicsDevice::ClearCachedResources. */      \
+    X(memory, direct2dClears)           /* ClearResources calls: GraphicsDevice::ClearCachedResources and the tests' seam; the unseen trim makes none. */      \
     X(memory, immediateContextFlushes)  /* ClearState and Flush pairs DxUi issued on a D3D11 immediate context (native swap-chain retirement, W9.2). */        \
     X(memory, pageSnapshotBytes)        /* Pixel bytes of the transition snapshots made (PageHost outgoing page and source, W5.6; Tree collapse, W5.5). */     \
     X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */                                 \

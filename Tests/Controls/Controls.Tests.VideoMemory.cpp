@@ -332,7 +332,9 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
     });
 }
 
-// What a 1080p FX13 window leaves on the retained stack after its first present and close.
+// What a 1080p FX13 window leaves on the retained stack after its first present and close. No message is pumped after the
+// close, and there (measured on the AMD Radeon) only a Direct2D clear returned the window's last 10 MiB, so the reference's
+// trim keeps the clear that the unseen trim no longer makes.
 [[nodiscard]] uint64_t ClosedWindowLeaves(Mode mode)
 {
     uint64_t left = 0u;
@@ -341,7 +343,7 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
         {
             Application application(mode, false);
         }
-        DxUi::TrimNativeDeviceStack();
+        DxUi::TrimNativeDeviceStackSteps(true, true, true);
         CompositorFrames(5, nullptr);
         left = Video().localUsageBytes;
     });
@@ -369,13 +371,14 @@ void RequireMinimizedHostIdle(Application& application)
             "a minimized host renders, presents and wakes for nothing");
 }
 
-// The unseen spells a CompositionSwapChain window goes through, each a minimize or hide followed by its restore or show.
-constexpr int kCompositionSpells = 4;
+// The unseen spells a CompositionSwapChain window goes through, each a minimize or hide followed by its restore or show: enough
+// for a growth per spell to pass the one-time step several times over.
+constexpr int kCompositionSpells = 6;
 
-// What the trim of a spell may leave on the device (Rendering_Win32Host.md, "Video memory"): on the AMD Radeon measured, every
-// ClearResources followed by a frame left 2,097,152 B (2,600,960 B the first time) that no live object of the device holds and
-// that comes back only with the device. Its bound here is that measurement with half a MiB of margin.
-constexpr uint64_t kTrimResidue = 3u * kMiB;
+// What the spells may leave on the device, all of them together (Rendering_Win32Host.md, "Video memory"): on the AMD Radeon
+// measured, the first spell's trim and show left 503,808 B once and the later ones nothing. A trim that called
+// ID2D1Device::ClearResources left 2,097,152 B more at every spell (2,600,960 B the first time), so 6 spells left 13 MB.
+constexpr uint64_t kTrimResidue = kMiB;
 
 // The process's local video memory once the compositor has had 5 frames.
 [[nodiscard]] uint64_t SettledLocal(Application& application)
@@ -387,8 +390,8 @@ constexpr uint64_t kTrimResidue = 3u * kMiB;
 // One unseen spell of a CompositionSwapChain window and its show (Rendering_Win32Host.md, "Video memory": the compositor may
 // keep a released chain until the window's next show). Required, the library's part: the minimize or hide releases the chain,
 // flushes and trims once; the host holds no chain while unseen; the process's video memory while unseen is not above `before`,
-// this spell's shown level; after the restore or show it is back at that level plus at most kTrimResidue, what the trim may leave
-// on the device (so spells may add up by that residue; the growth from `shown`, the first spell's level, is reported). Reported,
+// this spell's shown level; after the restore or show it is within kTrimResidue of `shown`, the level before the first spell, so
+// the spells do not add up (what this spell left since `before` is reported). Reported,
 // the system's part, with the closed window's reference: whether the chain's memory came back while unseen
 // ("returned": at least half of surfaceBytes below this spell's shown level) or the compositor kept it until the show. No verdict reads `closed`.
 void RequireCompositionSpell(Application& application, bool minimize, uint64_t shown, uint64_t closed, int spell, const std::function<void()>& whileUnseen)
@@ -431,7 +434,7 @@ void RequireCompositionSpell(Application& application, bool minimize, uint64_t s
         work.memory.direct2dClears,
         work.memory.immediateContextFlushes,
         minimize ? std::format("; G13 minimized line {} B: {}", kMinimizedBudget, unseen <= kMinimizedBudget ? "met" : "NOT MET") : std::string{});
-    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u &&
+    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u &&
                 work.memory.immediateContextFlushes == 2u,
             minimize ? "minimizing a composition window releases the swap chain, flushes and trims the native device stack once"
                      : "hiding a composition window releases the swap chain, flushes and trims the native device stack once");
@@ -439,9 +442,9 @@ void RequireCompositionSpell(Application& application, bool minimize, uint64_t s
     Require(unseen <= before + kAllocationSlack,
             minimize ? "a minimized composition window holds no more video memory than just before the minimize"
                      : "a hidden composition window holds no more video memory than just before the hide");
-    Require(shownAgain <= before + kTrimResidue + kAllocationSlack,
-            minimize ? "a composition window restored is back at its video memory before the minimize, plus the trim's residue"
-                     : "a composition window shown again is back at its video memory before the hide, plus the trim's residue");
+    Require(shownAgain <= shown + kTrimResidue + kAllocationSlack,
+            minimize ? "a composition window restored is back at its video memory before the first minimize, plus the one-time residue"
+                     : "a composition window shown again is back at its video memory before the first hide, plus the one-time residue");
 }
 
 // HwndSwapChain: the hide releases the chain and trims once, and the hidden window returns its surface, judged against what
@@ -470,7 +473,7 @@ void RequireHiddenWindowReturnsItsSurface(Application& application, uint64_t clo
                              above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
                              above,
                              closed);
-    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
+    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u,
             "hiding releases the swap chain and trims the native device stack once");
     Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
     Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
@@ -483,8 +486,8 @@ void RequireHiddenWindowReturnsItsSurface(Application& application, uint64_t clo
 // nothing (G1). HwndSwapChain: a minimized window holds nothing more than its closed window would leave on the device.
 // CompositionSwapChain: the compositor may keep the released chain until the restore (Rendering_Win32Host.md, "Video
 // memory"), so over kCompositionSpells minimizes, each restored, a minimized window holds no more than just before its minimize
-// and every restore is back at that level plus at most the trim's residue (kTrimResidue); whether the chain came back while
-// minimized, and the growth over the spells, are reported, not required. A window
+// and every restore is back at the level before the first minimize plus at most the one-time residue (kTrimResidue), so the
+// spells do not add up; whether the chain came back while minimized is reported, not required. A window
 // created and never shown costs no video memory.
 void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
 {
@@ -534,7 +537,7 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
                                      shown.localUsageBytes - minimized.localUsageBytes,
                                      kMinimizedBudget,
                                      minimized.localUsageBytes <= kMinimizedBudget ? "met" : "NOT MET");
-            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
+            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u,
                     "minimizing releases the swap chain and trims the native device stack once");
             Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a minimized host holds no swap chain");
             Require(minimized.localUsageBytes <= closed + kAllocationSlack, "a minimized window holds no more video memory than its closed window leaves");
@@ -549,8 +552,9 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
 // hide releases the chain and trims the stack once, the host holds no chain, and a hidden window holds no more than its closed
 // window leaves. In CompositionSwapChain mode the compositor may keep the released chain until the show (Rendering_Win32Host.md,
 // "Video memory"), so over kCompositionSpells hides, each shown again, the same release and the absence of a chain are asserted,
-// a hidden window holds no more than just before its hide and every show is back at that level plus at most the trim's residue
-// (kTrimResidue); whether the chain came back while hidden, and the growth over the spells, are reported, not required. In both modes, shown again, the window
+// a hidden window holds no more than just before its hide and every show is back at the level before the first hide plus at most
+// the one-time residue (kTrimResidue), so the spells do not add up; whether the chain came back while hidden is reported, not
+// required. In both modes, shown again, the window
 // presents a whole frame equal to its image before the hide.
 void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
 {
@@ -1169,7 +1173,7 @@ struct SteadyRun
 #endif
         run.normalFrame     = WholeFrame(*session);
         run.localAfterSteps = Video().localUsageBytes;
-        DxUi::TrimNativeDeviceStack(); // what an idle trim of the shown window would do
+        DxUi::TrimNativeDeviceStackSteps(true, true, true); // an idle ClearResources and trim of the shown window
         run.localAfterTrim = Video().localUsageBytes;
         run.frameAfterTrim = WholeFrame(*session);
     });
@@ -1482,7 +1486,7 @@ private:
         Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), client), "the bisection window is shown off-screen");
         window.PumpMessages();
     }
-    DxUi::TrimNativeDeviceStack();
+    DxUi::TrimNativeDeviceStackSteps(true, true, true); // with the clear, as ClosedWindowLeaves
     CompositorFrames(5, nullptr);
     const uint64_t kept = DefaultAdapterLocal();
     Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released between scenes");
@@ -1696,19 +1700,19 @@ void TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce()
             Application application(mode, true, SIZE{640, 480});
             int mismatches = 0;
             //                                                                              released trims clears flushes chains
-            RunTransition(application, "minimize", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "minimize", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "hide of the minimized window", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "show minimized", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
-            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(
                 application, "SetWindowPos hide of the hidden window", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "show", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
-            RunTransition(application, "minimize (again)", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "minimize (again)", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "show minimized", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
-            RunTransition(application, "SetWindowPos hide", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "SetWindowPos hide", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "SetWindowPos show", [&] { PositionFlags(application, SWP_SHOWWINDOW); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
             Require(mismatches == 0, "every unseen transition releases and trims once, and a host already released does nothing more");
         });

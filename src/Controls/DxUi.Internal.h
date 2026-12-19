@@ -1807,9 +1807,9 @@ void NoteEmbeddedHostDetachedFromThread(DWORD threadId) noexcept;
 // Releases that stack when no native host is attached on the thread; the next native host or popup creates one again.
 void DropRetainedSharedDeviceStack(DWORD threadId) noexcept;
 [[nodiscard]] bool HasSharedDeviceStackForTest(DWORD threadId) noexcept;
-// The trim a minimized or hidden host makes once no native host of the thread holds a swap chain (Direct2D ClearResources,
-// ClearState and Flush, IDXGIDevice3::Trim). The product calls it only from that unseen path; tests call it to measure the
-// idle trim, whatever the hosts hold.
+// The trim a minimized or hidden host makes once no native host of the thread holds a swap chain (ClearState and Flush,
+// IDXGIDevice3::Trim; no Direct2D ClearResources, which left video memory behind at every call on the AMD Radeon measured).
+// The product calls it only from that unseen path; tests call it to measure the idle trim, whatever the hosts hold.
 void TrimNativeDeviceStack() noexcept;
 #if DXUI_ENABLE_DIAGNOSTICS
 // Tests only (W9.2): false makes a minimized or hidden native host on the calling thread keep what it kept before W9.2 (the

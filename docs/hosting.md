@@ -569,14 +569,15 @@ A native window host gives its video memory back when its own window is minimize
 what returns the chain's memory to the system, whether or not other windows of the thread are still shown. A minimize
 gives it back at once; a hide at the next message the window receives (the host posts one), so a window you destroy
 while it is shown releases its chain when it closes. When no other
-native window or popup on the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and
-`Flush`, `Trim`), or later, once, when the last such window closes; a window that has released does nothing more until it
+native window or popup on the thread still presents, it also trims DxUi's own device (`ClearState` and `Flush`,
+`Trim`; Direct2D's caches stay), or later, once, when the last such window closes; a window that has released does nothing more until it
 has a swap chain again. With `PresentationMode::CompositionSwapChain` the compositor may still hold the released chain,
 so its memory (about 10 MiB for a 1080p window, measured on one Radeon in Release) can stay allocated until the window's
 next show; it does not grow while the window is unseen. The default
-`HwndSwapChain` mode returns it while the window is unseen. In both modes the trim can leave memory on DxUi's device:
-on the AMD Radeon measured, each trim leaves 2 MiB that comes back only when DxUi's device is released,
-so repeated hides or minimizes add up there (a driver's retention, not an object DxUi keeps). A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
+`HwndSwapChain` mode returns it while the window is unseen. Repeated hides or minimizes do not add up: the trim makes no
+Direct2D `ClearResources`, because on the AMD Radeon measured each one followed by a frame left 2 MiB on the device until
+it was released (a driver's retention, not an object DxUi keeps); Direct2D's caches stay while the window is unseen
+(2.75 MiB on a 1080p scene that fills them). A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
 of its own window waits for the frame being drawn to end: that frame presents nothing, and the release follows it. The restore or show
 (`WM_SIZE`, `WM_SHOWWINDOW`, or `SetWindowPos(SWP_SHOWWINDOW)`, which sends no `WM_SHOWWINDOW`) paints one whole frame,
 which creates the chain again. A hidden window used to keep its chain, so a show after a hide cost nothing; now each show
@@ -590,7 +591,10 @@ native device (WARP reports zero) ([contract](../Specs/Rendering/Rendering_Win32
 
 An embedded view never trims your device: you own it. When your window is minimized, call
 `pool->ClearCachedResources()` on each `GraphicsDevice` pool, then `ClearState` and `IDXGIDevice3::Trim` on your own
-device. The hint releases what DxUi's Direct2D device caches; it calls nothing on your device or context
+device. The hint releases what DxUi's Direct2D device caches; it calls nothing on your device or context. On the AMD
+Radeon measured, each `ClearResources` of DxUi's own window device followed by a frame left 2 MiB behind for the
+device's life when the window drew a `Checkbox` or `Toggle`; on an embedded view of that adapter and of an NVIDIA RTX
+5080 the hint left no such growth
 ([contract](../Specs/Rendering/Rendering_EmbeddedD3D11.md#video-memory)).
 
 ### Embedded text-state transport
