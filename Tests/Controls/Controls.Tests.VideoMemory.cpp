@@ -1243,6 +1243,8 @@ void TestVideoMemoryReleaseStepsOnHardware()
             Row(name, "  + 5 compositor frames");
             CompositorFrames(25, &application);
             Row(name, "  + 30 compositor frames");
+            DxUi::TrimNativeDeviceStackSteps(false, true, false);
+            Row(name, "  + ClearState and Flush (a second flush, after the frames)");
             application.Host().DebugSimulateDeviceLoss(); // drops the host's device context and the whole stack
             application.Pump();
             CompositorFrames(5, &application);
@@ -1965,6 +1967,10 @@ void TestVideoMemoryMessageOrdersPresentWholeFrames()
         {"deferred damage, redraw suppression, targeted invalidation",
          [](SceneWindow& p)
     {
+        // The frame presented after the stalled object is removed is unpaced (no waitable object is left), and an unpaced
+        // present queues behind a frame the compositor has not taken yet (Rendering_Win32Host.md, "Frame pacing"). The scene's
+        // own first frame is retired first, so that the order's frame is the only one queued, as every paced frame is.
+        static_cast<void>(AwaitFrameCreditForTest(p.Host()));
         wil::unique_handle stalled(CreateSemaphoreW(nullptr, 0, 1, nullptr));
         Require(static_cast<bool>(stalled), "create a frame-latency object that withholds the next unit");
         p.Host().DebugSetFramePacerWaitableForTest(stalled.get());
