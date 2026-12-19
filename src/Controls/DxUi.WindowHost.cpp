@@ -221,10 +221,13 @@ constexpr UINT64 kNativeDirect2DTextureMemoryBytes = 32ull * 1024ull * 1024ull;
 #if DXUI_ENABLE_DIAGNOSTICS
 // Tests only (SetUnseenVideoMemoryReleaseForTest): false keeps a minimized or hidden host's memory as before W9.2.
 thread_local bool unseenVideoMemoryRelease = true;
+// Tests only (SetHiddenReleaseAtNextMessageForTest): false releases a hidden host's memory inside the hide.
+thread_local bool hiddenReleaseAtNextMessage = true;
 // Tests only (SetNextCompositionContentResultForTest): the result the next composition content commit reports; S_OK: none.
 thread_local HRESULT t_nextCompositionContentResultForTest = S_OK;
 #else
-constexpr bool unseenVideoMemoryRelease = true;
+constexpr bool unseenVideoMemoryRelease   = true;
+constexpr bool hiddenReleaseAtNextMessage = true;
 #endif
 
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -2163,6 +2166,7 @@ void ControlHost::Detach(bool processExit) noexcept
     _nativeRedrawSuppressed   = false;
     _frameReadyForShow        = {};
     _releasedWhileUnseen      = false;
+    _hiddenReleaseRequest     = 0u;
     _compositionContent       = CompositionContent::None;
     _attachmentOwnerThreadId  = 0u;
     _hwnd                     = nullptr;
@@ -5508,6 +5512,23 @@ try
             ++Detail::Work().frame.pointerFlushesStale;
         return 0;
     }
+    if (WndMsg::WindowHostHiddenRelease().Matches(msg))
+    {
+        // W9.2: the release a hide posted. Only the request still pending releases, and only while the window is still hidden:
+        // a show in between keeps the chain, a minimize meanwhile has released already, a detach or WM_DESTROY cancelled it.
+        handled = true;
+        if (wp == 0u || static_cast<uint64_t>(wp) != _hiddenReleaseRequest || _hwnd != hwnd)
+            return 0;
+        _hiddenReleaseRequest = 0u;
+        if (IsWindowVisible(hwnd) != FALSE)
+            return 0;
+        // A frame in flight (a nested pump) presents through the chain: its end posts the release again.
+        if (_frameInFlight)
+            _frameEndWork |= FrameEndWork::kReleaseHidden;
+        else
+            ReleaseUnseenVideoMemoryNow(L"hidden");
+        return 0;
+    }
     if (WndMsg::NativeTextStoreDeferredWork().Matches(msg))
     {
         handled = true;
@@ -5847,6 +5868,7 @@ try
             handled = false;
             return 0;
         case WM_DESTROY:
+            _hiddenReleaseRequest = 0u; // W9.2: a hide's posted release never reaches a window being destroyed
             NotifyWindowHostAccessibilityDestroyed(hwnd);
             handled = false;
             return 0;
@@ -7624,6 +7646,33 @@ void ControlHost::ReleaseVideoMemoryWhileUnseen(std::wstring_view reason) noexce
     // window, a show-minimized and a minimize-hide-restore sequence release and trim at most once.
     if (_releasedWhileUnseen)
         return;
+    // A hide releases at the WindowHost.HiddenRelease message it posts, never inside the hide: DestroyWindow hides a shown
+    // window first, and DXGI ends the process inside the shrink of an HwndSwapChain whose window is being destroyed. That
+    // window is destroyed before the message can arrive; WM_DESTROY and Detach cancel it as well. One message per unseen spell.
+    if (reason == L"hidden" && hiddenReleaseAtNextMessage)
+    {
+        if (_hiddenReleaseRequest != 0u)
+            return;
+        const WndMsg::RegisteredMessage message = WndMsg::WindowHostHiddenRelease();
+        // Identities come from the pacer's process-wide counter: never reused, never 0.
+        const uint64_t request = Detail::FramePacerRequestCounter().fetch_add(1u, std::memory_order_relaxed) + 1u;
+        if (message && PostMessageW(_hwnd, message.value, static_cast<WPARAM>(request), 0) != FALSE)
+        {
+            _hiddenReleaseRequest = request;
+            return;
+        }
+        // Without the message the chain is released now, without the shrink (a hide that may be DestroyWindow's).
+        Debug::Warning(L"DxUi::ControlHost: posting the hidden release failed ({}); the chain is released without the shrink", GetLastError());
+        reason = L"hidden-unposted";
+    }
+    ReleaseUnseenVideoMemoryNow(reason);
+}
+
+void ControlHost::ReleaseUnseenVideoMemoryNow(std::wstring_view reason) noexcept
+{
+    if (_releasedWhileUnseen)
+        return;
+    _hiddenReleaseRequest    = 0u;
     _releasedWhileUnseen     = true;
     _frameReadyForShow.valid = false;
     // W5.9: the compositor layers go first, inside the commit below when there is one.
@@ -12932,6 +12981,11 @@ void SetSharedDeviceStackIdleReleaseHookForTest(void (*hook)(void*), void* conte
 void SetUnseenVideoMemoryReleaseForTest(bool enabled) noexcept
 {
     unseenVideoMemoryRelease = enabled;
+}
+
+void SetHiddenReleaseAtNextMessageForTest(bool atNextMessage) noexcept
+{
+    hiddenReleaseAtNextMessage = atNextMessage;
 }
 #endif
 
