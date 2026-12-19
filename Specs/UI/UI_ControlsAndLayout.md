@@ -360,6 +360,14 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     the connected element flies, one under `spring.spatial` and one under `curve.fade`); under reduced motion it makes no
     start and one landing, and asks for no tick. The pictures are those of "Page transitions" at every instant
     (`Embedded.Tests.PageTransitions.h`, `TestPageChangeIsOneCurvePageMotion`).
+  - `MenuPopup` slider item: the thumb's position, `spring.control`. A press or a drag onto another stop changes the item's
+    value and its accelerator text at once and moves the thumb from where it shows, with its velocity, so a drag across
+    several stops never jumps or restarts from rest; it makes one start on the popup's content control, which ticks the
+    position, repaints the popup on each frame it moves (the landing frame included) and asks for no tick once it lands
+    exactly on its stop. Between stops the thumb passes its stop by the spring's trace; the drawn position is held between
+    the first and the last stop, so at the ends the thumb and the filled part of the track stay in the track, as `Slider`
+    holds its own. Under reduced motion it makes no start and one landing, and asks for no tick
+    (`Controls.Tests.MenuSliderMotion.h`, suite `Animation`).
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached
