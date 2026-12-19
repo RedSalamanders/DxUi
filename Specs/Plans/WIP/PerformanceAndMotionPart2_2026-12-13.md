@@ -150,10 +150,12 @@ source file do not run at the same time.
         of that frame. The catalog has no row for it: the test stands beside the catalog. A second slider item
         pressed while the first one's thumb still moves puts the first thumb on its value at once, as before the
         change (one motion per popup; read in the code, not tested).
-      - [ ] Not run: the focus-taking suite `Menu`. Its author read the three tests and changed no assertion
+      - [x] The focus-taking suite `Menu`: run by the conductor on 19 December 2026 with the developer's
+        agreement, in Debug, under the interactive lease, on this branch (`e2462f795`): it passes whole, 0
+        capability skips, the desktop restored. Its author had read the three tests and changed no assertion
         (they ask that the shown position is below its target right after a press, which a spring that has just
-        started gives). One run is to be asked of the developer. The conductor's run on this branch, in Debug:
-        the suites `Animation` and `Control` pass whole.
+        started gives). The conductor's run on this branch, in Debug: the suites `Animation` and `Control` pass
+        whole. Not run: the suite `Menu` in Release and with the sanitizer.
     Slice two, second half, started on 19 December 2026: the scrollbar hot color, the `Tree` expander chevron,
     the `Grid` sort glyph, the spinner and the marquee.
     - [x] The `Grid` sort glyph (`spring.micro`), built on 19 December 2026 by two workers and on this branch
@@ -401,7 +403,7 @@ source file do not run at the same time.
       first exempted frame was printed. The bake under a layer, the point it left open, is answered above. The
       receipt now holds the exception's runs.
     - [x] The focus-taking menu suites: `Menu`, `MenuResources` and `MenuResourceScaling` passed on a desktop on 14
-      December 2026 (see the checks owed); `MenuTextLayoutResources` is still owed there.
+      December 2026 (see the checks owed); `MenuTextLayoutResources` ran on 19 December 2026 (the checks owed).
   - **Needs**: nothing. **Size**: S.
 
 - [ ] **W5.13 Crisp geometry in motion (rest).**
@@ -733,7 +735,9 @@ source file do not run at the same time.
   among them). The first runs of `Menu` found the popup window fault recorded below and an out-of-date picture
   baseline: `menu_popup_acrylic_light.png` still held the shadow margin that `W5.12` removed. It was rewritten (128
   by 128 pixels, from 148 by 150) and looked at: the same rows at the same places, without the drawn shadow.
-- [ ] The focus-taking suite `MenuTextLayoutResources` has not run on the changes of part 1.
+- [x] The focus-taking suite `MenuTextLayoutResources` had not run on the changes of part 1. Run by the conductor
+  on 19 December 2026 with the developer's agreement, in Debug, on this branch (`e2462f795`): it passes whole, 0
+  capability skips. Not run in Release.
 - [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
   transition and of a `StackPanel` glide.
@@ -869,7 +873,25 @@ source file do not run at the same time.
       in the specification and make the tests say so. The developer chose (c). Way (b) stays a possible later
       item, not planned.
     - [ ] The exception named in the specification and in the hosting guide, and the two tests made to say what
-      is true for each swap chain mode (a worker, launched on 19 December 2026).
+      is true for each swap chain mode. A worker drafted both on 19 December 2026 and committed nothing: its
+      texts and tests are kept as a patch. The composition case of each test runs four unseen spells and
+      requires, for each: the release made (counted), no chain held, the memory while unseen not above the first
+      shown level, and the first shown level back after the show; it reports whether the chain's memory came back
+      while unseen. With the library's release turned off both tests fail in both modes (seen). They cannot be
+      committed as they are: the last requirement fails for the reason of the next point. In the worker's four
+      runs that day the chain's 10,485,760 B came back while unseen every time ("returned"), in Release too: the
+      case this entry was opened for did not show.
+    - [ ] Each unseen spell leaves about 2 MiB of video memory behind, in both swap chain modes, in Release and in
+      Debug (the same worker, 19 December 2026; the conductor read one log). A hidden composition window shown
+      again, four times in a row: 19,652,608 B at first, then 22,253,568, 24,350,720, 26,447,872 and 28,545,024
+      B (2,600,960 B the first time, then 2,097,152 B each); its level while hidden rises the same way
+      (9,166,848, then 11,767,808, 13,864,960 and 15,962,112 B). Minimize and restore give the same numbers;
+      an `HwndSwapChain` window grows the same way (32,907,264 to 39,198,720 B over four spells). With the
+      release turned off there is no growth on a hide and 503,808 B once on a minimize. The four spells take
+      under two seconds. Not established: whether the growth goes on with more spells or stops, whether it
+      comes back with time or at a later trim, what holds it (the library, Direct2D, the driver), and whether
+      `main` shows it (the release is on `main`). To do: a worker measures a long series and finds what
+      holds it; the texts and tests above wait for the answer.
     - [ ] The tests are not honest yet: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
       depend on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
