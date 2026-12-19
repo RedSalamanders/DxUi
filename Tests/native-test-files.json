@@ -277,6 +277,7 @@
   "Tests/Embedded/Embedded.Tests.SelectionMotion.h",
   "Tests/Embedded/Embedded.Tests.SemanticConcurrentReads.h",
   "Tests/Embedded/Embedded.Tests.SemanticProjection.h",
+  "Tests/Embedded/Embedded.Tests.TabReorderGlide.h",
   "Tests/Embedded/Embedded.Tests.TablesFx8.h",
   "Tests/Embedded/Embedded.Tests.TextFieldPaint.h",
   "Tests/Embedded/Embedded.Tests.TextHistory.h",

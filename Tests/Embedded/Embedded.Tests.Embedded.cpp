@@ -149,6 +149,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 
 // After the Tree data path tests, whose allocation stacks it uses.
 #include "Embedded.Tests.PanelGlide.h"
+#include "Embedded.Tests.TabReorderGlide.h"
 
 #if defined(DXUI_HAS_INTRINSIC_LAYOUT)
 #include "Embedded.Tests.FormLayoutBenchmark.h"
@@ -2648,6 +2649,13 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "panel glide WARP device");
         return PanelGlideTests::Run(gpu, __wargv[2]);
     }
+    // Plan W5.5, the TabControl reorder glide alone: one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tab-reorder-glide")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "tab reorder glide WARP device");
+        return TabReorderGlideTests::Run(gpu, __wargv[2]);
+    }
     // Plan W5.3 part F (point 1), measurement only: the cost of the effect census per pointer dispatch and of the paint extents
     // of a deep, wide tree (no window; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-render-effects-cost")
@@ -3029,6 +3037,7 @@ __declspec(noinline) static int RunFunctionalTests()
     SelectionMotionTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
     PanelGlideTests::RunAll(gpu);
+    TabReorderGlideTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     CrispGeometryTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();

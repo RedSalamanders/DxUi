@@ -10278,6 +10278,9 @@ TabControl::TabControl()
 // position is at rest (_selectedIndex holds it). `fromTab` is the tab the motion started on, when it started exactly on one;
 // the preparation pass prepares `from`, that tab's chrome geometry, so a frame that shows the chrome there draws it as at rest.
 // `focus` is the focus ring's opacity under spring.micro (W5.4); the block is released once it is at rest too.
+// `glide` is the reorder glide (W5.5): one spring.spatial field per tab, in the model's order, whose value is where the strip
+// draws the tab's leading edge and whose target is its place at rest, both along the strip's content (a scroll moves neither).
+// Sized at a reorder drag's start and kept until the drag ends and every tab has landed; the block is not released before.
 struct TabControl::Motion final
 {
     Detail::AnimatedFloat position;
@@ -10285,6 +10288,7 @@ struct TabControl::Motion final
     mutable float painted = 0.0f;
     std::optional<size_t> fromTab;
     PreparedAttachedGeometry from;
+    std::vector<Detail::AnimatedFloat> glide;
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
@@ -10402,8 +10406,16 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
     // they change, from where the last frame drew the indicator to where this one draws it with the ring around it, and never
     // the page under it (Detail::AdvanceAnimatedInk). Without a selection there is no ring to draw: it lands. Then the
     // children, as Panel::Tick does.
-    // W5.9: a reorder drag resting near the strip's edge scrolls it.
+    // W5.9: a reorder drag resting near the strip's edge scrolls it. W5.5: then the tabs its slot passed glide, from the places
+    // the scroll left them at (the glide is held along the strip's content, so the two add up without a jump).
     bool more = TickDragAutoScroll(host, nowTickMs);
+    if (_motion)
+    {
+        const std::weak_ptr<int> glideLifetime = GetLifetimeToken();
+        more                                   = TickReorderGlide(host, nowTickMs) || more;
+        if (glideLifetime.expired())
+            return false;
+    }
     if (_motion)
     {
         if (! _selectedIndex)
@@ -10425,7 +10437,9 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
         more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus) || more;
         if (lifetime.expired())
             return false;
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        // W5.5: the block holds the reorder glide until it is dropped.
+        if (_motion->glide.empty())
+            static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
     return Panel::Tick(host, nowTickMs) || more;
 }
@@ -10433,11 +10447,15 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
 void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
     // Its animated field (W5.4): it never loops; the motion settles when the position lands. Its pages request and state their
-    // own motion.
+    // own motion. W5.5: the reorder glide settles when its last tab lands.
     loop         = false;
     settleTickMs = 0u;
     if (_motion)
+    {
         _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
+        for (const Detail::AnimatedFloat& field : _motion->glide)
+            Detail::StateAnimatedMotion(loop, settleTickMs, field);
+    }
 }
 
 void TabControl::OnEnabledChanged(bool enabled) noexcept
@@ -10825,7 +10843,7 @@ void TabControl::SetTabReorderingEnabled(bool enabled) noexcept
     {
         if (! enabled)
         {
-            CancelTabReorderDrag(GetHost());
+            CancelTabReorderDrag(GetHost(), true); // W5.5: the passed tabs glide back
         }
     });
 }
@@ -11148,6 +11166,12 @@ D2D1_RECT_F TabControl::GetForwardButtonRect() const noexcept
 
 D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
 {
+    return IsTabReorderPreviewShown() ? GetTabRectForSlot(index, _headerGesture.index.value(), _headerGesture.targetIndex)
+                                      : GetTabRectForSlot(index, std::nullopt, 0u);
+}
+
+D2D1_RECT_F TabControl::GetTabRectForSlot(size_t index, std::optional<size_t> dragged, size_t target) const noexcept
+{
     const TabHeaderLayoutCache& layout = EnsureTabHeaderLayoutCache();
     if (index >= layout.tabRects.size())
     {
@@ -11158,15 +11182,15 @@ D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
     // W5.9: during a reorder drag the strip shows the tabs as they will be after the drop, from the cached rectangles (the
     // layout is not rebuilt): the dragged tab in its target slot, and the tabs it passed shifted by its width and one gap
     // toward its old place. The model keeps its order until the drop.
-    if (! IsTabReorderPreviewShown() || rect.right <= rect.left)
+    if (! dragged || rect.right <= rect.left)
         return rect;
-    const size_t from = _headerGesture.index.value();
-    const size_t to   = _headerGesture.targetIndex;
+    const size_t from = dragged.value();
+    const size_t to   = target;
     if (from >= layout.tabRects.size() || to >= layout.tabRects.size())
         return rect;
-    const D2D1_RECT_F& dragged = layout.tabRects[from];
-    const float width          = dragged.right - dragged.left;
-    const bool later           = to > from;
+    const D2D1_RECT_F& draggedRect = layout.tabRects[from];
+    const float width              = draggedRect.right - draggedRect.left;
+    const bool later               = to > from;
     // Toward the strip's end on screen: rightward in left-to-right, leftward in right-to-left.
     const bool rightward = later != IsRightToLeft();
     if (index == from)
@@ -11530,6 +11554,16 @@ void TabControl::ReorderTab(size_t fromIndex, size_t toIndex) noexcept
     children.erase(children.begin() + static_cast<ptrdiff_t>(fromIndex));
     _tabs.insert(_tabs.begin() + static_cast<ptrdiff_t>(toIndex), std::move(movedTab));
     children.insert(children.begin() + static_cast<ptrdiff_t>(toIndex), std::move(movedChild));
+    // W5.5: each tab keeps its reorder glide (the fields are in the model's order). A drop moves no other tab: the strip already
+    // showed them at these places, so a tab still gliding there goes on from where it is drawn.
+    if (_motion && _motion->glide.size() == _tabs.size())
+    {
+        const auto glide = _motion->glide.begin();
+        if (fromIndex < toIndex)
+            std::rotate(glide + static_cast<ptrdiff_t>(fromIndex), glide + static_cast<ptrdiff_t>(fromIndex) + 1, glide + static_cast<ptrdiff_t>(toIndex) + 1);
+        else
+            std::rotate(glide + static_cast<ptrdiff_t>(toIndex), glide + static_cast<ptrdiff_t>(fromIndex), glide + static_cast<ptrdiff_t>(fromIndex) + 1);
+    }
     NotifyChildTreeChanged();
 
     if (_selectedIndex.has_value())
@@ -11562,12 +11596,20 @@ void TabControl::CancelPointerGesture(ControlHost* host) noexcept
     }
 }
 
-void TabControl::CancelTabReorderDrag(ControlHost* host) noexcept
+void TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcept
 {
+    // W5.5: a change of the tabs, of the control or of its host leaves no valid place to glide from: every tab lands at once,
+    // a glide back after a drag that ended included.
+    if (! glideBack)
+        LandReorderGlide();
     if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
         return;
     const bool previewed = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index.value();
+    // W5.5: Escape and reordering turned off put the passed tabs back by a glide, from where the strip draws them.
+    if (glideBack && IsTabReorderPreviewShown())
+        GlideReorderedTabs(_headerGesture.index.value(), _headerGesture.targetIndex, std::nullopt, 0u);
     CancelPointerGesture(host);
+    EndReorderGlideDrag();
     // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints.
     if (previewed)
     {
@@ -11628,6 +11670,12 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     {
         return;
     }
+    // W5.5: the tabs the slot passed glide to their new places; the dragged tab is in its slot at once. Asking the host for
+    // the glide's frames can run the application's code (an embedded host's wake callback).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    GlideReorderedTabs(dragIndex, before, dragIndex, _headerGesture.targetIndex);
+    if (lifetime.expired())
+        return;
     // The strip repaints the tabs in their new places (the selected chrome is drawn there unprepared during the drag).
     InvalidateHeaderBand(host);
 }
@@ -11642,6 +11690,188 @@ void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
     const AttestedInvalidation declared(&host);
     PaintExtentAccess::InvalidateInk(
         host, *this, D2D1::RectF(header.left - reach, header.top - reach, header.right + reach, header.bottom + kTabAttachFillExtensionDip + reach));
+}
+
+// --- TabControl reorder glide (W5.5) ---
+//
+// One spring.spatial field per tab (Motion::glide, in the model's order), sized at a reorder drag's start. A field's value is
+// where the strip draws the tab's leading edge, its target the tab's place at rest, both along the strip's content: the
+// rectangle's left edge plus the header scroll offset in left-to-right, minus it in right-to-left, so an auto-scroll, which moves
+// the cached rectangles and never the content, moves neither. Paint draws a tab at its place at rest translated by the field's
+// value minus its target (snapped to whole device pixels); hit testing, the slot arithmetic and UI Automation read the places at
+// rest. A slot change retargets the passed tabs' fields from the value and velocity they have, so a tab passed and passed back
+// turns round without a step in position or velocity.
+
+void TabControl::ReserveReorderGlide() noexcept
+{
+    // A reorder drag's start: one allocation at most for the block and one for its fields, none in any later move or frame. No
+    // glide where a state change lands at once (reduced motion, no host, a hidden, disabled or not yet painted control).
+    if (Detail::StateChangeLandsAtOnce(GetHost(), *this))
+        return;
+    if (! _motion)
+    {
+        EnsureSelectionMotionBlock(_motion, _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f, HasFocus());
+        _motion->painted = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f;
+    }
+    // A glide still in flight from an earlier drag (a tab gliding back after Escape) keeps its fields.
+    if (_motion->glide.size() != _tabs.size())
+    {
+        try
+        {
+            _motion->glide.assign(_tabs.size(), Detail::AnimatedFloat(0.0f, Detail::MotionToken::SpringSpatial));
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
+}
+
+namespace
+{
+// A tab's leading edge along the strip's content: where it is whatever the header scroll offset (W5.5).
+[[nodiscard]] float ReorderGlideCoordinate(const D2D1_RECT_F& rect, float scrollOffsetDip, bool rightToLeft) noexcept
+{
+    return rect.left + (rightToLeft ? -scrollOffsetDip : scrollOffsetDip);
+}
+} // namespace
+
+void TabControl::GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget) noexcept
+{
+    ControlHost* const host = GetHost();
+    if (! _motion || _motion->glide.size() != _tabs.size() || ! host || Detail::StateChangeLandsAtOnce(host, *this))
+    {
+        // Reduced motion and the other cases that land at once: every tab is at its place at rest in the next frame.
+        LandReorderGlide();
+        return;
+    }
+    const bool rtl            = IsRightToLeft();
+    const uint64_t nowUs      = Detail::AnimationClockUs(host->GetAnimationTickMs());
+    const MotionPolicy policy = Detail::HostMotionPolicy(*host);
+    bool moving               = false;
+    for (size_t index = 0u; index < _tabs.size(); ++index)
+    {
+        Detail::AnimatedFloat& field = _motion->glide[index];
+        const D2D1_RECT_F was        = GetTabRectForSlot(index, dragged, fromTarget);
+        const D2D1_RECT_F is         = GetTabRectForSlot(index, toDragged, toTarget);
+        // A hidden tab has no place: skipped. The dragged tab goes to its slot at once.
+        if (! _tabs[index].visible || is.right <= is.left || index == dragged || index == toDragged)
+        {
+            field.Snap(ReorderGlideCoordinate(is, _headerScrollOffsetDip, rtl));
+            continue;
+        }
+        const float target = ReorderGlideCoordinate(is, _headerScrollOffsetDip, rtl);
+        if (field.IsAtRest())
+        {
+            if (target == ReorderGlideCoordinate(was, _headerScrollOffsetDip, rtl))
+            {
+                field.Snap(target);
+                continue;
+            }
+            // From where the strip drew it, at rest at its earlier place.
+            field.Snap(ReorderGlideCoordinate(was, _headerScrollOffsetDip, rtl));
+        }
+        if (field.StartsAfter(nowUs))
+            field.Land(); // started on a clock ahead of this host's: it lands first
+        field.Retarget(target, Detail::MotionToken::SpringSpatial, nowUs, policy);
+        Detail::NoteMotion(*this, &field, &field, Detail::MotionToken::SpringSpatial, nowUs, field.IsAtRest(), Detail::MotionFieldKind::Scalar);
+        moving = moving || ! field.IsAtRest();
+    }
+    if (! moving)
+        return;
+    // The glide's frames, held while the control cannot be seen and woken once at its settle instant (W3.4), as the other
+    // control motions are.
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    for (const Detail::AnimatedFloat& field : _motion->glide)
+        Detail::StateAnimatedMotion(loop, settleTickMs, field);
+    MotionScheduleAccess::RequestMotion(*host, *this, false, (std::max)(settleTickMs, host->GetAnimationTickMs()));
+}
+
+void TabControl::LandReorderGlide() noexcept
+{
+    if (! _motion || _motion->glide.empty())
+        return;
+    const bool moving =
+        std::any_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return ! field.IsAtRest(); });
+    // The fields go; their storage stays with the block, which the next tick releases.
+    _motion->glide.clear();
+    if (moving)
+        RequestInvalidate();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TabControl::EndReorderGlideDrag() noexcept
+{
+    if (! _motion)
+        return;
+    if (std::all_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return field.IsAtRest(); }))
+        _motion->glide.clear();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+float TabControl::GetReorderGlideOffsetDip(size_t index) const noexcept
+{
+    if (! _motion || index >= _motion->glide.size())
+        return 0.0f;
+    const Detail::AnimatedFloat& field = _motion->glide[index];
+    const ControlHost* const host      = GetHost();
+    if (field.IsAtRest() || ! host)
+        return 0.0f;
+    // Sampled for paint: a harness capture at a frozen progress holds it (Detail::MotionProbe).
+    return field.Sample(Detail::AnimationClockUs(host->GetAnimationTickMs())).value - field.Target();
+}
+
+bool TabControl::TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! _motion || _motion->glide.empty())
+        return false;
+    auto& glide = _motion->glide;
+    if (std::all_of(glide.begin(), glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return field.IsAtRest(); }))
+    {
+        // At rest: after the drag the state goes (and the block with it, below); during it the fields stay for its next slot.
+        if (! IsTabReorderPreviewShown())
+            glide.clear();
+        return false;
+    }
+    const uint64_t nowUs          = Detail::AnimationClockUs(nowTickMs);
+    const MotionPolicy policy     = Detail::HostMotionPolicy(host);
+    const float scale             = PaintExtentAccess::PixelScale(host);
+    constexpr float kFrameSeconds = 1.0f / 60.0f;
+    bool again                    = false;
+    for (Detail::AnimatedFloat& field : glide)
+    {
+        if (field.IsAtRest())
+            continue;
+        if (field.StartsAfter(nowUs))
+        {
+            field.Land();
+            continue;
+        }
+        if (! field.Advance(nowUs, policy))
+            continue;
+        // Lands once it is drawn at its place (within half a device pixel, so the snapped paint already shows it there) and
+        // moves less than half a pixel in a frame: the spring's tail below that would repaint the same pixels.
+        const Detail::MotionSample sample = field.Sample(nowUs);
+        if (std::fabs(sample.value - field.Target()) * scale < 0.5f && std::fabs(sample.velocity) * scale * kFrameSeconds < 0.5f)
+            field.Land();
+        else
+            again = true;
+    }
+    if (! again && ! IsTabReorderPreviewShown())
+        glide.clear();
+    // The frame repaints the header band, never the page: from where the last frame drew the tabs to where this one does, both
+    // within the strip.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    InvalidateHeaderBand(host);
+    if (lifetime.expired() || ! again)
+        return false;
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    for (const Detail::AnimatedFloat& field : _motion->glide)
+        Detail::StateAnimatedMotion(loop, settleTickMs, field);
+    MotionScheduleAccess::RequestMotion(host, *this, false, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    return true;
 }
 
 float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
@@ -11930,12 +12160,27 @@ void TabControl::Paint(ControlHost& host) const
             dc->PopAxisAlignedClip();
         }
     }
+    // W5.5: a tab gliding after a reorder drag's slot change is drawn as at rest under a translation, snapped to whole device
+    // pixels (W5.13: its edges and its text keep their pixel rows; it lands exactly on its place at rest). Nothing is laid out,
+    // measured or built for it.
+    const float pixelScale = _motion && ! _motion->glide.empty() ? PaintExtentAccess::PixelScale(host) : 0.0f;
+    D2D1_MATRIX_3X2_F stripTransform{};
+    if (pixelScale > 0.0f)
+        dc->GetTransform(&stripTransform);
     for (size_t index = 0u; index < _tabs.size(); ++index)
     {
         if (! _tabs[index].visible)
         {
             continue;
         }
+        const float glideOffset = pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(GetReorderGlideOffsetDip(index) * pixelScale) / pixelScale : 0.0f;
+        if (glideOffset != 0.0f)
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(glideOffset, 0.0f) * *D2D1::Matrix3x2F::ReinterpretBaseType(&stripTransform));
+        const auto restoreTransform    = wil::scope_exit([&]() noexcept
+        {
+            if (glideOffset != 0.0f)
+                dc->SetTransform(stripTransform);
+        });
         const D2D1_RECT_F tabRect      = GetTabRect(index);
         const bool selected            = _selectedIndex.has_value() && _selectedIndex.value() == index;
         const bool hovered             = _hoveredTabIndex.has_value() && _hoveredTabIndex.value() == index;
@@ -12082,6 +12327,8 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
                 _hoveredTabIndex.reset();
                 InvalidateHeaderBand(host);
             }
+            // W5.5: the reorder glide's fields, once per drag, so that no later move or frame allocates.
+            ReserveReorderGlide();
         }
         if (_headerGesture.reorderActive)
         {
@@ -12142,7 +12389,11 @@ void TabControl::OnCaptureLost(ControlHost& host)
     // W5.9: a reorder drag that loses the capture ends with the order unchanged and no callback.
     const bool hadPressedState = _headerGesture.IsActive();
     const bool previewed       = IsTabReorderPreviewShown();
+    // W5.5: the passed tabs glide back from where the strip draws them.
+    if (previewed)
+        GlideReorderedTabs(_headerGesture.index.value(), _headerGesture.targetIndex, std::nullopt, 0u);
     _headerGesture.Reset();
+    EndReorderGlideDrag();
     if (previewed)
     {
         RequestVisualContentPreparation(false);
@@ -12160,6 +12411,7 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     if (rightButton)
     {
         _headerGesture.Reset();
+        EndReorderGlideDrag();
         return false;
     }
 
@@ -12169,6 +12421,9 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
 
     if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive && gesture.index.has_value())
     {
+        // W5.5: the drop moves no other tab (the strip shows them where the new order puts them); a tab still gliding goes on
+        // (ReorderTab keeps each tab's field), and the state goes once every tab has landed.
+        EndReorderGlideDrag();
         // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
         // where it started changes nothing.
         if (gesture.targetIndex != gesture.index.value())
@@ -12217,7 +12472,7 @@ bool TabControl::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*
     // W5.9: Escape puts a dragged tab back and ends the drag; without an active drag it is left as before.
     if (virtualKey == VK_ESCAPE && IsTabReorderPreviewShown())
     {
-        CancelTabReorderDrag(&host);
+        CancelTabReorderDrag(&host, true); // W5.5: the passed tabs glide back
         return true;
     }
     if (GetVisibleTabCount() == 0u)
@@ -12436,6 +12691,8 @@ void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
     }
     InvalidateTabTitleMeasurements();
     LandSelectionPosition();
+    // W5.5: the tabs are measured again: a reorder glide lands (a drag in flight ends through the bounds change).
+    LandReorderGlide();
     static_cast<void>(SyncLayout());
 }
 
@@ -12443,6 +12700,20 @@ void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
 D2D1_RECT_F TabControl::DebugGetTabRect(size_t index) const noexcept
 {
     return GetTabRect(index);
+}
+
+D2D1_RECT_F TabControl::DebugGetDrawnTabRect(size_t index) const noexcept
+{
+    D2D1_RECT_F rect   = GetTabRect(index);
+    const float offset = GetReorderGlideOffsetDip(index);
+    rect.left += offset;
+    rect.right += offset;
+    return rect;
+}
+
+bool TabControl::DebugHoldsReorderGlide() const noexcept
+{
+    return _motion && ! _motion->glide.empty();
 }
 
 D2D1_RECT_F TabControl::DebugGetCloseButtonRect(size_t index) const noexcept

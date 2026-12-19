@@ -1,0 +1,615 @@
+#pragma once
+// The TabControl reorder glide (plan item W5.5, the TabControl's reorder; the tab drag picture's slice 2; Specs/UI/
+// UI_ControlsAndLayout.md, the paragraph on the TabControl tab reorder) on the embedded host, WARP, the clock driven by the
+// test. Included once from Embedded.Tests.Embedded.cpp after the panel glide tests; uses Check, Hr, StoppedTestClock,
+// AnimationRequested and the allocation instrument from there. The Embedded suite runs it, and alone with
+// --test-tab-reorder-glide <name|all> (no window). It is here and not with the drag tests of the Control suite because it needs
+// the frame clock and the frames of a host that paints: on the detached window host of those tests nothing is painted, so every
+// state change lands at once.
+//
+// The scene: a TabControl of four tabs (Alpha, Bravo, Charlie, Delta) at (0, 0) to (400, 120) DIP in a bare Panel root, with a
+// button deep in the first page. A drag starts on Alpha (selected), so the selection does not move.
+#include "Controls/DxUi.Internal.h"
+#include "Support/WorkCounters.h"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <iostream>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace TabReorderGlideTests
+{
+// An embedded WARP view holding the scene, painted and settled.
+struct TabView
+{
+    GraphicsFixture& gpu;
+    DxUi::EmbeddedHost view;
+    DxUi::TabControl* tabs = nullptr;
+    DxUi::Button* deep     = nullptr;
+    std::vector<D2D1_RECT_F> rest;
+    uint64_t clockMs = 1'000'000u;
+    float dpi        = 96.0f;
+    UINT width       = 0u;
+    UINT height      = 0u;
+    float y          = 0.0f;
+
+    explicit TabView(GraphicsFixture& device, float viewDpi = 96.0f, bool rightToLeft = false, bool reducedMotion = false, size_t hidden = SIZE_MAX)
+        : gpu(device),
+          dpi(viewDpi)
+    {
+        width  = static_cast<UINT>(std::lround(400.0f * dpi / 96.0f));
+        height = static_cast<UINT>(std::lround(120.0f * dpi / 96.0f));
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "tab reorder glide graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "tab reorder glide attach");
+        SetReducedMotion(reducedMotion);
+        auto root = std::make_unique<DxUi::Panel>();
+        tabs      = root->AddChild<DxUi::TabControl>();
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 120.0f));
+        DxUi::Panel* first = nullptr;
+        for (const wchar_t* title : {L"Alpha", L"Bravo", L"Charlie", L"Delta"})
+        {
+            auto* const page = tabs->AddTab<DxUi::Panel>(title);
+            first            = first ? first : page;
+        }
+        deep = first->AddChild<DxUi::Button>(L"Deep in the page");
+        deep->SetBounds(D2D1::RectF(20.0f, 70.0f, 160.0f, 100.0f));
+        if (hidden != SIZE_MAX)
+            tabs->SetTabVisible(hidden, false);
+        tabs->SetFlowDirection(rightToLeft ? DxUi::FlowDirection::RightToLeft : DxUi::FlowDirection::LeftToRight);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 120.0f));
+        view.Controls().SetRoot(std::move(root));
+        Frame();
+        static_cast<void>(view.AdvanceAnimation(clockMs)); // the new root's discovery tick
+        Settle();
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            rest.push_back(tabs->DebugGetTabRect(index));
+        y = (rest[0].top + rest[0].bottom) * 0.5f;
+    }
+    TabView(const TabView&)            = delete;
+    TabView& operator=(const TabView&) = delete;
+    TabView(TabView&&)                 = delete;
+    TabView& operator=(TabView&&)      = delete;
+    ~TabView()
+    {
+        view.Controls().SetRoot({});
+    }
+
+    [[nodiscard]] DxUi::ControlHost& Host() noexcept
+    {
+        return view.Controls();
+    }
+    void SetReducedMotion(bool reduced)
+    {
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = reduced;
+        view.Controls().SetTheme(theme);
+    }
+    void Frame()
+    {
+        Hr(view.Prepare(width, height, dpi), "tab reorder glide prepare");
+    }
+    [[nodiscard]] bool TickRequested() const noexcept
+    {
+        return AnimationRequested(view.GetAnimationRequest());
+    }
+    // The clock moves on by stepMs; a tick is delivered when one was asked; then a frame.
+    void Advance(uint64_t stepMs)
+    {
+        clockMs += stepMs;
+        if (TickRequested())
+            static_cast<void>(view.AdvanceAnimation(clockMs));
+        Frame();
+    }
+    // Frames at 60 Hz until nothing asks for a tick (at most 5 s).
+    size_t Settle()
+    {
+        size_t frames = 0u;
+        for (; frames < 300u && TickRequested(); ++frames)
+            Advance(16u);
+        return frames;
+    }
+    [[nodiscard]] bool RightToLeft() const noexcept
+    {
+        return tabs->GetFlowDirection() == DxUi::FlowDirection::RightToLeft;
+    }
+    // The midpoint of a tab at rest before the drag.
+    [[nodiscard]] float Mid(size_t index) const noexcept
+    {
+        return (rest[index].left + rest[index].right) * 0.5f;
+    }
+    [[nodiscard]] D2D1_POINT_2F At(float x) const noexcept
+    {
+        return D2D1::Point2F(x, y);
+    }
+    // Presses tab `index` at its middle and moves 8 DIP toward the strip's end, which starts the drag (6 DIP); then the press's
+    // focus ring settles.
+    void Start(size_t index)
+    {
+        Check(tabs->OnMouseDown(Host(), At(Mid(index)), false, 0u), "tab reorder glide: a press on a tab body arms the reorder drag");
+        Check(tabs->OnMouseMove(Host(), At(Mid(index) + (RightToLeft() ? -8.0f : 8.0f)), 0u), "tab reorder glide: a move of 8 DIP starts the drag");
+        Settle();
+    }
+    // Moves the pointer to `x` (an active drag's move).
+    void Move(float x)
+    {
+        Check(tabs->OnMouseMove(Host(), At(x), 0u), "tab reorder glide: the drag move is handled");
+    }
+    // Past the midpoint of tab `index` at rest, toward the strip's end (or its start with `back`).
+    [[nodiscard]] float Past(size_t index, bool back = false) const noexcept
+    {
+        return Mid(index) + ((RightToLeft() != back) ? -2.0f : 2.0f);
+    }
+    // The leading edge Paint draws tab `index` at now (before the paint snaps it), and at rest.
+    [[nodiscard]] float Drawn(size_t index) const noexcept
+    {
+        return tabs->DebugGetDrawnTabRect(index).left;
+    }
+    [[nodiscard]] float Rest(size_t index) const noexcept
+    {
+        return tabs->DebugGetTabRect(index).left;
+    }
+    [[nodiscard]] std::wstring Model() const
+    {
+        std::wstring order;
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            order.append(index == 0u ? L"" : L",").append(tabs->GetTabTitle(index));
+        return order;
+    }
+    [[nodiscard]] std::vector<uint8_t> Pixels()
+    {
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.DebugReadSurfaceForTest(surface), "tab reorder glide surface read");
+        Check(surface.widthPx == width && surface.heightPx == height, "tab reorder glide: the surface has the view's size");
+        return std::move(surface.bgraPixels);
+    }
+};
+
+// Counts the paints of one control (the paint observer test hook).
+struct PagePaints final
+{
+    const DxUi::Control* target = nullptr;
+    size_t paints               = 0u;
+    static void Observe(const DxUi::Control& control, void* context) noexcept
+    {
+        auto* const count = static_cast<PagePaints*>(context);
+        count->paints += &control == count->target ? 1u : 0u;
+    }
+};
+
+// ---- 1. A passed tab glides and lands --------------------------------------------------------------------------------------
+// One slot change (Alpha past Bravo) at 60 Hz: Bravo's drawn edge moves from its place before the change to its new place, half
+// way through it is between the two, it lands exactly there, and the frame after the landing asks no tick. One spring.spatial
+// start for Bravo, none for Alpha (it is in its slot at once). Left to right and right to left. Prints the frames at 50, 90 and
+// 100 % of the way and the overshoot.
+inline void TestTabReorderGlidePassedTabGlidesAndLands(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+    {
+        const char* const flow = rtl ? "right to left" : "left to right";
+        TabView view(gpu, 96.0f, rtl);
+        view.Start(0u);
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        const float from                          = view.Rest(1u);
+        view.Move(view.Past(1u));
+        DxUi::Detail::InstallMotionProbe(previous);
+        const float to = view.Rest(1u);
+        Check(to != from && view.Rest(0u) == view.tabs->DebugGetDrawnTabRect(0u).left,
+              std::format("tab reorder glide ({}): the slot changed and the dragged tab is in its slot at once", flow).c_str());
+        Check(probe.CountFor(*view.tabs) == 1u && probe.FirstFor(*view.tabs) && probe.FirstFor(*view.tabs)->token == DxUi::Detail::MotionToken::SpringSpatial,
+              std::format("tab reorder glide ({}): the slot change makes one spring.spatial start, for the passed tab", flow).c_str());
+        Check(std::fabs(view.Drawn(1u) - from) <= 1.0e-3f && view.TickRequested(),
+              std::format("tab reorder glide ({}): the passed tab is drawn where it was at the change, and a tick is asked", flow).c_str());
+        const float distance = to - from;
+        std::optional<size_t> half, ninety;
+        float overshoot = 0.0f;
+        size_t frame    = 0u;
+        bool between    = false;
+        for (; frame < 300u && view.TickRequested(); ++frame)
+        {
+            view.Advance(16u);
+            const float drawn = view.Drawn(1u);
+            const float share = (drawn - from) / distance;
+            between           = between || (share > 0.05f && share < 0.95f);
+            overshoot         = (std::max)(overshoot, share - 1.0f);
+            if (! half && share >= 0.5f)
+                half = frame + 1u;
+            if (! ninety && share >= 0.9f)
+                ninety = frame + 1u;
+        }
+        std::cout << "tab reorder glide (" << flow << "): Bravo moves " << std::fabs(distance) << " DIP; 50% at frame " << half.value_or(0u) << " ("
+                  << half.value_or(0u) * 16u << " ms), 90% at frame " << ninety.value_or(0u) << " (" << ninety.value_or(0u) * 16u << " ms), landed at frame "
+                  << frame << " (" << frame * 16u << " ms); overshoot " << overshoot << " of the distance (" << overshoot * std::fabs(distance) << " DIP)\n";
+        Check(between && half && ninety, std::format("tab reorder glide ({}): half way the passed tab is drawn between its two places", flow).c_str());
+        Check(frame < 300u && view.Drawn(1u) == to && view.Rest(1u) == to,
+              std::format("tab reorder glide ({}): the glide lands exactly on the place at rest", flow).c_str());
+        Check(! view.TickRequested(), std::format("tab reorder glide ({}): the frame after the landing asks no tick", flow).c_str());
+        view.Advance(16u);
+        Check(! view.TickRequested() && view.tabs->DebugHoldsReorderGlide(),
+              std::format("tab reorder glide ({}): during the drag the glide's fields stay, at rest", flow).c_str());
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+        view.Settle();
+        Check(view.Model() == L"Bravo,Alpha,Charlie,Delta" && ! view.tabs->DebugHoldsReorderGlide(),
+              std::format("tab reorder glide ({}): the drop commits the order and no glide state is left", flow).c_str());
+    }
+}
+
+// ---- 2. A turn round keeps position and velocity ---------------------------------------------------------------------------
+// Alpha passes Bravo, and five frames later passes it back: Bravo turns round from where it is drawn, with the velocity it has.
+// Measured as the page transitions' TestRetargetKeepsPositionAndVelocity measures it: positions 16 ms apart on each side, the
+// step in position at most 0.5 device pixel, the step in velocity within 1.5 times the sampling error.
+inline void TestTabReorderGlideTurnsRoundWithoutAStep(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    const float home = view.Rest(1u);
+    view.Move(view.Past(1u));
+    for (size_t frame = 0u; frame < 3u; ++frame)
+        view.Advance(16u);
+    constexpr float kStepS = 0.016f;
+    const float x0         = view.Drawn(1u);
+    view.Advance(16u);
+    const float x1 = view.Drawn(1u);
+    view.Advance(16u);
+    const float x2 = view.Drawn(1u);
+    Check(x2 != home && x2 != view.Rest(1u), "tab reorder glide turn round: Bravo is moving when the slot turns back");
+    view.Move(view.rest[0].left + (view.RightToLeft() ? -2.0f : 2.0f)); // back past Bravo's shown midpoint
+    Check(view.Rest(1u) == home, "tab reorder glide turn round: the slot is back, Bravo's place at rest is its own again");
+    const float y2 = view.Drawn(1u);
+    view.Advance(16u);
+    const float y3             = view.Drawn(1u);
+    const float step           = std::fabs(y2 - x2) * view.dpi / 96.0f;
+    const float velocityBefore = (x2 - x1) / kStepS;
+    const float velocityAfter  = (y3 - y2) / kStepS;
+    const float samplingError  = std::fabs(x2 - 2.0f * x1 + x0) / kStepS;
+    const float velocityStep   = std::fabs(velocityAfter - velocityBefore);
+    std::cout << "tab reorder glide turn round: Bravo at " << x0 << ", " << x1 << ", " << x2 << " | " << y2 << ", " << y3 << " DIP (position step " << step
+              << " device pixels); velocity " << velocityBefore << " -> " << velocityAfter << " DIP/s (step " << velocityStep << ", sampling error "
+              << samplingError << ")\n";
+    Check(step <= 0.5f, "tab reorder glide turn round: the passed tab does not jump more than 0.5 device pixel");
+    Check(velocityStep <= 1.5f * samplingError + 1.0e-3f, "tab reorder glide turn round: the passed tab's velocity is continuous");
+    view.Settle();
+    Check(view.Drawn(1u) == home && ! view.TickRequested(), "tab reorder glide turn round: Bravo lands back at its own place");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.rest[0].left + 2.0f), false, 0u));
+}
+
+// ---- 3. Several tabs in one move; a hidden tab skipped ----------------------------------------------------------------------
+// Bravo hidden: one fast move of Alpha past Delta passes Charlie and Delta, which both glide (one spring.spatial start each);
+// the hidden tab has no place and no start.
+inline void TestTabReorderGlideSeveralTabsAndHiddenSkipped(GraphicsFixture& gpu)
+{
+    TabView view(gpu, 96.0f, false, false, 1u);
+    view.Start(0u);
+    std::vector<float> before;
+    for (size_t index = 0u; index < 4u; ++index)
+        before.push_back(view.Rest(index));
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    view.Move(view.Past(3u));
+    DxUi::Detail::InstallMotionProbe(previous);
+    // Two frames: the first advance after the view rested only sets its clock's baseline.
+    view.Advance(16u);
+    view.Advance(16u);
+    size_t gliding = 0u;
+    for (const size_t index : {2u, 3u})
+    {
+        const float drawn = view.Drawn(index);
+        const float at    = view.Rest(index);
+        gliding +=
+            drawn != at && (drawn - before[index]) * (at - before[index]) > 0.0f && std::fabs(drawn - before[index]) < std::fabs(at - before[index]) ? 1u : 0u;
+    }
+    std::cout << "tab reorder glide several: " << gliding << " of 2 passed tabs between their places after one frame, " << probe.CountFor(*view.tabs)
+              << " starts\n";
+    Check(gliding == 2u && probe.CountFor(*view.tabs) == 2u, "tab reorder glide: a fast move passes several tabs and they all glide");
+    const D2D1_RECT_F hidden = view.tabs->DebugGetDrawnTabRect(1u);
+    Check(hidden.right <= hidden.left, "tab reorder glide: a hidden tab has no place and is not drawn");
+    view.Settle();
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(3u)), false, 0u));
+    view.Settle();
+    Check(view.Model() == L"Bravo,Charlie,Delta,Alpha" && ! view.tabs->DebugHoldsReorderGlide(),
+          "tab reorder glide: the drop lands Alpha past the hidden tab and no glide state is left");
+}
+
+// ---- 4. Reduced motion ------------------------------------------------------------------------------------------------------
+// The slot change lands every tab at once: the passed tab is at its new place in the first frame, nothing asks a tick, and the
+// drag holds no glide state (nothing was allocated for it).
+inline void TestTabReorderGlideReducedMotionLandsAtOnce(GraphicsFixture& gpu)
+{
+    TabView view(gpu, 96.0f, false, true);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    Check(view.Drawn(1u) == view.Rest(1u) && view.Rest(1u) != view.rest[1].left,
+          "tab reorder glide reduced motion: the passed tab is at its new place at once");
+    Check(! view.TickRequested() && ! view.tabs->DebugHoldsReorderGlide(), "tab reorder glide reduced motion: no tick is asked and no glide state is held");
+    view.Advance(16u);
+    Check(! view.TickRequested(), "tab reorder glide reduced motion: the first frame asks no tick");
+    view.tabs->OnCaptureLost(view.Host());
+    Check(view.Drawn(1u) == view.rest[1].left && ! view.TickRequested(), "tab reorder glide reduced motion: a cancel lands at once");
+}
+
+// ---- 5. The cost of a glide frame --------------------------------------------------------------------------------------------
+// Per glide frame (its tick and its paint): 0 allocations (the allocation instrument of the Embedded suite, exact in every
+// configuration: it replaces operator new), 0 header layout builds, 0 Measure and 0 Arrange calls, no geometry built; the frame
+// repaints within the header band and never the page (no whole-region frame, no paint of the page's button). The slot changes
+// themselves allocate nothing either: the drag's start sized the glide.
+inline void TestTabReorderGlideFramesCostNothing(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    const uint64_t builds     = view.tabs->DebugGetHeaderLayoutBuildCount();
+    const uint64_t geometries = view.tabs->DebugGetHeaderGeometryBuildCount();
+    const bool counting       = std::exchange(countAllocations, true);
+    const size_t before       = allocations;
+    view.Move(view.Past(1u));
+    view.Move(view.Past(2u));
+    const size_t moveAllocations = allocations - before;
+    countAllocations             = counting;
+    const D2D1_RECT_F header     = D2D1::RectF(0.0f, 0.0f, 400.0f, view.rest[0].bottom + 8.0f);
+    const auto headerPixels      = static_cast<uint64_t>(std::ceil(header.right * view.dpi / 96.0f) * std::ceil(header.bottom * view.dpi / 96.0f));
+    size_t frames = 0u, allocating = 0u, frameAllocations = 0u, layouts = 0u, wholeFrames = 0u, overBand = 0u, pagePaints = 0u;
+    size_t firstWhole = 0u, firstPagePaints = 0u;
+    PagePaints page{view.deep, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&PagePaints::Observe, &page);
+    // The first frame is the slot changes' own (on this host it also carries the view's wake from idle, which marks the whole
+    // view: reported, not counted as a glide frame); the others are the glide's.
+    while ((frames == 0u || view.TickRequested()) && frames < 300u)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        const bool count   = std::exchange(countAllocations, true);
+        const size_t start = allocations;
+        view.Advance(16u);
+        const size_t made                      = allocations - start;
+        countAllocations                       = count;
+        const DxUi::Detail::WorkCounters delta = scope.Delta();
+        frameAllocations += made;
+        allocating += made != 0u ? 1u : 0u;
+        layouts += delta.layout.measureCacheHits + delta.layout.measureCacheMisses + delta.layout.arrangedChildren + delta.layout.intrinsicArrangements;
+        if (frames == 0u)
+        {
+            firstWhole      = delta.frame.paintRegionFull != 0u ? 1u : 0u;
+            firstPagePaints = std::exchange(page.paints, 0u);
+        }
+        else
+        {
+            wholeFrames += delta.frame.paintRegionFull != 0u ? 1u : 0u;
+            overBand += delta.frame.pixelsPainted > headerPixels ? 1u : 0u;
+        }
+        ++frames;
+    }
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    pagePaints = page.paints;
+    std::cout << "tab reorder glide cost: two slot changes allocated " << moveAllocations << "; " << frames << " glide frames: " << frameAllocations
+              << " allocations in " << allocating << " frames, " << layouts << " Measure or Arrange calls, "
+              << view.tabs->DebugGetHeaderLayoutBuildCount() - builds << " header layout builds, " << view.tabs->DebugGetHeaderGeometryBuildCount() - geometries
+              << " geometries, " << wholeFrames << " whole-region frames, " << overBand << " frames painting beyond the header band, " << pagePaints
+              << " paints of the page's button; the slot changes' own frame: " << firstWhole << " whole-region, " << firstPagePaints << " page paints\n";
+    Check(frames >= 4u, "tab reorder glide cost: the passed tabs glided over several frames");
+    Check(moveAllocations == 0u && frameAllocations == 0u, "tab reorder glide cost: no slot change and no glide frame allocates");
+    Check(layouts == 0u && view.tabs->DebugGetHeaderLayoutBuildCount() == builds, "tab reorder glide cost: no glide frame lays out, measures or arranges");
+    Check(view.tabs->DebugGetHeaderGeometryBuildCount() == geometries, "tab reorder glide cost: no glide frame builds the tabs' geometry");
+    Check(wholeFrames == 0u && overBand == 0u && pagePaints == 0u, "tab reorder glide cost: a glide frame repaints the header band at most, never the page");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(2u)), false, 0u));
+}
+
+// ---- 6. Region frames equal whole frames; the page does not change -----------------------------------------------------------
+// At 96 and 144 DPI the same drag on two views, one painted by regions and one whole (fresh preparation, regions off): every
+// frame of the glide is the same in both. The page under the strip (below the header band) keeps every pixel it had before the
+// drag.
+inline void TestTabReorderGlideRegionFramesMatchWholeFrames(GraphicsFixture& gpu)
+{
+    const auto whole = [](auto&& operation)
+    {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        operation();
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        DxUi::Detail::SetFreshPreparationForTest(false);
+    };
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 144.0f})
+    {
+        TabView regions(gpu, dpi);
+        std::optional<TabView> full;
+        whole([&] { full.emplace(gpu, dpi); });
+        regions.Start(0u);
+        whole([&] { full->Start(0u); });
+        const std::vector<uint8_t> pageBefore = regions.Pixels();
+        // The page: every row below the header band (the selected tab's attach fill and the focus ring's reach included).
+        const auto pageRow = static_cast<size_t>(std::ceil((regions.rest[0].bottom + 8.0f) * dpi / 96.0f));
+        regions.Move(regions.Past(1u));
+        whole([&] { full->Move(full->Past(1u)); });
+        size_t frames = 0u, differing = 0u, pageChanged = 0u;
+        bool moving = true;
+        for (size_t step = 0u; step < 120u && (moving || step < 2u); ++step)
+        {
+            moving = regions.TickRequested();
+            if (step == 0u)
+                regions.Frame();
+            else
+                regions.Advance(16u);
+            whole([&]
+            {
+                if (step == 0u)
+                    full->Frame();
+                else
+                    full->Advance(16u);
+            });
+            const std::vector<uint8_t> a = regions.Pixels();
+            const std::vector<uint8_t> b = full->Pixels();
+            ++frames;
+            if (a != b)
+            {
+                ++differing;
+                failures.push_back(std::format("{} DPI frame {}: the region frame differs from the whole frame", dpi, step));
+            }
+            const size_t pageStart = pageRow * regions.width * 4u;
+            if (pageStart < a.size() &&
+                ! std::equal(a.begin() + static_cast<ptrdiff_t>(pageStart), a.end(), pageBefore.begin() + static_cast<ptrdiff_t>(pageStart)))
+            {
+                ++pageChanged;
+                failures.push_back(std::format("{} DPI frame {}: a pixel of the page changed", dpi, step));
+            }
+        }
+        std::cout << "tab reorder glide region frames (" << dpi << " DPI): " << frames << " frames compared, " << differing << " differ, " << pageChanged
+                  << " change the page\n";
+        if (frames < 6u)
+            failures.push_back(std::format("{} DPI: the passed tab did not glide", dpi));
+        static_cast<void>(regions.tabs->OnMouseUp(regions.Host(), regions.At(regions.Past(1u)), false, 0u));
+        whole([&] { static_cast<void>(full->tabs->OnMouseUp(full->Host(), full->At(full->Past(1u)), false, 0u)); });
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  tab reorder glide region frames: " << failure << '\n';
+    Check(failures.empty(), "tab reorder glide: region frames equal whole frames at 96 and 144 DPI, and no pixel of the page changes");
+}
+
+// ---- 7. Every end of the drag in the middle of a glide -------------------------------------------------------------------------
+// Alpha passes Bravo and Charlie, and three frames later the drag ends:
+// - the drop: the order commits (Bravo, Charlie, Alpha, Delta); the tabs still gliding go on from where they are drawn and land;
+// - Escape and the capture lost: the order is unchanged and the passed tabs glide back from where they are drawn;
+// - a tab removed, a DPI change, the control hidden: every tab is at its place at rest at once, no glide state;
+// - the control destroyed: the frames that follow are safe and ask nothing.
+// After each, once the glide (if any) has landed: no glide state, no tick asked, every tab drawn at its place at rest.
+inline void TestTabReorderGlideEveryEndLeavesNothing(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    enum class After : uint8_t
+    {
+        Glides,
+        GlidesBack,
+        AtOnce,
+        Destroyed,
+    };
+    const auto ends = [&](const char* what, After after, const wchar_t* order, auto&& end)
+    {
+        TabView view(gpu);
+        view.Start(0u);
+        view.Move(view.Past(2u));
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            view.Advance(16u);
+        const bool gliding = view.Drawn(1u) != view.Rest(1u) && view.Drawn(2u) != view.Rest(2u);
+        end(view);
+        if (after == After::Destroyed)
+        {
+            for (size_t frame = 0u; frame < 3u; ++frame)
+                view.Advance(16u);
+            if (! gliding || view.TickRequested())
+                failures.push_back(std::format("{}: {}", what, gliding ? "a tick is still asked after the control was destroyed" : "nothing glided before"));
+            return;
+        }
+        // Right after the end: moving (a glide on or back) or at rest at once.
+        bool movingAfter = false;
+        for (size_t index = 0u; index < view.tabs->GetTabCount(); ++index)
+            movingAfter = movingAfter || view.Drawn(index) != view.Rest(index);
+        const bool heldAfter = view.tabs->DebugHoldsReorderGlide();
+        const size_t frames  = view.Settle();
+        bool atRest          = true;
+        for (size_t index = 0u; index < view.tabs->GetTabCount(); ++index)
+            atRest = atRest && view.Drawn(index) == view.Rest(index);
+        const bool expectMoving = after == After::Glides || after == After::GlidesBack;
+        if (! gliding)
+            failures.push_back(std::format("{}: nothing glided before the end", what));
+        if (movingAfter != expectMoving)
+            failures.push_back(std::format("{}: the tabs {} right after the end", what, movingAfter ? "still glide" : "are at rest"));
+        if (after == After::AtOnce && heldAfter)
+            failures.push_back(std::format("{}: glide state is held right after the end", what));
+        if (view.tabs->DebugHoldsReorderGlide() || view.TickRequested() || ! atRest || frames >= 300u)
+            failures.push_back(std::format(
+                "{}: after {} frames glide state {}, tick {}, at rest {}", what, frames, view.tabs->DebugHoldsReorderGlide(), view.TickRequested(), atRest));
+        if (view.Model() != order)
+            failures.push_back(std::format("{}: the order is not the one the specification gives", what));
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(2u)), false, 0u));
+    };
+    ends("the drop", After::Glides, L"Bravo,Charlie,Alpha,Delta", [](TabView& v) {
+        static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u));
+    });
+    ends("Escape", After::GlidesBack, L"Alpha,Bravo,Charlie,Delta", [](TabView& v) { Check(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u), "Escape is handled"); });
+    ends("the capture lost", After::GlidesBack, L"Alpha,Bravo,Charlie,Delta", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); });
+    ends("a tab removed", After::AtOnce, L"Alpha,Bravo,Charlie", [](TabView& v) { v.tabs->RemoveTab(3u); });
+    ends("a DPI change",
+         After::AtOnce,
+         L"Alpha,Bravo,Charlie,Delta",
+         [](TabView& v)
+    {
+        v.dpi    = 144.0f;
+        v.width  = 600u;
+        v.height = 180u;
+        v.Frame();
+    });
+    ends("the control hidden", After::AtOnce, L"Alpha,Bravo,Charlie,Delta", [](TabView& v) { v.tabs->SetVisible(false); });
+    ends("the control destroyed",
+         After::Destroyed,
+         L"",
+         [](TabView& v)
+    {
+        auto* const root                     = static_cast<DxUi::Panel*>(v.Host().GetRoot());
+        std::unique_ptr<DxUi::Control> taken = root->TakeChild(0u);
+        v.tabs                               = nullptr;
+        taken.reset();
+    });
+    for (const std::string& failure : failures)
+        std::cerr << "  tab reorder glide ends: " << failure << '\n';
+    Check(failures.empty(), "tab reorder glide: every end of the drag in the middle of a glide leaves no state, no tick and the order the specification gives");
+}
+
+// ---- 8. Hit testing and UI Automation read the places at rest --------------------------------------------------------------------
+// In the middle of a glide, UI Automation's tab rectangle is the tab's place at rest, not where it is drawn, and a pointer
+// resting over the passed tab's drawn place does not flip the slot back.
+inline void TestTabReorderGlideHitTestingReadsRest(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Advance(16u);
+    view.Advance(16u);
+    const D2D1_RECT_F rest  = view.tabs->DebugGetTabRect(1u);
+    const D2D1_RECT_F drawn = view.tabs->DebugGetDrawnTabRect(1u);
+    const D2D1_RECT_F uia   = DxUi::ControlModelQueryAccess::TabHeaderVisibleRect(*view.tabs, 1u);
+    Check(drawn.left != rest.left, "tab reorder glide hit testing: Bravo is drawn away from its place at rest");
+    Check(uia.left == rest.left && uia.right == rest.right, "tab reorder glide: UI Automation reads the passed tab at its place at rest");
+    // The pointer over Bravo's drawn middle (still near its old place, under the dragged tab's old slot).
+    view.Move((drawn.left + drawn.right) * 0.5f);
+    Check(view.Rest(1u) == rest.left, "tab reorder glide: a pointer over a gliding tab's drawn place does not flip the slot back");
+    view.Settle();
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+}
+
+inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
+    {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
+    {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
+    {L"TestTabReorderGlideSeveralTabsAndHiddenSkipped", &TestTabReorderGlideSeveralTabsAndHiddenSkipped},
+    {L"TestTabReorderGlideReducedMotionLandsAtOnce", &TestTabReorderGlideReducedMotionLandsAtOnce},
+    {L"TestTabReorderGlideFramesCostNothing", &TestTabReorderGlideFramesCostNothing},
+    {L"TestTabReorderGlideRegionFramesMatchWholeFrames", &TestTabReorderGlideRegionFramesMatchWholeFrames},
+    {L"TestTabReorderGlideEveryEndLeavesNothing", &TestTabReorderGlideEveryEndLeavesNothing},
+    {L"TestTabReorderGlideHitTestingReadsRest", &TestTabReorderGlideHitTestingReadsRest},
+};
+
+inline void RunAll(GraphicsFixture& gpu)
+{
+    for (const auto& [name, test] : kTests)
+        test(gpu);
+}
+
+// --test-tab-reorder-glide <name|all>: returns 1 for an unknown name.
+inline int Run(GraphicsFixture& gpu, std::wstring_view name)
+{
+    bool ran = false;
+    for (const auto& [testName, test] : kTests)
+    {
+        if (name == L"all" || name == testName)
+        {
+            test(gpu);
+            ran = true;
+        }
+    }
+    if (! ran)
+        std::wcerr << L"unknown tab reorder glide test: " << name << L"\n";
+    return ran ? 0 : 1;
+}
+} // namespace TabReorderGlideTests

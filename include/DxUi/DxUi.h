@@ -3869,6 +3869,12 @@ public:
     [[nodiscard]] D2D1_RECT_F DebugGetForwardButtonRect() const noexcept;
     // The selected tab chrome's rectangle as Paint draws it now (W5.4: it moves between tabs); empty with no selection.
     [[nodiscard]] D2D1_RECT_F DebugGetSelectionIndicatorRect() const noexcept;
+    // A tab's rectangle as Paint draws it now: its place at rest (DebugGetTabRect) moved by its reorder glide (W5.5) at the
+    // host's animation clock, before the paint snaps the move to whole device pixels.
+    [[nodiscard]] D2D1_RECT_F DebugGetDrawnTabRect(size_t index) const noexcept;
+    // Whether the tab control holds reorder glide state (W5.5): from a reorder drag's start until the drag ends and every tab
+    // it moved has landed.
+    [[nodiscard]] bool DebugHoldsReorderGlide() const noexcept;
 #endif
 
 protected:
@@ -3955,6 +3961,8 @@ private:
     [[nodiscard]] D2D1_RECT_F GetBackButtonRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetForwardButtonRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetTabRect(size_t index) const noexcept;
+    // W5.9: tab `index` at rest as the strip shows it while tab `dragged` is in slot `target` (no drag: the cached rectangle).
+    [[nodiscard]] D2D1_RECT_F GetTabRectForSlot(size_t index, std::optional<size_t> dragged, size_t target) const noexcept;
     [[nodiscard]] D2D1_RECT_F GetCloseButtonRect(size_t index) const noexcept;
     [[nodiscard]] bool IsCloseButtonVisible(size_t index) const noexcept;
     [[nodiscard]] HeaderHitInfo HitTestHeader(D2D1_POINT_2F point) const noexcept;
@@ -3973,6 +3981,22 @@ private:
     [[nodiscard]] float GetDragAutoScrollSpeed(float x) const noexcept;
     // W5.9: one auto-scroll step of a reorder drag on the animation clock; true while it goes on.
     [[nodiscard]] bool TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // The reorder glide (W5.5; defined in DxUi.Controls.cpp, held in the motion block): each tab a drag's slot passes glides
+    // from where the strip drew it to its place at rest under spring.spatial. Drawn only: hit testing, the slot arithmetic and
+    // UI Automation read the places at rest.
+    // Sized to the tabs at a reorder drag's start (the one allocation of a drag), so no later move or frame allocates.
+    void ReserveReorderGlide() noexcept;
+    // Glides every visible tab but the dragged one from its place at rest with `dragged` in slot `fromTarget` to its place with
+    // `toDragged` in slot `toTarget` (no `toDragged`: the order of the model, a cancelled drag); the dragged tab goes at once.
+    void GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget) noexcept;
+    // Lands every tab at its place at rest at once and drops the glide state: a change of the tabs, the control or the DPI.
+    void LandReorderGlide() noexcept;
+    // After a drag ended: drops the glide state when no tab moves, and asks the tick that releases the motion block.
+    void EndReorderGlideDrag() noexcept;
+    // The drawn offset of tab `index` from its place at rest, in DIPs along the strip (0 at rest).
+    [[nodiscard]] float GetReorderGlideOffsetDip(size_t index) const noexcept;
+    // One glide frame on the animation clock: repaints the header band, lands what has arrived; true while a tab moves.
+    [[nodiscard]] bool TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
     // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
     // moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated
@@ -4003,8 +4027,9 @@ private:
 
     void CancelPointerGesture(ControlHost* host = nullptr) noexcept;
     // W5.9: ends a reorder drag with the order unchanged and no callback, and repaints the strip in the model's order;
-    // nothing without a reorder drag.
-    void CancelTabReorderDrag(ControlHost* host) noexcept;
+    // nothing without a reorder drag. W5.5: the passed tabs glide back with `glideBack` (Escape, a lost capture, reordering
+    // turned off); otherwise every tab lands at once, also after a drag that ended (a change of the tabs or of the control).
+    void CancelTabReorderDrag(ControlHost* host, bool glideBack = false) noexcept;
 
     struct HeaderGesture
     {
