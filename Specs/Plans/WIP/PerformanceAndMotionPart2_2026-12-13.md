@@ -122,10 +122,15 @@ source file do not run at the same time.
       shown after the caret timeout (`SPI_GETCARETTIMEOUT`). `curve.blink` is a fixed 1,060 ms token and can
       express neither. The allow-list entry `kDefaultCaretBlinkTimeMs` is the fallback when `GetCaretBlinkTime`
       fails; its reason now says "not a transition". The row "the caret's `curve.blink`" below is closed by this.
-    - [ ] The `MenuPopup` slider item (`spring.control`): not moved. Its 160 ms ease-out lives on the popup's
-      window and its behaviour tests are in the focus-taking suite `Menu` alone
-      (`TestMenuGraphicalSliderSupportsClickDragAndAnimation` and two more); the move changes a timing the user
-      sees. It needs a test seam that takes no focus, then the developer's run of `Menu`.
+    - [ ] The `MenuPopup` slider item (`spring.control`): not moved yet. Its 160 ms ease-out lives on the
+      popup's window and its behaviour tests are in the focus-taking suite `Menu` alone
+      (`TestMenuGraphicalSliderSupportsClickDragAndAnimation` and two more). Decided by the developer on 19
+      December 2026 ("Yes, move it"): the slider item moves on `spring.control`, like the library's other value
+      indicators, and the timing change is accepted (the thumb takes about 300 ms and passes its stop by a trace,
+      where it took 160 ms and stopped). To do: the move, with tests that take no focus (the popup's rows already
+      have such a seam, `MenuPopupRowsForTest`); the allow-list entry `kSliderAnimationDurationMs` removed; the
+      specification and a changelog fragment that names the visible change; then one run of the suite `Menu`,
+      for which the developer is asked.
     Slice two, second half, not started: the scrollbar hot color, the `Tree` expander chevron, the `Grid` sort
     glyph, the spinner and the marquee.
     - Scrollbar (`Grid`, `Tree`) track and thumb hot color: `spring.micro`.
