@@ -225,8 +225,15 @@ source file do not run at the same time.
     - `MenuPopup` open and close and row highlight (its slider item is done, above); `MenuBar` item highlight.
     - `TooltipLayer` (`TooltipLayer::SetTooltip` (`src/Controls/DxUi.Controls.cpp:14775`)) show and hide (`curve.fade`,
       with the tooltip state machine).
-    - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` (clock owned by `W3.2`):
-      still owed, the allow list keeps `kDefaultCaretBlinkTimeMs` of the window host as a later slice.
+    - [ ] Slice three, first group (the input controls): a worker is on the `TextField`'s hover and focus looks
+      (frame border and fill, the accent bar; `spring.micro`), then on the `ComboBox` field and the `TagPicker`
+      frame, which is drawn from its inner `ComboBox` (launched on 19 December 2026). Read before the launch: the
+      `TagPicker`'s tags have no hover, press or selection look today, so the row "hover, press and selection"
+      below names looks that do not exist; the worker moves the frame and reports what the row would need. The
+      suite `NativeTextInput` takes the focus and is owed for a change of the `TextField` (with the developer's
+      agreement).
+    - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
+      stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
     - `TagPicker` hover, press and selection (`spring.micro`).
     - Popup elevation: the item's text names a cross-fade of two cached nine-slice shadows (`W4.4`), which was closed
