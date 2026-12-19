@@ -1977,11 +1977,15 @@ inline void TestStackGlideFrozenSeam(GraphicsFixture& gpu)
 // ---- 31. A child whose paint takes the focus while its picture is made is not taken out -------------------------------------
 // A paint is application code. The picture of a removed child is made inside Panel::TakeChild, so a paint that puts the focus on
 // the child must meet the same guard as a focus or capture callback that does: the removal is refused and the child keeps the
-// focus (the host never holds the focus on a control outside its tree).
+// focus (the host never holds the focus on a control outside its tree). The block declares where it paints: a control outside
+// the library that does not has no bounded extent, gets no picture and is therefore never painted by its removal.
 class FocusTakingBlock final : public DxUi::Control
 {
 public:
-    FocusTakingBlock()                                   = default;
+    FocusTakingBlock() noexcept
+    {
+        DeclarePaintOverhang();
+    }
     FocusTakingBlock(const FocusTakingBlock&)            = delete;
     FocusTakingBlock& operator=(const FocusTakingBlock&) = delete;
     FocusTakingBlock(FocusTakingBlock&&)                 = delete;
