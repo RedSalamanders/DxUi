@@ -1,0 +1,3 @@
+- Reduce work during manuscript scrolling in paginated layouts.
+  - Use the existing semantic block index for source-to-display ranges and reuse the indexed caret box during navigation.
+  - Prepare code coloring for the visible slices of the paper columns.

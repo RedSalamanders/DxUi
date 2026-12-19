@@ -160,7 +160,7 @@
   "richTextDocumentation": {
     "schemaVersion": 1,
     "features": [
-      { "capability": "unicode-rich-text-core-v0", "feature": "Source and history", "status": "Supported", "limits": "65,536 UTF-16 units; 128 undo items; exact counted source", "documentation": "#reusable-preparation-core" },
+      { "capability": "unicode-rich-text-core-v0", "feature": "Source and history", "status": "Supported", "limits": "262,144 UTF-16 units, 128 undo items, exact counted source", "documentation": "#reusable-preparation-core" },
       { "capability": "retained-rich-text-editor-v0-preview", "feature": "Retained editor", "status": "Limited", "limits": "Native and embedded preview; complete editor acceptance remains open", "documentation": "#retained-editor-preview-d2c" },
       { "capability": "bounded-markdown-inline-gfm-analysis-preview", "feature": "Markdown analysis", "status": "Limited", "limits": "Pinned CommonMark/GFM profiles and bounded RichMarkdown extensions", "documentation": "#owned-lossless-markdown-preparation" },
       { "capability": "bounded-retained-semantic-markdown-rendering-preview", "feature": "Semantic rendering", "status": "Limited", "limits": "Explicit opt-in; unsupported leaves preserve literal source", "documentation": "#semantic-rendering-preview-m4d" },

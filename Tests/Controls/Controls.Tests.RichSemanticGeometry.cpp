@@ -11,6 +11,55 @@
 #include "Support/Utilities.h"
 namespace
 {
+void TestRichPaperVisibleCodeUsesPageViewport()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    std::wstring source = L"```cpp\n";
+    for (unsigned line = 0u; line < 48u; ++line)
+        source += L"int early = 0;\n";
+    source += L"```\n\n";
+    for (unsigned paragraph = 0u; paragraph < 26u; ++paragraph)
+        source += L"A paragraph of intervening prose.\n\n";
+    source += L"```cpp\nreturn 42;\n```\n";
+
+    const auto write    = RichSemanticGeometryTests::Factory();
+    const auto document = RichSemanticDocumentTests::Build(source);
+    LayoutOptions options;
+    options.widthDip    = 500.f;
+    options.fontSizeDip = 16.f;
+    options.paper       = PaperLayout{.widthDip     = 500.f,
+                                      .heightDip    = 245.f,
+                                      .leftDip      = 25.f,
+                                      .topDip       = 22.f,
+                                      .rightDip     = 25.f,
+                                      .bottomDip    = 22.f,
+                                      .columnGapDip = 20.f,
+                                      .pageGapDip   = 18.f,
+                                      .columns      = 2u,
+                                      .viewScale    = .75f};
+    PreparedSemanticGeometry geometry;
+    geometry.Begin(write.get(), document, options);
+    RichSemanticGeometryTests::Complete(geometry);
+
+    std::vector<std::size_t> code;
+    const auto elements = document->Elements();
+    for (std::size_t index = 0u; index < elements.size(); ++index)
+        if (elements[index].role == SemanticRole::Code)
+            code.push_back(index);
+    const auto pages = geometry.PaperPages();
+    Require(code.size() == 2u && pages && pages->count > 2u, "fixture prepares two code blocks across several physical pages");
+    const auto early = geometry.SourceCaret(source.find(L"int early"));
+    const auto late  = geometry.SourceCaret(source.find(L"return 42;"));
+    Require(late.y > pages->strideDip * 2.f, "the second code block is on a later page");
+    Require(geometry.VisibleCodeElements(early.y + early.height * .25f, early.y + early.height * .75f) == std::vector{code.front()},
+            "visible code in the first paper viewport comes from the first block");
+    Require(geometry.VisibleCodeElements(late.y + late.height * .25f, late.y + late.height * .75f) == std::vector{code.back()},
+            "visible code in a later paper viewport comes from the physically visible block");
+    Require(geometry.VisibleCodeElements(pages->heightDip + 1.f, pages->strideDip - 1.f).empty(), "a page gap has no code to prepare");
+    Require(geometry.VisibleCodeElements(0.f, geometry.Height()) == code, "each visible block is returned once in source order");
+}
+
 void TestRichPaperNativeColumnCaretAndSelection()
 {
     using namespace DxUi::RichText;
@@ -1913,6 +1962,7 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestRichSvgStripsFollowTheTurnBudget);
     DXUI_RUN_TEST(TestRichSemanticImagePlaceholderParagraphDirection);
     DXUI_RUN_TEST(TestRichPaperNativeColumnCaretAndSelection);
+    DXUI_RUN_TEST(TestRichPaperVisibleCodeUsesPageViewport);
 #if DXUI_ENABLE_DIAGNOSTICS
     DXUI_RUN_TEST(TestRichSemanticNativeTitleTooltips);
     DXUI_RUN_TEST(TestRichHoverIndexNativeGate);

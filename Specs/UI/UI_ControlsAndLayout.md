@@ -2492,6 +2492,9 @@ A stale gesture or peer cannot invoke a replacement owner. Copy preserves focus,
 source and undo history.
 Source presentation may disable wrapping and opt into physical line numbers and space, tab and line-ending guides. The line-number lane grows with source length and zoom, clamped to preserve at least half the available text viewport. The gutter and guide coordinates are staged cooperatively from the exact counted source and current geometry; they do not add source units, selection, or text-service content. CRLF is one physical ending, and the trailing empty line remains addressable. Published guides use the current viewport and font, support high contrast, and Paint reads cached layouts/coordinates. Horizontal extent and offset apply to unwrapped Source and opt-in overflowing Rich tables; scrolling changes neither source nor history, translates painting, hit testing, TSF and UIA geometry together, clamps to the available extent, and notifies the registered owner callback. Shift+wheel may scroll horizontally; edge input bubbles. Source right-to-left scrolling follows the opposite visual direction.
 An optional code tokenizer receives borrowed language and rendered code views on the owner preparation thread. Built-in JSON, C-like, PowerShell and diff tokenizers supply bounded comment, keyword and literal spans; a block with more than 4096 spans keeps its first 4096 in source order and leaves the rest of its code in ordinary ink. Application results must contain at most 4096 sorted, disjoint, nonempty UTF-16 ranges within the code body, without splitting surrogate pairs; a declined result or invalid returned ranges use ordinary ink. Unexpected exceptions escaping the tokenizer enter host fatal diagnostics. The editor stages all ranges until the current semantic publication is complete, validates owner, binding and source after every callback, and invokes at most one code tokenizer per preparation turn. Paint uses the cached ranges; selected text and high contrast take precedence. Changing the tokenizer requests a fresh owner preparation without editing source or history.
+
+Paginated code preparation uses the physical page viewport and its overscan. It maps visible
+column slices to semantic flow coordinates and prepares each intersecting code block once per window.
 Image requests MUST execute in caller-owned scheduling, with callback-free
 cancellation and source/base/binding/visibility validation at owner completion.
 The caller authorizes file access, including any UNC policy. Source replacement,
@@ -2686,7 +2689,7 @@ and each block retains its original source prefixes and EOLs.
 When reference definitions are split from a following paragraph, each block
 owns its own physical-line prefix and EOL; prefix-stripped content coordinates
 remain distinct from the complete source range.
-Begin validates/owns at most 65,536 UTF-16 units, accepting raw NUL and rejecting
+Begin validates and owns at most `Document::MaximumUnits` UTF-16 units, accepting raw NUL and rejecting
 unpaired surrogates. Reference-label folding replaces raw NUL with U+FFFD before
 matching, consistently with normalized inline text; exact Source() stays intact.
 The RichText document, UTF-8 codecs, text-service state and UIA retain counted NUL as an exact source unit. Clipboard CF_UNICODETEXT cannot represent counted NUL: copying a selection containing one fails without changing clipboard or source. Other controls retain their own admission rules.
@@ -2819,10 +2822,11 @@ display-ordered spans distinguish exact source-backed spelling, atomic transform
 values, generated text with empty source ownership and atomic source objects.
 Every display unit belongs to exactly one nonempty span. Primary source ownership
 is disjoint; repeated spans require an exact primary source range and kind.
-Display order may differ from source order. Admission caps source at 65,536 UTF-16
-units, display at 131,072 and spans at 65,536, before copying/index allocation.
+Display order may differ from source order. Before allocating text copies or an
+index, admission caps source at `Document::MaximumUnits`, display at
+`SourceDisplayMap::MaximumDisplayUnits` and spans at `SourceDisplayMap::MaximumSpans`.
 Malformed UTF-16, scalar/CRLF splits, unknown enums, incomplete coverage and
-ambiguous primary ownership are errors. This does not raise Document capacity.
+ambiguous primary ownership are errors.
 
 Leading/trailing affinities resolve shared edges, hidden source and transformed
 interiors explicitly. Source caret lookup uses the declared primary occurrence;
@@ -3940,9 +3944,9 @@ Checked source-ink mapping failure discards only pending staging and retains
 the previous publication and its source/window identity; invalid admission also
 preserves the caller's completion output. Publication identity is non-owning so
 it does not retain an additional whole syntax/source tree.
-Source analysis retains its separately documented 65,536-unit admission and
-cooperative parser bounds; neither a work-step limit nor a borrowed tokenizer
-callback provides a hard elapsed-time guarantee.
+Source analysis uses `Document::MaximumUnits` and the cooperative parser bounds.
+Work-step limits count operations regardless of the time a step or tokenizer
+callback takes.
 Source-colour events, ordering and published spans are likewise restricted to
 the visible source window plus overscan. Offscreen inline bodies and delimiters
 are skipped; classification of admitted syntax records still shares the existing
@@ -4089,7 +4093,7 @@ an unexpected C++ allocation exception is fatal through the host.
 ### Bounded Markdown staging and source fallback
 
 `MarkdownSyntax::MaximumNodeRecords` is 32,768 combined block/inline staging
-records. Source length admission remains 65,536 UTF-16 units. Temporary shells
+records. Source admission uses `Document::MaximumUnits`. Temporary shells
 count until their compaction pass completes. A table row MUST admit its row plus
 all header-width real/padded cells against the remaining global node budget
 before allocating that row; separate tables cannot reset the budget. Inline
