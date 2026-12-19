@@ -8485,6 +8485,231 @@ void TestGridFailedRowDrawsItsText()
         std::cout << "    [W10.3] no interactive window station: the failed-row pixels were not checked\n";
 }
 
+namespace
+{
+struct HeaderLineCase
+{
+    FailedTextLook look = FailedTextLook::Light;
+    UINT dpi            = 96u;
+    bool rtl            = false;
+};
+
+// A Grid of two text columns (150 DIP each) narrower than its 380 DIP body, five ready rows, a 24 DIP header, on an attached
+// non-activating window at `test.dpi`; `body` runs on it.
+template <typename Body> void RunOnHeaderLineGrid(const HeaderLineCase& test, Body&& body)
+{
+    const float scale = static_cast<float>(test.dpi) / 96.0f;
+    PendingRowsGridModel model(5u);
+    model.SetState(0u, 5u, DxUi::ModelRowState::Ready);
+    model.columnCount = 2u;
+    AttachedHostWindow window;
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* grid = root->AddChild<DxUi::Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 380.0f, 170.0f));
+    grid->SetRowHeightDip(24.0f);
+    grid->SetHeaderHeightDip(24.0f);
+    if (test.rtl)
+        grid->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+    grid->SetModel(&model);
+    DxUi::ThemePalette theme = FailedTextTheme(test.look);
+    theme.reducedMotion      = true;
+    window.Host().SetTheme(theme);
+    window.Host().SetRoot(std::move(root));
+    window.Host().DebugSetAnimationClockForTest(5'000u);
+    const auto restoreClock = wil::scope_exit([&] { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    const SIZE clientPx{static_cast<LONG>(std::lround(400.0f * scale)), static_cast<LONG>(std::lround(190.0f * scale))};
+    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the header-line window shows off-screen without activation");
+    RECT outer{};
+    GetWindowRect(window.Hwnd(), &outer);
+    bool handled = false;
+    static_cast<void>(window.Host().HandleMessage(window.Hwnd(), WM_DPICHANGED, MAKEWPARAM(test.dpi, test.dpi), reinterpret_cast<LPARAM>(&outer), handled));
+    Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), clientPx), "the header-line window keeps its size");
+    Require(window.Host().GetDpi() == static_cast<float>(test.dpi), "the window paints at its DPI");
+    body(window, *grid, theme, scale);
+}
+
+[[nodiscard]] const char* HeaderLineCaseName(const HeaderLineCase& test, std::string& storage)
+{
+    storage = std::format("{} {} DPI{}", FailedTextLookName(test.look), test.dpi, test.rtl ? " right to left" : "");
+    return storage.c_str();
+}
+} // namespace
+
+// Pixels: the line along the bottom of the header shows under every column header and beyond the last column, in the colour of
+// the Grid's header border and as thick under a column header as beyond the columns, in the light, dark and high-contrast themes
+// at 96, 120, 144 and 168 DPI and right to left; a hovered, a pressed, a resized and a dragged column header keep it; the first
+// row starts where the header ends and its fill is untouched by the line.
+void TestGridHeaderLineShowsUnderEveryColumnHeader()
+{
+    std::vector<HeaderLineCase> cases;
+    for (const FailedTextLook look : {FailedTextLook::Light, FailedTextLook::Dark, FailedTextLook::HighContrast})
+        for (const UINT dpi : {96u, 120u, 144u, 168u})
+            cases.push_back({look, dpi, false});
+    for (const UINT dpi : {96u, 120u, 144u, 168u})
+        cases.push_back({FailedTextLook::Light, dpi, true});
+    const bool ran = RegionFrameProbe::RunOnProbeThread(
+        [&]
+    {
+        for (const HeaderLineCase& test : cases)
+        {
+            std::string storage;
+            const std::string name = HeaderLineCaseName(test, storage);
+            RunOnHeaderLineGrid(test,
+                                [&](AttachedHostWindow& window, DxUi::Grid& grid, const DxUi::ThemePalette& theme, float scale)
+            {
+                const auto expected = ColourBytes(DxUi::ResolveGridSurfaceVisualStyle(theme).headerBorder);
+                const LONG bottomPx = static_cast<LONG>(std::lround(24.0f * scale));
+                const LONG linePx   = bottomPx - 1;
+                const auto header0  = grid.GetVisibleColumnHeaderRect(0u);
+                const auto header1  = grid.GetVisibleColumnHeaderRect(1u);
+                Require(header0.has_value() && header1.has_value(), "both column headers are in view");
+                const auto mid     = [](const D2D1_RECT_F& rect) { return (rect.left + rect.right) * 0.5f; };
+                const float lowest = test.rtl ? (std::min)(header0->left, header1->left) : (std::max)(header0->right, header1->right);
+                const float beyond = test.rtl ? lowest - 20.0f : lowest + 20.0f;
+                Require(beyond > 4.0f && beyond < 376.0f, std::format("{}: the columns are narrower than the body", name).c_str());
+                struct Spot
+                {
+                    const char* what;
+                    float xDip;
+                };
+                const std::array spots{Spot{"under the first column header", mid(*header0)},
+                                       Spot{"under the second column header", mid(*header1)},
+                                       Spot{"beyond the last column", beyond}};
+                const auto thickness = [&](const DxUi::WindowHostBitmapCapture& image, float xDip)
+                {
+                    const LONG x = static_cast<LONG>(std::floor(xDip * scale));
+                    LONG count   = 0;
+                    for (LONG y = linePx; y >= 0 && ColourDistance(CapturePixel(image, x, y), expected) <= 9; --y)
+                        ++count;
+                    return count;
+                };
+                const auto checkLine = [&](const DxUi::WindowHostBitmapCapture& image, const char* state)
+                {
+                    LONG beyondThickness = thickness(image, beyond);
+                    Require(beyondThickness >= 1, std::format("{}: {}: the line shows beyond the last column", name, state).c_str());
+                    for (const Spot& spot : spots)
+                    {
+                        const LONG found = thickness(image, spot.xDip);
+                        Require(found == beyondThickness,
+                                std::format("{}: {}: the line {} is {} px thick, as beyond the columns ({} px)", name, state, spot.what, found, beyondThickness)
+                                    .c_str());
+                    }
+                    return beyondThickness;
+                };
+
+                DxUi::WindowHostBitmapCapture plain;
+                Require(window.Host().DebugCaptureBitmap(plain), "the plain frame paints");
+                const LONG lineThickness = checkLine(plain, "plain");
+                std::cout << std::format("    [header line] {}: {} px\n", name, lineThickness);
+
+                // The first row starts where the header ends: its fill is under the line's last pixel row and not the line's colour.
+                const auto firstCell = grid.GetVisibleCellRect(0u, 0u);
+                Require(firstCell.has_value() && std::abs(firstCell->top - 24.0f) < 0.01f,
+                        std::format("{}: the first row starts at the header's bottom", name).c_str());
+                {
+                    const LONG x    = static_cast<LONG>(std::floor((test.rtl ? firstCell->right - 3.0f : firstCell->left + 3.0f) * scale));
+                    const auto edge = CapturePixel(plain, x, bottomPx);
+                    const auto deep = CapturePixel(plain, x, bottomPx + 3);
+                    Require(ColourDistance(edge, deep) <= 6, std::format("{}: the first row's top pixel row is its own fill", name).c_str());
+                    Require(ColourDistance(edge, expected) > 6, std::format("{}: the line does not reach the first row", name).c_str());
+                }
+
+                const auto point = [](float x) { return D2D1::Point2F(x, 12.0f); };
+                // Hovered.
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(mid(*header0)), 0u));
+                DxUi::WindowHostBitmapCapture hovered;
+                Require(window.Host().DebugCaptureBitmap(hovered), "the hovered frame paints");
+                {
+                    const LONG x = static_cast<LONG>(std::floor(mid(*header0) * scale));
+                    Require(test.look == FailedTextLook::HighContrast || ColourDistance(CapturePixel(hovered, x, 2), CapturePixel(plain, x, 2)) > 0,
+                            std::format("{}: the hovered header paints its hover fill", name).c_str());
+                }
+                checkLine(hovered, "hovered");
+                // Pressed.
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(mid(*header1)), 0u));
+                Require(grid.OnMouseDown(window.Host(), point(mid(*header1)), false, 0u), "the header press is handled");
+                DxUi::WindowHostBitmapCapture pressed;
+                Require(window.Host().DebugCaptureBitmap(pressed), "the pressed frame paints");
+                {
+                    const LONG x = static_cast<LONG>(std::floor(mid(*header1) * scale));
+                    Require(test.look == FailedTextLook::HighContrast || ColourDistance(CapturePixel(pressed, x, 2), CapturePixel(plain, x, 2)) > 0,
+                            std::format("{}: the pressed header paints its pressed fill", name).c_str());
+                }
+                checkLine(pressed, "pressed");
+                static_cast<void>(grid.OnMouseUp(window.Host(), point(mid(*header1)), false, 0u)); // a click: nothing is reordered
+                // Resized: the press on the edge between the columns, then a move.
+                const float edgeDip   = test.rtl ? header0->left : header0->right;
+                const float insideDip = edgeDip + (test.rtl ? 1.0f : -1.0f);
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(insideDip), 0u));
+                Require(grid.OnMouseDown(window.Host(), point(insideDip), false, 0u), "the press on the column edge is handled");
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(insideDip + (test.rtl ? -12.0f : 12.0f)), 0u));
+                DxUi::WindowHostBitmapCapture resized;
+                Require(window.Host().DebugCaptureBitmap(resized), "the resized frame paints");
+                const auto widened = grid.GetVisibleColumnHeaderRect(0u);
+                Require(widened.has_value() && std::abs((widened->right - widened->left) - (header0->right - header0->left)) > 4.0f,
+                        std::format("{}: the header is being resized", name).c_str());
+                {
+                    const LONG found = thickness(resized, mid(*widened));
+                    Require(found == lineThickness,
+                            std::format("{}: resized: the line under the resized header is {} px thick, not {}", name, found, lineThickness).c_str());
+                    checkLine(resized, "resized");
+                }
+                static_cast<void>(grid.OnMouseUp(window.Host(), point(insideDip), false, 0u));
+                // Dragged: the first header moves over the second one.
+                const auto first  = grid.GetVisibleColumnHeaderRect(0u);
+                const auto second = grid.GetVisibleColumnHeaderRect(1u);
+                Require(first.has_value() && second.has_value(), "both column headers are still in view");
+                Require(grid.OnMouseDown(window.Host(), point(mid(*first)), false, 0u), "the header press before the drag is handled");
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(mid(*second)), 0u));
+                DxUi::WindowHostBitmapCapture dragged;
+                Require(window.Host().DebugCaptureBitmap(dragged), "the dragged frame paints");
+                checkLine(dragged, "dragged");
+                static_cast<void>(grid.OnMouseUp(window.Host(), point(mid(*second)), false, 0u));
+            });
+        }
+    },
+        true); // the header presses ask for focus: refused here, and expected
+    if (! ran)
+        std::cout << "    [header line] no interactive window station: the header-line pixels were not checked\n";
+}
+
+// A frame that repaints one hovered column header's rectangle only is the whole frame there: the line along the header's bottom
+// is whole inside it (a header hover invalidates the whole Grid; the rectangle is the smallest region a paint could take).
+void TestGridHeaderHoverRegionFrameEqualsWholeFrame()
+{
+    const bool ran = RegionFrameProbe::RunOnProbeThread([&]
+    {
+        for (const UINT dpi : {96u, 144u})
+        {
+            const HeaderLineCase test{FailedTextLook::Light, dpi, false};
+            RunOnHeaderLineGrid(test,
+                                [&](AttachedHostWindow& window, DxUi::Grid& grid, const DxUi::ThemePalette&, float scale)
+            {
+                const auto header0 = grid.GetVisibleColumnHeaderRect(0u);
+                Require(header0.has_value(), "the first column header is in view");
+                static_cast<void>(grid.OnMouseMove(window.Host(), D2D1::Point2F((header0->left + header0->right) * 0.5f, 12.0f), 0u));
+                DxUi::WindowHostBitmapCapture whole;
+                Require(window.Host().DebugCaptureBitmap(whole), "the whole frame paints");
+                const RECT region{static_cast<LONG>(std::floor(header0->left * scale)),
+                                  static_cast<LONG>(std::floor(header0->top * scale)),
+                                  static_cast<LONG>(std::ceil(header0->right * scale)),
+                                  static_cast<LONG>(std::ceil(header0->bottom * scale))};
+                DxUi::WindowHostBitmapCapture partial;
+                Require(window.Host().DebugRenderDirtyRectForTest(region, partial), "the region frame renders");
+                Require(partial.widthPx == whole.widthPx && partial.heightPx == whole.heightPx, "the frames have one size");
+                size_t differing = 0u;
+                for (LONG y = region.top; y < region.bottom; ++y)
+                    for (LONG x = region.left; x < region.right; ++x)
+                        if (ColourDistance(CapturePixel(partial, x, y), CapturePixel(whole, x, y)) > 0)
+                            ++differing;
+                Require(differing == 0u, std::format("{} DPI: the header's region frame has {} pixels unlike the whole frame", dpi, differing).c_str());
+            });
+        }
+    });
+    if (! ran)
+        std::cout << "    [header line] no interactive window station: the region frame was not checked\n";
+}
+
 // The contrast of the failed text, from the resolved colours (not by eye): in the light, dark and high-contrast themes, on a
 // normal, a hovered and a selected row of a Grid and of a Tree, the text's colour over the row's painted fill reaches 4.5:1;
 // on a normal row it is errorText.
@@ -8674,6 +8899,8 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPendingWantIsCancelledWhenHiddenOrRemoved);
     DXUI_RUN_TEST(TestGridPlaceholderBarsByPixels);
     DXUI_RUN_TEST(TestGridFailedRowDrawsItsText);
+    DXUI_RUN_TEST(TestGridHeaderLineShowsUnderEveryColumnHeader);
+    DXUI_RUN_TEST(TestGridHeaderHoverRegionFrameEqualsWholeFrame);
     DXUI_RUN_TEST(TestFailedRowTextContrast);
     DXUI_RUN_TEST(TestGridFailedRowsCostNothingPerFrame);
     DXUI_RUN_TEST(TestGridAnimationProbeSkipsPendingRows);
