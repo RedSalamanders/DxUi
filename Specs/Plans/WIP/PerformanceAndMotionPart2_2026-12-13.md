@@ -507,10 +507,37 @@ source file do not run at the same time.
         (`errorText` at 20 %, an `errorText` outline in High Contrast); the failed text of part 1 reaches UI
         Automation, not the picture. Decided by the developer on 18 December 2026 ("Yes, show the text"): a failed
         row draws its failed text ("Unavailable", or the application's translation) in the error colour, in the
-        `Grid` and in the `Tree`. To do: the paint of both controls, tests from pixels (the text is there for a
-        failed row and not for a pending one; its contrast in the light, dark and high-contrast themes and on a
-        selected row), the specification, the design system previews, `docs/controls.md` and the two gallery
-        tiles captured again. After the changes now in the same files have landed.
+        `Grid` and in the `Tree`. Built on 19 December 2026; not ticked until the conductor's run of the suites
+        is in.
+        - What a failed row draws: its failed text and no bar. The `Grid` draws one text for the row, from the
+          leading edge of the visible columns, inset as a cell's content, on one line ended by an ellipsis, and no
+          column separator in that row (the text crosses the cells). The `Tree` draws it at the label's place. A
+          right-to-left flow starts it at the right. The row's fill, selection, hover and focus stay.
+        - The colour (`ResolveFailedRowTextColor`): `errorText` on a normal row; the row's own text on a selected
+          row, and wherever `errorText` would not reach 4.5 to 1 over the row's fill. That fallback was needed:
+          in the light theme the `Grid`'s hovered row gives `BF0000` over `B4D6F0`, 4.27 to 1, and draws the
+          row's text. `TestFailedRowTextContrast` computes the 18 cases (two controls, three themes, normal,
+          hovered and selected row): the lowest is 5.46 to 1 (the `Tree`'s hovered row in the light theme).
+        - Timing and cost: the text is drawn from the first paint (no 150 ms grace) and never pulses; the
+          `Grid`'s waiting episode now counts pending rows only, so a view of failed rows asks for no frame (a
+          pending row that comes later starts a fresh grace). One text layout per control, renewed when the text,
+          the format, the DPI or the height changes; no model call added, a failed row's content is still never
+          read. 0 allocations and 0 layouts per frame shown in Release and under the sanitizer; in Debug the test
+          requires no more than a view of pending rows allocates.
+        - Tests, by the author, each seen failing on a build without the change: `TestGridFailedRowDrawsItsText`
+          and `TestTreeFailedRowDrawsItsText` (pixels at 96 and 144 DPI in three themes: the text's place and
+          colour, no text in a pending row, a custom text, an ellipsis, right to left),
+          `TestFailedRowTextContrast`, `TestGridFailedRowsCostNothingPerFrame`,
+          `TestTreeFailedRowsCostNothingPerFrame`. Its runs: the five tests in Debug, Release and under the
+          sanitizer; the suites `Grid`, `Tree`, `Accessibility` and `Theme` whole in Debug; the `FX9` rows gate.
+        - Pictures: the two tiles captured again (receipt under `W10.3/gallery-tiles`, two captures identical;
+          on the whole sheet at 100% only those two tiles differ). The conductor opened three at 200%: "Unavailable"
+          in dark red on the light `Grid`, in pink on the dark one, in white beside the hollow pills of the
+          high-contrast `Tree`. In High Contrast the failed row is told apart by the word, not by a colour.
+        - Left as it is: the debug visual states of a failed row still report the bar's colours (the
+          specification says so); the default text "Unavailable" is written twice in the sources (the paint's and
+          UI Automation's). Not explained: at 100%, in the light and dark `Tree` tiles, one pixel column at the
+          failed row's height changed by one level (`FAFAFA` to `FBFBFB`); the receipt records it.
     - [x] A text of its own for a FAILED row ("Add failed text", decided by the developer on 13 December 2026): a new
       public `Grid::SetFailedStateText` beside `SetPendingStateText` (default "Unavailable"), used as a failed row's
       UI Automation name and its cells' status. Built in part 1 (13 December 2026). The focused row announces its
