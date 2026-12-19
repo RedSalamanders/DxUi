@@ -163,10 +163,43 @@ source file do not run at the same time.
       child glides in X and in Y; in a `FormPanel` the rows below a field that grows glide. Not tested: a layout pass
       that stops midway (only passes refused before any bounds are set); the size of the two panels before the change
       was not measured (the new flag sits in existing padding by reading).
-    - [ ] A removed child fades out as a short-lived picture from `W5.6`'s snapshot (today it is removed at once).
+    - [ ] A removed child fades out as a short-lived picture from `W5.6`'s snapshot. Built on 18 December 2026 for
+      the three panels with the layout transition on (`StackPanel`, `FlexPanel`, `FormPanel`, through their shared
+      block); not ticked until the conductor's run and the point below are done.
+      - How: the picture is made inside `Panel::TakeChild`, while the child is still the panel's
+        (`PaintExtentAccess::CaptureRemovedChild`, through the page snapshot's renderer on a context of the block's
+        own). After the call the panel holds ids and the picture, never a pointer to the child. The next layout
+        pass fades the picture with `curve.fade` and scales it toward 0.92, under the children; it takes no input
+        and is not in UI Automation. All of a panel's pictures count against the 16 MiB page snapshot budget; over
+        it, under reduced motion, before the first glide or with the setter off, the child disappears at once as
+        before. A picture is released when its fade ends, when the glide lands, the frame after a device change,
+        and when a later pass still shows the child (its removal was refused).
+      - Cost, by the author's test: the glide block grows by 56 bytes (1,752, 4,552 and 40,456 bytes for 3, 10 and
+        100 children); one bitmap per removal; 0 allocations per frame in 19 frames of a fade.
+      - Tests (`Tests/Embedded/Embedded.Tests.PanelGlide.h`, tests 23 to 30), run by the author in Debug, Release
+        and under the sanitizer: the fade starts (failed before the change), no picture in the four cases above
+        (passed at once), the releases (failed before), a change during the fade and one picture per child (failed
+        before), no allocation per frame (passed at once), `FlexPanel` and `FormPanel` (failed before), region
+        frames equal whole frames at 96 and 120 DPI (passed at once). The existing
+        `TestStackGlideAppearsAndRemoves` changed its expectation: the removed child is now drawn where it was.
+      - Not tested: the glide on the window host (the embedded host and the gallery only); a hardware adapter; a
+        panel under a transform that is not a translation (no picture is made: read, not tested).
+        `ClearChildren` removes at once by design, and the specification says so.
+      - [ ] Found by the conductor in the code, not shown by a test: the child's picture is painted (application
+        code) after the last focus and capture guards of `Panel::TakeChild` and before the slot is released. The
+        lifetimes and the host are checked again after it; a focus or a capture that the paint puts into the child
+        is not. To correct: make the picture before those two last guards, with a test of a child whose paint
+        takes the focus.
     - [ ] `Grid` visible rows glide after a sort or an insert.
     - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
-  - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5. Known defects to correct or
+  - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5: the tile `StackPanel / Mid
+    glide` (18 December 2026), four buttons of which the first is taken out, held at progress 0.5 by a seam of the
+    diagnostics builds (`Detail::SetLayoutGlideFrozenForTest`). Receipt:
+    `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.5/gallery-tiles` (100, 150 and 200% in three themes, two
+    captures identical, by its author; at 100% in light each item's top is 14 device pixels from both of its rest
+    positions). The conductor opened the three pictures at 200%: the removed item is faded and narrower under the
+    second, the three others stand half way; in the light theme the buttons' fills are almost the tile's colour,
+    so the items read by their labels only. The sheet under `docs` is not republished. Known defects to correct or
     to state as limits: in the `Tree`, a collapse glide runs one frame early under a moving ancestor, and an empty band
     `[1,1)` occurs; a `ScrollPanel` clamp jump is untested; a child held in a compositor layer is not glided. The
     one-frame lead was left out of part 1 on purpose (13 December 2026): a pixel comparison finds it, an eye does not.
