@@ -111,7 +111,8 @@ tables under a frame-rate-first priority, which the performance contract records
 stops painting; their [six-run paired set](../Measurements/ReliabilityAndFollowUps/2026-09-30/paired-local/README.md)
 is the first judged by the rank-test verdict. Since plan item `W9.4`, a single-line cell keeps the glyph runs captured
 from its layout instead of the layout ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)): 575 B
-per visible cell on `FX9`, against 13,091 B before, with the same pixels and the same layouts created per frame.
+per visible cell on `FX9` when it landed (592 B now that each entry also counts the units it shaped), against
+13,091 B before, with the same pixels and the same layouts created per frame.
 
 ## Run and compare
 

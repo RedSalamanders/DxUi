@@ -1283,8 +1283,10 @@ accepted retention is bounded by the cells on screen, not by the model's size.
 Plan item `W9.4` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)) restates that envelope for
 single-line cells. While it paints, a Grid keeps at most one entry per distinct value its last paint drew (keyed by value,
 format and box, as before). A single-line plain cell draws from the glyph runs captured from its layout and keeps no
-layout ([Grid cell glyph runs](#grid-cell-glyph-runs)). On `FX9` that is 575 B per visible single-line cell at 1280×720
-and 471 B at 1080p and 4K, against 13,091 B and 12,363 B when every cell kept its layout. A cell keeps its layout,
+layout ([Grid cell glyph runs](#grid-cell-glyph-runs)). On `FX9` that was 575 B per visible single-line cell at
+1280×720 and 471 B at 1080p and 4K in the item's receipts, against 13,091 B and 12,363 B when every cell kept its
+layout. Each entry has since gained the count of the units it shaped: 592 B at 1280×720 in the receipts of plan item
+`W10.1` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W10.1/README.md)). A cell keeps its layout,
 about 18 KB, when its capture is refused, when its value is multiline, or when its caption is longer than 4,096 units.
 No layout is kept for hit testing. When the grid is hidden, detached or given another model, it keeps none of these.
 The released entries' run storage goes back to at most 64 spare run objects per Grid, which later captures reuse, so

@@ -1109,16 +1109,26 @@ source file do not run at the same time.
   - [ ] Open, not planned: the rule counts area, not what the rest costs. Here the rest is a `Tree` of 26 rows,
     painted at every scroll frame of its neighbour. A scroll that moves pixels instead of repainting them is
     `W0.10`'s subject and would change this first.
-- [ ] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
+- [x] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
   - Where the two figures come from (read on 19 December 2026): the figure is the retained bytes of the `Grid`'s
     cell row divided by the visible cells (120 on `FX9` at 1,280 by 720). The `W9.4` receipts give 69,024 B, so
-    575 B; the `W10.1` receipts of 2 December give 71,072 B, so 592 B (and 71,488 B, 596 B, with one million
-    rows): 2,048 B more for the row since `W9.4`, not looked for. The specification's 471 B at 1080p and 4K
-    (87,296 B there) has no later receipt.
-  - [ ] To do: the same four receipts on the present build (queued behind the conductor's runs; embedded host,
-    WARP, no window), then the specification's sentence with the present figures and a word on what the
-    2,048 B are.
+    575 B; the `W10.1` receipts of 11 December give 71,072 B, so 592 B (and 71,488 B, 596 B, with one million
+    rows): 2,048 B more for the row since `W9.4`. The specification's 471 B at 1080p and 4K (87,296 B there)
+    has no later receipt in the repository.
+  - [x] Measured again by the conductor on this branch (`b03c0ade1`, 19 December 2026; Release, embedded host,
+    WARP, no window; receipts not kept in the repository): 71,072 B and 592 B at 1,280 by 720; 71,488 B and
+    596 B with one million rows; 89,344 B over 185 cells, so 483 B, at 1080p and at 4K; 57,024 B and 475 B on
+    the asynchronous variant. No cell keeps a layout in any of them. So every variant holds 2,048 B more than
+    in the `W9.4` receipts, whatever its number of cells.
+  - What the 2,048 B are (read in the code): the entry of the cell table gained one field after `W9.4`, the
+    count of the units it shaped (`shapedUnits`, in the review corrections of 3 December), and with its
+    alignment that is 8 B per entry. 2,048 B is then the room of 256 entries, which fits a table that starts
+    at 32 entries and doubles; that last step is the conductor's arithmetic, not a measured capacity.
+  - [x] The specification's sentence and the one in `docs/performance.md` now give both figures: 575 B and
+    471 B in the item's own receipts, and 592 B at 1,280 by 720 in those of `W10.1`, with the reason. The
+    483 B at 1080p and 4K is in this entry only, since no receipt in the repository carries it. The budget
+    (1 KB per visible single-line cell) is unchanged and kept.
 - [ ] The embedded host delivers a pointer move twice.
   - Read in the code on 19 December 2026: for a move with nothing captured, `EmbeddedHost::DispatchPointer`
     (`src/Rendering/Embedded.cpp`) calls `ControlHost::UpdateHover`, which itself hands the move to the hovered
