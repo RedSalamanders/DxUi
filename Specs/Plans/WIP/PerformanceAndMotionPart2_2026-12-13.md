@@ -892,11 +892,15 @@ source file do not run at the same time.
     from `main` and held the correction's nine commits alone; the files they touch were then identical to this
     branch's. Pushed on 19 December 2026 at `9598f7625` as pull request 415, and merged by the developer the
     same day (`c1235ddbb`). This plan's text stays on the part 2 branch: that pull request did not touch it.
-    - [ ] `main` (`c1235ddbb`) is merged into this branch since 19 December 2026, with an ordinary merge: 18
+    - [x] `main` (`c1235ddbb`) is merged into this branch since 19 December 2026, with an ordinary merge: 18
       commits, three pull requests on rich text beside 415. One conflict, in the rendering specification, where
       this branch had added the two paragraphs on the unseen memory next to text that pull request 415 also
       holds: both kept. The documentation tests, the plan's anchors, the motion core check and the changelog
-      check pass on the merge. Not done: a build and the suites on the merged tree (queued).
+      check pass on the merge. The conductor's build and suites on the merged tree (`11e9dd83c`, the same
+      day): `EditorControls`, `WindowHost`, `Rendering`, `Control`, `Foundation` and `Accessibility` pass whole
+      in Debug, `EditorControls` and `Rendering` pass whole in Release, and `format.ps1 -Check` and the motion
+      core check pass. Not run on the merged tree by the conductor: the sanitizer, and `WindowHost` whole in
+      Release (its 25 video memory tests but the message orders one ran by name and pass).
     - The conductor's proof at `9598f7625`: `format.ps1 -Check`, the whole `validate.ps1`, the changelog check and
       the documentation tests pass; `WindowHost`, `Rendering` and `Control` pass whole in Debug; `WindowHost`
       passes whole under the sanitizer. In Release `WindowHost` stops at
@@ -983,7 +987,7 @@ source file do not run at the same time.
       proven to return the memory (only a wait made before the release did); (c) accept it, name the exception
       in the specification and make the tests say so. The developer chose (c). Way (b) stays a possible later
       item, not planned.
-    - [ ] The exception named in the specification and in the hosting guide, and the two tests made to say what
+    - [x] The exception named in the specification and in the hosting guide, and the two tests made to say what
       is true for each swap chain mode. On this branch since 19 December 2026 (a second worker finished the first
       one's draft once the growth of the next point was measured). The composition case of each test runs four
       unseen spells and requires, for each: the release made (counted), no chain held while unseen, the memory
@@ -993,8 +997,11 @@ source file do not run at the same time.
       growth over the spells. The `HwndSwapChain` case is as before: one spell, no more than the closed window
       leaves. The worker's runs: each test alone 8 times in Release (16 of 16 pass), 3 times in Debug, once with
       the sanitizer; both fail in both modes with the library's release turned off; the suites `WindowHost` and
-      `Rendering` whole in Debug; the 25 video memory tests but the message orders one in Release. Not done:
-      the conductor's own runs.
+      `Rendering` whole in Debug; the 25 video memory tests but the message orders one in Release. The
+      conductor's runs at `11e9dd83c` the same day: `WindowHost` and `Rendering` whole in Debug, and in Release
+      those 25 tests by name: all pass. In both, the composition case gave back its chain's memory in each of
+      the four spells (10,485,760 B) and the shown level grew by 2,600,960 B then 2,097,152 B a spell (from
+      20,701,184 B in Debug and 19,652,608 B in Release), the growth of the next point.
     - [ ] Each unseen spell leaves about 2 MiB of video memory behind, in both swap chain modes, in Release and in
       Debug (the same worker, 19 December 2026; the conductor read one log). A hidden composition window shown
       again, four times in a row: 19,652,608 B at first, then 22,253,568, 24,350,720, 26,447,872 and 28,545,024
@@ -1029,14 +1036,15 @@ source file do not run at the same time.
         (`ClearResources` with a time) returns the rest without the growth. Then the correction, if one way
         stops the growth and loses nothing measured; if every way loses something, the numbers go to the
         developer. The specification's paragraph and the tests' 3 MiB a spell change with it.
-    - [ ] The tests were not honest: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
+    - [x] The tests were not honest: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
       depended on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
       added one report-only row to `TestVideoMemoryReleaseStepsOnHardware` (the second flush, after the frames).
       The conductor's whole Release run of the suite on this branch (`ffc30cb68`, 19 December 2026) stopped on
       the second of them: "a minimized window holds no more video memory than its closed window leaves". The
-      tests of the point above no longer judge the composition case against that baseline. Not done: the
-      conductor's Release run of the video memory tests on this branch.
+      tests of the point above no longer judge the composition case against that baseline. The conductor's
+      Release run at `11e9dd83c` (19 December 2026) of the 25 video memory tests but the message orders one,
+      by name: all pass.
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
     second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
