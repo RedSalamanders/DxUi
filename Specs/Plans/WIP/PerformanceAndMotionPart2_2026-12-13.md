@@ -847,12 +847,16 @@ source file do not run at the same time.
     the part 2 branch: the test passes alone (two runs), and the whole suite `WindowHost` passes ("All DxUi tests
     passed.", no failure line). Before the correction, the 210 tests registered after it passed when run by name.
     On a desktop of one scale the test is unchanged; not run on one.
-  - [ ] The correction is on this branch only; `main` still has the fault. Decided by the developer on 19 December
-    2026 ("Yes, own PR"): it goes to `main` in a pull request of its own, ahead of the rest of part 2. Its branch,
-    `ej/dxui-hidden-release-crash-20261219`, is cut from `main` and holds the correction's nine commits alone; the
-    files they touch are then identical to this branch's. Pushed on 19 December 2026 at `9598f7625` as pull request
-    415. This plan's text stays on the part 2 branch: that pull request does not touch it. To do: the merge, which
-    is the developer's; then `main` merged into this branch.
+  - [x] The correction went to `main` in a pull request of its own, ahead of the rest of part 2 (decided by the
+    developer on 19 December 2026: "Yes, own PR"). Its branch, `ej/dxui-hidden-release-crash-20261219`, was cut
+    from `main` and held the correction's nine commits alone; the files they touch were then identical to this
+    branch's. Pushed on 19 December 2026 at `9598f7625` as pull request 415, and merged by the developer the
+    same day (`c1235ddbb`). This plan's text stays on the part 2 branch: that pull request did not touch it.
+    - [ ] `main` (`c1235ddbb`) is merged into this branch since 19 December 2026, with an ordinary merge: 18
+      commits, three pull requests on rich text beside 415. One conflict, in the rendering specification, where
+      this branch had added the two paragraphs on the unseen memory next to text that pull request 415 also
+      holds: both kept. The documentation tests, the plan's anchors, the motion core check and the changelog
+      check pass on the merge. Not done: a build and the suites on the merged tree (queued).
     - The conductor's proof at `9598f7625`: `format.ps1 -Check`, the whole `validate.ps1`, the changelog check and
       the documentation tests pass; `WindowHost`, `Rendering` and `Control` pass whole in Debug; `WindowHost`
       passes whole under the sanitizer. In Release `WindowHost` stops at
@@ -940,14 +944,17 @@ source file do not run at the same time.
       in the specification and make the tests say so. The developer chose (c). Way (b) stays a possible later
       item, not planned.
     - [ ] The exception named in the specification and in the hosting guide, and the two tests made to say what
-      is true for each swap chain mode. A worker drafted both on 19 December 2026 and committed nothing: its
-      texts and tests are kept as a patch. The composition case of each test runs four unseen spells and
-      requires, for each: the release made (counted), no chain held, the memory while unseen not above the first
-      shown level, and the first shown level back after the show; it reports whether the chain's memory came back
-      while unseen. With the library's release turned off both tests fail in both modes (seen). They cannot be
-      committed as they are: the last requirement fails for the reason of the next point. In the worker's four
-      runs that day the chain's 10,485,760 B came back while unseen every time ("returned"), in Release too: the
-      case this entry was opened for did not show.
+      is true for each swap chain mode. On this branch since 19 December 2026 (a second worker finished the first
+      one's draft once the growth of the next point was measured). The composition case of each test runs four
+      unseen spells and requires, for each: the release made (counted), no chain held while unseen, the memory
+      while unseen not above that spell's shown level, and after the show that level plus what the trim leaves
+      (bounded at 3 MiB a spell, the next point); it reports whether the chain's memory came back while unseen
+      (it did in every run of that day, in Release too: the case this entry was opened for did not show) and the
+      growth over the spells. The `HwndSwapChain` case is as before: one spell, no more than the closed window
+      leaves. The worker's runs: each test alone 8 times in Release (16 of 16 pass), 3 times in Debug, once with
+      the sanitizer; both fail in both modes with the library's release turned off; the suites `WindowHost` and
+      `Rendering` whole in Debug; the 25 video memory tests but the message orders one in Release. Not done:
+      the conductor's own runs.
     - [ ] Each unseen spell leaves about 2 MiB of video memory behind, in both swap chain modes, in Release and in
       Debug (the same worker, 19 December 2026; the conductor read one log). A hidden composition window shown
       again, four times in a row: 19,652,608 B at first, then 22,253,568, 24,350,720, 26,447,872 and 28,545,024
@@ -955,16 +962,41 @@ source file do not run at the same time.
       (9,166,848, then 11,767,808, 13,864,960 and 15,962,112 B). Minimize and restore give the same numbers;
       an `HwndSwapChain` window grows the same way (32,907,264 to 39,198,720 B over four spells). With the
       release turned off there is no growth on a hide and 503,808 B once on a minimize. The four spells take
-      under two seconds. Not established: whether the growth goes on with more spells or stops, whether it
-      comes back with time or at a later trim, what holds it (the library, Direct2D, the driver), and whether
-      `main` shows it (the release is on `main`). To do: a worker measures a long series and finds what
-      holds it; the texts and tests above wait for the answer.
-    - [ ] The tests are not honest yet: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
-      depend on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
+      under two seconds.
+      - Measured by a second worker the same day (the conductor read its logs of the 40 spells and of every
+        variant). It goes on, linearly: 40 spells leave 84,389,888 B in each of the four cases (composition or
+        `HwndSwapChain`, hide or minimize), in Release and in Debug, and private bytes grow about as much. It
+        does not come back: not after 120 compositor frames, a further hide, the window's close, nor a trim;
+        only when the thread's device is released. `main` has the same release path.
+      - What makes it: the `ID2D1Device::ClearResources(0)` of the trim that runs when no window of the thread
+        holds a chain, followed by the next frame. Ten spells each: with the release as it is, 2,097,152 B a
+        spell; with the trim made without that call, 503,808 B once and then nothing (over 40 spells too); with
+        that call kept and `IDXGIDevice3::Trim`, the flush, the shrink or the content clear left out,
+        2,097,152 B a spell; and the same call on a shown window, with no spell at all, leaves 2,097,152 B at
+        each call. Without the call the level while unseen is the same at the first spell (9,166,848 B), so on
+        this scene the call returns nothing that can be measured.
+      - Who holds it: no object the library or Direct2D references. The Direct3D 11 debug layer's live objects
+        (internal ones included) and DXGI's keep the same count by type from the first spell to the fortieth.
+        It is held below the Direct3D 11 runtime, by the driver or the system, on this AMD Radeon. Not run on
+        another adapter (the window host has no way to choose one); WARP's private bytes show no trend.
+      - What a user of the library loses today, on such hardware: 2 MiB of video memory and about as much of
+        the process's own memory at every hide or minimize of the last shown window, never returned while the
+        application runs. Forty of them cost 84 MiB.
+      - [ ] To do, a worker is on it (launched on 19 December 2026): whether another adapter does the same
+        (through an embedded host on a device made on the other adapter of this machine, where the application
+        chooses the device); what the call returns on a scene rich in text and effects, where Direct2D's caches
+        can reach their cap of 32 MiB; whether a call that spares what was used lately
+        (`ClearResources` with a time) returns the rest without the growth. Then the correction, if one way
+        stops the growth and loses nothing measured; if every way loses something, the numbers go to the
+        developer. The specification's paragraph and the tests' 3 MiB a spell change with it.
+    - [ ] The tests were not honest: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
+      depended on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
       added one report-only row to `TestVideoMemoryReleaseStepsOnHardware` (the second flush, after the frames).
       The conductor's whole Release run of the suite on this branch (`ffc30cb68`, 19 December 2026) stopped on
-      the second of them: "a minimized window holds no more video memory than its closed window leaves".
+      the second of them: "a minimized window holds no more video memory than its closed window leaves". The
+      tests of the point above no longer judge the composition case against that baseline. Not done: the
+      conductor's Release run of the video memory tests on this branch.
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
     second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
