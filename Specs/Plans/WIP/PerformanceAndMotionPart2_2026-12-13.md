@@ -239,13 +239,13 @@ source file do not run at the same time.
         `TestTreeChevronTurnsOnRowsNotReady` in Debug, in Release and with the sanitizer; the row seen failing
         on the library before the change; 19 suites whole in Debug.
       - [ ] Not done: the conductor's runs on this branch (queued).
-    - [ ] The `Grid` spinner and marquee (`curve.loop`, `steps` for the spinner): not started, the worker
-      stopped at its budget after the chevron. Their two entries are the last "later slice" entries of the
-      allow list. They share the traps met so far (a change before the first paint lands at once; a disabled
-      control must land its values; an in-between colour must be one of the paint's transition brushes; a
-      `Grid` row takes the row flag above; a block made on demand does not know the value shown before it).
-      Noted by the worker for this point: `Grid::Tick` repaints the whole `Grid` at every frame while a
-      spinner shows, although its picture changes only every 120 ms.
+    - [ ] The `Grid` spinner and marquee (`curve.loop`, `steps` for the spinner): the chevron's worker stopped
+      at its budget before them; a second worker is on them (launched on 19 December 2026). Their two entries
+      are the last "later slice" entries of the allow list. They share the traps met so far (a change before
+      the first paint lands at once; a disabled control must land its values; an in-between colour must be one
+      of the paint's transition brushes; a `Grid` row takes the row flag above; a block made on demand does not
+      know the value shown before it). Noted by the first worker for this point: `Grid::Tick` repaints the
+      whole `Grid` at every frame while a spinner shows, although its picture changes only every 120 ms.
     - `Tree` hover and selection highlight (`spring.micro`; the expander chevron is done, above), reorder drop
       glide (`spring.spatial`).
     - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
