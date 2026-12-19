@@ -248,7 +248,20 @@ source file do not run at the same time.
         disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
         that reason and not for the fault.
     - [ ] `Grid` visible rows glide after a sort or an insert.
-    - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture).
+    - [ ] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
+      on a branch of its own (two commits), NOT on this branch yet: one animated scalar under `spring.spatial`
+      per tab, held only during a drag and its glide; the value is the tab's drawn leading edge and its target
+      the tab's place at rest; hit testing, UI Automation and the slot arithmetic read the places at rest.
+      Escape, lost capture and reordering turned off glide back; the drop lets the glides go on; a structural
+      change lands at once. Eight tests in a file of their own pass in Debug, Release and with the sanitizer
+      (the worker's runs; seven failed with the glide turned off, the reduced motion one passes either way).
+      Measured by it (Debug, WARP, 60 Hz, a move of 76 DIP): half way at 128 ms, landed at 528 ms, overshoot
+      1.51 DIP; per glide frame 0 allocations, 0 measure or arrange, 0 whole-view frames, the page never painted.
+      - [ ] Not integrated: with it the existing test `TestTabControlDragRepaintsTheHeaderBandOnly` fails ("page
+        paints 1, whole-region frames 1"). The slot change now starts a motion, and on the embedded host a motion
+        that starts from idle repaints the whole view (the entry "A motion that starts from idle" under "Checks
+        owed across items"). The correction of the host comes first; then the two commits and the conductor's
+        runs. Not run by the worker: the whole suites, `validate.ps1`, the motion core check.
   - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5: the tile `StackPanel / Mid
     glide` (18 December 2026), four buttons of which the first is taken out, held at progress 0.5 by a seam of the
     diagnostics builds (`Detail::SetLayoutGlideFrozenForTest`). Receipt:
@@ -785,6 +798,18 @@ source file do not run at the same time.
     - `main` moved to `f5e4dca68` while the proof ran (three pull requests on rich text). The branch stays cut
       from `1bf93a1ac`; it merges with the new `main` without conflict (two files touched by both), and the merged
       result is left to the hosted checks. Not run by the conductor: any suite on that merged result.
+- [ ] A motion that starts from idle repaints the whole view once on the embedded host. Found on 19 December 2026
+  by the worker of the `TabControl` reorder glide; the conductor read the code. When a control asks for motion
+  while the host has no request, `ControlHost::OnFrameScheduleChanged` wakes the application through
+  `Invalidate()`, and an invalidation that names no control marks the whole view (`ControlHost::InvalidateFor`
+  calls `PaintExtentAccess::MarkFull`). So the first frame of every motion begun from rest (a hover fade, a
+  selection slide, a tab that glides) paints every control of the view, where the later frames paint the moving
+  part only. The worker measured it on a `TabControl`: 48,000 pixels on that frame with the wake, 14,800 (the
+  header band) without. The wake needs the application's callback and the frame epoch, not the whole region
+  (`ControlHost::RequestRegionFrame` does that much). Older than part 2. Not established: the same on a window
+  host (its branch of the function was not traced).
+  - [ ] A worker corrects it (launched on 19 December 2026): the wake without the whole region, a test that
+    fails before, and what a window host does.
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
   same day; the second is a fault of its test and is corrected, the first waits for a decision.
@@ -830,6 +855,8 @@ source file do not run at the same time.
       depend on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
       added one report-only row to `TestVideoMemoryReleaseStepsOnHardware` (the second flush, after the frames).
+      The conductor's whole Release run of the suite on this branch (`ffc30cb68`, 19 December 2026) stopped on
+      the second of them: "a minimized window holds no more video memory than its closed window leaves".
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
     second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
@@ -850,7 +877,18 @@ source file do not run at the same time.
       it requires is unchanged (the whole frame at the first read, for every order). The worker's loop of that
       order with the correction: 0 of 200 first reads differ (the conductor read the line). Its loop without the
       correction did not run (a fault of its script), so the rates above are the evidence for "without".
-    - Not done: the conductor's Release runs with the correction; the rate on a quiet machine.
+    - The conductor's 12 Release runs with the correction, the test alone, on this branch (`ffc30cb68`), two
+      workers building and testing meanwhile: the corrected order passed 12 times of 12, and 4 runs failed, each
+      on one other `HwndSwapChain` order (three on the hardware adapter, one on WARP): "hide,
+      RenderInitialFrameForShow while hidden, show"; "hide, change content, show"; "region frame painted,
+      minimize before its present is read, restore"; "minimize, restore, then a region frame". The sign is the
+      same: the first read differs (1,597 to 1,934 pixels), the second equals. None of these orders had failed in
+      the 32 runs made before the correction, and the correction touches one order only (each order has a window
+      and a thread of its own).
+    - [ ] Not explained: why these orders fail now. The read waits one compositor frame (`DwmFlush`) and then
+      asks the first read to be the whole frame; a present that reaches the compositor a frame later is read
+      stale. Whether the machine's load during the runs did it, or the rule is too tight on this machine (two
+      adapters, two refresh rates), is not established. Owed: the same 12 runs with nothing else running.
 - [x] The `Grid` header's bottom line showed only beyond the last column: `Grid::Paint` draws the line over the
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
@@ -1139,7 +1177,8 @@ source file do not run at the same time.
       ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-13-tab-drag.md)). Left open: a DPI change ends the drag through the bounds
       change only, with no code of its own; `EnsureSelectedTabVisible` is not guarded during a drag (no test shows a
       jump); touch and pen reach the same handlers, and no test drives them.
-    - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`).
+    - [ ] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built on a worker's branch on
+      19 December 2026, not integrated yet (see `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
     - [ ] 4: the picture in a compositor layer (needs `W5.9`).
     - [ ] 5: the keys.
