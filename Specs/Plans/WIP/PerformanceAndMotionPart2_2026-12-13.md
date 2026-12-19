@@ -744,27 +744,47 @@ source file do not run at the same time.
     release returns 10,485,760 B. The `HwndSwapChain`, the default mode, returns its memory in both
     configurations. Pull request 409 added the shrink of a hidden chain for this very case and measured, on another
     Radeon (860M), a hidden composition window falling to its closed reference in Release; on this machine it does
-    not, whether the shrink runs inside the hide or one message later. Not established: the cause (the
-    conductor's reading, not proven: the library's flush runs before the compositor has let go of the chain, and
-    nothing flushes again while the window is unseen), whether `main` shows it on this machine, and whether
-    another adapter does. To do: the cause by experiment; a test that fails every
-    time the memory is kept and never because of its baseline; then the correction, or, if every correction needs
-    a wake or a wait while the window is unseen, the options for the developer.
+    not, whether the shrink runs inside the hide or one message later. Measured by a worker the same day in
+    Release, the test alone, each run a process of its own: at `main` (`1bf93a1ac`) the hidden composition window
+    kept its 19,652,608 B in 8 runs of 8 and the test failed 4 times of 8; on this branch (`9e0d80486`) it kept
+    them in 8 of 8 and the test failed 3 times of 8. The conductor read three of the `main` runs in their logs. So
+    `main` shows it on this machine: the fault is older than part 2, and the correction of the destroyed window
+    neither brings it nor removes it. Not established: the cause (the conductor's reading, not proven: the
+    library's flush runs before the compositor has let go of the chain, and nothing flushes again while the window
+    is unseen), and whether another adapter does. To do: the cause by experiment; a test that fails every time
+    the memory is kept and never because of its baseline; then the correction, or, if every correction needs a
+    wake or a wait while the window is unseen, the options for the developer.
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
     second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
     `HwndSwapChain` for the first. That order releases nothing. Two other builds were running. A worker had seen
-    the same test fail once in Release the day before. Not established: how often, whether `main` shows it, and
-    whether the library or the test is at fault.
+    the same test fail once in Release the day before. Measured by a worker on 19 December 2026 in Release, the
+    test alone, each run a process of its own, other builds running: it failed 7 times of 12 at `main`
+    (`1bf93a1ac`) and 5 of 12 on this branch (`9e0d80486`), every time on this one order and with the same numbers
+    (the conductor read one `main` run in its log). So `main` shows it on this machine and it is older than part
+    2. Not established: whether the library or the test is at fault, and what the rate is on a quiet machine.
 - [ ] The `Grid` header's bottom line shows only beyond the last column: `Grid::Paint` draws the line over the
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
   order of painting was there before part 1 (read at the parent of its merge). The design system preview draws a
   line under every column header. A correction changes the picture of every `Grid`. Decided by the developer on
-  18 December 2026 ("Yes, draw the line"): the line is drawn under every column header. To do: the paint (the line
-  after the column headers' fills, or fills that stop above it; a hovered and a pressed header keep the line), a
-  test from pixels at 100, 125, 150 and 175% in the three themes and in a right-to-left flow, the specification,
-  a changelog fragment, and the `Grid` gallery tiles captured again (every `Grid` tile changes by that line).
+  18 December 2026 ("Yes, draw the line"): the line is drawn under every column header. Built on 19 December 2026:
+  the line is drawn after the column headers, with the colour, the place and the thickness it had (1, 1, 2 and 2
+  device pixels at 100, 125, 150 and 175%, now the same under a column header as beyond the last column); the
+  vertical separators between column headers end at it. The header's height, the first row's top, the hit areas
+  and the UI Automation rectangles do not change. The specification and a changelog fragment say so.
+  - Tests (suite `Grid`), run by their author in Debug, in Release and under the sanitizer:
+    `TestGridHeaderLineShowsUnderEveryColumnHeader`, from pixels, in the light, dark and high-contrast themes at
+    96, 120, 144 and 168 DPI, and right to left in the light theme, each with a plain, a hovered, a pressed, a
+    resized and a dragged column header (seen failing before the change: no line under the first column header,
+    1 pixel beyond the columns); `TestGridHeaderHoverRegionFrameEqualsWholeFrame`, a guard only (it passed before
+    the change too: a header hover repaints the whole `Grid`).
+  - Pictures: of the gallery's 282 tiles at 100% in the light, dark and high-contrast themes, 6 differ (`Grid /
+    Cell variants` and `Grid / Rows still loading`, in the three themes), each on that one pixel row. The nine
+    `Grid` pictures of the W10.3 receipt are captured again; the W5.13 sheet is not (a dated note there names the
+    two tiles), and the sheet under `docs` is not republished. The conductor read the change and its tests and
+    opened the tile at 200% in light and dark: the line runs under both column headers and on to the right edge.
+  - Not done: the conductor's own run of the suites `Grid`, `Theme` and `Accessibility` on this branch.
 - [ ] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
   December 2026, Release, WARP, two other builds running), `150/light/richtexteditor-native-c-colored-mathematics`
   differed in the first (20 pixels in a box of 15 by 71, at most 11 levels, at the start of the three source lines
