@@ -349,12 +349,143 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
 }
 
 constexpr uint64_t kAllocationSlack = 64u * 1024u; // one allocation granule of the driver
+
+// G1: nothing is armed and nothing wakes while minimized.
+void RequireMinimizedHostIdle(Application& application)
+{
+    const auto pacer = application.Host().DebugGetFramePacerStateForTest();
+    Require(! pacer.waitArmed && ! pacer.skipTimerArmed && application.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u &&
+                application.Host().DebugGetFrameScheduleWakeForTest().kind == 0u,
+            "a minimized host arms no wait, timer or wake");
+    const WorkCounterScope idle;
+    const ULONGLONG until = GetTickCount64() + 250u;
+    while (GetTickCount64() < until)
+    {
+        static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 50u, QS_ALLINPUT));
+        application.Pump();
+    }
+    const WorkCounters idleWork = idle.Delta();
+    Require(idleWork.frame.renders == 0u && idleWork.frame.presents == 0u && idleWork.frame.pacedFrames == 0u && idleWork.wakes.paintMessage == 0u,
+            "a minimized host renders, presents and wakes for nothing");
+}
+
+// The unseen spells a CompositionSwapChain window goes through, each a minimize or hide followed by its restore or show.
+constexpr int kCompositionSpells = 4;
+
+// What the trim of a spell may leave on the device (Rendering_Win32Host.md, "Video memory"): on the AMD Radeon measured, every
+// ClearResources followed by a frame left 2,097,152 B (2,600,960 B the first time) that no live object of the device holds and
+// that comes back only with the device. Its bound here is that measurement with half a MiB of margin.
+constexpr uint64_t kTrimResidue = 3u * kMiB;
+
+// The process's local video memory once the compositor has had 5 frames.
+[[nodiscard]] uint64_t SettledLocal(Application& application)
+{
+    CompositorFrames(5, &application);
+    return Video().localUsageBytes;
+}
+
+// One unseen spell of a CompositionSwapChain window and its show (Rendering_Win32Host.md, "Video memory": the compositor may
+// keep a released chain until the window's next show). Required, the library's part: the minimize or hide releases the chain,
+// flushes and trims once; the host holds no chain while unseen; the process's video memory while unseen is not above `before`,
+// this spell's shown level; after the restore or show it is back at that level plus at most kTrimResidue, what the trim may leave
+// on the device (so spells may add up by that residue; the growth from `shown`, the first spell's level, is reported). Reported,
+// the system's part, with the closed window's reference: whether the chain's memory came back while unseen
+// ("returned": at least half of surfaceBytes below this spell's shown level) or the compositor kept it until the show. No verdict reads `closed`.
+void RequireCompositionSpell(Application& application, bool minimize, uint64_t shown, uint64_t closed, int spell, const std::function<void()>& whileUnseen)
+{
+    const uint64_t before = Video().localUsageBytes; // this spell's shown level (settled: the first spell's is `shown`)
+    const WorkCounterScope unseenScope;
+    if (minimize)
+        application.Minimize();
+    else
+        application.Hide();
+    const WorkCounters work = unseenScope.Delta();
+    const bool holdsChain   = application.Host().DebugGetSwapChainSizeForTest().cx != 0;
+    const uint64_t unseen   = SettledLocal(application);
+    if (whileUnseen)
+        whileUnseen();
+    if (minimize)
+        static_cast<void>(application.Restore());
+    else
+        application.Show();
+    const uint64_t shownAgain = SettledLocal(application);
+    const uint64_t returned   = before > unseen ? before - unseen : 0u;
+    std::cout << std::format(
+        "  [VIDEO] {} hardware 1920x1080, spell {} of {}: shown {} B (first spell {} B), {} {} B local, a closed window leaves {} B; "
+        "returned {} B while unseen: {}; shown again {} B (left {} B, {} B since the first spell); released {} trims {} clears {} flushes {}{}\n",
+        ModeName(Mode::CompositionSwapChain),
+        spell,
+        kCompositionSpells,
+        before,
+        shown,
+        minimize ? "minimized" : "hidden",
+        unseen,
+        closed,
+        returned,
+        returned * 2u >= SurfaceBytes(kClient) ? "returned" : "kept by the compositor",
+        shownAgain,
+        static_cast<int64_t>(shownAgain) - static_cast<int64_t>(before),
+        static_cast<int64_t>(shownAgain) - static_cast<int64_t>(shown),
+        work.memory.swapChainsReleasedUnseen,
+        work.memory.deviceTrims,
+        work.memory.direct2dClears,
+        work.memory.immediateContextFlushes,
+        minimize ? std::format("; G13 minimized line {} B: {}", kMinimizedBudget, unseen <= kMinimizedBudget ? "met" : "NOT MET") : std::string{});
+    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u &&
+                work.memory.immediateContextFlushes == 2u,
+            minimize ? "minimizing a composition window releases the swap chain, flushes and trims the native device stack once"
+                     : "hiding a composition window releases the swap chain, flushes and trims the native device stack once");
+    Require(! holdsChain, minimize ? "a minimized composition host holds no swap chain" : "a hidden composition host holds no swap chain");
+    Require(unseen <= before + kAllocationSlack,
+            minimize ? "a minimized composition window holds no more video memory than just before the minimize"
+                     : "a hidden composition window holds no more video memory than just before the hide");
+    Require(shownAgain <= before + kTrimResidue + kAllocationSlack,
+            minimize ? "a composition window restored is back at its video memory before the minimize, plus the trim's residue"
+                     : "a composition window shown again is back at its video memory before the hide, plus the trim's residue");
+}
+
+// HwndSwapChain: the hide releases the chain and trims once, and the hidden window returns its surface, judged against what
+// its closed window leaves.
+void RequireHiddenWindowReturnsItsSurface(Application& application, uint64_t closed)
+{
+    // Keep the memory comparison free of the staging allocation used by the pixel oracle.
+    const DxUi::NativeVideoMemory shown = Video();
+    const WorkCounterScope hide;
+    application.Hide();
+    const WorkCounters work = hide.Delta();
+    CompositorFrames(5, &application); // Use the same compositor interval as the closed window.
+    const DxUi::NativeVideoMemory hidden = Video();
+    const uint64_t returned              = shown.localUsageBytes > hidden.localUsageBytes ? shown.localUsageBytes - hidden.localUsageBytes : 0u;
+    const uint64_t surface               = SurfaceBytes(kClient);
+    const uint64_t above                 = shown.localUsageBytes > closed ? shown.localUsageBytes - closed : 0u;
+    std::cout << std::format("  [VIDEO] {} hardware 1920x1080: shown {} B, hidden {} B local; returned {} B = {:.1f}% of surfaceBytes {} B ({}); "
+                             "{:.1f}% of the {} B the window held above what its closed window leaves ({} B)\n",
+                             ModeName(Mode::HwndSwapChain),
+                             shown.localUsageBytes,
+                             hidden.localUsageBytes,
+                             returned,
+                             100.0 * static_cast<double>(returned) / static_cast<double>(surface),
+                             surface,
+                             returned * 10u >= surface * 9u ? "met" : "NOT MET",
+                             above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
+                             above,
+                             closed);
+    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
+            "hiding releases the swap chain and trims the native device stack once");
+    Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
+    Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
+}
 } // namespace
 
 // Gate clause 1 (hardware FX13): "minimized native window <= 8 MiB local video memory", in both modes. Judged as worded and
-// reported (NOT MET on the hardware measured: the device keeps a floor once it has presented). Asserted: a minimized window
-// holds nothing more than its closed window would leave on the device, its chain is released and the stack trimmed once, and
-// the minimize arms nothing and wakes nothing (G1). A window created and never shown costs no video memory.
+// reported (NOT MET on the hardware measured: the device keeps a floor once it has presented). Asserted in both modes: the
+// minimize releases the chain and trims the stack once, the host holds no chain, and the minimize arms nothing and wakes
+// nothing (G1). HwndSwapChain: a minimized window holds nothing more than its closed window would leave on the device.
+// CompositionSwapChain: the compositor may keep the released chain until the restore (Rendering_Win32Host.md, "Video
+// memory"), so over kCompositionSpells minimizes, each restored, a minimized window holds no more than just before its minimize
+// and every restore is back at that level plus at most the trim's residue (kTrimResidue); whether the chain came back while
+// minimized, and the growth over the spells, are reported, not required. A window
+// created and never shown costs no video memory.
 void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
 {
     if (! Desktop())
@@ -381,6 +512,13 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
         OnCleanThread([&]
         {
             Application application(mode, false);
+            if (application.Composition())
+            {
+                const uint64_t shown = SettledLocal(application);
+                for (int spell = 1; spell <= kCompositionSpells; ++spell)
+                    RequireCompositionSpell(application, true, shown, closed, spell, [&] { RequireMinimizedHostIdle(application); });
+                return;
+            }
             const DxUi::NativeVideoMemory shown = Video();
             const WorkCounterScope minimize;
             application.Minimize();
@@ -400,29 +538,20 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
                     "minimizing releases the swap chain and trims the native device stack once");
             Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a minimized host holds no swap chain");
             Require(minimized.localUsageBytes <= closed + kAllocationSlack, "a minimized window holds no more video memory than its closed window leaves");
-            // G1: nothing is armed and nothing wakes while minimized.
-            const auto pacer = application.Host().DebugGetFramePacerStateForTest();
-            Require(! pacer.waitArmed && ! pacer.skipTimerArmed && application.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u &&
-                        application.Host().DebugGetFrameScheduleWakeForTest().kind == 0u,
-                    "a minimized host arms no wait, timer or wake");
-            const WorkCounterScope idle;
-            const ULONGLONG until = GetTickCount64() + 250u;
-            while (GetTickCount64() < until)
-            {
-                static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 50u, QS_ALLINPUT));
-                application.Pump();
-            }
-            const WorkCounters idleWork = idle.Delta();
-            Require(idleWork.frame.renders == 0u && idleWork.frame.presents == 0u && idleWork.frame.pacedFrames == 0u && idleWork.wakes.paintMessage == 0u,
-                    "a minimized host renders, presents and wakes for nothing");
+            RequireMinimizedHostIdle(application);
         });
     }
 }
 
 // Gate clause 2: "hiding returns at least 90% of surfaceBytes on an owned device". surfaceBytes is the window's swap chain,
 // 2 x 4 bytes per client pixel (16,588,800 B at 1920x1080). Both readings are reported: the return against surfaceBytes as
-// worded, and the return against what the window held above what its closed window leaves. Asserted: a hidden window holds no
-// more than its closed window leaves, and shown again it presents a whole frame equal to its image before the hide.
+// worded, and the return against what the window held above what its closed window leaves. Asserted in HwndSwapChain mode: the
+// hide releases the chain and trims the stack once, the host holds no chain, and a hidden window holds no more than its closed
+// window leaves. In CompositionSwapChain mode the compositor may keep the released chain until the show (Rendering_Win32Host.md,
+// "Video memory"), so over kCompositionSpells hides, each shown again, the same release and the absence of a chain are asserted,
+// a hidden window holds no more than just before its hide and every show is back at that level plus at most the trim's residue
+// (kTrimResidue); whether the chain came back while hidden, and the growth over the spells, are reported, not required. In both modes, shown again, the window
+// presents a whole frame equal to its image before the hide.
 void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
 {
     if (! Desktop())
@@ -438,32 +567,14 @@ void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
         OnCleanThread([&]
         {
             Application application(mode, false);
-            // Keep the memory comparison free of the staging allocation used by the pixel oracle below.
-            const DxUi::NativeVideoMemory shown = Video();
-            const WorkCounterScope hide;
-            application.Hide();
-            const WorkCounters work = hide.Delta();
-            CompositorFrames(5, &application); // Use the same compositor interval as the closed window.
-            const DxUi::NativeVideoMemory hidden = Video();
-            const uint64_t returned              = shown.localUsageBytes > hidden.localUsageBytes ? shown.localUsageBytes - hidden.localUsageBytes : 0u;
-            const uint64_t surface               = SurfaceBytes(kClient);
-            const uint64_t above                 = shown.localUsageBytes > closed ? shown.localUsageBytes - closed : 0u;
-            std::cout << std::format("  [VIDEO] {} hardware 1920x1080: shown {} B, hidden {} B local; returned {} B = {:.1f}% of surfaceBytes {} B ({}); "
-                                     "{:.1f}% of the {} B the window held above what its closed window leaves ({} B)\n",
-                                     ModeName(mode),
-                                     shown.localUsageBytes,
-                                     hidden.localUsageBytes,
-                                     returned,
-                                     100.0 * static_cast<double>(returned) / static_cast<double>(surface),
-                                     surface,
-                                     returned * 10u >= surface * 9u ? "met" : "NOT MET",
-                                     above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
-                                     above,
-                                     closed);
-            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
-                    "hiding releases the swap chain and trims the native device stack once");
-            Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
-            Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
+            if (application.Composition())
+            {
+                const uint64_t shown = SettledLocal(application);
+                for (int spell = 1; spell <= kCompositionSpells; ++spell)
+                    RequireCompositionSpell(application, false, shown, closed, spell, nullptr);
+            }
+            else
+                RequireHiddenWindowReturnsItsSurface(application, closed);
 
             // Check the before and after pixels on a separate hide/show cycle, after collecting the memory measurements.
             application.Show();

@@ -2201,8 +2201,14 @@ What is released when, and what coming back costs (plan item `W9.2`; behaviour i
 Never touched: the application's device and immediate context (no `Trim`, `ClearState` or `Flush`), a visible native host's
 caches, and what a popup retains (W2.4). A shown idle window is not trimmed: the receipt measures what an idle trim would
 return and what the next frame would then cost. Direct2D's texture caches on a thread's native stack are capped at
-32 MiB, shared by every native host and popup of that thread. The `G13` minimized line (`<= 8 MiB` local video memory)
-is judged on a native window on hardware, and is not met there: a D3D11 device that has presented keeps a driver-dependent
+32 MiB, shared by every native host and popup of that thread. In `CompositionSwapChain` mode the compositor may still
+hold a released chain, so its memory can stay allocated until the window's next show (measured once: 10,485,760 B kept
+by a 1080p window in Release on an AMD Radeon); the mode promises no growth while unseen and, after the show, the
+level before the hide plus what the trim leaves ([contract](../Rendering/Rendering_Win32Host.md#video-memory)). On that
+Radeon every trim's `ClearResources` followed by a frame leaves 2,097,152 B on the device until the device is released
+(held below the Direct3D 11 runtime: no live object count grows), so repeated hides or minimizes add up there, in both
+modes. The `G13` minimized line (`<= 8 MiB` local video memory) is judged on a native window on hardware, in
+`HwndSwapChain` and in `CompositionSwapChain` mode (the receipt's 9,150,464 B was read in both), and is not met there: a D3D11 device that has presented keeps a driver-dependent
 floor of local video memory while it lives (on the hardware measured above the line on its own), so a minimized window
 reads above the line although its chain is returned; the numbers are in the receipt. An embedded view's process usage includes the application's own device and
 target, which the line's recorded exceptions name with their numbers
@@ -2291,7 +2297,7 @@ and their counters:
 | Line | Budget | Counter |
 | --- | --- | --- |
 | `idle-private` | idle native window 10 MB private above its device stack at 1080p (the developer's restatement of 2 December 2026, 9 MB from 30 November until then, of the plan's 8 MB above process entry; judged by the `W9.5` window gate on hardware) | private bytes after the last phase minus at process entry, the device stack included; advisory |
-| `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only) |
+| `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only); the fixture's view is embedded, so no swap chain mode applies (the native window's reading, and its composition exception, are under [video memory](#video-memory)) |
 | `per-control` | 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control) | tracked live bytes after the build per control of the built tree |
 | `per-grid-cell` | 1 KB per visible single-line `Grid` cell | steady-state retained bytes per visible cell after the last phase: the `Grid._cellTextLayouts` registry row plus the layouts the Grids keep times DirectWrite's bytes per layout measured in the same process |
 | `text-history` | 4 MiB text history per editor | `largestTextHistoryBytes` after the last phase (TextField and ComboBox; a fixture whose only editors are RichTextEditors reports "not measured", their piece-shared history having no byte count yet) |

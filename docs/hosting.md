@@ -571,7 +571,12 @@ gives it back at once; a hide at the next message the window receives (the host 
 while it is shown releases its chain when it closes. When no other
 native window or popup on the thread still presents, it also trims DxUi's own device (`ClearResources`, `ClearState` and
 `Flush`, `Trim`), or later, once, when the last such window closes; a window that has released does nothing more until it
-has a swap chain again. A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
+has a swap chain again. With `PresentationMode::CompositionSwapChain` the compositor may still hold the released chain,
+so its memory (about 10 MiB for a 1080p window, measured on one Radeon in Release) can stay allocated until the window's
+next show; it does not grow while the window is unseen. The default
+`HwndSwapChain` mode returns it while the window is unseen. In both modes the trim can leave memory on DxUi's device:
+on the AMD Radeon measured, each trim leaves 2 MiB that comes back only when DxUi's device is released,
+so repeated hides or minimizes add up there (a driver's retention, not an object DxUi keeps). A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
 of its own window waits for the frame being drawn to end: that frame presents nothing, and the release follows it. The restore or show
 (`WM_SIZE`, `WM_SHOWWINDOW`, or `SetWindowPos(SWP_SHOWWINDOW)`, which sends no `WM_SHOWWINDOW`) paints one whole frame,
 which creates the chain again. A hidden window used to keep its chain, so a show after a hide cost nothing; now each show

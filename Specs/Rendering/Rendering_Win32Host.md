@@ -925,6 +925,31 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
    Direct2D's caches between two of its frames; the host then makes step 3's `Flush` alone, with no `ClearState` and no
    `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the stack itself is kept.
 
+In `CompositionSwapChain` mode these steps may return nothing until the window's next show. DirectComposition may
+still hold the chain after the commit of step 1, so the release, the flush and the trim leave its buffers allocated, and
+they are freed when the next show gives the visual a new chain. One measurement (Release build, AMD Radeon, Windows 11
+build 26300, a 1920x1080 window): a minimized or hidden window kept the chain's 10,485,760 B through the release, the
+trim and 30 compositor frames; a Debug build on the same machine, and a Release build on another Radeon, returned them at
+once. DxUi does not wait for the commit before the release (`WaitForCommitCompletion` blocked the UI thread 46.6 ms in
+that measurement, at every minimize or hide) and does not wake while the window is unseen to release later. What this
+mode promises for each hide or minimize: the host holds no swap chain while unseen; the process's video memory while
+unseen is not above its level just before that hide or minimize; after the show or restore it is back at that level,
+plus what the trim of step 4 leaves on the device (below). `HwndSwapChain` mode, the default, is not affected: its
+steps return the chain's memory while the window is unseen.
+
+In both modes the trim of step 4 can leave memory behind on the device. On the AMD Radeon measured (driver of December
+2026, Windows 11 build 26300, Release and Debug builds), every `ClearResources` of step 4 followed by a frame leaves
+2,097,152 B of local video memory (2,600,960 B the first time), and private bytes grow about as much. It is linear: 40
+hides or minimizes, each shown again, left 84,389,888 B in each mode, and 120 compositor frames, a further trim and the
+window's close return none of it. It comes back only when the stack's device is released (the thread's last native
+window closes and no `EmbeddedHost` keeps the stack). The same `ClearResources` and frame on a shown window, with no
+unseen spell and no chain released, leave the same 2,097,152 B; a spell beside a shown window of the thread (no trim), a
+trim without `ClearResources`, and a chain released and created again while shown leave nothing more after the first. The
+Direct3D 11 debug layer's live objects of the device and DXGI's live objects keep the same count by type from the first
+spell to the fortieth, so no object of DxUi, and no Direct3D object Direct2D holds, keeps it: it is held below the
+Direct3D 11 runtime. On that hardware repeated hides or minimizes therefore add up; WARP reports no video memory and its
+private bytes show no such growth.
+
 A minimize gives the memory back inside its `WM_SIZE`. A hide gives it back one message later: it posts the host a
 message of its own (`RedSalamanders.DxUi.WindowHost.HiddenRelease.v1`), and the steps above run when the window receives
 it, if the host is still attached to that window and the window is still hidden. `DestroyWindow` hides a shown window
