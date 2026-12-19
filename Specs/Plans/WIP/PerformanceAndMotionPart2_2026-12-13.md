@@ -152,16 +152,28 @@ source file do not run at the same time.
         change (one motion per popup; read in the code, not tested).
       - [ ] Not run: the focus-taking suite `Menu`. Its author read the three tests and changed no assertion
         (they ask that the shown position is below its target right after a press, which a spring that has just
-        started gives). One run is to be asked of the developer. Not done either: the conductor's own run of the
-        suites `Animation` and `Control` on this branch.
+        started gives). One run is to be asked of the developer. The conductor's run on this branch, in Debug:
+        the suites `Animation` and `Control` pass whole.
     Slice two, second half, started on 19 December 2026: the scrollbar hot color, the `Tree` expander chevron,
     the `Grid` sort glyph, the spinner and the marquee.
     - [ ] The `Grid` sort glyph (`spring.micro`): coded, not committed. A first worker moved the 140 ms linear
       cross-fade onto one animated scalar of a motion block the `Grid` holds only while it moves, and stopped at
       its budget: by its report the new catalog row "Grid sort glyph" passes in Release (it failed on the old
-      code), and in Debug one clause fails, "0 allocations over the row's frames", cause not found. Its working
-      diff is kept, and a second worker finishes the point from it (find the allocation by a trace, correct it,
-      the whole gate, one commit). Nothing of it is on this branch and the conductor has run nothing of it.
+      code), and in Debug one clause fails, "0 allocations over the row's frames". Its working diff is kept, and
+      a second worker finishes the point from it. Nothing of it is on this branch and the conductor has run
+      nothing of it.
+      - Cause of the Debug failure, from the second worker's trace of every counted allocation (the conductor
+        read the stacks): none is in the glyph's or the motion's code. Every paint of a `Grid` constructs standard
+        strings (the cell it borrows for the paint, swapped in and out, and the row style the model returns), and
+        the Debug standard library allocates a 16 byte checked-iterator proxy for each; Release allocates
+        nothing there. The catalog had no `Grid` row before, so nothing had met it.
+      - Decided by the conductor: the `Grid`'s paint is not changed for this. The catalog follows the convention
+        the `Grid`'s other allocation checks already use (`Embedded.Tests.PerformanceGridDataPaths.h`: counted in
+        builds whose standard library adds no such proxy): a row says that its control's paint constructs
+        standard containers, and its allocation clause is then required in those builds only, with a printed
+        line elsewhere. Every other row keeps the clause in every configuration.
+      - [ ] Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that
+        are reused), which would let the clause hold in Debug too. No user of a Release build sees a difference.
     - [ ] The scrollbar hot color, the spinner and the marquee, the `Tree` expander chevron: not started. They wait
       for the sort glyph, whose traps they share (a change before the first paint lands at once; a disabled
       control must land its values; an in-between colour must be one of the paint's transition brushes).
@@ -839,7 +851,7 @@ source file do not run at the same time.
       order with the correction: 0 of 200 first reads differ (the conductor read the line). Its loop without the
       correction did not run (a fault of its script), so the rates above are the evidence for "without".
     - Not done: the conductor's Release runs with the correction; the rate on a quiet machine.
-- [ ] The `Grid` header's bottom line shows only beyond the last column: `Grid::Paint` draws the line over the
+- [x] The `Grid` header's bottom line showed only beyond the last column: `Grid::Paint` draws the line over the
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
   order of painting was there before part 1 (read at the parent of its merge). The design system preview draws a
@@ -860,7 +872,8 @@ source file do not run at the same time.
     `Grid` pictures of the W10.3 receipt are captured again; the W5.13 sheet is not (a dated note there names the
     two tiles), and the sheet under `docs` is not republished. The conductor read the change and its tests and
     opened the tile at 200% in light and dark: the line runs under both column headers and on to the right edge.
-  - Not done: the conductor's own run of the suites `Grid`, `Theme` and `Accessibility` on this branch.
+  - The conductor's run on this branch the same day, in Debug: the suites `Grid`, `Theme` and `Accessibility` pass
+    whole.
 - [ ] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
   December 2026, Release, WARP, two other builds running), `150/light/richtexteditor-native-c-colored-mathematics`
   differed in the first (20 pixels in a box of 15 by 71, at most 11 levels, at the start of the three source lines
