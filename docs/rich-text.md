@@ -531,9 +531,8 @@ previous syntax publication. The editor displays exact source fallback and
 remembers only that snapshot/revision/profile, avoiding repeated idle parsing.
 Edits and profile changes retry; a returned transient native allocation-failure HRESULT remains retryable.
 Unexpected C++ allocation exceptions are fatal through the host.
-These bounded admission and source-fallback mechanisms are implemented. The
-source limit stays 65,536 UTF-16 units; bounded work is not an all-input latency
-guarantee. Physical/platform and formal performance acceptance remain separate.
+Admission uses `Document::MaximumUnits`. Physical, platform and formal
+performance acceptance remain open.
 
 ## Retained editor preview (D2c)
 
@@ -892,8 +891,9 @@ navigation remains separate work; rich style/structure semantics are described b
 Caret, visible, composition and conversion ranges retain source offsets and
 identity while reading the published document. They do not copy the full source
 per query. The supplied-device regression bounds warm caret plus visible-range
-C++ allocation requests to 4 KiB for both 32-unit and maximum 65,536-unit sources;
-snapshot/layout preparation and Windows/driver allocations are outside that budget.
+C++ allocation requests to 4 KiB for sources of 32 units and
+`Document::MaximumUnits`. The budget covers the queries after snapshot and layout
+preparation and excludes Windows and driver allocations.
 
 The non-activating native IMM/TSF protocol tests, embedded preview/revision tests,
 actual application-bridged UIA client navigation/event tests and WARP captures
@@ -1301,7 +1301,7 @@ published result; a current control getter rejects obsolete revision/profile
 results immediately. Held revisions remain immutable after edits or detachment.
 No worker, timer, graphics resource or additional HWND is created. Begin's copy,
 validation and same-source comparisons remain indivisible, and operation budgets
-do not guarantee a wall-clock deadline. The 65,536-unit limit remains.
+bound scanning steps. The parser admits up to `Document::MaximumUnits`.
 
 Prefer the `Begin(SourceSnapshot, revision, profile)` overload when maintaining
 an edited document. The retained editor does so: tracked edit ranges distinguish
@@ -1418,8 +1418,8 @@ an ARM64 cross-build does not establish native execution.
 
 The earlier M4/M5/M6 milestones describe the implementation sequence. Current
 support and bounds belong to the capability table and the
-[controls contract](../Specs/UI/UI_ControlsAndLayout.md). The source limit stays
-65,536 UTF-16 units and parser staging permits 32,768 combined block/inline
+[controls contract](../Specs/UI/UI_ControlsAndLayout.md). Source admission uses
+`Document::MaximumUnits` and parser staging permits 32,768 combined block/inline
 records. Table padding preflights its whole width before allocation and yields
 between cells. Advance budgets count operations; lookahead, stack resolution,
 sorting and allocation can inspect more than one character per step and are not
@@ -1454,8 +1454,8 @@ ACPs, including hidden Markdown and original line endings.
 
 Admission overflow uses exact source geometry once and reports SourceFallback;
 it preserves source, requested view, selection and history. A new source/profile
-request can retry. The existing source limit remains 65,536 UTF-16 units;
-semantic admission adds 4,096 native layouts (including separate marker/body layouts,
+request can retry. In addition to `Document::MaximumUnits`, semantic admission
+allows up to 4,096 native layouts (including separate marker/body layouts,
 cells and caret boxes) and 32,768 elements. These are
 preview bounds, not large-document latency or performance qualification.
 
