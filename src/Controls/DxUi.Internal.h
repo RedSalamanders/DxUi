@@ -195,6 +195,29 @@ struct ControlModelQueryAccess
     {
         control._accessibilityKind = static_cast<uint8_t>(kind);
     }
+    // The hooks a panel's walk calls on a child, for a container that reaches a child outside that walk (the Expander's
+    // collapsed content, W5.15).
+    static void ChildPropagateHost(Control& child, ControlHost* host) noexcept
+    {
+        child.PropagateHost(host);
+    }
+    static void ChildOnFlowDirectionChanged(Control& child) noexcept
+    {
+        child.OnFlowDirectionChanged();
+    }
+    static void ChildOnDensityChanged(Control& child) noexcept
+    {
+        child.OnDensityChanged();
+    }
+    static void ChildOnHidden(Control& child) noexcept
+    {
+        child.OnHidden();
+    }
+    static void ChildOnHostDpiChanged(Control& child, ControlHost& host) noexcept
+    {
+        child.OnHostDpiChanged(host);
+    }
+
     // Control::InvalidateHitTest for a scroll offset that moved (HitRevisionSite::ScrollOffset): the hit revision moves, and UI
     // Automation is told of a scroll (NoteAccessibilityScrollMove) rather than of a geometry change.
     static void InvalidateHitTestForScroll(Control& control) noexcept;

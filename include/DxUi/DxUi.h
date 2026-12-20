@@ -6129,7 +6129,12 @@ protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
     [[nodiscard]] Control* HitTest(D2D1_POINT_2F point) override;
     [[nodiscard]] const Control* HitTest(D2D1_POINT_2F point) const override;
+    // The host, flow direction, density, hiding and DPI reach the content in every state (a collapsed content is no logical
+    // child, so the panel's walks do not reach it).
     void PropagateHost(ControlHost* host) noexcept override;
+    void OnFlowDirectionChanged() noexcept override;
+    void OnDensityChanged() noexcept override;
+    void OnHostDpiChanged(ControlHost& host) noexcept override;
     void OnBoundsChanged() noexcept override;
     void OnHidden() noexcept override;
     void OnEnabledChanged(bool enabled) noexcept override;

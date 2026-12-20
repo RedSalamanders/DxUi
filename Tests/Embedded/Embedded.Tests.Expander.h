@@ -212,7 +212,7 @@ inline void TestExpanderToggleGateOnFx11(GraphicsFixture& gpu)
             view.Frame();
             const size_t gliding = view.GlidingSiblings();
             DxUi::Detail::LayoutWork layout{};
-            size_t frames = 0u, frameAllocations = 0u, boundsChanged = 0u, ticksAfter = 0u, frameTicksAfter = 0u;
+            size_t frames = 0u, frameAllocations = 0u, glyphAllocations = 0u, glyphFrames = 0u, boundsChanged = 0u, ticksAfter = 0u, frameTicksAfter = 0u;
             uint64_t landingInvalidations = 0u;
             bool landed                   = false;
             for (size_t step = 1u; step < 2'000u; ++step)
@@ -233,7 +233,15 @@ inline void TestExpanderToggleGateOnFx11(GraphicsFixture& gpu)
                     // The landing frame of a collapse hides the content, which invalidates the layout of the hidden content once (no
                     // measure runs): counted apart.
                     (view.TickRequested() ? layout.measureInvalidations : landingInvalidations) += delta.layout.measureInvalidations;
-                    frameAllocations += made;
+                    // The one frame that draws the chevron's end glyph again re-creates its text layout: the region paints of the
+                    // previous toggle painted over its place without drawing it, so the host released it (W9.5). Counted apart.
+                    if (made != 0u && delta.text.textLayoutCacheMisses != 0u)
+                    {
+                        glyphAllocations += made;
+                        ++glyphFrames;
+                    }
+                    else
+                        frameAllocations += made;
                     ++frames;
                     for (size_t index = 0u; index < view.siblings.size(); ++index)
                     {
@@ -255,15 +263,17 @@ inline void TestExpanderToggleGateOnFx11(GraphicsFixture& gpu)
                       << " of " << kSiblings << " siblings gliding, " << frames << " animated frames, layout arranged " << layout.arrangedChildren
                       << ", intrinsic " << layout.intrinsicArrangements << ", measure misses " << layout.measureCacheMisses << ", invalidations "
                       << layout.measureInvalidations << " (at the landing " << landingInvalidations << "), bounds changed " << boundsChanged << ", "
-                      << frameAllocations << " allocations, " << ticksAfter << " ticks asked and " << frameTicksAfter
-                      << " Tick calls over 20 frames after the landing; content visible " << view.content->IsVisible() << "\n";
+                      << frameAllocations << " allocations (" << glyphAllocations << " more in " << glyphFrames << " frame re-creating the chevron's glyph), "
+                      << ticksAfter << " ticks asked and " << frameTicksAfter << " Tick calls over 20 frames after the landing; content visible "
+                      << view.content->IsVisible() << "\n";
             Check(starts == 1u && gliding == kSiblings, "W5.15 gate: one toggle starts one motion per moved item (the reveal, ten glides)");
             Check(view.relayouts > 0u, "W5.15 gate: the application's callback laid the stack out");
             Check(landed && frames > 2u, "W5.15 gate: the toggle moves over frames and lands");
             Check(layout.arrangedChildren == 0u && layout.intrinsicArrangements == 0u && layout.measureCacheMisses == 0u && layout.measureInvalidations == 0u &&
                       boundsChanged == 0u,
                   "W5.15 gate: no measure or arrange runs and no bounds change during the motion");
-            Check(frameAllocations == 0u, "W5.15 gate: no frame of the motion allocates");
+            Check(frameAllocations == 0u && glyphFrames <= 1u,
+                  "W5.15 gate: no frame of the motion allocates but the one that draws the chevron's end glyph again");
             Check(ticksAfter == 0u && frameTicksAfter == 0u, "W5.15 gate: nothing ticks after the landing");
             Check(view.content->IsVisible() == expand, "W5.15 gate: a collapse that landed hides the content, an expand shows it");
         }
@@ -271,14 +281,32 @@ inline void TestExpanderToggleGateOnFx11(GraphicsFixture& gpu)
 }
 
 // ---- 2. Collapsed content costs nothing ---------------------------------------------------------------------------------
-// A collapsed Expander whose content holds a looping progress bar: over twenty frames the content is painted 0 times, nothing
-// asks for a tick and no Tick runs; the content has no node in the UI Automation snapshot (the Expander's element has no
-// child), and has one once expanded.
+// A collapsed Expander whose content holds a looping progress bar that ticked while expanded (it has the host): over twenty
+// frames the content is painted 0 times, nothing asks for a tick and no Tick runs; the content has no node in the UI
+// Automation snapshot (the Expander's element has no child), and has one once expanded.
 inline void TestExpanderCollapsedContentCostsNothing(GraphicsFixture& gpu)
 {
     ExpanderView view(gpu);
     // The application gives the collapsed section a slot of 200 DIP, so its content's place lies inside its bounds: only the
     // Expander keeps it from painting and ticking.
+    view.stack->SetChildExtent(view.expander, 200.0f);
+    view.stack->ApplyLayout();
+    view.Frame();
+    view.Settle();
+    // Expanded first: the progress bar loops (it asks for ticks in every frame), then the section collapses and its hide lands.
+    view.expander->SetExpanded(true);
+    view.stack->SetChildExtent(view.expander, 200.0f);
+    view.stack->ApplyLayout();
+    view.PlaceContentChildren(); // the progress bar gets its place: an empty bar does not loop
+    view.Frame();
+    size_t expandedAsked = 0u;
+    for (size_t frame = 0u; frame < 60u; ++frame)
+    {
+        view.Advance(16u);
+        expandedAsked += view.TickRequested() && ! view.expander->DebugIsRevealMoving() ? 1u : 0u;
+    }
+    Check(DxUi::AssignAccess::Host(*view.progress) == &view.view.Controls() && expandedAsked > 0u, "W5.15 test 2: the expanded content's progress bar ticks");
+    view.expander->SetExpanded(false);
     view.stack->SetChildExtent(view.expander, 200.0f);
     view.stack->ApplyLayout();
     view.Frame();
@@ -485,6 +513,181 @@ inline void TestExpanderEmbeddedExpandCollapse(GraphicsFixture& gpu)
     view.Settle();
 }
 
+// ---- 9. A content given while collapsed and off-host joins the host ------------------------------------------------------
+// The usual way to build a window: the tree is made, the content set on a collapsed Expander, then the tree is attached. The
+// content and everything in it have the host from the attach; once expanded, a looping progress bar in it asks for ticks and
+// repaints, and a motion of a control in it moves instead of landing at once.
+inline void TestExpanderContentSetWhileCollapsedJoinsTheHost(GraphicsFixture& gpu)
+{
+    ExpanderView view(gpu); // content set off-host on a collapsed Expander, then attached
+    const DxUi::ControlHost* const host = &view.view.Controls();
+    const bool hostAtAttach             = DxUi::AssignAccess::Host(*view.content) == host && DxUi::AssignAccess::Host(*view.progress) == host;
+    // A control added to the content later inherits the content's host.
+    auto* const inner = view.content->AddChild<DxUi::Expander>(L"Inner section");
+    Check(view.expander->RequestExpanded(view.view.Controls(), true), "W5.15 test 9: expand");
+    view.PlaceContentChildren();
+    const D2D1_RECT_F place = view.content->GetBounds();
+    inner->SetBounds(D2D1::RectF(place.left, place.top + 76.0f, place.right, place.top + 116.0f));
+    view.Frame();
+    for (size_t frame = 0u; frame < 60u && view.expander->DebugIsRevealMoving(); ++frame)
+        view.Advance(16u);
+    const bool landed = ! view.expander->DebugIsRevealMoving();
+    ContentPaints paints{view.progress, 0u, nullptr, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&ContentPaints::Observe, &paints);
+    size_t asked = 0u;
+    for (size_t frame = 0u; frame < 10u; ++frame)
+    {
+        asked += view.TickRequested() ? 1u : 0u;
+        view.Advance(16u);
+    }
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    inner->SetExpanded(true);
+    const bool innerMoves = inner->DebugIsRevealMoving();
+    std::cout << "W5.15 test 9: host at attach " << hostAtAttach << ", inner host " << (DxUi::AssignAccess::Host(*inner) == host) << ", reveal landed "
+              << landed << ", progress ticks asked in " << asked << " of 10 frames, progress paints " << paints.paints << ", inner reveal moves " << innerMoves
+              << "\n";
+    Check(hostAtAttach && DxUi::AssignAccess::Host(*inner) == host, "W5.15 test 9: a content set while collapsed has the host the Expander joins");
+    Check(landed && asked == 10u && paints.paints >= 5u, "W5.15 test 9: a looping progress bar in the expanded content ticks and repaints");
+    Check(innerMoves, "W5.15 test 9: a motion of a control in the content moves");
+    view.progress->SetIndeterminate(false);
+    view.Settle();
+}
+
+// ---- 10. The content follows its Expander to another host -----------------------------------------------------------------
+// An Expander expanded on one host, collapsed, taken out of it; that host is destroyed; the Expander joins a second host and is
+// expanded. The content leaves the first host with its Expander and joins the second one: nothing in it keeps the destroyed
+// host (the content's SetVisible and destructor write through the host it holds).
+inline void TestExpanderContentFollowsItsExpanderToASecondHost(GraphicsFixture& gpu)
+{
+    const auto attach = [&](DxUi::EmbeddedHost& host)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.15 test 10: graphics");
+        Hr(host.Attach(std::move(graphics), StoppedTestClock()), "W5.15 test 10: attach");
+    };
+    auto first = std::make_unique<DxUi::EmbeddedHost>();
+    attach(*first);
+    auto root                    = std::make_unique<DxUi::Panel>();
+    DxUi::Panel* const firstRoot = root.get();
+    auto* const expander         = root->AddChild<DxUi::Expander>(L"Moved section");
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+    Hr(expander->SetContentHeight(120.0f), "W5.15 test 10: content height");
+    auto* const content = expander->SetContent<DxUi::Panel>();
+    auto* const button  = content->AddChild<DxUi::Button>(L"Inside");
+    button->SetBounds(D2D1::RectF(12.0f, 48.0f, 200.0f, 80.0f));
+    expander->SetExpanded(true);
+    first->Controls().SetRoot(std::move(root));
+    Hr(first->Prepare(320u, 200u, 96.0f), "W5.15 test 10: first frame");
+    const bool firstHost = DxUi::AssignAccess::Host(*content) == &first->Controls() && DxUi::AssignAccess::Host(*button) == &first->Controls();
+    expander->SetExpanded(false);
+    Hr(first->Prepare(320u, 200u, 96.0f), "W5.15 test 10: the collapse's frame");
+    std::unique_ptr<DxUi::Control> moved = firstRoot->TakeChild(0u);
+    const bool detached                  = DxUi::AssignAccess::Host(*content) == nullptr && DxUi::AssignAccess::Host(*button) == nullptr;
+    first->Controls().SetRoot({});
+    first.reset();
+    DxUi::EmbeddedHost second;
+    attach(second);
+    second.Controls().SetRoot(std::move(moved));
+    Hr(second.Prepare(320u, 200u, 96.0f), "W5.15 test 10: the second host's frame");
+    expander->SetExpanded(true);
+    Hr(second.Prepare(320u, 200u, 96.0f), "W5.15 test 10: the expand's frame");
+    const bool secondHost = DxUi::AssignAccess::Host(*content) == &second.Controls() && DxUi::AssignAccess::Host(*button) == &second.Controls();
+    second.Controls().SetRoot({});
+    std::cout << "W5.15 test 10: on the first host " << firstHost << ", no host once taken out " << detached << ", on the second host " << secondHost << "\n";
+    Check(firstHost && detached && secondHost, "W5.15 test 10: the content follows its collapsed Expander out of a host and into the next");
+}
+
+// ---- 11. A collapse paints the content until it lands ---------------------------------------------------------------------
+// While the hide moves, the content is painted (clipped and fading) in every frame that shows some of it; once it lands, never.
+inline void TestExpanderCollapsePaintsTheContentUntilItLands(GraphicsFixture& gpu)
+{
+    ExpanderView view(gpu, true, false, true);
+    view.progress->SetIndeterminate(false);
+    view.Settle();
+    ContentPaints paints{view.content, 0u, view.expander, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&ContentPaints::Observe, &paints);
+    view.expander->SetExpanded(false);
+    view.Frame();
+    size_t movingFrames = 0u, paintedFrames = 0u;
+    for (size_t frame = 0u; frame < 120u && view.expander->DebugIsRevealMoving(); ++frame)
+    {
+        const size_t before = paints.paints;
+        view.Advance(16u);
+        // A frame that shows some of the content (the spring passes below 0 near its landing: those frames show none).
+        if (view.expander->DebugIsRevealMoving() && view.expander->DebugGetRevealProgress(view.view.Controls()) > 0.0f)
+        {
+            ++movingFrames;
+            paintedFrames += paints.paints > before ? 1u : 0u;
+        }
+    }
+    const size_t landedAt = paints.paints;
+    for (size_t frame = 0u; frame < 10u; ++frame)
+    {
+        view.view.MarkDirty();
+        view.Advance(16u);
+    }
+    const size_t afterLanding = paints.paints - landedAt;
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    std::cout << "W5.15 test 11: " << movingFrames << " frames of the hide, " << paintedFrames << " of them painted the content; " << afterLanding
+              << " content paints over 10 frames after the landing; content visible " << view.content->IsVisible() << "\n";
+    Check(movingFrames > 2u && paintedFrames == movingFrames, "W5.15 test 11: the content is painted in every frame of the hide that shows it");
+    Check(afterLanding == 0u && ! view.content->IsVisible(), "W5.15 test 11: a landed collapse paints no content");
+}
+
+// ---- 12. A collapsed content hears DPI, flow direction and density --------------------------------------------------------
+// A control in the content records the changes it hears: a flow direction, a density and a DPI changed while the Expander is
+// collapsed reach it (its measure cache and its look depend on each), and it sees them once expanded.
+// Controls derived from library controls delete their copy and move members, as their bases do.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class HearingProbe final : public DxUi::Control
+{
+public:
+    size_t flowHeard    = 0u;
+    size_t densityHeard = 0u;
+    size_t dpiHeard     = 0u;
+    void OnFlowDirectionChanged() noexcept override
+    {
+        ++flowHeard;
+        DxUi::Control::OnFlowDirectionChanged();
+    }
+    void OnDensityChanged() noexcept override
+    {
+        ++densityHeard;
+        DxUi::Control::OnDensityChanged();
+    }
+    void OnHostDpiChanged(DxUi::ControlHost& host) noexcept override
+    {
+        ++dpiHeard;
+        DxUi::Control::OnHostDpiChanged(host);
+    }
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+};
+#pragma warning(pop)
+
+inline void TestExpanderCollapsedContentHearsDpiFlowAndDensity(GraphicsFixture& gpu)
+{
+    ExpanderView view(gpu);
+    auto* const probe = view.content->AddChild<HearingProbe>();
+    view.Settle();
+    const size_t flowBefore = probe->flowHeard, densityBefore = probe->densityHeard, dpiBefore = probe->dpiHeard;
+    view.expander->SetFlowDirection(DxUi::FlowDirection::RightToLeft);
+    view.expander->SetDensity(DxUi::Density::Compact);
+    Hr(view.view.Prepare(view.width, view.height, 144.0f), "W5.15 test 12: a DPI change");
+    const size_t flow = probe->flowHeard - flowBefore, density = probe->densityHeard - densityBefore, dpi = probe->dpiHeard - dpiBefore;
+    Check(view.expander->RequestExpanded(view.view.Controls(), true), "W5.15 test 12: expand");
+    Hr(view.view.Prepare(view.width, view.height, 144.0f), "W5.15 test 12: the expand's frame");
+    std::cout << "W5.15 test 12: heard while collapsed: flow " << flow << ", density " << density << ", DPI " << dpi << "; sees right-to-left "
+              << (probe->GetFlowDirection() == DxUi::FlowDirection::RightToLeft) << ", compact " << (probe->GetDensity() == DxUi::Density::Compact) << "\n";
+    Check(flow == 1u && density == 1u && dpi == 1u, "W5.15 test 12: a collapsed content hears a flow direction, density and DPI change");
+    Check(probe->GetFlowDirection() == DxUi::FlowDirection::RightToLeft && probe->GetDensity() == DxUi::Density::Compact,
+          "W5.15 test 12: the expanded content sees them");
+    view.progress->SetIndeterminate(false);
+    view.Settle();
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderToggleGateOnFx11", &TestExpanderToggleGateOnFx11},
     {L"TestExpanderCollapsedContentCostsNothing", &TestExpanderCollapsedContentCostsNothing},
@@ -494,6 +697,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderAcknowledgedRefusalLeavesNoStart", &TestExpanderAcknowledgedRefusalLeavesNoStart},
     {L"TestExpanderContentHeightChangeLandsOnTheNewHeight", &TestExpanderContentHeightChangeLandsOnTheNewHeight},
     {L"TestExpanderEmbeddedExpandCollapse", &TestExpanderEmbeddedExpandCollapse},
+    {L"TestExpanderContentSetWhileCollapsedJoinsTheHost", &TestExpanderContentSetWhileCollapsedJoinsTheHost},
+    {L"TestExpanderContentFollowsItsExpanderToASecondHost", &TestExpanderContentFollowsItsExpanderToASecondHost},
+    {L"TestExpanderCollapsePaintsTheContentUntilItLands", &TestExpanderCollapsePaintsTheContentUntilItLands},
+    {L"TestExpanderCollapsedContentHearsDpiFlowAndDensity", &TestExpanderCollapsedContentHearsDpiFlowAndDensity},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

@@ -26,6 +26,26 @@ constexpr float kHeaderCornerDip  = kButtonCornerRadiusDip;
 {
     return (std::max)(0.0f, rect.right - rect.left);
 }
+
+// The panel's walks (host, flow direction, density, hiding, DPI, paint) visit the logical children, and a collapsed Expander
+// has none: its content is reached here then, as a PageHost reaches its pages, so it keeps the Expander's host, flow direction,
+// density and DPI whatever the state. Taken before the panel's walk, reached after it while the content is still the one taken.
+struct UnwalkedContent final
+{
+    Control* content = nullptr;
+    std::weak_ptr<int> lifetime;
+
+    explicit UnwalkedContent(Expander& expander) noexcept : content(expander.IsExpanded() ? nullptr : expander.GetContent())
+    {
+        if (content)
+            lifetime = GetControlLifetimeToken(*content);
+    }
+    template <typename Function> void Reach(Expander& expander, const std::weak_ptr<int>& expanderLifetime, Function&& function) const noexcept
+    {
+        if (content && ! expanderLifetime.expired() && ! lifetime.expired() && expander.GetContent() == content)
+            function(*content);
+    }
+};
 } // namespace
 
 // The Expander's motion: one animated scalar per Expander::MotionField (hover tint, focus ring, reveal progress).
@@ -452,10 +472,24 @@ void Expander::Paint(ControlHost& host) const
     const float shown = Detail::ClampProgress(reveal);
     if (shown <= 0.0f)
         return;
+    // Expanded, the content is a logical child and the panel's walk paints it. While a collapse moves it is not (it left the
+    // tree at the toggle): it is painted here, under its own painting scope as a panel's child is.
+    const auto paintContent = [&]()
+    {
+        if (_expanded)
+        {
+            Panel::Paint(host);
+            return;
+        }
+        Detail::NotePaintDispatch();
+        const PaintExtentAccess::PaintingScope painting(host, *content);
+        if (! painting.SkipsPaint())
+            content->Paint(host);
+    };
     auto* const dc = host.GetDeviceContext();
     if (shown >= 1.0f || ! dc)
     {
-        Panel::Paint(host);
+        paintContent();
         return;
     }
     const D2D1_RECT_F place = content->GetBounds();
@@ -464,7 +498,7 @@ void Expander::Paint(ControlHost& host) const
     {
         const CountedPaintLayer layer(
             host, *dc, D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), shown), nullptr);
-        Panel::Paint(host);
+        paintContent();
     }
     dc->PopAxisAlignedClip();
 }
@@ -616,16 +650,51 @@ void Expander::OnEnabledChanged(bool enabled) noexcept
 void Expander::OnHidden() noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const UnwalkedContent unwalked(*this);
     Panel::OnHidden();
+    unwalked.Reach(*this, lifetime, [](Control& content) noexcept { ControlModelQueryAccess::ChildOnHidden(content); });
     if (! lifetime.expired())
         LandMotion();
+}
+
+void Expander::OnFlowDirectionChanged() noexcept
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const UnwalkedContent unwalked(*this);
+    Panel::OnFlowDirectionChanged();
+    unwalked.Reach(*this, lifetime, [](Control& content) noexcept { ControlModelQueryAccess::ChildOnFlowDirectionChanged(content); });
+}
+
+void Expander::OnDensityChanged() noexcept
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const UnwalkedContent unwalked(*this);
+    Panel::OnDensityChanged();
+    unwalked.Reach(*this,
+                   lifetime,
+                   [](Control& content) noexcept
+    {
+        if (! content.HasExplicitDensity())
+            ControlModelQueryAccess::ChildOnDensityChanged(content);
+    });
+}
+
+void Expander::OnHostDpiChanged(ControlHost& host) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const UnwalkedContent unwalked(*this);
+    Panel::OnHostDpiChanged(host);
+    unwalked.Reach(*this, lifetime, [&host](Control& content) noexcept { ControlModelQueryAccess::ChildOnHostDpiChanged(content, host); });
 }
 
 void Expander::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool changed                = host != GetHost();
+    const UnwalkedContent unwalked(*this);
     Panel::PropagateHost(host);
+    // A collapsed content leaves a host and joins the next one with its Expander: it never keeps a host it is not in.
+    unwalked.Reach(*this, lifetime, [host](Control& content) noexcept { ControlModelQueryAccess::ChildPropagateHost(content, host); });
     if (lifetime.expired() || ! changed)
         return;
     // Leaving a host lands the motion; a content whose hide landed is hidden at once there, or at the new host's first tick.

@@ -1647,6 +1647,10 @@ the new height (the reveal is a progress of the content's height). While a colla
 (`SetVisible(false)`: the Expander owns its content's visibility), so collapsed content is not measured, arranged,
 ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion, a disabled or hidden
 Expander and one not yet painted land at once. The reveal moves in High Contrast too; the focus ring lands at once there.
+Leaving the logical tree does not cut the content off from its Expander: in every state the Expander gives its content
+the host it joins or leaves (a content set on a collapsed Expander before the tree is attached joins the host with it),
+and passes on flow direction, density, DPI and hiding changes, as a `PageHost` does for its pages. The Expander paints a
+collapsing content itself, under the content's own painting scope.
 
 A click on the header (press and release in it), Enter (at the key press) and Space (at its release) toggle. Focus inside
 a content that collapses moves to the header first. `SetExpanded` changes the state and does not call back;
