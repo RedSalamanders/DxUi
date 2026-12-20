@@ -578,12 +578,47 @@ source file do not run at the same time.
         marked as a reorder, the item's new row, and one row moved across many (a band closing where it
         left and one opening where it lands), which the rows' glide of `W5.5` cannot express: its bands
         shift whole ranges below a key. It goes with `W5.5`.
-      - [ ] The `Grid`'s row hover, then its selection highlight: a worker is on them since 20 December
-        2026. Decided by the conductor for the `Grid`, whose paint asks the model: a fade frame may ask
-        the cells of the fading rows it repaints, as any repaint does; the pointer move itself asks no
-        more than today (the `FX9` gate keeps its 11 cells for a hover step); a row that is pending,
-        unresolved or whose read fails shows its state at once and is never read for the fade. The worker
-        reports the cells asked per frame and per hover change.
+      - [x] The `Grid`'s row hover fades in and out under `spring.micro` on this branch since 20 December
+        2026 (`bc44a8f91`), built by a worker on the `Tree`'s model: four slots in the motion block, each
+        with the row's stable id, released at rest (no byte more at rest). Only the fill moves, with the
+        colours drawn from it (a marquee's track, a swatch's border and translucent fill); a selected row
+        shows its selection. Rows "Grid row hover in" and "Grid row hover out" (75 `Row` lines on the tip),
+        three tests in the paint region group.
+        - Lands at once: reduced motion, before the first paint, no host, disabled, hidden, rainbow mode
+          (a rainbow row's text follows its fill), a reset of the interaction state, and the fill fading
+          in at a model change, a group toggle, a touch pan or a key. It fades in High Contrast.
+        - Decided by the conductor for the `Grid`, whose paint asks the model: a fade frame asks the cells
+          of the fading rows it repaints, as any repaint does; the pointer move asks no cell more than
+          before; a row that is pending, unresolved or whose read fails shows its state at once and is
+          never read for the fade. Put to the developer on 20 December 2026 (below).
+        - The cost, from the worker's kept log (4 columns, 1280x720): a hover change from one row to the
+          next repainted 50,720 pixels and asked 8 cells in one frame; it now does that and then, over 15
+          frames at 60 Hz, repaints 760,800 pixels and asks 120 cells more (at most 8 in a frame,
+          asserted). Under reduced motion it is as before. A pending row entered and left has none of
+          its cells asked. The pointer entering or leaving the `Grid` repaints it whole once, as before,
+          then 15 frames of one row (380,400 pixels, 60 cells). In Release a crossing of six rows in six
+          frames allocates once (the block) and nothing in its frames; at most four rows fade at once.
+          The `FX9` hover gate runs under reduced motion and does not see the fade.
+        - Older tests changed, their assertions kept: the cut region test of the `Grid` waits for the
+          hover fills to land before it asserts that no frame is asked; the embedded tooltip mark test's
+          settle loop is longer (it now covers the tooltip fade and this one: the two changes met there,
+          and the conductor kept both waits at the merge).
+        - The worker's runs: the catalog and the paint region group in Debug, in Release and with the
+          sanitizer (63 rows on its base, 187 runs, 0 failed; the two rows failed 6 times before the
+          change); the suites `Grid`, `Animation`, `Accessibility`, `Rendering`, `Tooltip` and `Control`
+          whole in Debug, `Grid` and `Animation` in Release, `Embedded` whole in both.
+        - Checked by the conductor: the library change, read whole; the worker's kept logs (the figures
+          above); format, documentation, plan anchors, motion core, changelog and retained cache registry
+          on the merged tip.
+        - [ ] Put to the developer on 20 December 2026, not answered: whether the fade may ask the model
+          again at each of its frames (the conductor's choice, built), or the `Grid`'s hover stays
+          instant, or the fade keeps what the row drew (bytes for each fading row).
+        - [ ] Not done: the conductor's own runs on the merged tip (the round after the one running); the
+          suites that hover a `Grid` row and were not run by name (`GridMultilineRendering`,
+          `GridVirtualRows`, `ScrollFeel`); the frozen pictures in the gallery.
+      - [ ] The `Grid`'s selection highlight: NOT built, the worker's budget being spent after the hover.
+        A next worker takes it once the `Tree`'s selection compare over the rows in view is on this
+        branch, so that the two controls decide a change the same way and neither copies its selection.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
