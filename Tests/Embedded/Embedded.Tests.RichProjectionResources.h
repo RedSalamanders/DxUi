@@ -163,15 +163,22 @@ static void TestRichProjectionRetainedStorageBudget()
 static void TestRichProjectionMaximumSourceStorageBudget()
 {
     using namespace DxUi::RichText;
-    for (size_t kind = 0u; kind < 2u; ++kind)
+    constexpr size_t budgetFixtureUnits = 65'536u;
+    struct Fixture
+    {
+        size_t sourceUnits;
+        bool uniqueLines;
+    };
+    constexpr Fixture fixtures[]{{budgetFixtureUnits, false}, {budgetFixtureUnits, true}, {Document::MaximumUnits, false}};
+    for (const auto& [sourceUnits, uniqueLines] : fixtures)
     {
         std::wstring seed;
-        if (kind == 0u)
-            seed.assign(Document::MaximumUnits, L'\n');
+        if (! uniqueLines)
+            seed.assign(sourceUnits, L'\n');
         else
         {
-            seed.reserve(Document::MaximumUnits);
-            for (size_t line = 0u; line < Document::MaximumUnits / 2u; ++line)
+            seed.reserve(sourceUnits);
+            for (size_t line = 0u; line < sourceUnits / 2u; ++line)
             {
                 seed.push_back(static_cast<wchar_t>(0x1000u + line));
                 seed.push_back(L'\n');
@@ -193,8 +200,8 @@ static void TestRichProjectionMaximumSourceStorageBudget()
                 Document document(seed);
                 PreparedProjection prepared;
                 prepared.Prepare(document.Snapshot(), document.Revision(), ViewMode::Rich);
-                correct = prepared.DisplayText() == seed && prepared.Blocks().size() == Document::MaximumUnits / (kind ? 2u : 1u);
-                if (kind == 0u)
+                correct = prepared.DisplayText() == seed && prepared.Blocks().size() == sourceUnits / (uniqueLines ? 2u : 1u);
+                if (! uniqueLines)
                     for (const auto& block : prepared.Blocks())
                         shared = shared && block.content == prepared.Blocks().front().content;
                 retained = liveBytes;
@@ -202,9 +209,10 @@ static void TestRichProjectionMaximumSourceStorageBudget()
             released       = liveBytes;
             countLiveBytes = false;
         }
-        std::cout << "rich projection maximum kind=" << kind << " sourceUnits=65536 retainedCppBytes=" << retained << " releasedDelta=" << released << '\n';
+        std::cout << "rich projection storage uniqueLines=" << uniqueLines << " sourceUnits=" << sourceUnits << " retainedCppBytes=" << retained
+                  << " releasedDelta=" << released << '\n';
         Check(correct && shared && retained >= 0 && retained <= 16 * 1024 * 1024 && released == 0,
-              "maximum newline/unique-line projection is bounded to sixteen MiB, shares adjacent equal lines and releases all bytes");
+              "newline and unique-line projections are bounded to sixteen MiB, share adjacent equal lines and release all bytes");
     }
 }
 

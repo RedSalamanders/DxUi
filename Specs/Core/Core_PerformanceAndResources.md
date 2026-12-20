@@ -180,12 +180,11 @@ loop iterations and raw reference-flatten spans, rather than CPU loads or time.
 Required hostile doubling fixtures stay within 2.5 times their prior logical work
 and retain independently specified literal/block results. These counters add no
 public ABI fields and do not qualify timing, allocator work or paired performance.
-The maximum
-all-newline source exercises maximum root-trivia and lexical partition counts; owned
-C++ retained storage must stay within 24 MiB and release completely. Replacing
-that maximum result while retaining its previous publication is bounded to
-32 MiB peak C++ storage. This is not
-a process/SDK/GPU or large-document capacity claim. Same completed requests,
+The 65,536-unit all-newline fixture bounds owned C++ storage to 24 MiB retained
+and 32 MiB peak during replacement. The maximum-source all-newline fixture
+exercises the maximum root-trivia and lexical partition counts within 56 MiB
+retained and 112 MiB replacement peak. Both publish every partition and release
+all tracked storage. These are parser-only bounds. Same completed requests,
 read-only publication access and retirement allocate no C++ storage. Parser
 checked-allocation-failure sweeps must retain the previous publication and allow explicit
 retry under the owning status contract. No parser result changes the existing frame performance HOLD.
@@ -207,7 +206,7 @@ Diagnostic children may emit bounded raw stack addresses on unexpected
 termination; ordinary suites and canonical benchmarks keep their normal path.
 
 Semantic source-format indexing is prepared once with the immutable semantic
-document, sharing its 65,536-unit admission. UIA collection queries do not parse,
+document, sharing its 262,144-unit admission. UIA collection queries do not parse,
 create layouts or mutate the document. Every observed C++ allocation in semantic
 child/header collection construction must either use a checked nonthrowing refusal returning E_OUTOFMEMORY
 with its documented retry/state guarantee, or enter the host fatal path. A caught bad_alloc is not a checked
@@ -216,8 +215,8 @@ payloads keep bounds/font strings out of unrelated control records. Preparing
 snapshot rectangles is separate from allocation-free composition and from the
 existing warm caret/visible-range query budget.
 
-Semantic coordinate preparation admits at most 65,536 source units, 131,072
-display units and 65,536 display spans. Primary source intervals are disjoint;
+Semantic coordinate preparation admits at most 262,144 source units, 524,288
+display units and 262,144 display spans. Primary source intervals are disjoint;
 building their caret indexes visits each owned source unit once plus shared
 edges, rather than once per repeated display occurrence. Sorting primary indices
 and resolving repeat ownership are bounded preparation work, not composition.
@@ -225,9 +224,11 @@ Coordinate/atomic-boundary queries allocate nothing. Fragment queries return
 owned vectors and may allocate; they belong to preparation/input/accessibility
 work, never Composite. Range returns use explicit fallible copies/prvalue elision
 so MSVC Debug iterator-proxy allocation cannot terminate in a noexcept move.
-The simultaneous maximum source/display/span fixture must retain at most eight
-MiB of C++ storage and release it completely. This is a map-only bound, excluding
-parser, geometry, histories, driver and GPU storage. Observe and inject every
+The repeated-span fixture with 65,536 source units, 131,072 display units and
+65,536 spans must retain at most 8 MiB of C++ storage. The same shape at all three
+current admission limits must retain at most 13 MiB. Both fixtures must release
+their storage completely. These are map-only bounds, excluding parser, geometry,
+histories, driver and GPU storage. Observe and inject every
 allocation in map creation, both fragment directions and atomic source edit
 staging; failures must leave held maps and complete Document state unchanged.
 The source transaction materializes its enclosing changed interval once and
@@ -1866,9 +1867,9 @@ PreparedProjection must reuse immutable unchanged outer line blocks and avoid
 whole-source flattening during tracked edits. Its source/display prefix rebuild
 is linear in bounded physical-line count. Four complete mapping sweeps over the
 512-line fixture, including unchanged preparation, must request zero C++ bytes.
-The 1,024-line / 512-edit projection+source/history fixture retains at most 4 MiB;
-the 65,536-newline and 32,768-unique-line maximum-source fixtures each retain at
-most 16 MiB. Every fixture releases its tracked delta to zero. Share adjacent
+The 1,024-line / 512-edit projection+source/history fixture retains at most 4 MiB.
+The 65,536-newline, 32,768-unique-line, and maximum-source newline fixtures each
+retain at most 16 MiB. Every fixture releases its tracked delta to zero. Share adjacent
 equal line payloads. Exercise the changed preparation's genuine checked refusal
 seams and prove their documented prior-state preservation and permitted retry; exercise unexpected C++
 allocation failures in isolated fatal children. Measure
@@ -2878,9 +2879,12 @@ No per-control worker or
 periodic timer follows from reference DLL recalculation code.
 
 The 1,024-line/512-edit source/history/geometry fixture is bounded by 8 MiB retained
-and 16 MiB replacement-peak C++ storage. Maximum-source geometry fixtures are
-bounded by 24 MiB and 128 layouts. All tracked deltas must release to zero; these
-limits exclude SDK-private heaps and do not establish whole-process acceptance.
+and 16 MiB replacement-peak C++ storage. The 65,536-unit newline and single-line
+fixtures, the 32,768-unique-line fixture, and the maximum-source single-line fixture
+are each bounded by 24 MiB. The maximum-source newline fixture is bounded by
+32 MiB. Each fixture is bounded by 128 layouts and must release its tracked storage
+to zero. These limits exclude SDK-private heaps and do not establish whole-process
+acceptance.
 One raster image decode holds no duplicate encoded buffer and at most the encoded
 plus decoded size of tracked C++ storage, plus one decoded-size buffer only for a
 transposing orientation of a non-square image and at most 2 KiB of bookkeeping
@@ -2945,8 +2949,8 @@ remembering exact syntax identity so idle preparation cannot retry in a loop.
 OOM/SDK/internal failures remain failed owner turns with no self-rescheduling.
 Parser admission reserves a physical-line upper bound for empty-line source
 metadata during its bounded source scan/copy. Replacement avoids geometric
-vector-growth peaks; the existing 24 MiB retained/32 MiB parser replacement-peak
-ceilings remain unchanged. Native caret-box counts are preflighted cooperatively
+vector-growth peaks. The parser storage ceilings above apply to their respective
+all-newline fixtures. Native caret-box counts are preflighted cooperatively
 before SDK calls, including row-wide ordering for padded cells.
 Marker measurement is a separate cooperative owner phase after admission and
 before body placement. Every real no-wrap marker layout and body layout consumes

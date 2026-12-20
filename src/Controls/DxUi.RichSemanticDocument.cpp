@@ -818,6 +818,7 @@ SemanticElement DocumentElement(const SemanticProjectionIndex& index) noexcept
     element.nativeHtml         = data.nativeHtml;
     element.wiki               = data.wiki;
     element.disclosureExpanded = data.disclosureExpanded;
+    element.calloutTone        = data.calloutTone;
     element.rows               = data.rows;
     element.columns            = data.columns;
     element.imageWidth         = data.imageWidth;
@@ -853,6 +854,7 @@ SemanticElement ElementAt(const SemanticProjectionIndex& index, const LocatedEnt
     element.nativeHtml         = data.nativeHtml;
     element.wiki               = data.wiki;
     element.disclosureExpanded = data.disclosureExpanded;
+    element.calloutTone        = data.calloutTone;
     element.rows               = data.rows;
     element.columns            = data.columns;
     element.imageWidth         = data.imageWidth;
@@ -1778,6 +1780,8 @@ struct SemanticBuilder::Preparation
           slugOverrides(0u)
     {
         document->_sourceBlock = sourceBlock;
+        if (paperHeading)
+            IndexPaperFigures();
         if (! sourceObjects.empty())
             Extensions().sourceObjects.assign(sourceObjects.begin(), sourceObjects.end());
         if (! disclosureStates.empty())
@@ -1796,10 +1800,251 @@ struct SemanticBuilder::Preparation
                     ++count;
                 }
             footerOrder.resize(count);
+            if (paperHeading)
+            {
+                std::vector<std::size_t> headings;
+                const auto nodes = document->_syntax->Nodes();
+                for (auto node = nodes[0].firstChild; node != MarkdownNoNode; node = nodes[node].nextSibling)
+                    if (nodes[node].block.heading > 0u && nodes[node].block.heading <= 2u)
+                        headings.push_back(nodes[node].block.source.first);
+                const auto boundary = [&](std::size_t index)
+                {
+                    if (notes[index].references.empty())
+                        return document->_syntax->Source().size();
+                    const auto firstUse = document->_syntax->Inlines()[notes[index].references[0]].source.first;
+                    const auto after    = std::ranges::upper_bound(headings, firstUse);
+                    return after == headings.end() ? document->_syntax->Source().size() : *after;
+                };
+                std::ranges::stable_sort(footerOrder, {}, boundary);
+                for (const auto index : footerOrder)
+                    footerBefore.push_back(boundary(index));
+            }
         }
         abbreviationPending = HasMarkdownExtension(document->_syntax->Extensions(), MarkdownExtensions::Abbreviations);
         visits.push_back({});
         PlanReuse(std::move(previousPublication));
+    }
+    struct PaperFigure
+    {
+        std::wstring_view key;
+        MarkdownRange source;
+        std::size_t number{};
+    };
+
+    static bool PaperKeyUnit(wchar_t unit) noexcept
+    {
+        return (unit >= L'a' && unit <= L'z') || (unit >= L'A' && unit <= L'Z') || (unit >= L'0' && unit <= L'9') || unit == L'_' || unit == L'-' ||
+               unit == L'.' || unit == L':';
+    }
+
+    [[nodiscard]] std::wstring_view FigureKey(const MarkdownInline& image) const
+    {
+        const auto raw     = document->_syntax->SliceInBlock(image.source);
+        const auto closing = raw.rfind(L"](");
+        if (! raw.starts_with(L"![") || closing == raw.npos)
+            return {};
+        const auto text   = raw.substr(2u, closing - 2u);
+        const auto marker = text.rfind(L"\\label{");
+        if (marker == text.npos || ! text.ends_with(L"}"))
+            return {};
+        const auto key = text.substr(marker + 7u, text.size() - marker - 8u);
+        if (key.empty() || key.size() > 96u || ! std::ranges::all_of(key, PaperKeyUnit))
+            return {};
+        return key;
+    }
+
+    void IndexPaperFigures()
+    {
+        for (const auto& item : document->_syntax->Inlines())
+        {
+            if (item.kind != MarkdownInlineKind::Image)
+                continue;
+            const auto key = FigureKey(item);
+            if (! key.empty() && figures.size() < 1024u)
+                figures.push_back({key, item.source, 0u});
+        }
+        std::ranges::sort(figures, {}, [](const auto& figure) { return figure.source.first; });
+        for (std::size_t index = 0u; index < figures.size(); ++index)
+            figures[index].number = index + 1u;
+        std::ranges::sort(figures, {}, &PaperFigure::key);
+        document->_hasPaperFigures = ! figures.empty();
+    }
+
+    const PaperFigure* FindFigure(std::wstring_view key) const noexcept
+    {
+        const auto found = std::ranges::lower_bound(figures, key, {}, &PaperFigure::key);
+        if (found == figures.end() || found->key != key || (std::next(found) != figures.end() && std::next(found)->key == key))
+            return nullptr;
+        return std::to_address(found);
+    }
+
+    const PaperReference* FindReference(std::wstring_view key) const noexcept
+    {
+        if (! paperHeading || paperHeading->citationStyle == PaperCitationStyle::None || ! paperHeading->references)
+            return nullptr;
+        const auto& records = *paperHeading->references;
+        const auto found    = std::ranges::lower_bound(records, key, {}, &PaperReference::key);
+        return found == records.end() || found->key != key ? nullptr : std::to_address(found);
+    }
+
+    std::wstring DescribeCitation(const PaperReference& reference, bool bracketed)
+    {
+        if (paperHeading->citationStyle == PaperCitationStyle::Apa && ! paperHeading->appendReferences)
+            return bracketed ? L"(" + reference.author + L", " + reference.year + L")" : reference.author + L" (" + reference.year + L")";
+        auto found = std::ranges::find(cited, &reference);
+        if (found == cited.end())
+        {
+            cited.push_back(&reference);
+            found = std::prev(cited.end());
+        }
+        if (paperHeading->citationStyle == PaperCitationStyle::Apa)
+            return bracketed ? L"(" + reference.author + L", " + reference.year + L")" : reference.author + L" (" + reference.year + L")";
+        const auto number = Number(static_cast<std::size_t>(found - cited.begin()) + 1u);
+        return paperHeading->citationStyle == PaperCitationStyle::Ieee ? L"[" + number + L"]" : L"(" + number + L")";
+    }
+
+    void PaperText(const Detail::SemanticValue& value, const Visit& visit, std::size_t parent, unsigned flags)
+    {
+        const std::wstring_view text(value.text);
+        const auto sourceText = document->_syntax->Source();
+        for (std::size_t index = 0u; index < text.size();)
+        {
+            const auto tail      = text.substr(index);
+            const bool figure    = tail.starts_with(L"\\ref:{");
+            const bool bracketed = tail.starts_with(L"[@");
+            const auto origin    = value.units[index].source.first;
+            const auto preceding = index ? text[index - 1u] : origin ? sourceText[origin - 1u] : L'\0';
+            const bool citation  = bracketed || (tail.front() == L'@' && ! PaperKeyUnit(preceding) && preceding != L'\\' && preceding != L'[');
+            if (figure || citation)
+            {
+                const auto first = index + (figure ? 6u : bracketed ? 2u : 1u);
+                auto last        = first;
+                while (last < text.size() && last - first < 97u && PaperKeyUnit(text[last]))
+                    ++last;
+                if (! bracketed && ! figure)
+                    while (last > first && text[last - 1u] == L'.')
+                        --last;
+                const auto delimiter = figure ? L'}' : L']';
+                if (last > first && last - first <= 96u && (! (figure || bracketed) || (last < text.size() && text[last] == delimiter)))
+                {
+                    const auto end = last + (figure || bracketed ? 1u : 0u);
+                    const auto key = text.substr(first, last - first);
+                    bool exact     = true;
+                    for (auto cursor = index; cursor < end; ++cursor)
+                    {
+                        const auto& unit = value.units[cursor];
+                        exact            = exact && ! unit.generated && ! unit.transformed &&
+                                           unit.source == MarkdownRange{origin + cursor - index, origin + cursor - index + 1u};
+                    }
+                    if (exact)
+                    {
+                        const MarkdownRange source{origin, origin + end - index};
+                        if (const auto* target = figure ? FindFigure(key) : nullptr)
+                        {
+                            const auto element = Element(SemanticRole::Link, source, parent);
+                            if (element == MarkdownNoNode)
+                                return;
+                            PushNavigation({element, target->source});
+                            const auto label = L"Figure " + Number(target->number);
+                            output.Emit(label, source, DisplaySpanKind::Transformed, flags | Link, visit.heading);
+                            ElementAt(element).name.assign(label);
+                            ElementAt(element).display.last = output.Size();
+                            index                           = end;
+                            continue;
+                        }
+                        if (const auto* record = ! figure ? FindReference(key) : nullptr)
+                        {
+                            output.Emit(DescribeCitation(*record, bracketed), source, DisplaySpanKind::Transformed, flags, visit.heading);
+                            index = end;
+                            continue;
+                        }
+                    }
+                }
+            }
+            const auto& unit = value.units[index];
+            output.Emit(text.substr(index, 1u),
+                        unit.source,
+                        unit.generated     ? DisplaySpanKind::Generated
+                        : unit.transformed ? DisplaySpanKind::Transformed
+                                           : DisplaySpanKind::Source,
+                        flags,
+                        visit.heading);
+            ++index;
+        }
+    }
+
+    void ContinuePaperText(const MarkdownInline& node, Detail::SemanticValue& value)
+    {
+        const auto& syntax = *document->_syntax;
+        const auto inlines = syntax.Inlines();
+        auto next          = node.nextSibling;
+        auto end           = node.source.last;
+        Detail::SemanticValue continuation;
+        while (next != MarkdownNoNode)
+        {
+            const auto sibling = inlines[next];
+            if (sibling.kind != MarkdownInlineKind::Text || sibling.source.first != end)
+                break;
+            Detail::ResolveSemanticValue(syntax, normalized, sibling, continuation);
+            value.text.append(continuation.text);
+            value.units.insert(value.units.end(), continuation.units.begin(), continuation.units.end());
+            continuation.text.clear();
+            continuation.units.clear();
+            end  = sibling.source.last;
+            next = sibling.nextSibling;
+        }
+        // The text leaf queued its next sibling before resolving its content.
+        // Consume an adjoining plain-text run once without crossing into
+        // emphasis, code, links, or another leaf.
+        if (next != node.nextSibling)
+        {
+            if (next == MarkdownNoNode)
+                visits.pop_back();
+            else
+                visits.back().node = next;
+        }
+    }
+
+    std::vector<PaperFigure> figures;
+    std::vector<const PaperReference*> cited;
+    std::vector<std::size_t> footerBefore;
+    std::size_t bibliographyLine{};
+
+    void PaperBibliographyLine()
+    {
+        const auto anchor  = document->_syntax->Source().size();
+        const bool heading = bibliographyLine == 0u;
+        if (heading && paperHeading->citationStyle == PaperCitationStyle::Apa)
+            std::ranges::stable_sort(cited,
+                                     [](const auto* left, const auto* right)
+            {
+                return std::pair{std::wstring_view(left->author), std::wstring_view(left->year)} <
+                       std::pair{std::wstring_view(right->author), std::wstring_view(right->year)};
+            });
+        const auto element = Element(heading ? SemanticRole::Heading : SemanticRole::Paragraph, {anchor, anchor}, 0u);
+        if (element == MarkdownNoNode)
+            return;
+        auto visit           = Visit{};
+        visit.heading        = heading ? 2u : 0u;
+        const auto paragraph = Paragraph(visit, element);
+        if (paragraph == MarkdownNoNode)
+            return;
+        ParagraphAt(paragraph).alignment = MarkdownAlignment::Left;
+        if (heading)
+            output.Generated(L"References", anchor, Bold, visit.heading);
+        else
+        {
+            if (paperHeading->citationStyle != PaperCitationStyle::Apa)
+                output.Generated(NumberLabel(paperHeading->citationStyle == PaperCitationStyle::Ieee ? L"[" : L"",
+                                             bibliographyLine,
+                                             paperHeading->citationStyle == PaperCitationStyle::Ieee ? L"] " : L". "),
+                                 anchor);
+            output.Generated(cited[bibliographyLine - 1u]->entry, anchor);
+        }
+        ParagraphAt(paragraph).display.last = output.Size();
+        CloseElement(element);
+        output.Generated(L"\n", anchor);
+        ++bibliographyLine;
     }
     bool NativeSourceFallback(MarkdownRange source) const noexcept
     {
@@ -2239,7 +2484,10 @@ struct SemanticBuilder::Preparation
         const auto& old       = *candidate;
         const auto& oldSyntax = *old._syntax;
         const auto& oldIndex  = *old._projection;
-        if (old._sourceBlock != MarkdownNoNode || document->_sourceBlock != MarkdownNoNode || oldSyntax.SourceRegion() || syntax.SourceRegion() ||
+        const bool numberedReferences =
+            paperHeading && paperHeading->references && (paperHeading->appendReferences || paperHeading->citationStyle != PaperCitationStyle::Apa);
+        if (numberedReferences || document->_hasPaperFigures || old._hasPaperFigures || old._sourceBlock != MarkdownNoNode ||
+            document->_sourceBlock != MarkdownNoNode || oldSyntax.SourceRegion() || syntax.SourceRegion() ||
             ! Detail::SemanticExtensionAccess::SourceObjects(old).empty() || ! Detail::SemanticExtensionAccess::SourceObjects(*document).empty() ||
             ! std::ranges::equal(Detail::SemanticExtensionAccess::Disclosures(old), Detail::SemanticExtensionAccess::Disclosures(*document)))
             return CountFullBuild(FullBuild::Presentation);
@@ -2822,6 +3070,8 @@ struct SemanticBuilder::Preparation
         MarkdownRange marker, label;
         std::size_t paragraph{}, skipUntil{};
         bool foldable{}, expanded{};
+        CalloutTone tone{};
+        std::wstring_view defaultLabel;
     };
     std::optional<CalloutHeader> FindCallout(const MarkdownNode& quote) const
     {
@@ -2850,8 +3100,10 @@ struct SemanticBuilder::Preparation
                                                L"tip",
                                                L"important",
                                                L"warning",
+                                               L"stop",
                                                L"caution",
                                                L"info",
+                                               L"information",
                                                L"todo",
                                                L"success",
                                                L"question",
@@ -2890,7 +3142,29 @@ struct SemanticBuilder::Preparation
         for (auto item = paragraph.firstInline; item != MarkdownNoNode; item = inlines[item].nextSibling)
             if (inlines[item].source.first < skip && inlines[item].source.last > skip)
                 return std::nullopt;
-        return CalloutHeader{{first, end}, label, quote.firstChild, skip, foldable, expanded};
+        auto tone = CalloutTone::Default;
+        std::wstring_view defaultLabel;
+        if (Detail::HtmlName(kind, L"note"))
+        {
+            tone         = CalloutTone::Note;
+            defaultLabel = L"Note";
+        }
+        else if (Detail::HtmlName(kind, L"warning"))
+        {
+            tone         = CalloutTone::Warning;
+            defaultLabel = L"Warning";
+        }
+        else if (Detail::HtmlName(kind, L"stop"))
+        {
+            tone         = CalloutTone::Stop;
+            defaultLabel = L"Stop";
+        }
+        else if (Detail::HtmlName(kind, L"info") || Detail::HtmlName(kind, L"information"))
+        {
+            tone         = CalloutTone::Information;
+            defaultLabel = L"Information";
+        }
+        return CalloutHeader{{first, end}, label, quote.firstChild, skip, foldable, expanded, tone, cursor < titleEnd ? std::wstring_view{} : defaultLabel};
     }
     std::size_t Footer(std::size_t node) const noexcept
     {
@@ -3455,7 +3729,7 @@ struct SemanticBuilder::Preparation
             ElementAt(element).wiki        = node.wiki;
             if (node.kind == MarkdownInlineKind::Image)
             {
-                const auto alternative = ImageAlternative(node);
+                auto alternative = ImageAlternative(node);
                 if (capacityExceeded)
                     return;
                 if (presentation)
@@ -3465,11 +3739,29 @@ struct SemanticBuilder::Preparation
                     if (presentation->alignment != MarkdownAlignment::None)
                         LastParagraph().alignment = presentation->alignment;
                 }
+                const auto* figure = paperHeading ? FindFigure(FigureKey(node)) : nullptr;
+                if (figure && figure->source == node.source)
+                {
+                    if (const auto label = alternative.rfind(L"\\label{"); label != alternative.npos)
+                    {
+                        alternative.resize(label);
+                        while (! alternative.empty() && alternative.back() == L' ')
+                            alternative.pop_back();
+                    }
+                }
                 CompleteImage(element, ownedSource, alternative, flags, visit.heading);
                 if (presentation && presentation->caption.first != presentation->caption.last)
                 {
                     output.Generated(L"\n", presentation->caption.first, flags, visit.heading);
                     output.Generated(document->_syntax->SliceInBlock(presentation->caption), presentation->caption.first, flags, visit.heading);
+                }
+                else if (figure && figure->source == node.source && ParagraphCount() != 0u &&
+                         document->_syntax->Nodes()[LastParagraph().syntaxNode].firstInline == visit.node && node.nextSibling == MarkdownNoNode)
+                {
+                    output.Generated(L"\n", node.source.last, flags, visit.heading);
+                    const auto caption = L"Figure " + Number(figure->number) + L". ";
+                    output.Generated(caption, node.source.last, flags | Bold, visit.heading);
+                    output.Generated(alternative, node.source.last, flags, visit.heading);
                 }
                 return;
             }
@@ -3530,7 +3822,14 @@ struct SemanticBuilder::Preparation
                 value.units.swap(clipped.units);
             }
             const auto valueFlags = flags | ((node.kind == MarkdownInlineKind::Code || node.kind == MarkdownInlineKind::Html) ? Code : 0u);
-            if (node.kind == MarkdownInlineKind::Text && ! abbreviations.empty())
+            if (node.kind == MarkdownInlineKind::Text && paperHeading && (paperHeading->references || ! figures.empty()) && (flags & (Code | Link)) == 0u &&
+                value.text.find_first_of(L"[@\\") != value.text.npos)
+            {
+                if (visit.clipLast == MarkdownNoNode)
+                    ContinuePaperText(node, value);
+                PaperText(value, visit, parent, valueFlags);
+            }
+            else if (node.kind == MarkdownInlineKind::Text && ! abbreviations.empty())
             {
                 auto work = std::make_unique<AbbreviationWork>();
                 work->value.text.swap(value.text);
@@ -4294,6 +4593,8 @@ struct SemanticBuilder::Preparation
             const auto paragraph = Paragraph(headerVisit, header);
             if (paragraph == MarkdownNoNode)
                 return;
+            if (paper)
+                ParagraphAt(paragraph).alignment = MarkdownAlignment::Center;
             if (! paper)
                 output.Generated(expanded ? L"\u25be " : L"\u25b8 ", node.block.content.first, headerVisit.flags, 0u);
             const auto title = paper ? std::wstring_view(paperHeading->title) : Label(AccessibilityTextId::Properties);
@@ -4306,8 +4607,19 @@ struct SemanticBuilder::Preparation
                 const auto authors  = Paragraph(headerVisit, header);
                 if (authors == MarkdownNoNode)
                     return;
+                ParagraphAt(authors).alignment = MarkdownAlignment::Center;
                 output.Generated(paperHeading->authors, node.block.content.first, headerVisit.flags, 0u);
                 ParagraphAt(authors).display.last = output.Size();
+            }
+            if (paper && ! paperHeading->authorDetails.empty())
+            {
+                output.Generated(L"\n", node.block.content.first, headerVisit.flags, 0u);
+                headerVisit.heading = 0u;
+                const auto details  = Paragraph(headerVisit, header);
+                if (details == MarkdownNoNode)
+                    return;
+                output.Generated(paperHeading->authorDetails, node.block.content.first, headerVisit.flags, 0u);
+                ParagraphAt(details).display.last = output.Size();
             }
             CloseElement(header, NameSource::Explicit);
             ElementAt(header).name.assign(title);
@@ -4631,7 +4943,8 @@ struct SemanticBuilder::Preparation
         bool calloutExpanded = true;
         if (callout)
         {
-            document->_hasCallouts = true;
+            ElementAt(visit.element).calloutTone = callout->tone;
+            document->_hasCallouts               = true;
             ++callouts;
             const auto states = Detail::SemanticExtensionAccess::Disclosures(*document);
             const auto found  = std::lower_bound(states.begin(), states.end(), node.identity, [](const auto& value, auto key) { return value.identity < key; });
@@ -4642,6 +4955,7 @@ struct SemanticBuilder::Preparation
                 return;
             ElementAt(header).syntaxNode         = visit.node;
             ElementAt(header).disclosureExpanded = calloutExpanded;
+            ElementAt(header).calloutTone        = callout->tone;
             auto headingVisit                    = visit;
             headingVisit.node                    = callout->paragraph;
             const auto paragraph                 = Paragraph(headingVisit, header);
@@ -4653,12 +4967,20 @@ struct SemanticBuilder::Preparation
                 return;
             if (callout->foldable)
                 output.Generated(calloutExpanded ? L"\u25be " : L"\u25b8 ", callout->marker.first, Bold, 0u);
-            output.Generated(L"! ", callout->marker.first, Bold, 0u);
-            output.Emit(syntax.SliceInBlock(callout->label), callout->label, DisplaySpanKind::Source, Bold, 0u);
+            if (callout->tone != CalloutTone::Default)
+            {
+                const auto icon = callout->tone == CalloutTone::Information ? L"\u24d8 "
+                                  : callout->tone == CalloutTone::Note      ? L"\u25cb "
+                                  : callout->tone == CalloutTone::Stop      ? L"\u2298 "
+                                                                            : L"! ";
+                output.Generated(icon, callout->marker.first, Bold, 0u);
+            }
+            const auto label = callout->defaultLabel.empty() ? syntax.SliceInBlock(callout->label) : callout->defaultLabel;
+            output.Emit(label, callout->label, callout->defaultLabel.empty() ? DisplaySpanKind::Source : DisplaySpanKind::Transformed, Bold, 0u);
             ParagraphAt(paragraph).display.last = output.Size();
             CloseElement(header, NameSource::Explicit);
-            ElementAt(header).name.assign(syntax.SliceInBlock(callout->label));
-            ElementAt(visit.element).name.assign(syntax.SliceInBlock(callout->label));
+            ElementAt(header).name.assign(label);
+            ElementAt(visit.element).name.assign(label);
             output.Generated(L"\n", callout->marker.last, visit.flags, 0u);
         }
         auto close = visit;
@@ -4769,6 +5091,11 @@ struct SemanticBuilder::Preparation
                 visits.push_back(footer);
                 return false;
             }
+            if (paperHeading && paperHeading->appendReferences && ! cited.empty() && bibliographyLine <= cited.size())
+            {
+                PaperBibliographyLine();
+                return false;
+            }
             CloseElement(0u);
             CloseStage();
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -4792,6 +5119,17 @@ struct SemanticBuilder::Preparation
             case Visit::Kind::Inline:
             case Visit::Kind::InlineClose: Inline(visit); break;
             case Visit::Kind::Block:
+                if (visit.parent == 0u && visit.node != 0u && nextFooter < footerBefore.size() &&
+                    footerBefore[nextFooter] <= document->_syntax->Nodes()[visit.node].block.source.first)
+                {
+                    visits.push_back(visit);
+                    Visit footer;
+                    footer.kind   = Visit::Kind::FooterBlock;
+                    footer.node   = document->_syntax->Footnotes()[footerOrder[nextFooter++]].definition;
+                    footer.parent = 0u;
+                    visits.push_back(footer);
+                    return false;
+                }
                 if (visit.parent == 0u && visit.node != 0u && ! TopLevel(visit))
                     return false;
                 Block(visit);
@@ -5041,6 +5379,7 @@ struct SemanticBuilder::Preparation
             record.nativeHtml         = data.nativeHtml;
             record.wiki               = data.wiki;
             record.disclosureExpanded = data.disclosureExpanded;
+            record.calloutTone        = data.calloutTone;
             record.rows               = data.rows;
             record.columns            = data.columns;
             record.imageWidth         = data.imageWidth;

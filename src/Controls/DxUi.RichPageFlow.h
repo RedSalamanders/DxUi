@@ -1,10 +1,14 @@
 #pragma once
 #include <DxUi/RichTextLayout.h>
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
+#include <wil/result.h>
 
 namespace DxUi::RichText::Detail
 {
@@ -32,6 +36,99 @@ public:
     explicit PaperFlow(PaperLayout paper) : _paper(paper), _pages(0u), _spans(0u)
     {
     }
+    PaperFlow(const PaperFlow&)            = delete;
+    PaperFlow& operator=(const PaperFlow&) = delete;
+    HRESULT PrepareHeader(IDWriteFactory& factory, const PaperHeading* heading, const wchar_t* bodyFamily, float bodySize, const PaperFlow* previous)
+    {
+        const auto title = heading ? std::wstring_view(heading->runningTitle) : std::wstring_view{};
+        if (title.empty() && ! _paper.pageNumbers)
+            return S_OK;
+        const auto fontSize = (std::min)(12.f, bodySize * .78f);
+        const auto reserved = fontSize * 1.7f;
+        if (_paper.heightDip - _paper.bottomDip > reserved + 1.f)
+            _paper.topDip = (std::max)(_paper.topDip, reserved);
+        const auto height = _paper.topDip * .62f;
+        if (height <= 0.f)
+            return S_OK;
+        const auto family = heading && ! heading->runningFontFamily.empty() ? heading->runningFontFamily.c_str() : bodyFamily;
+        const auto width  = _paper.WidthFor(true);
+        const auto size   = (std::min)(fontSize, height);
+        const auto top    = _paper.topDip * .24f;
+        if (previous && previous->_header && previous->_paper.pageNumbers == _paper.pageNumbers)
+        {
+            const auto& prior = *previous->_header;
+            if (prior.factory.get() == &factory && prior.caption == title && prior.family == family && prior.width == width && prior.height == height &&
+                prior.size == size && prior.top == top)
+            {
+                _header = previous->_header;
+                return S_OK;
+            }
+        }
+        wil::com_ptr<IDWriteTextFormat> format;
+        RETURN_IF_FAILED(factory.CreateTextFormat(
+            family, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", format.put()));
+        RETURN_IF_FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
+        auto header     = std::make_shared<Header>();
+        header->factory = &factory;
+        header->caption = title;
+        header->family  = family;
+        header->width   = width;
+        header->size    = size;
+        header->top     = top;
+        header->height  = height;
+        float numberRoom{};
+        if (_paper.pageNumbers)
+        {
+            for (std::size_t i = 0u; i < header->digits.size(); ++i)
+            {
+                const wchar_t digit = static_cast<wchar_t>(L'0' + i);
+                RETURN_IF_FAILED(factory.CreateTextLayout(&digit, 1u, format.get(), width, height, header->digits[i].put()));
+                DWRITE_TEXT_METRICS metrics{};
+                RETURN_IF_FAILED(header->digits[i]->GetMetrics(&metrics));
+                header->advances[i] = metrics.widthIncludingTrailingWhitespace;
+                numberRoom          = (std::max)(numberRoom, header->advances[i]);
+            }
+        }
+        header->titleWidth = (std::max)(1.f, width - numberRoom * 7.f);
+        if (! title.empty())
+            RETURN_IF_FAILED(
+                factory.CreateTextLayout(title.data(), static_cast<UINT32>(title.size()), format.get(), header->titleWidth, height, header->title.put()));
+        _header = std::move(header);
+        return S_OK;
+    }
+
+    void DrawHeaders(ID2D1RenderTarget& target, ID2D1Brush* text, D2D1_POINT_2F origin, float top, float bottom, const D2D1_MATRIX_3X2_F& saved) const noexcept
+    {
+        if (! _header)
+            return;
+        const auto last = PageAt(bottom);
+        for (auto page = PageAt(top); page <= last; ++page)
+        {
+            const auto y = PageTop(page) + _header->top * _scale;
+            if (y + _header->height * _scale < top || y >= bottom)
+                continue;
+            target.SetTransform(D2D1::Matrix3x2F::Scale(_scale, _scale) * D2D1::Matrix3x2F::Translation(origin.x, origin.y + y) * saved);
+            if (_header->title)
+            {
+                target.PushAxisAlignedClip({_paper.leftDip, 0.f, _paper.leftDip + _header->titleWidth, _header->height}, D2D1_ANTIALIAS_MODE_ALIASED);
+                target.DrawTextLayout({_paper.leftDip, 0.f}, _header->title.get(), text);
+                target.PopAxisAlignedClip();
+            }
+            if (_paper.pageNumbers)
+            {
+                auto number = page + 1u;
+                auto x      = _paper.widthDip - _paper.rightDip;
+                do
+                {
+                    const auto digit = number % 10u;
+                    x -= _header->advances[digit];
+                    target.DrawTextLayout({x, 0.f}, _header->digits[digit].get(), text);
+                    number /= 10u;
+                } while (number);
+            }
+        }
+        target.SetTransform(saved);
+    }
     // The caller supplies measured non-overlapping bands in source order. The
     // result retains one span per uninterrupted column or full-width region.
     void Prepare(std::span<const PaperBand> bands)
@@ -47,7 +144,7 @@ public:
             const auto pageTop = PageTop(_pages.size() - 1u);
             if (spanOpen && wasWide != band.wide)
             {
-                columnStart = _spans.back().bounds.bottom - pageTop;
+                columnStart = _spans.back().bounds.bottom - pageTop + (std::max)(6.f, band.top - _spans.back().bottom);
                 spanOpen    = false;
             }
             wasWide              = band.wide;
@@ -248,6 +345,16 @@ public:
     }
 
 private:
+    struct Header
+    {
+        wil::com_ptr<IDWriteFactory> factory;
+        std::wstring caption, family;
+        wil::com_ptr<IDWriteTextLayout> title;
+        std::array<wil::com_ptr<IDWriteTextLayout>, 10u> digits;
+        std::array<float, 10u> advances{};
+        float top{}, height{}, width{}, size{}, titleWidth{};
+    };
+
     struct Page
     {
         std::size_t first{}, count{};
@@ -261,5 +368,6 @@ private:
     float _scale = 1.f;
     std::vector<Page> _pages;
     std::vector<PaperSpan> _spans;
+    std::shared_ptr<const Header> _header;
 };
 } // namespace DxUi::RichText::Detail

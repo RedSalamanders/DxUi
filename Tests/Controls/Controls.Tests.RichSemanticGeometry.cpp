@@ -145,6 +145,124 @@ void TestRichPaperNativeColumnCaretAndSelection()
     Require(editor->OnKeyDown(host, VK_DELETE, 0u) && editor->Undo() && editor->GetText() == source && editor->GetSelection() == selected,
             "erasure and Undo round trip the selection across columns through the shared Markdown history");
 }
+
+void TestRichPaperNativeLineSpacingAndJustification()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (initialized != RPC_E_CHANGED_MODE)
+        THROW_IF_FAILED(initialized);
+    const auto apartment = wil::scope_exit([&]() noexcept
+    {
+        if (SUCCEEDED(initialized))
+            CoUninitialize();
+    });
+    wil::com_ptr<IWICImagingFactory> imaging;
+    THROW_IF_FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(imaging.put())));
+    wil::com_ptr<IWICBitmap> bitmap;
+    THROW_IF_FAILED(imaging->CreateBitmap(300u, 500u, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+    wil::com_ptr<ID2D1Factory> drawing;
+    THROW_IF_FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, drawing.put()));
+    wil::com_ptr<ID2D1RenderTarget> raster;
+    THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(), raster.put()));
+    raster->SetDpi(96.f, 96.f);
+    const auto write          = RichSemanticGeometryTests::Factory();
+    const std::wstring source = L"Initial $\\frac{\\frac{a}{b}}{\\frac{c}{d}}$ line.  \nSecond plain line.  \nThird plain line.\n\n"
+                                L"Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho.\n\n"
+                                L"## References\n\nAlpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho.\n";
+    const auto document       = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
+    LayoutOptions options;
+    options.widthDip             = 290.f;
+    options.fontSizeDip          = 15.f;
+    options.lineHeightMultiplier = 1.15f;
+    options.paper = PaperLayout{.widthDip = 290.f, .heightDip = 490.f, .leftDip = 30.f, .topDip = 25.f, .rightDip = 30.f, .bottomDip = 25.f, .columns = 1u};
+    options.paper->pageNumbers     = false;
+    options.paper->referencesFrom  = source.find(L"## References");
+    options.paper->referencesUntil = source.size();
+    const auto bodyBeta            = source.find(L"beta");
+    const auto referencesBeta      = source.rfind(L"beta");
+    options.paper->justifyText     = false;
+    PreparedSemanticGeometry leading;
+    leading.Begin(write.get(), document, options, drawing.get(), {}, {}, raster.get());
+    RichSemanticGeometryTests::Complete(leading);
+    options.paper->justifyText = true;
+    PreparedSemanticGeometry manuscript;
+    manuscript.Begin(write.get(), document, options, drawing.get(), {}, {}, raster.get());
+    RichSemanticGeometryTests::Complete(manuscript);
+    const auto initial = manuscript.SourceCaret(0u);
+    const auto second  = manuscript.SourceCaret(source.find(L"Second"));
+    const auto third   = manuscript.SourceCaret(source.find(L"Third"));
+    Require(second.y - initial.y > third.y - second.y + 2.f, "a tall native equation expands its line while following plain lines use normal leading");
+    Require(manuscript.SourceCaret(bodyBeta).x > leading.SourceCaret(bodyBeta).x + .25f,
+            "column justification distributes extra width between words of a wrapped body line");
+    Require(std::abs(manuscript.SourceCaret(referencesBeta).x - leading.SourceCaret(referencesBeta).x) < .02f,
+            "the same text inside References remains leading-aligned");
+
+    constexpr std::wstring_view panelText = L"> [!INFO]\n> First line.  \n> Last line.\n\nFollowing paragraph.\n";
+    const auto panelDocument              = RichSemanticDocumentTests::Build(panelText, MarkdownProfile::RichMarkdown);
+    const auto elements                   = panelDocument->Elements();
+    const auto panelElement               = std::ranges::find(elements, CalloutTone::Information, &SemanticElement::calloutTone);
+    Require(panelElement != elements.end() && panelElement->name == L"Information", "INFO defaults to a visible Information status");
+    options.paper->columns      = 2u;
+    options.paper->columnGapDip = 12.f;
+    PreparedSemanticGeometry panelGeometry;
+    panelGeometry.Begin(write.get(), panelDocument, options);
+    RichSemanticGeometryTests::Complete(panelGeometry);
+    const auto card        = panelGeometry.ElementBounds(static_cast<std::size_t>(panelElement - elements.begin()));
+    const auto lastLine    = panelGeometry.SourceCaret(panelText.find(L"Last line"));
+    const auto following   = panelGeometry.SourceCaret(panelText.find(L"Following"));
+    const auto columnRight = options.paper->leftDip + options.paper->WidthFor(false);
+    Require(card.has_value(), "a visible Information callout has bounds");
+    Require(card->right <= columnRight - .5f, "the callout reserves space for the right stroke inside the column");
+    Require(card->bottom >= lastLine.y + lastLine.height + 4.f, "the callout has padding below its last line");
+    Require(following.y >= card->bottom + 4.f, "the callout leaves a gap before the following paragraph");
+    wil::com_ptr<ID2D1SolidColorBrush> text, border;
+    THROW_IF_FAILED(raster->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), text.put()));
+    THROW_IF_FAILED(raster->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Magenta), border.put()));
+    raster->BeginDraw();
+    raster->Clear(D2D1::ColorF(D2D1::ColorF::White));
+    panelGeometry.Draw(raster.get(), text.get(), border.get(), {}, 0.f, 490.f);
+    THROW_IF_FAILED(raster->EndDraw());
+    const WICRect sample{static_cast<INT>(card->right) - 2, static_cast<INT>((card->top + card->bottom) * .5f), 5, 1};
+    std::array<BYTE, 20> pixels{};
+    THROW_IF_FAILED(bitmap->CopyPixels(&sample, static_cast<UINT>(pixels.size()), static_cast<UINT>(pixels.size()), pixels.data()));
+    bool visibleRightStroke = false;
+    for (std::size_t pixel = 0u; pixel < pixels.size(); pixel += 4u)
+        visibleRightStroke = visibleRightStroke || (pixels[pixel] > 170u && pixels[pixel + 1u] < 180u && pixels[pixel + 2u] > 170u);
+    Require(visibleRightStroke, "a colored right border survives the physical column clip");
+}
+void TestRichPaperGeneratedBibliographyReprepares()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    const auto write  = RichSemanticGeometryTests::Factory();
+    const auto syntax = RichSemanticDocumentTests::Parse(L"## Findings\n\nA cited result [@park2025].\n\nA second paragraph.\n", MarkdownProfile::RichMarkdown);
+    auto heading      = std::make_shared<PaperHeading>();
+    heading->citationStyle    = PaperCitationStyle::Apa;
+    heading->appendReferences = true;
+    heading->references       = std::make_shared<const std::vector<PaperReference>>(
+        std::initializer_list<PaperReference>{{L"park2025", L"Park", L"2025", L"Park, A. (2025). A cited result."}});
+    SemanticBuilder builder;
+    builder.SetPaperHeading(heading);
+    builder.Begin(syntax);
+    const auto document = RichSemanticDocumentTests::Complete(builder, *syntax);
+    Require(document->Map().Display().find(L"Park, A. (2025). A cited result.") != std::wstring_view::npos,
+            "fixture includes a generated bibliography outside all authored paragraph ranges");
+    LayoutOptions options;
+    options.paper    = PaperLayout{.widthDip = 290.f, .heightDip = 490.f, .leftDip = 30.f, .topDip = 25.f, .rightDip = 30.f, .bottomDip = 25.f};
+    options.widthDip = options.paper->WidthFor(false);
+    PreparedSemanticGeometry geometry;
+    geometry.Begin(write.get(), document, options);
+    RichSemanticGeometryTests::Complete(geometry);
+    const auto height   = geometry.Height();
+    const auto previous = geometry.Generation();
+    Require(geometry.Begin(write.get(), document, options, nullptr, {}, std::make_shared<const RichImageResourceSet>()) == LayoutPreparationStatus::Pending,
+            "a new resource publication begins geometry reuse with the same manuscript");
+    RichSemanticGeometryTests::Complete(geometry);
+    Require(geometry.Generation() > previous && geometry.Height() == height,
+            "bibliography reflow retains the complete page geometry when resource publication changes");
+}
 #if DXUI_ENABLE_DIAGNOSTICS
 template <unsigned Stage> void RichPreparationStageChild()
 {
@@ -1962,6 +2080,8 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestRichSvgStripsFollowTheTurnBudget);
     DXUI_RUN_TEST(TestRichSemanticImagePlaceholderParagraphDirection);
     DXUI_RUN_TEST(TestRichPaperNativeColumnCaretAndSelection);
+    DXUI_RUN_TEST(TestRichPaperNativeLineSpacingAndJustification);
+    DXUI_RUN_TEST(TestRichPaperGeneratedBibliographyReprepares);
     DXUI_RUN_TEST(TestRichPaperVisibleCodeUsesPageViewport);
 #if DXUI_ENABLE_DIAGNOSTICS
     DXUI_RUN_TEST(TestRichSemanticNativeTitleTooltips);

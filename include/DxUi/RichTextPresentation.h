@@ -3,7 +3,10 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace DxUi::RichText
 {
@@ -16,7 +19,13 @@ struct PaperLayout
     float columnGapDip{}, pageGapDip{};
     unsigned columns = 1u;
     std::size_t wideUntil{};
-    float viewScale                                    = 1.f;
+    std::size_t abstractFrom    = (std::numeric_limits<std::size_t>::max)();
+    std::size_t referencesFrom  = (std::numeric_limits<std::size_t>::max)();
+    std::size_t referencesUntil = (std::numeric_limits<std::size_t>::max)();
+    float viewScale             = 1.f;
+    bool justifyText{};
+    bool pageNumbers{};
+    bool titleUnderline{};
     bool operator==(const PaperLayout&) const noexcept = default;
 
     [[nodiscard]] float WidthFor(bool wide) const noexcept
@@ -40,11 +49,31 @@ struct PreparedPaperPages
     float widthDip{}, heightDip{}, strideDip{};
 };
 
+enum class PaperCitationStyle
+{
+    None,
+    Apa,
+    Ieee,
+    Vancouver
+};
+
+struct PaperReference
+{
+    std::wstring key, author, year, entry;
+    bool operator==(const PaperReference&) const noexcept = default;
+};
+
 struct PaperHeading
 {
-    std::wstring title                                  = std::wstring(0u, L' ');
-    std::wstring authors                                = std::wstring(0u, L' ');
-    std::wstring titleFontFamily                        = std::wstring(0u, L' ');
+    std::wstring title               = std::wstring(0u, L' ');
+    std::wstring authors             = std::wstring(0u, L' ');
+    std::wstring titleFontFamily     = std::wstring(0u, L' ');
+    std::wstring authorDetails       = std::wstring(0u, L' ');
+    std::wstring runningTitle        = std::wstring(0u, L' ');
+    std::wstring runningFontFamily   = std::wstring(0u, L' ');
+    PaperCitationStyle citationStyle = PaperCitationStyle::None;
+    std::shared_ptr<const std::vector<PaperReference>> references; // Sorted by exact key.
+    bool appendReferences{};
     bool operator==(const PaperHeading&) const noexcept = default;
 };
 

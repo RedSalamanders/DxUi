@@ -1520,7 +1520,7 @@ inline void TestDisclosureSurvivesNoParserReplacement()
               << " (the first block's own state is reset with the identities)\n";
 }
 
-// The scheduler round trips of a one-character edit and of a 100,000-character paste into a settled document.
+// The scheduler round trips of a one-character edit and a rich paste at the source limit.
 inline void TestRoundTrips()
 {
     Worker worker;
@@ -1531,20 +1531,33 @@ inline void TestRoundTrips()
     scene.Type(0u, L"x", 40u);
     const size_t oneCharacter = scene.Settle(scheduler.get());
     const size_t oneItems     = scheduler->submitted - before;
-    // The editor's document holds at most 65,536 UTF-16 units (RichText::Document::MaximumUnits), so a 100,000-character
-    // paste is refused; the largest paste the document can take is measured instead: it fills the document to its limit.
-    const size_t room = DxUi::RichText::Document::MaximumUnits - scene.editors[0]->GetText().size();
+
+    // Include the mixed Markdown blocks and longer prose so the paste reaches the source
+    // limit inside the independent rich paragraph budget.
+    std::wstring block;
+    for (const auto markdown : kParagraphs)
+        block += markdown;
+    for (size_t sentence = 0u; sentence < 64u; ++sentence)
+        block += L"The authors repeated the measurement at each sampling interval and recorded the result. ";
+    block += L"\n\n";
+
+    auto* const editor = scene.editors[0];
+    const size_t limit = DxUi::RichText::Document::MaximumUnits;
+    const size_t room  = limit - editor->Snapshot().Length();
     std::wstring paste;
-    for (size_t index = 0u; paste.size() < room; ++index)
-        paste += kParagraphs[index % 3u];
+    paste.reserve(room + block.size());
+    while (paste.size() < room)
+        paste += block;
     paste.resize(room);
     const size_t beforePaste = scheduler->submitted;
     scene.Type(0u, paste, 40u);
     const size_t pasteRounds = scene.Settle(scheduler.get());
     const size_t pasteItems  = scheduler->submitted - beforePaste;
     std::cout << "  W10.2 round trips: a one-character edit " << oneCharacter << " (" << oneItems << " items), a " << room
-              << "-character paste filling the document to its 65,536-unit limit " << pasteRounds << " (" << pasteItems << " items)\n";
+              << "-unit paste filling the document to its " << limit << "-unit limit " << pasteRounds << " (" << pasteItems << " items)\n";
     Check(oneCharacter == 0u && oneItems == 0u, "a one-character edit is prepared in its first slice on the owner: no item, no round trip");
+    Check(editor->Snapshot().Length() == limit, "the paste fills the source to its current capacity");
+    Check(editor->GetAcknowledgedSemanticDocument(scene.view.Controls()) != nullptr, "the full-size paste publishes a rich document");
     Check(pasteRounds == 2u && pasteItems == 2u, "the largest paste takes two round trips: the rest of the parse, then the rest of the build");
 }
 

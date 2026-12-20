@@ -38,6 +38,21 @@ namespace DxUi
 } // namespace DxUi
 namespace DxUi::RichText::Detail
 {
+namespace
+{
+constexpr float calloutVerticalPaddingDip   = 6.f;
+constexpr float calloutSpacingAfterDip      = 5.f;
+constexpr float calloutHorizontalPaddingDip = 10.f;
+constexpr float calloutStrokeInsetDip       = 0.75f;
+bool IsCalloutPanel(const SemanticElement& element) noexcept
+{
+    return element.role == SemanticRole::Callout && element.calloutTone != CalloutTone::Default;
+}
+const CalloutBrushes* FindCalloutBrushes(const CalloutPalette* palette, CalloutTone tone) noexcept
+{
+    return palette && tone != CalloutTone::Default ? &(*palette)[static_cast<std::size_t>(tone) - 1u] : nullptr;
+}
+} // namespace
 #if DXUI_ENABLE_DIAGNOSTICS
 thread_local const RichImageRasterCalls* testRichImageRasterCalls{};
 thread_local bool testRichSvgTargetUnsupported{};
@@ -1145,7 +1160,7 @@ struct PreparedSemanticGeometry::State
         if (options.paper)
         {
             options.widthDip = options.paper->WidthFor(false);
-            wideDisplay      = document->Map().ToDisplay(options.paper->wideUntil);
+            wideDisplay      = options.paper->wideUntil ? document->Map().ToDisplay(options.paper->wideUntil) : 0u;
         }
         width      = options.widthDip;
         hasScripts = std::ranges::any_of(document->Runs(), [](const auto& run) { return (run.flags & (Superscript | Subscript)) != 0u; });
@@ -1227,10 +1242,10 @@ struct PreparedSemanticGeometry::State
         return options.paper ? options.paper->WidthFor(display < wideDisplay) : options.widthDip;
     }
 
-    void BuildPaperFlow()
+    HRESULT BuildPaperFlow(const PaperFlow* priorFlow)
     {
         if (! options.paper)
-            return;
+            return S_OK;
         std::vector<PaperBand> bands(0u);
         bands.reserve(boxes.size());
         for (const auto& box : boxes)
@@ -1264,10 +1279,21 @@ struct PreparedSemanticGeometry::State
             if (! bounds[index])
                 continue;
             const auto& element = elements[index];
+            const auto& frame   = *bounds[index];
+            if (IsCalloutPanel(element) && frame.bottom > frame.top)
+            {
+                // Tie each pad to its adjacent line without keeping a long
+                // callout on one page. The rounded border stays inside the
+                // page span even when the first body line begins a column.
+                const auto pad  = std::min(calloutVerticalPaddingDip + .25f, frame.bottom - frame.top);
+                const bool wide = element.display.first < wideDisplay;
+                bands.push_back({frame.top, frame.top + pad, wide, false});
+                bands.push_back({frame.bottom - pad, frame.bottom, wide, false});
+                continue;
+            }
             if (element.role != SemanticRole::Row && element.role != SemanticRole::Diagram && element.role != SemanticRole::Image &&
                 element.role != SemanticRole::Math)
                 continue;
-            const auto& frame = *bounds[index];
             if (frame.bottom > frame.top)
                 bands.push_back({frame.top, frame.bottom, element.display.first < wideDisplay, false});
         }
@@ -1285,8 +1311,10 @@ struct PreparedSemanticGeometry::State
                 bands[merged++] = band;
         }
         auto pages = std::make_unique<PaperFlow>(*options.paper);
+        RETURN_IF_FAILED(pages->PrepareHeader(*factory.get(), options.paperHeading.get(), options.fontFamily.c_str(), options.fontSizeDip, priorFlow));
         pages->Prepare(std::span(bands).first(merged));
         paper = std::move(pages);
+        return S_OK;
     }
     // The hover index of this generation, built once when the state is published: titles (link, image and abbreviation
     // titles, minus an expanded source owner) and hover-underlined links (links, footnote references and backlinks).
@@ -1559,7 +1587,7 @@ struct PreparedSemanticGeometry::Preparation
     std::unique_ptr<std::vector<std::size_t>> spacingItems;
     Phase phase = Phase::IndexReuse;
     std::size_t paragraph{}, rowStart{}, rowPlacement{}, rowTable = MarkdownNoNode, rowIndex{}, boundsIndex{}, tableAllocateIndex{};
-    float y{}, rowHeight{};
+    float y{}, rowHeight{}, rowCalloutSpacing{};
     float rowLeft = std::numeric_limits<float>::max(), rowRight{};
     float flowBottom{}, emptyHeight{}, gapAfter{}, paragraphGap{};
     std::size_t flowItem = MarkdownNoNode;
@@ -1789,19 +1817,47 @@ struct PreparedSemanticGeometry::Preparation
     }
     float QuoteInset(const SemanticParagraph& content, float available) const noexcept
     {
-        unsigned quotes{};
+        float padding{};
         const auto elements = state->document->Elements();
         auto owner          = content.element;
         for (unsigned depth = 0u; owner != MarkdownNoNode && depth < 64u; ++depth)
         {
             const auto element = elements[owner]; // One read per level.
-            if (element.role == SemanticRole::Quote || element.role == SemanticRole::Callout)
-                ++quotes;
+            if (IsCalloutPanel(element))
+                padding += calloutHorizontalPaddingDip;
+            else if (element.role == SemanticRole::Quote || element.role == SemanticRole::Callout)
+                padding += 6.f;
             owner = element.parent;
         }
         // The frame expansion in ParentBounds mirrors this content reservation.
         // Keep one DIP of text even inside deeply nested, narrow containers.
-        return std::min(6.0f * static_cast<float>(quotes), std::max(0.0f, (available - 1.0f) * 0.5f));
+        return std::min(padding, std::max(0.0f, (available - 1.0f) * 0.5f));
+    }
+    struct PanelSpacing
+    {
+        float before{}, after{};
+    };
+    PanelSpacing SpacingAtCalloutEdges(const SemanticParagraph& content, const RecordSequence<SemanticParagraph>& paragraphs) const noexcept
+    {
+        PanelSpacing result;
+        if (! state->document->HasCallouts())
+            return result;
+        const auto following = paragraph + 1u < paragraphs.size() ? paragraphs[paragraph + 1u].display.first : state->document->Map().DisplayLength();
+        const auto elements  = state->document->Elements();
+        auto owner           = content.element;
+        for (unsigned depth = 0u; owner != MarkdownNoNode && depth < 64u; ++depth)
+        {
+            const auto element = elements[owner];
+            if (IsCalloutPanel(element))
+            {
+                if (content.display.first == element.display.first)
+                    result.before += calloutVerticalPaddingDip;
+                if (following >= element.display.last)
+                    result.after += calloutVerticalPaddingDip + calloutSpacingAfterDip;
+            }
+            owner = element.parent;
+        }
+        return result;
     }
     void PrepareBodyInput(const SemanticParagraph& content, PreparedLayoutAccess::SemanticInput& projection) const
     {
@@ -2479,6 +2535,9 @@ struct PreparedSemanticGeometry::Preparation
             // blank adds another real line; no extra synthetic ACP is needed.
             y = AddHeight(flowBottom, caretOnly ? emptyHeight : std::max(IncomingGap(content), emptyHeight), nativeFailure);
         }
+        const auto panelSpacing = ! caretOnly && consumeParagraph ? SpacingAtCalloutEdges(content, paragraphs) : PanelSpacing{};
+        if (panelSpacing.before > 0.f)
+            y = AddHeight(y, panelSpacing.before, nativeFailure);
         const float baseIndent =
             static_cast<float>(std::min(content.indent, 64u)) * (next.options.semanticSpacing ? next.options.semanticSpacing->containerIndentDip : 16.0f);
         const auto flowWidth     = next.WidthFor(content.display.first);
@@ -2489,11 +2548,27 @@ struct PreparedSemanticGeometry::Preparation
         box->width               = flowWidth - indent - 2.0f * quoteInset;
         LayoutOptions options    = next.options;
         options.readingDirection = paragraphDirection;
-        if (options.paperHeading && content.heading && content.syntaxNode != MarkdownNoNode &&
-            next.document->Syntax()->Nodes()[content.syntaxNode].block.kind == MarkdownBlockKind::FrontMatter)
+        const bool paperTitle    = options.paperHeading && content.heading && node.block.kind == MarkdownBlockKind::FrontMatter;
+        if (options.paper)
         {
-            options.headingFontSizeDip[0] = 24.f;
-            options.headingFontFamily     = options.paperHeading->titleFontFamily;
+            const auto& paper = options.paper.value();
+            const auto source = node.block.source.first;
+            const auto role   = next.document->Elements()[content.element].role;
+            if (paperTitle)
+            {
+                options.headingFontSizeDip[0] = 24.f;
+                options.headingFontFamily     = options.paperHeading->titleFontFamily;
+            }
+            else if (node.block.kind == MarkdownBlockKind::FrontMatter)
+                options.fontSizeDip *= content.alignment == MarkdownAlignment::Center ? .96f : .83f;
+            else if (caretOnly)
+                options.fontSizeDip *= .48f;
+            else if (source >= paper.referencesFrom && source < paper.referencesUntil)
+                options.textAlignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+            else if (paper.justifyText && ! content.heading && ! content.indent && ! table && role == SemanticRole::Paragraph && source >= paper.wideUntil)
+                options.textAlignment = DWRITE_TEXT_ALIGNMENT_JUSTIFIED;
+            if (content.heading && source == paper.abstractFrom)
+                options.textAlignment = DWRITE_TEXT_ALIGNMENT_CENTER;
         }
         if (table)
         {
@@ -2501,13 +2576,14 @@ struct PreparedSemanticGeometry::Preparation
                 Failure::FailContract(E_UNEXPECTED);
             if (! rowActive)
             {
-                rowActive = true;
-                rowStart  = next.boxes.size();
-                rowTable  = content.table;
-                rowIndex  = content.row;
-                rowHeight = 0.0f;
-                rowLeft   = std::numeric_limits<float>::max();
-                rowRight  = 0.0f;
+                rowActive         = true;
+                rowStart          = next.boxes.size();
+                rowTable          = content.table;
+                rowIndex          = content.row;
+                rowHeight         = 0.0f;
+                rowCalloutSpacing = 0.0f;
+                rowLeft           = std::numeric_limits<float>::max();
+                rowRight          = 0.0f;
             }
             const auto column = rtl ? content.columns - content.column - 1u : content.column;
             float cellWidth   = box->width / static_cast<float>(content.columns);
@@ -2650,7 +2726,10 @@ struct PreparedSemanticGeometry::Preparation
                 imageInlines ? std::span(imageInlines->ranges.data(), imageInlines->count) : std::span<PreparedLayoutAccess::InlineObject>{};
             // Reuse is decided against the document's own display and runs,
             // before any input copy, and paired without an identity map (W7.1).
-            if (previousState && node.identity != 0u && ! caretOnly && ! marker)
+            // Generated bibliography paragraphs are anchored to the document
+            // root, which spans many stored source blocks. They have no
+            // authored paragraph range to use as a reuse key.
+            if (previousState && content.syntaxNode != 0u && node.identity != 0u && ! caretOnly && ! marker)
             {
                 static_cast<void>(FindReusableBox(node.identity,
                                                   false,
@@ -2948,8 +3027,9 @@ struct PreparedSemanticGeometry::Preparation
         }
         if (table)
         {
-            rowHeight = std::max(rowHeight, box->height);
-            flowItem  = ItemOwner(content);
+            rowHeight         = std::max(rowHeight, box->height);
+            rowCalloutSpacing = std::max(rowCalloutSpacing, panelSpacing.after);
+            flowItem          = ItemOwner(content);
         }
         else if (HasSpacingPolicy())
         {
@@ -2957,24 +3037,29 @@ struct PreparedSemanticGeometry::Preparation
                 emptyHeight = AddHeight(emptyHeight, box->height, nativeFailure);
             else
             {
-                flowBottom  = bottom;
+                flowBottom  = panelSpacing.after > 0.f ? AddHeight(bottom, panelSpacing.after, nativeFailure) : bottom;
                 emptyHeight = 0.0f;
                 gapAfter =
                     next.options.paragraphSpacingAfterLines && next.document->Elements()[content.element].role == SemanticRole::Paragraph ? paragraphGap : 8.0f;
                 if (next.options.semanticSpacing && content.heading > 0 && content.heading <= 6)
                     gapAfter = next.options.semanticSpacing->headingAfterDip[content.heading - 1];
-                if (next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.heading > 0u && content.heading <= 2u)
+                if (! next.options.paper && next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.heading > 0u &&
+                    content.heading <= 2u)
                     gapAfter = std::max(gapAfter, 14.0f);
                 flowItem = ItemOwner(content);
             }
             y = AddHeight(flowBottom, std::max(gapAfter, emptyHeight), nativeFailure);
         }
         else
-            y = AddHeight(bottom,
-                          next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.heading > 0u && content.heading <= 2u ? 14.0f
-                                                                                                                                                  : 8.0f,
-                          nativeFailure);
-        if (next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.heading > 0u && content.heading <= 2u && ! caretOnly)
+        {
+            const auto gap =
+                next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.heading > 0u && content.heading <= 2u ? 14.f : 8.f;
+            y = AddHeight(bottom, gap + panelSpacing.after, nativeFailure);
+        }
+        const bool headingRule = next.options.paper
+                                     ? paperTitle && next.options.paper->titleUnderline
+                                     : next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && content.heading > 0u && content.heading <= 2u;
+        if (headingRule && ! caretOnly)
         {
             const auto lineY = bottom + 3.0f;
             next.decorations->headingRules.push_back(D2D1::RectF(box->x, lineY, box->x + box->width, lineY + 1.0f));
@@ -3020,7 +3105,7 @@ struct PreparedSemanticGeometry::Preparation
         }
         if (next.options.markdownPresentation == MarkdownPresentationStyle::Subtle && rowLeft < rowRight)
             next.decorations->tableRows.push_back(D2D1::RectF(rowLeft, y, rowRight, y + rowHeight + 12.0f));
-        y = AddHeight(y, rowHeight + 12.0f, nativeFailure);
+        y = AddHeight(y, rowHeight + 12.0f + rowCalloutSpacing, nativeFailure);
         if (HasSpacingPolicy())
         {
             flowBottom  = y; // Row frame already includes its original padding.
@@ -3869,8 +3954,20 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                 if ((element.role == SemanticRole::Quote || element.role == SemanticRole::Callout) && work.state->bounds[index])
                 {
                     auto& frame = work.state->bounds[index].value();
-                    frame.left -= std::min(6.0f, std::max(0.0f, frame.left));
-                    frame.right += std::min(6.0f, std::max(0.0f, work.state->options.widthDip - frame.right));
+                    if (IsCalloutPanel(element))
+                    {
+                        const auto width = work.state->WidthFor(element.display.first);
+                        const auto inset = std::min(calloutStrokeInsetDip, width * .25f);
+                        frame.left       = std::clamp(frame.left - calloutHorizontalPaddingDip, inset, width - inset);
+                        frame.right      = std::clamp(frame.right + calloutHorizontalPaddingDip, inset, width - inset);
+                        frame.top        = std::max(0.f, frame.top - calloutVerticalPaddingDip);
+                        frame.bottom     = AddHeight(frame.bottom, calloutVerticalPaddingDip, work.nativeFailure);
+                    }
+                    else
+                    {
+                        frame.left -= std::min(6.0f, std::max(0.0f, frame.left));
+                        frame.right += std::min(6.0f, std::max(0.0f, work.state->options.widthDip - frame.right));
+                    }
                 }
                 if (parent != MarkdownNoNode && work.state->bounds[index])
                     Union(work.state->bounds[parent], *work.state->bounds[index]);
@@ -3977,7 +4074,13 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     return result;
                 }
                 work.state->BuildHoverIndex();
-                work.state->BuildPaperFlow();
+                if (const auto hr = work.state->BuildPaperFlow(work.previousState ? work.previousState->paper.get() : nullptr); FAILED(hr))
+                {
+                    result.status = LayoutPreparationStatus::Failed;
+                    result.result = hr;
+                    _next.reset();
+                    return result;
+                }
                 work.state->tableSizing = std::move(work.tableSizing); // Carried by the next preparation (W7.5).
                 _state                  = std::move(work.state);
                 if (_codeLayouts)
@@ -5129,7 +5232,8 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                                           ID2D1Brush* calloutAccent,
                                           ID2D1Brush* propertiesInk,
                                           bool diagramContentInk,
-                                          ID2D1Brush* diagramLabelFill) const
+                                          ID2D1Brush* diagramLabelFill,
+                                          const CalloutPalette* callouts) const
 {
     if (! Paged())
         return TryDrawFlow(target,
@@ -5146,12 +5250,14 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                            calloutAccent,
                            propertiesInk,
                            diagramContentInk,
-                           diagramLabelFill);
+                           diagramLabelFill,
+                           callouts);
     if (! target || ! text || ! decoration || ! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
         return E_INVALIDARG;
     HRESULT result = S_OK;
     D2D1_MATRIX_3X2_F saved{};
     target->GetTransform(&saved);
+    _state->paper->DrawHeaders(*target, text, origin, top, bottom, saved);
     _state->paper->VisitVisible(top,
                                 bottom,
                                 [&](const PaperSpan& span, float first, float last)
@@ -5182,7 +5288,8 @@ HRESULT PreparedSemanticGeometry::TryDraw(ID2D1RenderTarget* target,
                              calloutAccent,
                              propertiesInk,
                              diagramContentInk,
-                             diagramLabelFill);
+                             diagramLabelFill,
+                             callouts);
     });
     return result;
 }
@@ -5200,7 +5307,8 @@ HRESULT PreparedSemanticGeometry::TryDrawFlow(ID2D1RenderTarget* target,
                                               ID2D1Brush* calloutAccent,
                                               ID2D1Brush* propertiesInk,
                                               bool diagramContentInk,
-                                              ID2D1Brush* diagramLabelFill) const
+                                              ID2D1Brush* diagramLabelFill,
+                                              const CalloutPalette* callouts) const
 {
     const Failure::Scope failureScope;
     if (! Ready())
@@ -5226,7 +5334,16 @@ HRESULT PreparedSemanticGeometry::TryDrawFlow(ID2D1RenderTarget* target,
                                 IsCodeBlock(*state.document, i);
         const bool tableHeader =
             elements[i].role == SemanticRole::Cell && elements[i].tableHeader && state.options.markdownPresentation == MarkdownPresentationStyle::Subtle;
-        if ((elements[i].role == SemanticRole::Quote || elements[i].role == SemanticRole::Callout || styledCode || tableHeader) && quoteFill)
+        const bool panel = IsCalloutPanel(elements[i]);
+        if (panel)
+        {
+            const auto* ink  = FindCalloutBrushes(callouts, elements[i].calloutTone);
+            const auto frame = D2D1::RoundedRect(rectangle, 4.f, 4.f);
+            if (auto* panelFill = ink && ink->fill ? ink->fill : quoteFill)
+                target->FillRoundedRectangle(frame, panelFill);
+            target->DrawRoundedRectangle(frame, ink && ink->edge ? ink->edge : decoration);
+        }
+        else if ((elements[i].role == SemanticRole::Quote || elements[i].role == SemanticRole::Callout || styledCode || tableHeader) && quoteFill)
             target->FillRectangle(rectangle, quoteFill);
         const auto copy = styledCode && state.options.codeCopyAction
                               ? CodeCopyBounds(rectangle, state.options.readingDirection == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)
@@ -5251,7 +5368,7 @@ HRESULT PreparedSemanticGeometry::TryDrawFlow(ID2D1RenderTarget* target,
             return;
         if (elements[i].role == SemanticRole::Cell || elements[i].role == SemanticRole::Code || elements[i].role == SemanticRole::Image)
             target->DrawRectangle(rectangle, decoration);
-        else if (elements[i].role == SemanticRole::Quote || elements[i].role == SemanticRole::Callout)
+        else if (elements[i].role == SemanticRole::Quote || (elements[i].role == SemanticRole::Callout && ! panel))
         {
             const float x = state.options.readingDirection == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT ? rectangle.right + 8.0f : rectangle.left - 8.0f;
             target->DrawLine(D2D1::Point2F(x, rectangle.top),
@@ -5300,10 +5417,13 @@ HRESULT PreparedSemanticGeometry::TryDrawFlow(ID2D1RenderTarget* target,
         const auto* boxColors = box->authoredColorSurfaceKnown && box->markChips.empty() ? diagramColors : nullptr;
         const bool emphasized = links && links->emphasis && links->emphasisBrush && links->emphasis->first < box->paragraph.display.last &&
                                 box->paragraph.display.first < links->emphasis->last;
-        auto* boxText         = elements[box->paragraph.element].role == SemanticRole::Metadata && propertiesInk ? propertiesInk
-                                : emphasized                                                                     ? links->emphasisBrush
-                                                                                                                 : text;
-        if (elements[box->paragraph.element].role == SemanticRole::Rule)
+        const auto& element   = elements[box->paragraph.element];
+        const auto* panelInk  = FindCalloutBrushes(callouts, element.calloutTone);
+        auto* boxText         = element.role == SemanticRole::Metadata && propertiesInk ? propertiesInk
+                                : emphasized                                            ? links->emphasisBrush
+                                : panelInk && panelInk->edge                            ? panelInk->edge
+                                                                                        : text;
+        if (element.role == SemanticRole::Rule)
             target->DrawLine(D2D1::Point2F(origin.x + box->x, origin.y + box->y + box->height * .5f),
                              D2D1::Point2F(origin.x + box->x + box->width, origin.y + box->y + box->height * .5f),
                              decoration);
@@ -5448,7 +5568,8 @@ void PreparedSemanticGeometry::Draw(ID2D1RenderTarget* target,
                                     ID2D1Brush* calloutAccent,
                                     ID2D1Brush* propertiesInk,
                                     bool diagramContentInk,
-                                    ID2D1Brush* diagramLabelFill) const
+                                    ID2D1Brush* diagramLabelFill,
+                                    const CalloutPalette* callouts) const
 {
     const HRESULT hr = TryDraw(target,
                                text,
@@ -5464,7 +5585,8 @@ void PreparedSemanticGeometry::Draw(ID2D1RenderTarget* target,
                                calloutAccent,
                                propertiesInk,
                                diagramContentInk,
-                               diagramLabelFill);
+                               diagramLabelFill,
+                               callouts);
     if (FAILED(hr))
         Failure::FailContract(hr);
 }

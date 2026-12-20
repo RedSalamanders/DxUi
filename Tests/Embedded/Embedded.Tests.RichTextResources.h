@@ -2940,44 +2940,50 @@ static void TestRichMarkdownParserFailureAndStorageBudgets(bool trace = false)
         Check(parser.Published()->Revision() == 2u && parser.Published()->Source() == L"old pending",
               "the original pending cursor can finish after replacement admission is refused");
     }
-    const std::wstring maximum(Document::MaximumUnits, L'\n');
-    ptrdiff_t retained = 0, released = 0, peak = 0;
+    const auto measureSyntaxStorage = [&](size_t fixtureUnits, ptrdiff_t retainedBudgetMiB, ptrdiff_t peakBudgetMiB)
     {
-        const auto oldCounting = countLiveBytes;
-        const auto oldLive     = liveBytes;
-        auto* const oldPeak    = liveBytesPeak;
-        const auto restore     = wil::scope_exit([=] noexcept
+        const std::wstring newlineSource(fixtureUnits, L'\n');
+        ptrdiff_t retained = 0, released = 0, peak = 0;
         {
-            countLiveBytes = oldCounting;
-            liveBytes      = oldLive;
-            liveBytesPeak  = oldPeak;
-        });
-        liveBytes              = 0;
-        countLiveBytes         = true;
-        liveBytesPeak          = &peak;
-        {
-            MarkdownParser parser;
-            parser.Begin(maximum, 1u);
-            finish(parser);
-            Check(parser.Published()->Blocks().size() == maximum.size() && parser.Published()->Lexemes().size() == maximum.size(),
-                  "maximum physical-line fixture publishes all partitions without truncation");
-            retained = liveBytes;
-            for (std::uint64_t revision = 2u; revision <= 4u; ++revision)
+            const auto oldCounting = countLiveBytes;
+            const auto oldLive     = liveBytes;
+            auto* const oldPeak    = liveBytesPeak;
+            const auto restore     = wil::scope_exit([=] noexcept
             {
-                parser.Begin(maximum, revision);
-                parser.Advance(17u);
-                Check(parser.Published()->Revision() == revision - 1u, "maximum replacement keeps its previous publication until complete");
+                countLiveBytes = oldCounting;
+                liveBytes      = oldLive;
+                liveBytesPeak  = oldPeak;
+            });
+            liveBytes              = 0;
+            countLiveBytes         = true;
+            liveBytesPeak          = &peak;
+            {
+                MarkdownParser parser;
+                parser.Begin(newlineSource, 1u);
                 finish(parser);
-                Check(parser.Published()->Revision() == revision, "maximum replacement publishes its own completed revision");
+                Check(parser.Published()->Blocks().size() == fixtureUnits && parser.Published()->Lexemes().size() == fixtureUnits,
+                      "large physical-line fixture publishes all partitions without truncation");
+                retained = liveBytes;
+                for (std::uint64_t revision = 2u; revision <= 4u; ++revision)
+                {
+                    parser.Begin(newlineSource, revision);
+                    parser.Advance(17u);
+                    Check(parser.Published()->Revision() == revision - 1u, "large input replacement keeps its previous publication until complete");
+                    finish(parser);
+                    Check(parser.Published()->Revision() == revision, "large input replacement publishes its own completed revision");
+                }
             }
+            released       = liveBytes;
+            countLiveBytes = false;
         }
-        released       = liveBytes;
-        countLiveBytes = false;
-    }
-    std::cout << "lossless Markdown maximum storage retainedCppBytes=" << retained << " replacementPeakCppBytes=" << peak << " releasedDelta=" << released
-              << '\n';
-    Check(retained >= 0 && retained <= 24 * 1024 * 1024 && released == 0, "maximum bounded syntax storage releases completely within 24 MiB C++ budget");
-    Check(peak >= retained && peak <= 32 * 1024 * 1024, "old/staged maximum syntax replacement stays within 32 MiB peak C++ storage");
+        std::cout << "lossless Markdown storage sourceUnits=" << fixtureUnits << " retainedCppBytes=" << retained << " replacementPeakCppBytes=" << peak
+                  << " releasedDelta=" << released << '\n';
+        Check(retained >= 0 && retained <= retainedBudgetMiB * 1024 * 1024 && released == 0,
+              "large syntax storage stays within its budget and releases completely");
+        Check(peak >= retained && peak <= peakBudgetMiB * 1024 * 1024, "old/staged large syntax replacement stays within its peak storage budget");
+    };
+    measureSyntaxStorage(65'536u, 24, 32);
+    measureSyntaxStorage(Document::MaximumUnits, 56, 112);
     MarkdownParser parser;
     parser.Begin(sourceSnapshot, 1u, MarkdownProfile::Gfm029);
     finish(parser);
@@ -3005,8 +3011,8 @@ static void TestRichMarkdownParserFailureAndStorageBudgets(bool trace = false)
         idleCalls        = allocations;
     }
     Check(idleCalls == 0u, "same-content preparation, completed reads and retirement allocate no C++ storage");
-    std::cout << "lossless Markdown measuredRequests=" << requests << " pendingBeginRequests=" << beginRequests << " maximumRetainedCppBytes=" << retained
-              << " replacementPeakCppBytes=" << peak << " releasedDelta=" << released << " unchangedAndRetireAllocations=" << idleCalls << '\n';
+    std::cout << "lossless Markdown measuredRequests=" << requests << " pendingBeginRequests=" << beginRequests
+              << " unchangedAndRetireAllocations=" << idleCalls << '\n';
 }
 
 static void TestEmbeddedFootnoteBlockSourceEdits(GraphicsFixture& gpu)

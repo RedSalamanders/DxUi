@@ -603,12 +603,49 @@ struct RichTextEditor::State
     PreparationSlice preparationSlice = PreparationSlice::Owner;
     std::vector<RichText::Detail::DisclosureOverride> disclosureStates{0u};
     wil::com_ptr<ID2D1SolidColorBrush> calloutAccent, propertiesInk;
+    struct PreparedCallouts
+    {
+        static constexpr auto brushCount = std::tuple_size_v<RichText::Detail::CalloutPalette> * 2u;
+        using PaletteColors              = std::array<D2D1_COLOR_F, brushCount>;
+        std::array<wil::com_ptr<ID2D1SolidColorBrush>, brushCount> brushes;
+        PaletteColors colors{};
+        uint64_t resources{};
+        static PaletteColors Colors(const ThemePalette& theme) noexcept
+        {
+            const auto greenTint = D2D1::ColorF(theme.dark ? 0x126841u : 0xCEF5DCu);
+            const auto greenFill = BlendColor(theme.cardBackground, greenTint, theme.dark ? .37f : .62f);
+            const auto greenInk  = D2D1::ColorF(theme.dark ? 0x86DBABu : 0x21633Fu);
+            return {theme.infoFill, theme.infoText, theme.warningFill, theme.warningText, theme.errorFill, theme.errorText, greenFill, greenInk};
+        }
+        bool Matches(const ControlHost& host, const PaletteColors& requested) const noexcept
+        {
+            return resources == host.GetResourceGeneration() && std::ranges::equal(colors, requested, State::SameColor);
+        }
+    };
+    std::unique_ptr<PreparedCallouts> callouts;
     wil::com_ptr<ID2D1SolidColorBrush> diagramLabelFill;
     D2D1_COLOR_F diagramLabelColor{}, diagramLabelInk{}, diagramLabelSurface{};
     uint64_t diagramLabelResources{}, diagramLabelBinding{};
     static bool SameColor(D2D1_COLOR_F a, D2D1_COLOR_F b) noexcept
     {
         return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+    }
+    void PrepareCalloutPalette(ControlHost& host, const RichText::SemanticDocument& publishedCalloutDocument)
+    {
+        if (! publishedCalloutDocument.HasCallouts() || host.GetTheme().highContrast)
+            return;
+        const auto colors = PreparedCallouts::Colors(host.GetTheme());
+        if (callouts && callouts->Matches(host, colors))
+            return;
+        if (! callouts)
+            callouts = std::make_unique<PreparedCallouts>();
+        for (std::size_t index = 0u; index < colors.size(); ++index)
+        {
+            auto* brush              = host.GetSolidBrush(colors[index]);
+            callouts->brushes[index] = brush && SameColor(brush->GetColor(), colors[index]) ? brush : nullptr;
+        }
+        callouts->colors    = colors;
+        callouts->resources = host.GetResourceGeneration();
     }
     D2D1_COLOR_F calloutAccentColor{}, propertiesInkColor{};
     uint64_t calloutAccentResources{}, calloutAccentBinding{}, propertiesInkResources{}, propertiesInkBinding{};
@@ -1835,9 +1872,12 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
         ! std::ranges::all_of(appearance.headingLineHeightMultiplier, validHeight) || ! validSpacing(appearance.paragraphSpacingAfterLines, 4.0f) ||
         ! validSpacing(appearance.listItemSpacingDip, 256.0f) || (appearance.semanticSpacing && ! appearance.semanticSpacing->IsValid()) ||
         (appearance.paper && ! appearance.paper->IsValid()) ||
-        (appearance.paperHeading && (! appearance.paper || appearance.paperHeading->title.size() > 4096u || appearance.paperHeading->authors.size() > 8192u ||
-                                     ! RichText::IsValidUtf16(appearance.paperHeading->title) || ! RichText::IsValidUtf16(appearance.paperHeading->authors) ||
-                                     ! validFont(appearance.paperHeading->titleFontFamily))) ||
+        (appearance.paperHeading &&
+         (! appearance.paper || appearance.paperHeading->title.size() > 4096u || appearance.paperHeading->authors.size() > 8192u ||
+          appearance.paperHeading->authorDetails.size() > 8192u || appearance.paperHeading->runningTitle.size() > 255u ||
+          ! RichText::IsValidUtf16(appearance.paperHeading->title) || ! RichText::IsValidUtf16(appearance.paperHeading->authors) ||
+          ! RichText::IsValidUtf16(appearance.paperHeading->authorDetails) || ! RichText::IsValidUtf16(appearance.paperHeading->runningTitle) ||
+          ! validFont(appearance.paperHeading->titleFontFamily) || ! validFont(appearance.paperHeading->runningFontFamily))) ||
         (appearance.softBreakPolicy != RichText::SoftBreakPolicy::Space && appearance.softBreakPolicy != RichText::SoftBreakPolicy::LineBreak) ||
         (appearance.enterPolicy != RichText::MarkdownEnterPolicy::RawNewline && appearance.enterPolicy != RichText::MarkdownEnterPolicy::NewParagraph) ||
         (appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Default &&
@@ -4180,6 +4220,7 @@ void RichTextEditor::ReleaseCodeLayouts() const noexcept
 void RichTextEditor::RetireLayout(bool retainGeometry) const noexcept
 {
     _state->calloutAccent.reset();
+    _state->callouts.reset();
     _state->propertiesInk.reset();
     _state->diagramLabelFill.reset();
     _state->preparedCommand.reset();
@@ -4607,7 +4648,11 @@ void RichTextEditor::PrepareVisualContent(ControlHost& host) noexcept
             report(syntax, L"Optional editor source analysis could not be prepared.");
             return;
         }
-        const auto code = PrepareCodeInk(_state->mode == RichText::ViewMode::Rich && _state->layout.Semantic() ? GetSemanticDocument() : nullptr);
+        const auto document = _state->mode == RichText::ViewMode::Rich && _state->layout.Semantic() ? GetSemanticDocument() : nullptr;
+        // A palette change prepares visuals without remeasuring the manuscript.
+        if (document)
+            _state->PrepareCalloutPalette(host, *document);
+        const auto code = PrepareCodeInk(document);
         // A borrowed tokenizer may replace the binding or retire the control.
         if (lifetime.expired() || GetHost() != &host || ! LayoutIsCurrent(host))
             return;
@@ -4818,6 +4863,7 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
             }
             if (document->HasCallouts() || state.taskScanFound)
                 prepare(host.GetTheme().accent, state.calloutAccent, state.calloutAccentColor, state.calloutAccentResources, state.calloutAccentBinding);
+            state.PrepareCalloutPalette(host, *document);
             if (document->HasPropertiesBody())
                 prepare(host.GetTheme().subduedText, state.propertiesInk, state.propertiesInkColor, state.propertiesInkResources, state.propertiesInkBinding);
             if (! RichText::Detail::SemanticExtensionAccess::Diagrams(*document).empty())
@@ -5718,6 +5764,39 @@ std::optional<std::pair<size_t, size_t>> RichTextEditor::GetVisibleSourceRange(c
         Failure::FailUnexpected();
     }
 }
+std::optional<RichTextEditor::ScrollAnchor> RichTextEditor::TryGetScrollAnchor(const ControlHost& host) const noexcept
+try
+{
+    const auto visible = GetVisibleSourceRange(host);
+    if (! visible)
+        return std::nullopt;
+    RichText::CaretGeometry line{};
+    if (FAILED(_state->layout.TrySourceCaret(visible->first, RichText::MarkdownNoNode, line)) || line.height <= 0.f)
+        return std::nullopt;
+    return ScrollAnchor{visible->first, std::clamp((_state->scrollDip - line.y) / line.height, -2.f, 1.f)};
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
+}
+
+bool RichTextEditor::TryApplyScrollAnchor(ControlHost& host, ScrollAnchor anchor) noexcept
+try
+{
+    if (GetHost() != &host || ! IsEnabled() || ! std::isfinite(anchor.lineFraction) || ! LayoutIsCurrent(host) || ! Snapshot().IsBoundary(anchor.source))
+        return false;
+    RichText::CaretGeometry line{};
+    if (FAILED(_state->layout.TrySourceCaret(anchor.source, RichText::MarkdownNoNode, line)) || line.height <= 0.f)
+        return false;
+    // Applying a focus-independent placement must never alter the caret or
+    // the source selection, even when the target is in the second column.
+    return SetScrollOffsetDip(std::max(0.f, line.y + std::clamp(anchor.lineFraction, -2.f, 1.f) * line.height));
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
+}
+
 std::optional<RichText::MarkdownRange> RichTextEditor::GetVisibleSemanticDisplayRange(const ControlHost& host) const noexcept
 {
     if (! GetAcknowledgedSemanticDocument(host))
@@ -6263,6 +6342,12 @@ void RichTextEditor::Paint(ControlHost& host) const
         auto* const baseDecoration = dimmed ? subdued : semanticDecoration;
         if (subdued && (! state.layout.Semantic() || (baseDecoration && (! hasNativeObjects || diagramFill))))
         {
+            RichText::Detail::CalloutPalette callouts{};
+            const bool useCallouts =
+                ! dimmed && ! host.GetTheme().highContrast && state.callouts && state.callouts->Matches(host, State::PreparedCallouts::Colors(host.GetTheme()));
+            if (useCallouts)
+                for (std::size_t index = 0u; index < callouts.size(); ++index)
+                    callouts[index] = {state.callouts->brushes[index * 2u].get(), state.callouts->brushes[index * 2u + 1u].get()};
             const HRESULT status = state.layout.TryDraw(
                 context,
                 subdued,
@@ -6288,7 +6373,8 @@ void RichTextEditor::Paint(ControlHost& host) const
                     ? state.propertiesInk.get()
                     : nullptr,
                 true,
-                labelFill);
+                labelFill,
+                useCallouts ? &callouts : nullptr);
             if (! reportLayoutDrawStatus(status))
                 return;
         }

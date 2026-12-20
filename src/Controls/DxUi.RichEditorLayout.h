@@ -447,7 +447,8 @@ public:
               ID2D1Brush* calloutAccent                = nullptr,
               ID2D1Brush* propertiesInk                = nullptr,
               bool diagramContentInk                   = false,
-              ID2D1Brush* diagramLabelFill             = nullptr) const
+              ID2D1Brush* diagramLabelFill             = nullptr,
+              const CalloutPalette* callouts           = nullptr) const
     {
 #if DXUI_ENABLE_DIAGNOSTICS
         ++testRichLayoutDrawCalls;
@@ -467,7 +468,8 @@ public:
                            calloutAccent,
                            propertiesInk,
                            diagramContentInk,
-                           diagramLabelFill);
+                           diagramLabelFill,
+                           callouts);
         else
             _v0.Draw(target, brush, origin, top, bottom, links);
     }
@@ -485,7 +487,8 @@ public:
                                   ID2D1Brush* calloutAccent                = nullptr,
                                   ID2D1Brush* propertiesInk                = nullptr,
                                   bool diagramContentInk                   = false,
-                                  ID2D1Brush* diagramLabelFill             = nullptr) const
+                                  ID2D1Brush* diagramLabelFill             = nullptr,
+                                  const CalloutPalette* callouts           = nullptr) const
     {
 #if DXUI_ENABLE_DIAGNOSTICS
         ++testRichLayoutDrawCalls;
@@ -504,7 +507,8 @@ public:
                                                    calloutAccent,
                                                    propertiesInk,
                                                    diagramContentInk,
-                                                   diagramLabelFill)
+                                                   diagramLabelFill,
+                                                   callouts)
                                : _v0.TryDraw(target, brush, origin, top, bottom, links);
     }
     bool Semantic() const noexcept
