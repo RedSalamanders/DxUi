@@ -403,6 +403,23 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     paint, without a host, disabled or hidden, the chevron shows its state at once (one landing) and asks for no tick; a
     refused toggle lands its chevron where the model puts it. The rows' expand and collapse glide is unchanged ("Tree
     expansion and collapse motion").
+- The `MenuBar` item highlight (W5.4, third slice): `spring.micro`, rows of the catalog ("MenuBar item hover", "MenuBar
+  item press", "MenuBar open item"). The highlighted item is the pressed one, else the selected one (the item whose menu
+  is open, or the keyboard's item), else the hovered one, as before. Its look moves between its resting looks (none, the
+  header hover fill, the header pressed fill; the text colour does not change) by three progresses in the bar's motion
+  block, whatever the number of items: the highlight's presence on the highlighted item, that item's pressed tint, and
+  the highlight leaving the item it left last, which fades out with the tint it left with. A change makes one start per
+  progress whose target changes: the highlight onto an item from none, or off an item to none, one; from one item to
+  another, two (one fades out, one fades in); a press or release on the highlighted item, one. An item that comes back
+  while it fades out continues from the highlight it shows. A highlight that leaves an item while another item still
+  fades out replaces that one at once, so at most two items are drawn in between however fast the pointer sweeps the
+  bar. An in-between fill is drawn through the paint's transition brushes; at rest the bar draws exactly what it drew
+  before. Its frames repaint the bar. Under reduced motion, before the first paint, without a host, disabled or hidden it
+  lands at once (one landing per progress) and asks for no tick; new items (`SetItems`) show their highlight at once. It
+  moves in High Contrast too: it is a hover and selection look, not a focus ring. The bar's keyboard and pointer
+  behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
+  progress moves; at rest the bar keeps the block's pointer and a record of the look the last change left (the item and
+  whether it shows pressed), 16 bytes more than before.
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

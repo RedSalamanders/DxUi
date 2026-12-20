@@ -9589,9 +9589,160 @@ void Toolbar::Paint(ControlHost& host) const
 
 // --- MenuBar ---
 
+// The MenuBar's motion (W5.4): the item highlight under spring.micro, as three progresses whatever the number of items. The
+// highlighted item (`currentIndex`) shows its highlight by `shown` (0 none, 1 the whole fill) and its pressed tint by `press`
+// (0 the header hover fill, 1 the header pressed fill); the item the highlight left last (`leavingIndex`) fades out by
+// `leaving` with the tint it left with. A highlight that leaves an item while another one still fades out replaces it: at most
+// two items are drawn in between, however fast the pointer sweeps the bar. The block is released once every field rests.
+struct MenuBar::Motion final
+{
+    static constexpr size_t kNoItem = (std::numeric_limits<size_t>::max)();
+
+    Detail::AnimatedFloat shown{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat press{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat leaving{0.0f, Detail::MotionToken::SpringMicro};
+    size_t currentIndex = kNoItem;
+    size_t leavingIndex = kNoItem;
+    float leavingPress  = 0.0f;
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(shown, press, leaving);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(shown, press, leaving);
+    }
+};
+
+void MenuBar::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
 MenuBar::MenuBar()
 {
     SetFocusable(true);
+}
+
+void MenuBar::SyncHighlightMotion() noexcept
+{
+    // W5.4: the highlight moves from the look the last change left to the one the state now asks for, one start per field
+    // whose target changes: the item it leaves fades out (`leaving`), the item it reaches fades in (`shown`), the same item's
+    // press moves its tint (`press`). With no host, before the first paint, hidden, disabled or under reduced motion it lands
+    // at once (one landing per such field, no tick). The callers repaint the bar.
+    constexpr Detail::MotionToken token   = Detail::MotionToken::SpringMicro;
+    constexpr size_t kNoItem              = Motion::kNoItem;
+    const std::optional<size_t> highlight = GetVisualHighlightIndex();
+    const size_t index                    = highlight.value_or(kNoItem);
+    const bool pressed                    = highlight.has_value() && _pressedIndex == highlight;
+    const size_t fromIndex                = _highlightRestIndex;
+    const bool fromPressed                = _highlightRestPressed;
+    if (index == fromIndex && pressed == fromPressed)
+        return;
+    _highlightRestIndex     = index;
+    _highlightRestPressed   = pressed;
+    ControlHost* const host = GetHost();
+    const bool land         = Detail::StateChangeLandsAtOnce(host, *this);
+    if (land && ! _motion)
+    {
+        if (index == fromIndex)
+            Detail::NoteMotionLanding(*this, token);
+        else
+        {
+            if (fromIndex != kNoItem)
+                Detail::NoteMotionLanding(*this, token);
+            if (index != kNoItem)
+                Detail::NoteMotionLanding(*this, token);
+        }
+        return;
+    }
+    if (Detail::EnsureMotionBlock(_motion))
+    {
+        // A block made now starts from the look the bar showed (the rest above): that item fully shown, with its tint.
+        _motion->currentIndex = fromIndex;
+        _motion->shown.Snap(fromIndex != kNoItem ? 1.0f : 0.0f);
+        _motion->press.Snap(fromPressed ? 1.0f : 0.0f);
+    }
+    Motion& motion                    = *_motion;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const auto move                   = [&](Detail::AnimatedFloat& field, float target) noexcept
+    {
+        // A start asks the host for its wake, which can run the application's code: nothing of the bar is read once it is gone.
+        if (! lifetime.expired())
+            static_cast<void>(Detail::MoveAnimated(*this, field, target, token, land, Affects::Paint));
+    };
+    if (index == motion.currentIndex)
+    {
+        // The same item: its pressed tint moves (and its highlight, if it was still coming in, keeps coming in).
+        move(motion.press, pressed ? 1.0f : 0.0f);
+    }
+    else
+    {
+        const float shownNow = motion.currentIndex != kNoItem ? Detail::ShownValue(host, motion.shown) : 0.0f;
+        const float pressNow = Detail::ShownValue(host, motion.press);
+        // An item coming back while it fades out continues from the highlight it shows; any other starts from none.
+        const bool returning = index != kNoItem && index == motion.leavingIndex && ! motion.leaving.IsAtRest();
+        const float incoming = returning ? Detail::ShownValue(host, motion.leaving) : 0.0f;
+        const float tint     = returning ? motion.leavingPress : (pressed ? 1.0f : 0.0f);
+        if (motion.currentIndex != kNoItem)
+        {
+            motion.leavingIndex = motion.currentIndex;
+            motion.leavingPress = pressNow;
+            motion.leaving.Snap(shownNow);
+        }
+        else if (returning)
+        {
+            motion.leavingIndex = kNoItem;
+            motion.leaving.Snap(0.0f);
+        }
+        motion.currentIndex = index;
+        motion.shown.Snap(incoming);
+        motion.press.Snap(tint);
+        if (motion.leavingIndex != kNoItem && motion.leaving.Target() != 0.0f)
+            move(motion.leaving, 0.0f);
+        if (index != kNoItem)
+            move(motion.shown, 1.0f);
+        if (! lifetime.expired() && pressed != (tint >= 1.0f))
+            move(motion.press, pressed ? 1.0f : 0.0f);
+    }
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void MenuBar::LandHighlightMotion() noexcept
+{
+    // A hidden, disabled or moved bar lands its highlight where it goes; its block goes at the next tick.
+    if (_motion)
+    {
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        _motion->leavingIndex = Motion::kNoItem;
+    }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+bool MenuBar::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    if (! _motion)
+        return false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released: the rest record holds the highlight's look.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
+
+void MenuBar::OnHidden() noexcept
+{
+    LandHighlightMotion();
+    Control::OnHidden();
+}
+
+void MenuBar::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    if (! enabled)
+        LandHighlightMotion();
 }
 
 void MenuBar::SetItems(std::vector<MenuBarItem> items)
@@ -9613,6 +9764,17 @@ void MenuBar::SetItems(std::vector<MenuBarItem> items)
         if (_pressedIndex.has_value() && _pressedIndex.value() >= _items.size())
         {
             _pressedIndex.reset();
+        }
+        // W5.4: new items show the highlight they now have at once (an index may name another item).
+        LandHighlightMotion();
+        const std::optional<size_t> highlight = GetVisualHighlightIndex();
+        _highlightRestIndex                   = highlight.value_or(Motion::kNoItem);
+        _highlightRestPressed                 = highlight.has_value() && _pressedIndex == highlight;
+        if (_motion)
+        {
+            _motion->currentIndex = _highlightRestIndex;
+            _motion->shown.Snap(highlight.has_value() ? 1.0f : 0.0f);
+            _motion->press.Snap(_highlightRestPressed ? 1.0f : 0.0f);
         }
     });
 }
@@ -9638,7 +9800,10 @@ void MenuBar::SetSelectedIndex(std::optional<size_t> index) noexcept
     {
         index.reset();
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     Assign(_selectedIndex, index, Affects::Paint);
+    if (! lifetime.expired())
+        SyncHighlightMotion(); // W5.4
 }
 
 void MenuBar::ClearInteractionState() noexcept
@@ -9649,7 +9814,10 @@ void MenuBar::ClearInteractionState() noexcept
     _pressedIndex.reset();
     if (changed)
     {
-        RequestInvalidate();
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncHighlightMotion(); // W5.4
+        if (! lifetime.expired())
+            RequestInvalidate();
     }
 }
 
@@ -9718,6 +9886,12 @@ bool MenuBar::ActivateItem(ControlHost& host, size_t index, bool keyboardInvocat
         itemRect.bottom,
         std::wstring_view{_items[index].text});
     const auto openItem = _onOpenItem;
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncHighlightMotion(); // W5.4
+        if (lifetime.expired())
+            return true;
+    }
     RequestInvalidate();
     (*openItem)(index, screenPoint, keyboardInvocation);
     return true;
@@ -9773,6 +9947,9 @@ void MenuBar::Paint(ControlHost& host) const
     const MenuBarLayoutCache& layout             = EnsureMenuBarLayoutCache(host);
     const FontRole fontRole                      = layout.fontRole;
     const std::optional<size_t> highlightedIndex = GetVisualHighlightIndex();
+    // W5.4: a highlight in flight draws its in-between fills through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     FillRectangleWithColor(host, bgRect, theme.windowBackground);
     FillRectangleWithColor(host, border, theme.borderDefault);
 
@@ -9787,9 +9964,24 @@ void MenuBar::Paint(ControlHost& host) const
 
         const bool highlighted = highlightedIndex == std::optional<size_t>{index};
         const bool pressed     = _pressedIndex.has_value() && _pressedIndex.value() == index;
-        if (highlighted && item.enabled)
+        // W5.4: the highlighted item at its resting look, or as its fields show it while they move; the item the highlight
+        // left fades out with the tint it left with.
+        float shown = highlighted && item.enabled ? 1.0f : 0.0f;
+        float press = pressed ? 1.0f : 0.0f;
+        if (_motion && highlighted && _motion->currentIndex == index)
         {
-            const D2D1_COLOR_F fill = pressed ? theme.headerPressed : theme.headerHovered;
+            shown = Detail::ShownValue(&host, _motion->shown);
+            press = Detail::ShownValue(&host, _motion->press);
+        }
+        else if (_motion && ! highlighted && _motion->leavingIndex == index && item.enabled)
+        {
+            shown = Detail::ShownValue(&host, _motion->leaving);
+            press = _motion->leavingPress;
+        }
+        if (shown > 0.0f)
+        {
+            const D2D1_COLOR_F tint = Detail::MixMotionColor(theme.headerHovered, theme.headerPressed, press);
+            const D2D1_COLOR_F fill = Detail::MixMotionColor(Detail::ShownColor(tint, false), tint, shown);
             DrawRoundedRect(host, itemRect, fill, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), kMenuBarItemCornerRadiusDip);
         }
 
@@ -9918,11 +10110,18 @@ bool MenuBar::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton
 void MenuBar::PropagateHost(ControlHost* host) noexcept
 {
     const bool hostChanged = GetHost() != host;
+    // W5.4: a highlight in flight lands where it goes (no host ticks it there); its block goes at the next tick.
+    if (hostChanged && _motion)
+    {
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        _motion->leavingIndex = Motion::kNoItem;
+    }
     Control::PropagateHost(host);
     if (hostChanged)
     {
         InvalidateMenuBarLayoutCache();
     }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void MenuBar::OnBoundsChanged() noexcept
@@ -10258,6 +10457,11 @@ std::optional<size_t> MenuBar::FindMnemonicItem(wchar_t mnemonic) const noexcept
 
 void MenuBar::InvalidateIfInteractive(ControlHost& host) noexcept
 {
+    // W5.4: the highlight moves to the state just changed (a start's wake can run the application's code).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    SyncHighlightMotion();
+    if (lifetime.expired())
+        return;
     if (IsVisible())
     {
         Invalidate(host);

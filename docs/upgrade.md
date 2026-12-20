@@ -345,7 +345,8 @@ tick showed (the target at rest) and drive nothing. `EvaluateEasing` results cha
 and collapse slide its rows as one block on `spring.spatial` (about 300 ms at 60 Hz instead of 320 ms),
 `Tree::DebugGetExpansionRecords` always returns an empty span, and before each `GetVisibleItem` call every field of the
 row record is back at its declared default: a model may set only the fields it uses, and must not rely on values from
-an earlier row.
+an earlier row. A `MenuBar` item highlight fades in and out and its pressed tint eases under `spring.micro` (about 220 ms)
+instead of changing at once; the highlighted item, its resting colours and the bar's callbacks are unchanged.
 
 ### Tab reorder
 

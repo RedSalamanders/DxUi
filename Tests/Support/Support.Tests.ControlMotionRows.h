@@ -199,6 +199,25 @@ template <bool Increase> DxUi::Control* MakeStepperButton(DxUi::Panel& parent)
     return Increase ? static_cast<DxUi::Control*>(&stepper->IncrementButton()) : static_cast<DxUi::Control*>(&stepper->DecrementButton());
 }
 
+// The MenuBar's rows (W5.4, third slice): one item under the scene's centre, whose menu the application opens (here: nothing).
+inline DxUi::Control* MakeCatalogMenuBar(DxUi::Panel& parent)
+{
+    auto* const bar = parent.AddChild<DxUi::MenuBar>();
+    bar->SetItems({DxUi::MenuBarItem{.text = L"Motion catalog menu item", .mnemonic = L'M', .enabled = true}});
+    bar->SetOnOpenItem([](size_t, POINT, bool) {});
+    return bar;
+}
+
+// The item's menu opens (the bar shows the item highlighted), then the bar's state is cleared (the highlight goes).
+inline void OpenMenuBarItem(Scene& scene, bool on)
+{
+    auto& bar = As<DxUi::MenuBar>(scene);
+    if (on)
+        static_cast<void>(bar.ActivateItem(scene.port->Controls(), 0u, true));
+    else
+        bar.ClearInteractionState();
+}
+
 // The Grid's rows (W5.4, second slice): one column whose header the row's change marks, over one text row. The model lives
 // for the whole program (the catalog builds a Grid per row and theme).
 class CatalogGridModel final : public DxUi::IGridModel
@@ -612,6 +631,12 @@ constexpr std::array kRows{
 },
         KeyboardModality,
         Focus},
+    // W5.4, the third slice: the MenuBar's item highlight under spring.micro (it snapped before). The pointer onto the item
+    // fades its highlight in (and away out); a press moves its tint from the hover fill to the pressed fill; the item whose menu
+    // opens shows the highlight, which the cleared state takes away.
+    Row{"MenuBar item hover", MotionToken::SpringMicro, MakeCatalogMenuBar, None, Hover},
+    Row{"MenuBar item press", MotionToken::SpringMicro, MakeCatalogMenuBar, FocusAndHover, Press},
+    Row{"MenuBar open item", MotionToken::SpringMicro, MakeCatalogMenuBar, None, OpenMenuBarItem},
     // W5.4, the second slice: the Grid's sort glyph cross-fades under spring.micro (it ran its own 140 ms linear fade before).
     Row{"Grid sort glyph", MotionToken::SpringMicro, MakeCatalogGrid, None, SortColumn, 1u, CatalogTheme::Light, 0u, true},
     // The scrollbars' track and thumb hot colour under spring.micro (a linear 140 ms transition of their own before): the pointer

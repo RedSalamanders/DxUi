@@ -3706,6 +3706,7 @@ public:
     [[nodiscard]] bool TryGetItemScreenRect(const ControlHost& host, size_t index, RECT& rectPx) const noexcept;
 
     void Paint(ControlHost& host) const override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     bool OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers) override;
     bool OnMouseLeave(ControlHost& host) override;
     bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
@@ -3721,6 +3722,9 @@ protected:
     void OnHostDpiChanged(ControlHost& host) noexcept override;
     void OnFocusChanged(ControlHost& host, bool focused) override;
     void OnCaptureLost(ControlHost& host) override;
+    // Nothing keeps moving on a hidden or disabled bar (W5.4): the item highlight lands.
+    void OnHidden() noexcept override;
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
     struct MenuBarLayoutCache
@@ -3754,7 +3758,21 @@ private:
     std::optional<size_t> _hoveredIndex;
     std::optional<size_t> _selectedIndex;
     std::optional<size_t> _pressedIndex;
+    // The item highlight the last change left (W5.4): the highlighted item (SIZE_MAX: none) and whether it shows pressed. A
+    // change moves the highlight from this look to the new one (SyncHighlightMotion).
+    size_t _highlightRestIndex           = (std::numeric_limits<size_t>::max)();
+    bool _highlightRestPressed           = false;
     bool _retainSelectedIndexOnFocusLost = false;
+    // Motion (W5.4): the item highlight under spring.micro, defined in src/Controls/DxUi.Controls.cpp. Allocated by the first
+    // change that moves on a host; released once every field rests.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    void SyncHighlightMotion() noexcept;
+    void LandHighlightMotion() noexcept;
     mutable MenuBarLayoutCache _menuBarLayoutCache;
     friend struct RetainedCacheAccess;
 };
