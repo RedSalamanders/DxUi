@@ -274,7 +274,9 @@ on every row; the content (`GetCellData`, `GetRowStyle`) of a row that is not Re
 fill, selection, hover and focus. A Pending row shows a placeholder bar in each cell once it has waited 150 ms, and its
 bars pulse slowly (20 small repaints of those rows a second while they show, none under reduced motion). A Failed row
 shows its failed-state text at once, across the row in the error colour (the row's own text when it is selected), and
-never pulses.
+never pulses. A row that is not Ready shows a hover change at once; a Ready row's hover fill fades in and out over about
+220 ms (none under reduced motion), and each frame of the fade reads the content of the fading rows again, as a repaint
+of those rows does.
 
 ```cpp
 class FileRows final : public DxUi::IGridModel, public DxUi::IGridRowAvailability

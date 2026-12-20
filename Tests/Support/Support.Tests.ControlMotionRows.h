@@ -338,6 +338,42 @@ inline void SortColumn(Scene& scene, bool on)
     As<DxUi::Grid>(scene).SetSortSpec({0u, on ? DxUi::SortDirection::Ascending : DxUi::SortDirection::None});
 }
 
+// The Grid's row hover (W5.4, third slice): the one text row with no header, so the body shows the row and, under it, part of
+// the body that holds no row.
+inline DxUi::Control* MakeCatalogRowGrid(DxUi::Panel& parent)
+{
+    auto* const grid = static_cast<DxUi::Grid*>(MakeCatalogGrid(parent));
+    grid->SetHeaderHeightDip(0.0f);
+    grid->SetRowHeightDip(20.0f);
+    return grid;
+}
+
+// The pointer on the row's cell (its fill fades in), then off the Grid (it fades out).
+inline void HoverGridRow(Scene& scene, bool on)
+{
+    if (! on)
+    {
+        Pointer(scene, DxUi::PointerAction::Leave);
+        return;
+    }
+    const std::optional<D2D1_RECT_F> cell = As<DxUi::Grid>(scene).GetVisibleCellRect(0u, 0u);
+    const D2D1_POINT_2F at                = cell ? D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f) : scene.centre;
+    static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
+}
+
+// The pointer moved off the row onto the body under it, over the Grid and over no row (the row's fill fades out), then back
+// onto the row (it fades in).
+inline void HoverGridRowAway(Scene& scene, bool on)
+{
+    if (! on)
+    {
+        HoverGridRow(scene, true);
+        return;
+    }
+    const D2D1_RECT_F bounds = scene.control->GetBounds();
+    static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, (bounds.left + bounds.right) * 0.5f, bounds.bottom - 4.0f}));
+}
+
 // The scrollbars' hot colour (W5.4, second slice): a Grid whose one column is wider than the scene, over the whole scene, and a
 // Tree with more rows than it shows. The change puts the pointer on the scrollbar's thumb (its track and its thumb warm: two
 // fields), then takes it away.
@@ -805,6 +841,18 @@ constexpr std::array kRows{
     // and a 1,400 ms cycle of their own before): the spinner in 16 steps of 125 ms, one tick per step, the marquee every frame.
     Row{"Grid busy header spinner", MotionToken::CurveLoop, MakeCatalogGrid, None, BusyHeader, 1u, CatalogTheme::Light, 0u, true, true, 16u},
     Row{"Grid indeterminate marquee", MotionToken::CurveLoop, MakeCatalogMarqueeGrid, None, IndeterminateMarquee, 1u, CatalogTheme::Light, 0u, true, true},
+    // The Grid's row hover fill under spring.micro (it snapped before): the pointer onto the row fades its fill in (and, leaving
+    // the Grid, out); the pointer off the row onto the body under it fades it out (and back on, in).
+    Row{"Grid row hover in", MotionToken::SpringMicro, MakeCatalogRowGrid, None, HoverGridRow, 1u, CatalogTheme::Light, 0u, true},
+    Row{"Grid row hover out",
+        MotionToken::SpringMicro,
+        MakeCatalogRowGrid,
+        [](Scene& scene) { HoverGridRow(scene, true); },
+        HoverGridRowAway,
+        1u,
+        CatalogTheme::Light,
+        0u,
+        true},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)

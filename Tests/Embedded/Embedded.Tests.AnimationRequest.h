@@ -278,9 +278,13 @@ inline void TestTooltipMarkWakesTheApplication()
         {DxUi::PointerAction::Move, (metrics.cellRect.left + metrics.cellRect.right) * 0.5f, (metrics.cellRect.top + metrics.cellRect.bottom) * 0.5f}));
     Check(host.HasTooltip() && host.GetTooltipText() == L"First row help", "the hovered Grid cell shows its tooltip");
     Hr(view.Prepare(320u, 200u), "prepare after the hover");
-    // The show fades the tooltip in under curve.fade (W5.4, 140 ms): its frames end within these turns.
-    for (size_t turn = 0u; turn < 16u && AnimationRequested(view.GetAnimationRequest()); ++turn)
+    // W5.4: the show fades the tooltip in under curve.fade (140 ms) and the hovered row's fill fades in (about 220 ms): their
+    // frames end within these turns, before the request rests.
+    for (size_t turn = 0u; turn < 32u && AnimationRequested(view.GetAnimationRequest()); ++turn)
+    {
         static_cast<void>(view.AdvanceAnimation(now += 16u));
+        Hr(view.Prepare(320u, 200u), "a frame of the hover's fade");
+    }
     Hr(view.Prepare(320u, 200u), "prepare before the row change");
     const DxUi::EmbeddedAnimationRequest before = view.GetAnimationRequest();
     const size_t wakes                          = scene.wakes.calls;

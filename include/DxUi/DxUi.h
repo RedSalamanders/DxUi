@@ -7285,6 +7285,9 @@ public:
     // The getter reads the drawn offset (past the range while the rubber band shows it).
     [[nodiscard]] double DebugGetVerticalScrollOffsetDip() const noexcept;
     [[nodiscard]] std::optional<size_t> DebugGetHoveredRow() const noexcept;
+    // W5.4: the rows whose hover fill moves, and a row's hover fill (by its stable id) on the host's animation clock while it moves.
+    [[nodiscard]] size_t DebugGetFadingHoverRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetHoverFillProgress(uint64_t rowId) const noexcept;
     void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     struct GridDebugTextLayoutStatistics
     {
@@ -7605,6 +7608,19 @@ private:
     bool UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
     void InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previousRow, std::optional<uint64_t> row) const;
+    // W5.4: the hover fill of the row left fades out and of the row entered fades in (spring.micro), each in a slot of the motion
+    // block with its stable row id (`previousId`, `id`); a row whose id is unknown shows its state at once, and `land` lands them all.
+    [[nodiscard]] bool HoverFillLandsAtOnce(const ControlHost& host) const noexcept;
+    [[nodiscard]] std::optional<uint64_t> FadingInHoverRowId() const noexcept;
+    void MoveHoverFill(ControlHost& host,
+                       std::optional<uint64_t> previousRow,
+                       std::optional<uint64_t> previousId,
+                       std::optional<uint64_t> row,
+                       std::optional<uint64_t> id,
+                       bool land);
+    // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
+    void LandHoverFills(ControlHost* host, bool fadingInOnly);
+    void RequestMotionTicks(ControlHost& host) const noexcept;
     [[nodiscard]] size_t GetModelColumnIndexForDisplayIndex(size_t displayIndex) const noexcept;
     [[nodiscard]] size_t ResolveHeaderReorderTargetDisplayIndex(float xDip) const noexcept;
     void MoveColumnToDisplayIndex(size_t columnIndex, size_t targetDisplayIndex) noexcept;
@@ -7880,8 +7896,9 @@ private:
     size_t _debugLastHeaderReorderRawTargetDisplayIndex        = 0u;
     size_t _debugLastHeaderReorderNormalizedTargetDisplayIndex = 0u;
     // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, the scrollbars'
-    // hot strengths (spring.micro) and the loop of the spinners and marquees (curve.loop), defined in src/Controls/DxUi.Grid.cpp.
-    // Allocated by the first change that moves on a host; released once every field rests.
+    // hot strengths (spring.micro), the loop of the spinners and marquees (curve.loop) and the rows' moving hover fills
+    // (spring.micro, a few slots), defined in src/Controls/DxUi.Grid.cpp. Allocated by the first change that moves on a host;
+    // released once every field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

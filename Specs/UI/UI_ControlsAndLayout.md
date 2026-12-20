@@ -417,6 +417,10 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     loop shows its still picture, as the `ProgressBar`'s indeterminate segment rests: a spinner its first glyph and a
     marquee its band centred on its track (under reduced motion the band was not drawn before). The rows' allocation
     clause is checked in Release only, as the sort glyph's.
+  - `Grid` row hover fill: `spring.micro`, rows of the catalog ("Grid row hover in", "Grid row hover out"). The row that
+    gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the `Grid`'s
+    motion block with its stable row id; it snapped before. The rows' allocation clause is checked in Release only, as
+    the sort glyph's. The rules are in "Grid data caches".
   - `Tree` row hover fill: `spring.micro`, rows of the catalog ("Tree row hover in", "Tree row hover out"). The row
     that gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the
     `Tree`'s motion block with its item; it snapped before. The rules are in "Tree row hover".
@@ -2242,6 +2246,37 @@ Grid or of its viewport is a region paint, so none takes an animated cell out of
 visible cells only when no paint or tick has found the answer yet. A whole paint
 starts a text generation, sweeps and counts the animated cells as before. The frame verifier's reference paint and its
 repaint of a differing frame do none of this bookkeeping, whatever they cover.
+
+The row hover moves (W5.4, `spring.micro`, about 220 ms): the row that gains the hover fades its hover look in and the row
+that loses it fades it out, each a progress from 0 to 1 in one of four slots of the Grid's motion block with the row's
+stable id (`GetStableRowId`, the row's index for a model that does not override it), never its index. Four slots hold the
+row entered and about three rows still fading out when the pointer enters a new row every few frames; a change that finds
+them busy lands the fill nearest its landing, which repaints its row once, so the block never grows and a frame allocates
+nothing. A row the pointer returns to continues from the fill it shows, with its velocity. Only the row's fill moves, in
+the standard look (the fill blended toward `hoverFill`) and in the folder view (`hoverFill` over a row with no tone), and
+so do the colours drawn from that fill on a row that is not selected: a marquee's track and a swatch's border and
+translucent fill; the text, icons, badges, checkboxes, separators and focus ring keep their resting colours, as none of
+them follows the hover outside rainbow mode. A selected row shows its selection: a fade under it goes on unseen and lands
+at its time, and a row unselected while its fill moves shows the fill of that instant and goes on. In rainbow mode, where
+a rainbow row's text follows its fill, the hover lands at once; in High Contrast the fill fades as elsewhere, a hover look
+and not the focus ring or the focus tint ("In High Contrast the focus ring and the focus tint do not fade"). The change
+lands at once under reduced motion, before the first paint, without a host, on a Grid disabled or hidden, and while the
+host resets its interaction state, with one landing per row whose hover changed. A row entered that is not Ready (pending
+or failed) or whose hovered cell does not resolve shows its hover at once, and so does a row left that is not Ready: no
+fade reads its cells. What the move asks the model is unchanged in cells (the hovered cell's own query); it learns a row's
+id by `GetStableRowId`, which reads no cell: the row entered's, and the row left's unless it is the row whose fill fades
+in (a row left is asked `GetRowRun` first when the model reports row states). An application's model is asked for the
+cells of a hovered row at each frame of its fade, as a scroll asks for the rows in view at each frame: each frame repaints
+the rows of the moving fills alone, as a hover change does, the landing frame included, and asks the model for those rows'
+cells alone, then asks no tick. A fill asks for frames only while the last paint drew it; one the last paint did not draw
+(its row out of view, selected, or moved away) asks one tick at its settle, which lands it unseen. A scroll keeps each
+fade with its row id; a change the model publishes (`NotifyDataChanged`: a sort, a filter, an insert, a reorder) lands the
+fill fading in, since the hovered row keeps its index, and the fills fading out go on with their ids on the rows the next
+paint finds them on; a group collapsed or expanded, a touch pan and a new model land the fill fading in with the hover
+they clear (a new model lands them all). At rest the Grid holds no byte more: the slots live in the motion block, which
+goes once every field rests. On a Grid of 1280x720 (four columns, rows of 20 DIP), a move from one row to the next
+repaints 50,720 pixels and asks for 8 cells on each of 16 frames over 250 ms (811,520 pixels and 128 cells in all) where
+it did so once; the move itself asks for the hovered cell, as before.
 
 The header draws in this order: its fill, then each column header's fill, separator and title, then the line along its
 bottom edge (the Grid surface's header border, one hairline of the Grid's hairline width at the header's snapped bottom
