@@ -2495,7 +2495,7 @@ void Control::DeclareHitTestReported() noexcept
 // host cannot see, so it is reported only when its own constructor declares so. A new library control class is added here.
 bool Control::IsHitTestReported() const noexcept
 {
-    static const std::array<const std::type_info*, 35u> kLibraryTypes{
+    static const std::array<const std::type_info*, 36u> kLibraryTypes{
         &typeid(Panel),       &typeid(PageHost),      &typeid(CardPanel),       &typeid(Label),          &typeid(Separator),
         &typeid(Button),      &typeid(Toggle),        &typeid(Checkbox),        &typeid(RadioButton),    &typeid(RadioButtons),
         &typeid(ProgressBar), &typeid(PageIndicator), &typeid(ThroughputGraph), &typeid(Slider),         &typeid(Toolbar),
@@ -2503,6 +2503,7 @@ bool Control::IsHitTestReported() const noexcept
         &typeid(ComboBox),    &typeid(TagPicker),     &typeid(StatusStrip),     &typeid(PopupLayer),     &typeid(StackPanel),
         &typeid(FormField),   &typeid(FormPanel),     &typeid(FlexPanel),       &typeid(ScrollPanel),    &typeid(TooltipLayer),
         &typeid(Tree),        &typeid(Grid),          &typeid(Splitter),        &typeid(NumericStepper), &typeid(ColorPicker),
+        &typeid(Expander),
     };
     const std::type_info& type = typeid(*this);
     return std::ranges::any_of(kLibraryTypes, [&type](const std::type_info* library) noexcept { return *library == type; }) || IsDeclaredHitType(type);
@@ -2530,7 +2531,7 @@ bool g_paintRegionsEnabled       = true;
 // The library's own classes, whose painted extent the library declares (the hit-test list: the same classes).
 [[nodiscard]] bool IsLibraryControlType(const std::type_info& type) noexcept
 {
-    static const std::array<const std::type_info*, 35u> kLibraryTypes{
+    static const std::array<const std::type_info*, 36u> kLibraryTypes{
         &typeid(Panel),       &typeid(PageHost),      &typeid(CardPanel),       &typeid(Label),          &typeid(Separator),
         &typeid(Button),      &typeid(Toggle),        &typeid(Checkbox),        &typeid(RadioButton),    &typeid(RadioButtons),
         &typeid(ProgressBar), &typeid(PageIndicator), &typeid(ThroughputGraph), &typeid(Slider),         &typeid(Toolbar),
@@ -2538,6 +2539,7 @@ bool g_paintRegionsEnabled       = true;
         &typeid(ComboBox),    &typeid(TagPicker),     &typeid(StatusStrip),     &typeid(PopupLayer),     &typeid(StackPanel),
         &typeid(FormField),   &typeid(FormPanel),     &typeid(FlexPanel),       &typeid(ScrollPanel),    &typeid(TooltipLayer),
         &typeid(Tree),        &typeid(Grid),          &typeid(Splitter),        &typeid(NumericStepper), &typeid(ColorPicker),
+        &typeid(Expander),
     };
     return std::ranges::any_of(kLibraryTypes, [&type](const std::type_info* library) noexcept { return *library == type; });
 }

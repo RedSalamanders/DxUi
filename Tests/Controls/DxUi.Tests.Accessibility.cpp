@@ -10425,6 +10425,163 @@ void TestTreeExpansionReachesAClientSubscribedToTheWindow()
     hear(false);
 }
 
+// The Expander (W5.15) on a window host: a section header that the user toggles with a click, Enter or Space; the Tab order
+// skips its content while it is collapsed; focus in the content moves to the header when it collapses. The header is a group
+// named from its title, with ExpandCollapse alone: a client sees the state change from its element, and the content as its
+// child only while expanded.
+struct ExpanderWindow
+{
+    AttachedHostWindow window;
+    DxUi::Expander* expander = nullptr;
+    DxUi::Button* inside     = nullptr;
+    DxUi::Button* after      = nullptr;
+    std::vector<bool> changes;
+
+    ExpanderWindow()
+    {
+        auto root = std::make_unique<DxUi::Panel>();
+        expander  = root->AddChild<DxUi::Expander>(L"Advanced options");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip));
+        RequireSucceeded(expander->SetContentHeight(80.0f), "expander content height");
+        auto* const content = expander->SetContent<DxUi::Panel>();
+        inside              = content->AddChild<DxUi::Button>(L"Inside the section");
+        inside->SetBounds(D2D1::RectF(12.0f, 48.0f, 200.0f, 80.0f));
+        after = root->AddChild<DxUi::Button>(L"After the section");
+        after->SetBounds(D2D1::RectF(0.0f, 140.0f, 200.0f, 172.0f));
+        expander->SetOnExpandedChanged([this](bool expanded) { changes.push_back(expanded); });
+        window.Host().SetRoot(std::move(root));
+        window.PumpMessages(50);
+    }
+    ExpanderWindow(const ExpanderWindow&)            = delete;
+    ExpanderWindow& operator=(const ExpanderWindow&) = delete;
+    ExpanderWindow(ExpanderWindow&&)                 = delete;
+    ExpanderWindow& operator=(ExpanderWindow&&)      = delete;
+    ~ExpanderWindow()                                = default;
+    void Message(UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        bool handled = false;
+        static_cast<void>(window.Host().HandleMessage(window.Hwnd(), message, wParam, lParam, handled));
+    }
+};
+
+void TestExpanderPointerKeyboardAndFocus()
+{
+    using namespace DxUi;
+    ExpanderWindow test;
+    Expander* const expander = test.expander;
+    // Pointer: a press and release on the header toggles it, and calls the changed callback with the new state.
+    test.Message(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+    Require(expander->IsExpanded() && test.changes == std::vector<bool>{true}, "a click on the header expands the section and reports it");
+    Require(test.window.Host().GetFocusControl() == expander, "the click focuses the header");
+    // A release outside the header does not toggle.
+    test.Message(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_LBUTTONUP, 0, MAKELPARAM(10, 300));
+    Require(expander->IsExpanded() && test.changes.size() == 1u, "a press released outside the header toggles nothing");
+    // Tab from the header reaches the content while expanded.
+    test.Message(WM_KEYDOWN, VK_TAB, 0);
+    Require(test.window.Host().GetFocusControl() == test.inside, "Tab from the expanded header reaches its content");
+    // Focus in the content moves to the header when the section collapses.
+    expander->SetExpanded(false);
+    Require(test.window.Host().GetFocusControl() == expander, "focused content collapsing moves the focus to the header");
+    // Tab order skips the collapsed content.
+    test.Message(WM_KEYDOWN, VK_TAB, 0);
+    Require(test.window.Host().GetFocusControl() == test.after, "Tab from the collapsed header skips its content");
+    test.window.Host().SetFocusControl(expander, false);
+    // Keyboard: Enter toggles at once, Space at its release.
+    test.Message(WM_KEYDOWN, VK_RETURN, 0);
+    Require(expander->IsExpanded() && test.changes.size() == 2u && test.changes.back(), "Enter expands the focused header");
+    test.Message(WM_KEYDOWN, VK_SPACE, 0);
+    Require(expander->IsExpanded(), "Space toggles nothing while held");
+    test.Message(WM_KEYUP, VK_SPACE, 0);
+    Require(! expander->IsExpanded() && test.changes.size() == 3u && ! test.changes.back(), "Space toggles at its release");
+    // A disabled section takes no toggle.
+    expander->SetEnabled(false);
+    Require(! expander->RequestExpanded(test.window.Host(), true) && ! expander->IsExpanded(), "a disabled section refuses a toggle");
+    expander->SetEnabled(true);
+    // The hit test finds the header, never the collapsed content.
+    Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 60.0f)) != test.inside, "the collapsed content takes no input");
+    test.window.PumpMessages(50);
+}
+
+void TestExpanderUiaStateAndEvents()
+{
+    using namespace DxUi;
+    ExpanderWindow test;
+    UiaTest::Subscription subscription;
+    subscription.properties = {UIA_ExpandCollapseExpandCollapseStatePropertyId};
+    subscription.structure  = true;
+    SingleControlClient walk(test.window, std::move(subscription));
+    const auto header = [&]() -> UiaTest::ElementId
+    {
+        for (const UiaTest::ElementId element : walk.client.Children(walk.root))
+        {
+            if (walk.Name(element) == L"Advanced options")
+                return element;
+        }
+        return 0u;
+    };
+    const UiaTest::ElementId element = header();
+    walk.Expect(element != 0u, "the client finds the section header by its title");
+    walk.Expect(walk.client.Describe(element).controlType == UIA_GroupControlTypeId, "the header is a group");
+    // The tree is flat below the window: the content's elements follow the header's while the section is expanded.
+    const auto contentListed = [&]
+    {
+        const auto names = walk.Names(walk.client.Children(walk.root));
+        return std::ranges::find(names, std::wstring(L"Inside the section")) != names.end();
+    };
+    walk.Expect(! contentListed(), "the collapsed content has no element");
+    const auto hear = [&](bool expanded)
+    {
+        static_cast<void>(walk.client.WaitOutTheStream());
+        const size_t mark   = walk.client.Mark();
+        const auto heardAll = [&]
+        {
+            const auto events = walk.client.DistinctSince(mark);
+            return std::ranges::any_of(events,
+                                       [&](const UiaTest::HeardEvent& heard)
+            {
+                return heard.kind == UiaTest::EventKind::Property && heard.id == UIA_ExpandCollapseExpandCollapseStatePropertyId &&
+                       heard.controlType == UIA_GroupControlTypeId && heard.name == L"Advanced options" &&
+                       heard.value == std::to_wstring(expanded ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed);
+            });
+        };
+        static_cast<void>(test.expander->RequestExpanded(test.window.Host(), expanded));
+        walk.Expect(walk.client.WaitUntil(UiaTest::Client::kNotificationDeadlineMs, heardAll),
+                    expanded ? "the client hears the section expand" : "the client hears the section collapse");
+    };
+    hear(true);
+    walk.Expect(header() != 0u && contentListed(), "the expanded content has its elements");
+    hear(false);
+    walk.Expect(header() != 0u && ! contentListed(), "the collapsed content leaves the tree");
+
+    // The provider: ExpandCollapse alone, idempotent, refused while disabled.
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(CreateWindowHostAccessibilityProvider(test.window.Hwnd()));
+    Require(rootProvider != nullptr, "the section's root provider exists");
+    auto provider = GetProviderAtDipPoint(test.window.Hwnd(), test.window.Host(), *rootProvider.get(), 20.0f, 20.0f, "the section header by point");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+    RequireSucceeded(provider.query_to(simple.put()), "the header's simple provider");
+    wil::com_ptr_nothrow<IUnknown> pattern, invoke;
+    RequireSucceeded(simple->GetPatternProvider(UIA_ExpandCollapsePatternId, pattern.put()), "ExpandCollapse lookup");
+    RequireSucceeded(simple->GetPatternProvider(UIA_InvokePatternId, invoke.put()), "Invoke lookup");
+    Require(pattern != nullptr && invoke == nullptr, "the header exposes ExpandCollapse only");
+    wil::com_ptr_nothrow<IExpandCollapseProvider> expand;
+    RequireSucceeded(pattern.query_to(expand.put()), "the ExpandCollapse interface");
+    const size_t before = test.changes.size();
+    RequireSucceeded(expand->Expand(), "Expand");
+    RequireSucceeded(expand->Expand(), "a repeated Expand");
+    Require(test.expander->IsExpanded() && test.changes.size() == before + 1u, "a repeated Expand toggles once");
+    test.expander->SetEnabled(false);
+    Require(expand->Collapse() == UIA_E_ELEMENTNOTENABLED && test.expander->IsExpanded(), "a disabled section refuses Collapse");
+    test.expander->SetEnabled(true);
+    // Caller-acknowledged mode: the request reaches the application, which refuses it.
+    test.expander->SetCallerAcknowledged(true);
+    RequireSucceeded(expand->Collapse(), "Collapse in the acknowledged mode");
+    Require(test.expander->IsExpanded() && test.changes.size() == before + 2u && ! test.changes.back(),
+            "in the acknowledged mode the request is reported and the state stays until the application sets it");
+}
+
 // A tree whose rows come from a prepared source says the same when its focused item expands or collapses. The diff never
 // traverses a prepared source, so it reads the focused item from both sources; such a tree raised the structure change
 // alone.
@@ -13299,6 +13456,8 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestTreeBesideAnotherControlItemEventsReachAClientSubscribedToTheWindow);
     DXUI_RUN_TEST(TestTreeBadgeStatusUpdatesReachSubscribedClientWithoutStructureChange);
     DXUI_RUN_TEST(TestTreeExpansionReachesAClientSubscribedToTheWindow);
+    DXUI_RUN_TEST(TestExpanderPointerKeyboardAndFocus);
+    DXUI_RUN_TEST(TestExpanderUiaStateAndEvents);
     DXUI_RUN_TEST(TestPreparedTreeExpansionOfTheFocusedItemReachesAClient);
     DXUI_RUN_TEST(TestAccessibilityRadioButtonsAreSelectionItems);
     DXUI_RUN_TEST(TestAccessibilityRadioButtonsAsCollapsedRoot);

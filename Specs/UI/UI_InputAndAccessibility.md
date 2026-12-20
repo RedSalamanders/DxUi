@@ -1066,6 +1066,14 @@ providers. Native and embedded lifetime/acknowledgement tests qualify this imple
 [final native receipts](../../Measurements/LocalizedAdaptiveLayout/2026-09-20/native-ci-main-78b3/README.md)
 for all six x64/ARM64 configurations. ARM64 Menu foreground capability skips remain explicit.
 
+The `Expander` (W5.15) header is a Group element named from its title that exposes ExpandCollapse only (no Invoke).
+Expand and Collapse go through the same request path as a click: idempotent against the current state, refused with
+`UIA_E_ELEMENTNOTENABLED` while disabled (or when the request is not accepted), and in the caller-acknowledged mode they
+report the request and change nothing until the application sets the state. A state change raises the
+ExpandCollapseState property change. The library's tree is flat below the window: the content's elements follow the
+header's element while expanded and leave the tree at the toggle (a whole publication follows, as for a structure change);
+focus inside a content that collapses moves to the header first.
+
 A RadioButton is a RadioButton element with SelectionItem, selected while it is checked, and no Invoke. Select chooses
 it as its mnemonic does, focus included. RemoveFromSelection of the chosen one, and AddToSelection while its group holds
 another choice, return `UIA_E_INVALIDOPERATION`. A RadioButtons group is a Group element with single,

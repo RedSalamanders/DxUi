@@ -38,7 +38,8 @@ enum class ControlKind : uint8_t
     FlexPanel,
     FormField,
     FormPanel,
-    RichTextEditor
+    RichTextEditor,
+    Expander
 };
 struct ControlDescriptor
 {

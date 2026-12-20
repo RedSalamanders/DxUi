@@ -1512,7 +1512,7 @@ separate work as recorded in capabilities.json.
 The public API exposes Panel, PageHost, CardPanel, Separator, Label, Button, Toggle, Checkbox, RadioButton, RadioButtons,
 ProgressBar, PageIndicator, ThroughputGraph, Slider, Toolbar, MenuBar, TabControl, ColorSwatch, TextField, ComboBox, TagPicker,
 StatusStrip, PopupLayer, StackPanel, ScrollPanel, TooltipLayer, Tree, Grid, Splitter, NumericStepper, ColorPicker,
-FlexPanel, FormField, FormPanel and RichTextEditor.
+FlexPanel, FormField, FormPanel, RichTextEditor and Expander.
 GetControlCatalog returns immutable
 descriptors; CreateControl constructs the selected kind and returns E_INVALIDARG for unknown kinds, leaving the
 existing result intact on failure. Controls with models are configured by the caller; the factory does not invent
@@ -1622,6 +1622,37 @@ Consumers name it with `SetAccessibleName`. The persisted position is consumer s
 callback. That bounds revision keeps the drag while the splitter stays in the tree and it and its ancestors stay
 enabled and visible
 ([`Rendering_EmbeddedD3D11.md`](../Rendering/Rendering_EmbeddedD3D11.md)).
+
+### Expander
+
+`Expander` (W5.15) is a section header that reveals and hides one content child. The Expander is the header itself: a
+focusable row of `kHeaderHeightDip` (40 DIP) with the title (leading), an optional leading icon, an optional trailing
+summary (at most 40 % of the width, trimmed) and the disclosure chevron (`DrawDisclosureChevron`, at the trailing end,
+mirrored in right-to-left flow), drawn with the subtle Button rules (hover, press, focus ring; High Contrast system
+colours). `SetContent<T>` replaces its one content child, which it owns like a Panel child and places below the header,
+the width of the Expander and `SetContentHeight` high (or its measured height when none is set). `GetLayoutHeight` is the
+header plus, while expanded, the content; a measured parent (FlexPanel, FormPanel) asks it, and an application that lays
+out a StackPanel gives the stack that height from the changed callback and lays it out again.
+
+The state changes at the toggle and the layout commits once to it: `IsExpanded`, the measured height, the hit test, the
+logical children (the Tab order and native text input), the UI Automation state and tree. Only the picture moves: one
+reveal progress on `spring.spatial` clips the content to the height it shows and fades it by the same progress, and turns
+the chevron; the siblings below glide through a parent whose layout transition is on (W5.5), so no layout runs during the
+motion. A reversal continues from what is shown, with its velocity. A content height changed during the reveal lands on
+the new height (the reveal is a progress of the content's height). While a collapse moves, the content is painted
+(clipped, fading) but is already out of navigation, input and UI Automation; once it lands the Expander hides the content
+(`SetVisible(false)`: the Expander owns its content's visibility), so collapsed content is not measured, arranged,
+ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion, a disabled or hidden
+Expander and one not yet painted land at once. The reveal moves in High Contrast too; the focus ring lands at once there.
+
+A click on the header (press and release in it), Enter (at the key press) and Space (at its release) toggle. Focus inside
+a content that collapses moves to the header first. `SetExpanded` changes the state and does not call back;
+`RequestExpanded` is the user's path (pointer, keys, UI Automation): a disabled or hidden Expander refuses it; in the
+default mode it toggles and then calls `SetOnExpandedChanged` with the new state; in the caller-acknowledged mode
+(`SetCallerAcknowledged(true)`, as the disclosure Button's contract) it calls back with the requested state and changes
+nothing until the application calls `SetExpanded`, so a refused toggle leaves no motion start. UI Automation exposes the
+header as a Group named from its title with ExpandCollapse only (no Invoke); see `UI_InputAndAccessibility.md`. A group
+that keeps only one section open is not part of the control.
 
 ### Numeric stepper
 

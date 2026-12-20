@@ -2499,6 +2499,7 @@ enum class AccessibilityControlKind : uint8_t
     Tree,
     Grid,
     Splitter,
+    Expander,
 };
 // A storage-free member of a library control class whose constructor is defaulted or defined elsewhere, which records that
 // class's kind when the object is built (after its bases, so a derived class's kind wins).
@@ -6037,6 +6038,145 @@ private:
     uint64_t _layoutRevision          = 0u;
     D2D1_SIZE_F _contentSize{};
     bool _layoutOverflow = false;
+};
+#pragma warning(pop)
+
+// A collapsible section (UI_ControlsAndLayout.md, "Expander"): a header row (title, optional leading icon, optional trailing
+// summary, the disclosure chevron) above one content child. The Expander itself is the header: focusable, toggled by a click
+// on the header, Enter or Space, and exposed to UI Automation as a group with ExpandCollapse alone, named from its title,
+// whose children are the content while it is expanded. The state changes at the toggle: the Expander's measured height is
+// final at once (its header, plus the content's height when expanded) and the content leaves or joins navigation, input and
+// UI Automation then; only the picture moves: the content is revealed or hidden by a clip and an opacity on spring.spatial,
+// and the chevron turns with it. A collapsed content that has landed is hidden (the Expander owns its visibility): it is not
+// measured, arranged, ticked, painted, hit, focused or in UI Automation. Collapsing moves the focus from the content to the
+// header. The application lays the Expander out again in its changed callback, or a panel measures it; siblings below glide
+// only in a panel whose layout transition is on (StackPanel, FlexPanel, FormPanel::SetLayoutTransitionEnabled), and move at
+// once otherwise.
+// Existing identity/RAII/reference traits intentionally delete these implicit operations.
+// Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class Expander final : public Panel
+{
+public:
+    static constexpr float kHeaderHeightDip = 40.0f;
+
+    explicit Expander(std::wstring title = {});
+
+    // Replaces the content (the previous one is destroyed) with a new child the Expander owns as a Panel owns a child, and
+    // returns it (null on failure). A content added while collapsed is hidden at once.
+    template <typename TControl, typename... TArgs> TControl* SetContent(TArgs&&... args)
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        ClearChildren();
+        if (lifetime.expired())
+            return nullptr;
+        TControl* const content = Panel::AddChild<TControl>(std::forward<TArgs>(args)...);
+        if (content && ! lifetime.expired())
+            AdoptContent();
+        return content;
+    }
+    [[nodiscard]] Control* GetContent() noexcept;
+    [[nodiscard]] const Control* GetContent() const noexcept;
+
+    void SetTitle(std::wstring title);
+    [[nodiscard]] std::wstring_view GetTitle() const noexcept;
+    // A Fluent glyph drawn before the title; empty for none.
+    void SetLeadingIcon(std::wstring glyph);
+    [[nodiscard]] std::wstring_view GetLeadingIcon() const noexcept;
+    // Subdued text at the header's trailing side, before the chevron; empty for none.
+    void SetSummary(std::wstring summary);
+    [[nodiscard]] std::wstring_view GetSummary() const noexcept;
+    // The content's height. Without one (the default) the content is measured when the Expander is measured; a content that
+    // does not measure itself then takes 0. A finite height of 0 or more is kept; another value is refused (E_INVALIDARG).
+    [[nodiscard]] HRESULT SetContentHeight(std::optional<float> heightDip) noexcept;
+    [[nodiscard]] std::optional<float> GetContentHeight() const noexcept;
+    // The height of the final state: the header, plus the content's height when expanded (the measured height when no height
+    // was set). What an application gives a StackPanel for this child in its changed callback.
+    [[nodiscard]] float GetLayoutHeight() const noexcept;
+
+    // The application's state: changes it, and moves the picture there (at once under reduced motion, before the first paint,
+    // on a hidden or disabled Expander or without a host). It calls no callback.
+    void SetExpanded(bool expanded) noexcept;
+    [[nodiscard]] bool IsExpanded() const noexcept;
+    // Caller-acknowledged mode (the disclosure contract): a toggle by the user or UI Automation calls the changed callback with
+    // the state asked for and changes nothing; the application calls SetExpanded to accept it. Off by default: the Expander
+    // changes its state itself, then calls the callback with the new state.
+    void SetCallerAcknowledged(bool acknowledged) noexcept;
+    [[nodiscard]] bool IsCallerAcknowledged() const noexcept;
+    void SetOnExpandedChanged(std::function<void(bool expanded)> onExpandedChanged);
+    // A toggle as the user asks it (a click, Enter, Space, UI Automation Expand or Collapse): refused (false) on a disabled or
+    // hidden Expander; a request for the current state does nothing and returns true.
+    bool RequestExpanded(ControlHost& host, bool expanded);
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The reveal progress at the host's clock (0 collapsed, 1 expanded) and whether it moves.
+    [[nodiscard]] float DebugGetRevealProgress(const ControlHost& host) const noexcept;
+    [[nodiscard]] bool DebugIsRevealMoving() const noexcept;
+#endif
+
+    void Paint(ControlHost& host) const override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
+    bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
+    bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
+    bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
+    bool OnKeyUp(ControlHost& host, UINT virtualKey, UINT modifiers) override;
+    // The content while expanded; none while collapsed (it leaves navigation and UI Automation at the toggle).
+    [[nodiscard]] size_t GetLogicalChildCount() const noexcept override;
+    [[nodiscard]] Control* GetLogicalChild(size_t index) noexcept override;
+    [[nodiscard]] const Control* GetLogicalChild(size_t index) const noexcept override;
+
+protected:
+    [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
+    [[nodiscard]] Control* HitTest(D2D1_POINT_2F point) override;
+    [[nodiscard]] const Control* HitTest(D2D1_POINT_2F point) const override;
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnBoundsChanged() noexcept override;
+    void OnHidden() noexcept override;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
+    void OnCaptureLost(ControlHost& host) override;
+
+private:
+    using Panel::AddChild; // the content is set with SetContent
+    // Motion (W5.15): the header's hover and focus ring on spring.micro, as a Button's; the reveal (clip, opacity and chevron) on
+    // spring.spatial. Allocated by the first change that moves on a host, released by the Tick that lands the last field.
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Focus,
+        Reveal,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    void AdoptContent() noexcept;
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    void MoveMotion(MotionField field, bool on) noexcept;
+    void LandMotion() noexcept;
+    // Hides the content once its hide has landed, shows it while it is expanded or moving.
+    void SyncContentVisibility() noexcept;
+    void ArrangeContent() noexcept;
+    [[nodiscard]] D2D1_RECT_F HeaderRect() const noexcept;
+    [[nodiscard]] float ContentHeight() const noexcept;
+    [[nodiscard]] bool ContentHoldsFocus(const ControlHost& host) const noexcept;
+
+    std::wstring _title;
+    std::wstring _leadingIcon;
+    std::wstring _summary;
+    std::shared_ptr<const std::function<void(bool)>> _onExpandedChanged;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    std::optional<float> _contentHeightDip;
+    mutable float _measuredContentHeightDip = 0.0f;
+    bool _expanded                          = false;
+    bool _callerAcknowledged                = false;
+    bool _pressed                           = false;
+    bool _spacePressed                      = false;
+    uint8_t _motionRest                     = 0u; // bit per MotionField, its target
 };
 #pragma warning(pop)
 

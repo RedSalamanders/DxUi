@@ -718,6 +718,19 @@ constexpr std::array kRows{
     Row{"MenuBar item hover", MotionToken::SpringMicro, MakeCatalogMenuBar, None, Hover},
     Row{"MenuBar item press", MotionToken::SpringMicro, MakeCatalogMenuBar, FocusAndHover, Press},
     Row{"MenuBar open item", MotionToken::SpringMicro, MakeCatalogMenuBar, None, OpenMenuBarItem},
+    // W5.15: the Expander's reveal under spring.spatial (one field: its chevron turns with it, and a content's clip and fade
+    // follow it), and its header's hover under spring.micro. The row's Expander has no content (the catalog's bounds hold
+    // only its header), so the reveal draws the chevron alone.
+    Row{"Expander reveal",
+        MotionToken::SpringSpatial,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Expander>(L"Section"); },
+        None,
+        [](Scene& scene, bool on) { As<DxUi::Expander>(scene).SetExpanded(on); }},
+    Row{"Expander hover",
+        MotionToken::SpringMicro,
+        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Expander>(L"Section"); },
+        None,
+        Hover},
     // W5.4, the second slice: the Grid's sort glyph cross-fades under spring.micro (it ran its own 140 ms linear fade before).
     Row{"Grid sort glyph", MotionToken::SpringMicro, MakeCatalogGrid, None, SortColumn, 1u, CatalogTheme::Light, 0u, true},
     // The scrollbars' track and thumb hot colour under spring.micro (a linear 140 ms transition of their own before): the pointer

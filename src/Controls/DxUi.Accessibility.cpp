@@ -772,6 +772,7 @@ DXUI_ACCESSIBILITY_KIND_RANGE(ScrollPanel, ScrollPanel, ScrollPanel)
 DXUI_ACCESSIBILITY_KIND_RANGE(Tree, Tree, Tree)
 DXUI_ACCESSIBILITY_KIND_RANGE(Grid, Grid, Grid)
 DXUI_ACCESSIBILITY_KIND_RANGE(Splitter, Splitter, Splitter)
+DXUI_ACCESSIBILITY_KIND_RANGE(Expander, Expander, Expander)
 #undef DXUI_ACCESSIBILITY_KIND_RANGE
 
 // `control` as a T when it is one (a T or a class derived from it), else null: what dynamic_cast answers, from the kind its
@@ -3803,7 +3804,8 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
            AccessibilityAs<TextField>(control) != nullptr || AccessibilityAs<ComboBox>(control) != nullptr || AccessibilityAs<Tree>(control) != nullptr ||
            AccessibilityAs<Grid>(control) != nullptr || AccessibilityAs<Slider>(control) != nullptr || AccessibilityAs<ProgressBar>(control) != nullptr ||
            AccessibilityAs<ThroughputGraph>(control) != nullptr || AccessibilityAs<ColorSwatch>(control) != nullptr ||
-           AccessibilityAs<Splitter>(control) != nullptr || AccessibilityAs<TabControl>(control) != nullptr || IsPagedPageIndicator(control);
+           AccessibilityAs<Splitter>(control) != nullptr || AccessibilityAs<TabControl>(control) != nullptr || AccessibilityAs<Expander>(control) != nullptr ||
+           IsPagedPageIndicator(control);
 }
 
 [[nodiscard]] bool FindFirstSemanticControl(const Control* current, const ControlPath& basePath, ControlPath& outPath) noexcept
@@ -4739,6 +4741,10 @@ bool FillAccessibilityControlRecord(ControlHost& host,
         if (const auto* button = AccessibilityAs<Button>(current))
         {
             record.controlDisclosureExpanded = button->GetDisclosureExpanded();
+        }
+        else if (const auto* expander = AccessibilityAs<Expander>(current))
+        {
+            record.controlDisclosureExpanded = expander->IsExpanded();
         }
         record.controlSupportsValue      = SupportsValuePattern(current);
         record.controlSupportsText       = SupportsTextPattern(current);
@@ -6602,6 +6608,8 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
         if (const auto header = ControlModelQueryAccess::RadioGroupHeader(*group); ! header.empty())
             return header;
     }
+    if (const auto* expander = AccessibilityAs<Expander>(control))
+        return expander->GetTitle();
     if (const auto* toggle = AccessibilityAs<Toggle>(control))
     {
         if (const std::wstring_view labelText = FindLabelText(build, root, toggle); ! labelText.empty())
@@ -7715,6 +7723,11 @@ struct TextRangeSpanMoveResult
     }
     if (AccessibilityAs<RadioButtons>(control) != nullptr)
     {
+        return UIA_GroupControlTypeId;
+    }
+    if (AccessibilityAs<Expander>(control) != nullptr)
+    {
+        // A collapsible section (W5.15): a group with ExpandCollapse, as a WinUI Expander is; its children are its content.
         return UIA_GroupControlTypeId;
     }
     if (AccessibilityAs<Toggle>(control) != nullptr || AccessibilityAs<Button>(control) != nullptr)
@@ -15358,6 +15371,22 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
         return result;
     if (_kind == AccessibilityFragmentKind::Control || _kind == AccessibilityFragmentKind::Root)
     {
+        if (Expander* const expander = AccessibilityAs<Expander>(ResolveMutableControl()))
+        {
+            ControlHost* const host = ResolveHost();
+            if (! host)
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            if (! expander->IsEnabled())
+                return UIA_E_ELEMENTNOTENABLED;
+            if (expander->IsExpanded() == expanded)
+                return S_OK;
+            // As Invoke: the snapshot lock is released; the request may run the application's callback, which may destroy the tree.
+            const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*expander);
+            const bool accepted               = expander->RequestExpanded(*host, expanded);
+            if (lifetime.expired() || ResolveHost() != host || ResolveMutableControl() != expander)
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            return accepted ? S_OK : static_cast<HRESULT>(UIA_E_ELEMENTNOTENABLED);
+        }
         ControlHost* host = nullptr;
         Button* button    = nullptr;
         std::weak_ptr<int> lifetime;

@@ -148,6 +148,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Support.Tests.RichSemanticGeometry.h"
 
 // After the Tree data path tests, whose allocation stacks it uses.
+#include "Embedded.Tests.Expander.h"
 #include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.TabReorderGlide.h"
 
@@ -2649,6 +2650,13 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "panel glide WARP device");
         return PanelGlideTests::Run(gpu, __wargv[2]);
     }
+    // Plan W5.15 alone: the Expander control, one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-expander")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "expander WARP device");
+        return ExpanderTests::Run(gpu, __wargv[2]);
+    }
     // Plan W5.5, the TabControl reorder glide alone: one test by name or "all" (WARP, no window).
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tab-reorder-glide")
     {
@@ -3038,6 +3046,7 @@ __declspec(noinline) static int RunFunctionalTests()
     SelectionMotionTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
     PanelGlideTests::RunAll(gpu);
+    ExpanderTests::RunAll(gpu);
     TabReorderGlideTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     CrispGeometryTests::RunAll(gpu);
@@ -3657,7 +3666,7 @@ __declspec(noinline) static int RunFunctionalTests()
         gpu.Bind();
         Check(a.Composite(gpu.context.get(), gpu.Viewport()) == S_OK, "catalog draws every concrete control without suppression");
     }
-    Check(DxUi::GetControlCatalog().size() == 35, "catalog contains all 35 controls");
+    Check(DxUi::GetControlCatalog().size() == 36, "catalog contains all 36 controls");
     b.Controls().SetRoot(std::make_unique<DxUi::Toggle>(L"Second view"));
     Hr(b.Prepare(320, 160, 144), "independent second layout");
     Check(a.GetStatistics().surfaceBytes != b.GetStatistics().surfaceBytes, "shared pool has independent surfaces");

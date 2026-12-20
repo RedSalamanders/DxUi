@@ -257,6 +257,7 @@
   "Tests/Embedded/Embedded.Tests.PreparedTreeAccessibilitySemantics.h",
   "Tests/Embedded/Embedded.Tests.RenderEffects.h",
   "Tests/Embedded/Embedded.Tests.PanelGlide.h",
+  "Tests/Embedded/Embedded.Tests.Expander.h",
   "Tests/Embedded/Embedded.Tests.RetainedTextLayouts.h",
   "Tests/Embedded/Embedded.Tests.PreparedTreeEvents.h",
   "Tests/Embedded/Embedded.Tests.PreparedTreeRootLifetime.h",
