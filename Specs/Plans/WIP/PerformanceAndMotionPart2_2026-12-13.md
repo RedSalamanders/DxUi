@@ -1310,11 +1310,35 @@ source file do not run at the same time.
           clear (`33eabdb3d`), prints 9,216,000 B for the minimized and for the hidden window. The test program
           stops at its first failure: the video memory tests registered after this one have never run on
           the RTX 5080.
-        - [ ] A worker is on it (launched on 20 December 2026): every video memory test alone on the RTX
-          5080; a probe that says what the minimized and the hidden window hold above the reference;
-          whether a trim WITH the clear leaves memory at every hide on this adapter as it did on the AMD
-          Radeon (reported, the library is not changed); the tests corrected to assert what holds on any
-          adapter; the RTX 5080's figures beside the AMD Radeon's in the texts.
+        - [x] Measured and corrected in the tests by a worker, on this branch since 20 December 2026
+          (`961fafcc0`; tests and texts only, the library is not changed). All on the NVIDIA GeForce RTX
+          5080, the FX13 window at 1920x1080:
+          - Each of the 26 video memory tests alone, in Release: three failed before, all for the same
+            262,144 B (the minimized window, the hidden window, the minimized window beside an
+            `EmbeddedHost`); the other 23 passed, the message orders test among them (3 runs of 3).
+          - The 262,144 B are Direct2D's cache: a clear made by the test after the library's trim brings
+            the minimized and the hidden window from 9,478,144 B to 9,216,000 B, exactly what the closed
+            window leaves (18,386,944 to 18,124,800 B beside the 8,908,800 B of an application device).
+            The swap chain and everything else are returned by the library.
+          - A trim WITH the clear leaves nothing behind at each spell on this adapter: over 6 and over 20
+            minimizes or hides, in both modes, with the clear and without it, the first show ends
+            49,152 B below the level before and every later spell leaves 0 B. On the AMD Radeon the
+            clear left 2,097,152 B at every spell, the reason for the decision. So on this adapter the
+            decision costs 262,144 B held while the window is unseen and buys nothing; on the Radeon it
+            stopped the growth and cost nothing measurable for FX13. One run of each count.
+          - The three tests now ask two things: once the test has cleared Direct2D's cache, the unseen
+            window holds no more than its closed window leaves (within 64 KiB, as before); before that
+            clear, at most 1 MiB more (four times what was measured; a kept swap chain, about 16 MiB,
+            still fails). With the bound set to 0 the three tests were seen failing by 262,144 B.
+          - The specifications, the hosting guide and a changelog fragment give the figures of each
+            adapter by its name.
+          - The worker's runs after the change: the 26 tests alone in Release; the three corrected tests
+            in Debug and with the sanitizer; the suite `WindowHost` whole in Debug (it passes again).
+            The conductor read the change and compared the report with the logs (the 26 results, the
+            printed figures, the 20-spell series, the failures with the bound at 0).
+        - [ ] Not done: the conductor's runs on this branch (the suite `WindowHost` whole in Debug and the
+          video memory tests in Release). Not measured again: the AMD Radeon (the tests cannot choose
+          their adapter), so the Radeon figures in the texts are those of 19 December 2026.
         - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
           the suites `WindowHost` and `Rendering` whole in Debug; the 25 video memory tests but the message
           orders one in Release; both tests seen failing on the unchanged library with the new bound.
