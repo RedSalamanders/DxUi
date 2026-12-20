@@ -160,7 +160,8 @@ void Expander::SetOnExpandedChanged(std::function<void(bool expanded)> onExpande
 D2D1_RECT_F Expander::HeaderRect() const noexcept
 {
     const D2D1_RECT_F bounds = GetBounds();
-    return D2D1::RectF(bounds.left, bounds.top, bounds.right, bounds.top + kHeaderHeightDip);
+    // Never below the Expander's own bounds: a header given less than its height draws inside what it was given.
+    return D2D1::RectF(bounds.left, bounds.top, bounds.right, (std::min)(bounds.bottom, bounds.top + kHeaderHeightDip));
 }
 
 void Expander::ArrangeContent() noexcept
