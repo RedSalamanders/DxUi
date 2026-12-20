@@ -2968,9 +2968,9 @@ static void TestRichMarkdownParserFailureAndStorageBudgets(bool trace = false)
                 {
                     parser.Begin(newlineSource, revision);
                     parser.Advance(17u);
-                    Check(parser.Published()->Revision() == revision - 1u, "maximum replacement keeps its previous publication until complete");
+                    Check(parser.Published()->Revision() == revision - 1u, "large input replacement keeps its previous publication until complete");
                     finish(parser);
-                    Check(parser.Published()->Revision() == revision, "maximum replacement publishes its own completed revision");
+                    Check(parser.Published()->Revision() == revision, "large input replacement publishes its own completed revision");
                 }
             }
             released       = liveBytes;
@@ -3011,8 +3011,8 @@ static void TestRichMarkdownParserFailureAndStorageBudgets(bool trace = false)
         idleCalls        = allocations;
     }
     Check(idleCalls == 0u, "same-content preparation, completed reads and retirement allocate no C++ storage");
-    std::cout << "lossless Markdown measuredRequests=" << requests << " pendingBeginRequests=" << beginRequests << " maximumRetainedCppBytes=" << retained
-              << " replacementPeakCppBytes=" << peak << " releasedDelta=" << released << " unchangedAndRetireAllocations=" << idleCalls << '\n';
+    std::cout << "lossless Markdown measuredRequests=" << requests << " pendingBeginRequests=" << beginRequests
+              << " unchangedAndRetireAllocations=" << idleCalls << '\n';
 }
 
 static void TestEmbeddedFootnoteBlockSourceEdits(GraphicsFixture& gpu)
