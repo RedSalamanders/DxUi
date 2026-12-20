@@ -518,10 +518,20 @@ Outcome RunFx1Case(bool forceWarp, DxUi::WindowHost::PresentationMode mode, Fx1T
     };
     // Nothing waits to be painted: no update region and no paint the pacer deferred.
     const auto settled = [&]() { return GetUpdateRect(window->Hwnd(), nullptr, FALSE) == FALSE && ! host.DebugGetFramePacerStateForTest().deferred; };
-    for (const size_t phase : {Fx1::kWarm, Fx1::kMultiline})
+    for (const size_t phase : {Fx1::kWarm, Fx1::kMultilineFocus})
     {
         scene->Step(context, phase, 0u); // focuses the editable (warm) or the multiline field
         pumpUntil(settled);
+        // The fields' focus looks move under spring.micro (W5.4): they land on 16 ms frames of the test's clock, until the
+        // caret's deadline is all that is scheduled, so each flip below presents the caret alone.
+        for (int frame = 0; frame < 64 && host.DebugGetFrameScheduleWakeForTest().kind != 2u; ++frame)
+        {
+            nowTickMs += 16u;
+            host.DebugSetAnimationClockForTest(nowTickMs);
+            static_cast<void>(host.DebugAnimationTickForTest(nowTickMs));
+            pumpUntil(settled);
+        }
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 2u, "the focus looks land and leave the caret's deadline alone scheduled");
         PresentedWindowImage previous;
         Require(ReadSettledImage(window->Hwnd(), previous, kFx1Backdrop) == PresentedCaptureStatus::Captured, "the focused FX1 field is read");
         for (size_t flip = 0u; flip < kFlipsPerField; ++flip)

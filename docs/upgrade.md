@@ -335,7 +335,8 @@ Behaviour change (no code change needed). The state changes of `Button`, `Toggle
 `ProgressBar`, `ThroughputGraph`, `PageIndicator`, `TabControl`, `Splitter`, `NumericStepper`, `ColorSwatch` and
 `ColorPicker` move on the design system's springs: hover, focus and press follow `spring.micro` (150 ms response)
 instead of a fixed 140 ms, the disclosure chevron `spring.control` instead of 240 ms, and a press, which snapped, now
-eases. A control whose `Paint` your application calls itself (not through a `Panel` or the host's root) never animates:
+eases. A `TextField`'s hover and focus looks (its frame and focus accent bar), which snapped, move on `spring.micro`
+too. A control whose `Paint` your application calls itself (not through a `Panel` or the host's root) never animates:
 every change of it lands at once. `Slider::SetValue` with the value the slider already has does nothing (it used to
 stop a pending thumb animation), and no public call stops a running thumb motion.
 `ThroughputGraph::SetTransitionDuration` has no effect. `Button::DebugGetHoverAnimationProgress`,

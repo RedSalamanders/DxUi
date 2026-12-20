@@ -419,6 +419,11 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
     }
     host.DebugSetTooltipHoverTimeForTest(std::nullopt);
     static_cast<void>(host.ClearTooltip());
+    // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): the focus below
+    // asks for the caret's deadlines alone, from the instant of the focus, which this test times.
+    DxUi::ThemePalette theme = host.GetTheme();
+    theme.highContrast       = true;
+    host.SetTheme(theme);
     Hr(view.Prepare(320u, 200u), "prepare after the tooltips");
 
     // A caret phase that never times out (timeout 0) across a hidden period and a clock jump.
@@ -468,6 +473,11 @@ inline void TestOneCallRefreshesEveryUserSetting()
     DxUi::ControlHost& host  = view.Controls();
     auto* field              = scene.root->AddChild<DxUi::TextField>(L"settings");
     field->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
+    // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): the focus below
+    // asks for the caret's deadline alone, from the baseline advance, which this test reads.
+    DxUi::ThemePalette theme = host.GetTheme();
+    theme.highContrast       = true;
+    host.SetTheme(theme);
     Hr(view.Prepare(320u, 200u), "prepare the settings field");
     static_cast<void>(view.AdvanceAnimation(1'001u));
     host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
@@ -522,6 +532,12 @@ struct ClockScene
         DxUi::ControlHost& host = scene.view.Controls();
         host.DebugSetTooltipHoverTimeForTest(400u);
         host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
+        // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): a focus asks
+        // for the caret's deadlines alone, from the instant of the focus, which the stamps are timed against. The Button's
+        // hover still moves.
+        DxUi::ThemePalette theme = host.GetTheme();
+        theme.highContrast       = true;
+        host.SetTheme(theme);
         field = scene.root->AddChild<DxUi::TextField>(L"caret");
         field->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
         label = scene.root->AddChild<DxUi::Label>(L"Help");

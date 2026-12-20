@@ -84,6 +84,14 @@ inline constexpr size_t kColorPickerBytes = 960;
 static_assert(sizeof(DxUi::Splitter) <= kSplitterBytes, "Splitter grew: lower memory first, or re-measure with the reason");
 static_assert(sizeof(DxUi::ColorSwatch) <= kColorSwatchBytes, "ColorSwatch grew: lower memory first, or re-measure with the reason");
 static_assert(sizeof(DxUi::ColorPicker) <= kColorPickerBytes, "ColorPicker grew: lower memory first, or re-measure with the reason");
+// W5.4 (2026-12-19): TextField moved its hover and focus frame onto the motion core, a lazily held block released at rest (a
+// pointer: 1048 bytes before in Debug; its rest bits fill padding), measured x64 Debug and Release.
+#if _ITERATOR_DEBUG_LEVEL != 0
+inline constexpr size_t kTextFieldBytes = 1056;
+#else
+inline constexpr size_t kTextFieldBytes = 960;
+#endif
+static_assert(sizeof(DxUi::TextField) <= kTextFieldBytes, "TextField grew: lower memory first, or re-measure with the reason");
 
 inline void PrintControlSizes()
 {
@@ -92,7 +100,7 @@ inline void PrintControlSizes()
               << sizeof(DxUi::ThroughputGraphSample) << ", Slider " << sizeof(DxUi::Slider) << ", ProgressBar " << sizeof(DxUi::ProgressBar)
               << ", ThroughputGraph " << sizeof(DxUi::ThroughputGraph) << ", PageIndicator " << sizeof(DxUi::PageIndicator) << ", TabControl "
               << sizeof(DxUi::TabControl) << ", Splitter " << sizeof(DxUi::Splitter) << ", ColorSwatch " << sizeof(DxUi::ColorSwatch) << ", ColorPicker "
-              << sizeof(DxUi::ColorPicker) << " bytes\n";
+              << sizeof(DxUi::ColorPicker) << ", TextField " << sizeof(DxUi::TextField) << " bytes\n";
 }
 
 // Live objects the D3D11 debug layer reports for a device, its own ID3D11Device record excluded. Objects that only

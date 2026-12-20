@@ -480,6 +480,8 @@ inline void TestUnseenCaretCost()
     view.scroll->SetScrollOffset(600.0f);
     view.Frame();
     DxUi::EmbeddedAnimationRequest request = view.Advance(9'000u);
+    // W5.4: the field's focus look moves under spring.micro; an advance a second later lands it before the caret is counted.
+    request = view.Advance(10'000u);
     const WorkCounterScope flips;
     size_t count = 0u;
     for (; count < 10u && request.kind == Kind::Deadline; ++count)

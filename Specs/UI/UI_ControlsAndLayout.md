@@ -434,6 +434,20 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
   progress moves; at rest the bar keeps the block's pointer and a record of the look the last change left (the item and
   whether it shows pressed), 16 bytes more than before.
+- The state changes given motion by the third slice of W5.4 (they snapped before), each a row of the catalog test:
+  - `TextField` hover and focus: `spring.micro` ("TextField hover border and fill", "TextField focus border and accent
+    bar"). One progress each in the field's motion block, which it holds only while one moves (the control grows by the
+    block's pointer). The frame's border and fill are the resting looks of the two ends of each progress, mixed in the
+    space of their ends at rest; the accent bar at the bottom of a field whose focus shows its chrome fades by its opacity
+    alone, its geometry unchanged. A change makes one start; the resting looks, and the text, caret, selection,
+    composition underline, mask, placeholder and the reveal and clear buttons, do not move. In High Contrast focus lands
+    at once, as the Button family's focus does. Under reduced motion, before the first paint, without a host, disabled or
+    hidden, a change lands at once (one landing) and asks for no tick; a field disabled, hidden or leaving its host in
+    flight lands. The caret keeps its own clock, and a focus change keeps its caret, mask and blur work in their order
+    before the motion starts. A focus change from one field to another ticks both fields for about 220 ms (on `FX1`'s
+    100 ms steps, four ticks of each field, which the fixture plays in a phase of its own before each idle phase); a blur
+    whose look still moves keeps the host's schedule until it lands, and the schedule empties then. A `NumericStepper`'s
+    field moves the same way. The `RichTextEditor`'s frame, which reads the same resolver, still snaps.
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

@@ -203,6 +203,9 @@ void TestUnseenMotionNativeCostOfUnseenWork()
         DxUi::WindowHost& host = scene.window.Host();
         host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
         host.SetFocusControl(scene.field, false);
+        // W5.4: the field's focus look moves under spring.micro; it lands before the caret is counted.
+        scene.TickAt(scene.clock + 1'000u);
+        scene.TickAt(scene.clock + 16u);
         scene.scroll->SetScrollOffset(600.0f);
         scene.Render();
         const WorkCounterScope flips;

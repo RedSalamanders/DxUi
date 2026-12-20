@@ -484,6 +484,17 @@ inline DxUi::Control* MakeFocusableSwatch(DxUi::Panel& parent)
     return swatch;
 }
 
+// The input controls' rows (W5.4, third slice). A focused TextField's caret is not the row's: it keeps its own clock (a blinking
+// caret ticks the field once its motion has landed), so the row's field is read-only, its caret steady and scheduling nothing,
+// and transparent, so the pictures show the frame alone.
+inline DxUi::Control* MakeQuietCaretTextField(DxUi::Panel& parent)
+{
+    auto* const field = parent.AddChild<DxUi::TextField>(L"Motion");
+    field->SetReadOnly(true);
+    field->SetCaretColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    return field;
+}
+
 // W5.4 review L2: the Selector and Hyperlink variants move as the other variants do.
 constexpr std::array kVariantRows{
     Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
@@ -745,6 +756,10 @@ constexpr std::array kRows{
         [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::ColorPicker>(); },
         KeyboardModality,
         Focus},
+    // W5.4, the third slice (the input controls' state changes that snapped): a TextField's frame, its border and fill, moves
+    // between its resting looks on hover and on focus under spring.micro, and the accent bar at its bottom fades with focus.
+    Row{"TextField hover border and fill", MotionToken::SpringMicro, MakeQuietCaretTextField, None, Hover},
+    Row{"TextField focus border and accent bar", MotionToken::SpringMicro, MakeQuietCaretTextField, KeyboardModality, Focus},
 };
 
 constexpr uint32_t kWidth  = 200u;

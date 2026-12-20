@@ -1159,6 +1159,15 @@ __declspec(noinline) inline void TestCaretClockGatesOnFx1()
     Check(wakesAfterTimeout == 0u && advancesAfterTimeout == 0u, "W3.2: 0 wakes after the caret timeout, not even a polling advance");
     for (const StepRecord& step : fx1.Phase("readonly").steps)
         Check(step.work.frame.tickCalls == 0u && step.work.wakes.embeddedAdvance == 0u, "W3.2: FX1 read-only wakes nothing");
+    // The focus change before it (W5.4: the two fields' focus looks move under spring.micro), recorded, not gated.
+    uint64_t focusTicks = 0u, focusAdvances = 0u, focusPaints = 0u;
+    for (const StepRecord& step : fx1.Phase("readonly-focus").steps)
+    {
+        focusTicks += step.work.frame.tickCalls;
+        focusAdvances += step.work.wakes.embeddedAdvance;
+        focusPaints += step.work.frame.paintExecutions != 0u ? 1u : 0u;
+    }
+    std::cout << "FX1 readonly-focus (embedded): " << focusTicks << " Tick calls, " << focusAdvances << " advances, " << focusPaints << " painted steps\n";
 
     // The read-only caret at every frame, on FX1's own scene stepped by hand.
     GraphicsFixture gpu;
@@ -1173,6 +1182,12 @@ __declspec(noinline) inline void TestCaretClockGatesOnFx1()
     {
         instance.Step(Fx1::kWarm, step);
         Hr(instance.Frame(gpu), "FX1 caret gate warm frame");
+    }
+    // The focus change and its motion (W5.4), then the read-only field at rest.
+    for (size_t step = 0u; step < Fx1::kPhases[Fx1::kReadOnlyFocus].steps; ++step)
+    {
+        instance.Step(Fx1::kReadOnlyFocus, step);
+        Hr(instance.Frame(gpu), "FX1 caret gate focus change frame");
     }
     for (size_t step = 0u; step < Fx1::kIdleSteps; ++step)
     {
@@ -1308,6 +1323,10 @@ __declspec(noinline) inline void TestApplicationWakeGatesOnFixtures()
         Check(editable && ! editable->IsReadOnly(), "FX1's first field is the editable one");
         instance.SetLoggedPhase(Fx1::kPhases.size());
         instance.View().Controls().SetFocusControl(editable, false);
+        // The two fields' focus looks move under spring.micro (W5.4): they land on FX1's 100 ms frames before the caret's
+        // wakes are counted (one sleeping step while Continuous would otherwise jump over the caret's first deadline).
+        for (int pass = 0; pass < 10 && instance.View().GetAnimationRequest().kind == Kind::Continuous; ++pass)
+            instance.AdvanceTime(Fx1::kStepMs);
         const DxUi::Detail::WorkCounterScope shown;
         instance.AdvanceTime(2u * Fx1::kCaretSettings.blinkTimeMs);
         shownAdvances = static_cast<size_t>(shown.Delta().wakes.embeddedAdvance);

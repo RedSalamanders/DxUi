@@ -12,6 +12,8 @@ void TestFrameScheduleDispatcherThreadExitWithoutFailureHost();
 void TestFrameScheduleHiddenHostResumesWhenVisibleAgain();
 void TestFrameScheduleHiddenControlLandsWhenShown();
 void TestFrameScheduleEmbeddedEmptiedScheduleRebases();
+void TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands();
+void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide();
 void TestFrameScheduleRequestsBeforeAttachArmTheDispatcher();
 void TestFrameScheduleWakeHonoursCancelsAndTicksOnce();
 void TestFrameScheduleRefusesForeignThreadRequests();

@@ -3,7 +3,9 @@
 // 64 Ki-unit multiline TextField, each left idle for 10 s of the frozen fixture clock; then that multiline field wheeled by
 // quarter notches and paged down (W2.7: no text layout while its text and width stay). Proves G1; with FX5, G4. Motion is on and
 // the caret settings are Windows' defaults (530 ms, 5 s timeout), pinned (W3.2): an editable caret blinks for 5 s after focus,
-// then stays shown with nothing armed; the read-only caret is steady.
+// then stays shown with nothing armed; the read-only caret is steady. Each focus change after the first (to the read-only and
+// to the multiline field) is a short phase of its own, in which the two fields' focus looks move (W5.4), so the idle phase
+// after it measures its field at rest.
 //
 // What is simulated: every idle step advances the fixture clock by 100 ms and delivers one animation tick when the host has
 // animation pending (embedded: EmbeddedHost::AdvanceAnimation, counted as wakes.embeddedAdvance; window:
@@ -24,15 +26,20 @@ inline constexpr uint64_t kStepMs           = 100u;
 inline constexpr size_t kMultilineUnits     = 65536u;
 inline constexpr size_t kMultilineIdleSteps = 20u; // 10 s at 500 ms per step: each 64 Ki-unit paint is expensive
 inline constexpr uint64_t kMultilineStepMs  = 500u;
-inline constexpr size_t kWarm               = 0u;
-inline constexpr size_t kEditable           = 1u;
-inline constexpr size_t kReadOnly           = 2u;
-inline constexpr size_t kMultiline          = 3u;
-inline constexpr size_t kMultilineWheel     = 4u;
-inline constexpr size_t kMultilinePage      = 5u;
-inline constexpr size_t kWheelSteps         = 16u; // a quarter notch per step: the field scrolls at every fourth step
-inline constexpr float kWheelDelta          = -30.0f;
-inline constexpr size_t kPageSteps          = 8u;
+// The focus changes to the read-only and to the multiline field, each played in a phase of its own: the two fields' focus
+// looks move under spring.micro (W5.4) and land within 300 ms of fixture clock, so the phase after starts with them at rest.
+inline constexpr size_t kFocusChangeSteps = 5u;
+inline constexpr size_t kWarm             = 0u;
+inline constexpr size_t kEditable         = 1u;
+inline constexpr size_t kReadOnlyFocus    = 2u;
+inline constexpr size_t kReadOnly         = 3u;
+inline constexpr size_t kMultilineFocus   = 4u;
+inline constexpr size_t kMultiline        = 5u;
+inline constexpr size_t kMultilineWheel   = 6u;
+inline constexpr size_t kMultilinePage    = 7u;
+inline constexpr size_t kWheelSteps       = 16u; // a quarter notch per step: the field scrolls at every fourth step
+inline constexpr float kWheelDelta        = -30.0f;
+inline constexpr size_t kPageSteps        = 8u;
 // Lines per wheel notch, pinned through the test seam so the user's setting is never read (Windows' default is 3).
 inline constexpr UINT kWheelScrollLines = 3u;
 // Windows' defaults: a 530 ms blink phase, and blinking stops 5 s after the latest input with the caret shown (W3.2).
@@ -42,8 +49,16 @@ inline constexpr std::array kVariants{Variant{"default", 800u, 600u, 96.0f, fals
 inline constexpr std::array kPhases{
     Phase{"warm", 2u, PhaseKind::Warmup, "step 0 focuses the editable field (no native focus transfer); first frames"},
     Phase{"editable", kIdleSteps, PhaseKind::Measured, "editable single-line field focused and idle: 100 ms of fixture clock per step, 10 s"},
-    Phase{"readonly", kIdleSteps, PhaseKind::Measured, "step 0 focuses the read-only single-line field; idle at 100 ms per step, 10 s"},
-    Phase{"multiline", kMultilineIdleSteps, PhaseKind::Measured, "step 0 focuses the 64 Ki-unit multiline field; idle at 500 ms per step, 10 s"},
+    Phase{"readonly-focus",
+          kFocusChangeSteps,
+          PhaseKind::Measured,
+          "step 0 focuses the read-only single-line field; the two fields' focus looks move and land; 100 ms per step"},
+    Phase{"readonly", kIdleSteps, PhaseKind::Measured, "the read-only single-line field focused and idle, at rest: 100 ms per step, 10 s"},
+    Phase{"multiline-focus",
+          kFocusChangeSteps,
+          PhaseKind::Measured,
+          "step 0 focuses the 64 Ki-unit multiline field; the two fields' focus looks move and land; 100 ms per step"},
+    Phase{"multiline", kMultilineIdleSteps, PhaseKind::Measured, "the 64 Ki-unit multiline field focused and idle: 500 ms per step, 10 s"},
     Phase{"multiline-wheel",
           kWheelSteps,
           PhaseKind::Measured,
@@ -108,16 +123,18 @@ public:
                     context.controls.SetFocusControl(_editable, false);
                 break;
             case kEditable: context.port.AdvanceTime(kStepMs); break;
-            case kReadOnly:
+            case kReadOnlyFocus:
                 if (step == 0u)
                     context.controls.SetFocusControl(_readOnly, false);
                 context.port.AdvanceTime(kStepMs);
                 break;
-            case kMultiline:
+            case kReadOnly: context.port.AdvanceTime(kStepMs); break;
+            case kMultilineFocus:
                 if (step == 0u)
                     context.controls.SetFocusControl(_multiline, false);
-                context.port.AdvanceTime(kMultilineStepMs);
+                context.port.AdvanceTime(kStepMs);
                 break;
+            case kMultiline: context.port.AdvanceTime(kMultilineStepMs); break;
             case kMultilineWheel:
             {
                 // Over the field's centre, in device pixels of the variant.

@@ -1,3 +1,4 @@
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.TextEditHistory.h"
 #include <DxUi/Failure.h>
@@ -1983,19 +1984,152 @@ void TextField::OnBoundsChanged() noexcept
     }
 }
 
+// The TextField's motion (W5.4): one spring.micro progress per TextField::MotionField (hover, focus) for the frame's border and
+// fill and the accent bar's opacity. The caret, the selection, the text and the reveal and clear buttons do not move with them.
+struct TextField::Motion final
+{
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 2u, "Apply passes two fields");
+};
+
+void TextField::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+float TextField::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float TextField::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    if (_motion)
+        return _motion->fields[static_cast<size_t>(field)].Value(host);
+    return MotionRestProgress(field);
+}
+
+void TextField::MoveMotion(MotionField field, bool on) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const auto index                    = static_cast<size_t>(field);
+    const auto bit                      = static_cast<uint8_t>(1u << index);
+    const bool wasOn                    = (_motionRest & bit) != 0u;
+    ControlHost* const host             = GetHost();
+    // Focus lands in High Contrast, where its border and accent bar do not fade (Paint draws them at its target there).
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
+        // the other field at rest on its target and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void TextField::LandMotion() noexcept
+{
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TextField::PropagateHost(ControlHost* host) noexcept
+{
+    // A motion in flight lands where it goes (no host ticks it there); its block goes at the next tick on the new host.
+    if (GetHost() != host && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Control::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TextField::OnHidden() noexcept
+{
+    // A hidden field is not ticked: its hover and focus motion lands.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Control::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TextField::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Control::OnHoverChanged(host, hovered);
+    MoveMotion(MotionField::Hover, hovered);
+}
+
 void TextField::Paint(ControlHost& host) const
 {
     _caretInkKnown = false; // known again only where this paint works the caret's ink out
+    // A hover or focus change in flight (W5.4) draws its in-between frame colors through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
+    const ThemePalette& theme = host.GetTheme();
+    const bool keyboardFocus  = host.IsKeyboardFocusVisible();
     const TextFieldVisualStyle style =
-        ResolveTextFieldVisualStyle(host.GetTheme(), IsEnabled(), IsHovered(), HasFocus(), HasFocus() && host.IsKeyboardFocusVisible(), _caretColorOverride);
+        ResolveTextFieldVisualStyle(theme, IsEnabled(), IsHovered(), HasFocus(), HasFocus() && keyboardFocus, _caretColorOverride);
     constexpr float kTextFieldCornerRadiusDip = 4.0f;
-    DrawRoundedRect(host, GetBounds(), style.fill, style.border, kTextFieldCornerRadiusDip);
-    if (style.showFocus)
+    // The frame's border and fill, and the accent bar's opacity, follow the hover and focus progress (W5.4): each progress
+    // mixes the frame resolved at its two ends, each color in the space of its ends at rest. In High Contrast focus does not
+    // fade: it is drawn at its target. At rest (no block) the frame is the resolved style itself.
+    D2D1_COLOR_F frameFill   = style.fill;
+    D2D1_COLOR_F frameBorder = style.border;
+    bool accentShows         = style.showFocus;
+    float accentOpacity      = 1.0f;
+    if (_motion)
+    {
+        const auto resolve = [&](bool hovered, bool focused) noexcept
+        { return ResolveTextFieldVisualStyle(theme, IsEnabled(), hovered, focused, focused && keyboardFocus); };
+        const auto mix = [](const TextFieldVisualStyle& from,
+                            const TextFieldVisualStyle& to,
+                            float t,
+                            const TextFieldVisualStyle& restFrom,
+                            const TextFieldVisualStyle& restTo) noexcept
+        {
+            TextFieldVisualStyle mixed = t < 0.5f ? from : to;
+            mixed.fill                 = Detail::MixMotionColor(from.fill, to.fill, t, restFrom.fill, restTo.fill);
+            mixed.border               = Detail::MixMotionColor(from.border, to.border, t, restFrom.border, restTo.border);
+            return mixed;
+        };
+        const float focus = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+        const TextFieldVisualStyle frame =
+            Detail::ResolveMixed(resolve, resolve, mix, MotionProgress(host, MotionField::Hover), MotionRestProgress(MotionField::Hover), focus);
+        frameFill     = frame.fill;
+        frameBorder   = frame.border;
+        accentShows   = focus > 0.0f && resolve(false, true).showFocus;
+        accentOpacity = focus;
+    }
+    DrawRoundedRect(host, GetBounds(), frameFill, frameBorder, kTextFieldCornerRadiusDip);
+    if (accentShows)
     {
         // WinUI accent bottom border: 2px accent line at bottom of control when focused
         // Inset horizontally by corner radius to avoid clipping into rounded corners
-        auto* dc = host.GetDeviceContext();
-        if (auto* brush = dc ? host.GetSolidBrush(host.GetTheme().accent) : nullptr)
+        // While focus moves, the bar fades by its opacity alone (W5.4); its geometry does not move.
+        const D2D1_COLOR_F accent = Detail::MixMotionColor(Detail::ShownColor(theme.accent, false), theme.accent, accentOpacity);
+        auto* dc                  = host.GetDeviceContext();
+        if (auto* brush = dc ? host.GetSolidBrush(accent) : nullptr)
         {
             const D2D1_RECT_F bounds = GetBounds();
             const D2D1_RECT_F accentBar =
@@ -2155,14 +2289,24 @@ void TextField::Paint(ControlHost& host) const
 
 bool TextField::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    // The caret is the field's only tick: the host's caret clock flips its phase and arms the next flip.
+    // The caret keeps its own clock: the host's caret clock flips its phase and arms the next flip.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (HasFocus() && CaretClockAccess::Tick(host, *this, nowTickMs))
     {
         // Only a blink-phase flip changes pixels, and only the caret's: the ink of the last paint, or the whole field when no
         // paint has computed it (W4.7). A tick within one phase leaves the surface clean.
         InvalidateCaretFlip(host, *this, _caretInkKnown ? &_caretInkDip : nullptr);
+        if (lifetime.expired())
+            return false;
     }
-    return false;
+    // The hover and focus motion (W5.4), while its block is held: once every field has landed the block is released
+    // (_motionRest holds each field's target).
+    if (! _motion)
+        return false;
+    const bool more = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
 }
 
 void TextField::OnFocusChanged(ControlHost& host, bool focused)
@@ -2216,6 +2360,9 @@ void TextField::OnFocusChanged(ControlHost& host, bool focused)
         }
         Invalidate(host);
     }
+    // The frame's border and accent bar move toward the new focus look (W5.4), after the caret, mask and blur work above, in
+    // their order. It moves toward the focus the field has now: a blur handler that focused it again already moved it there.
+    MoveMotion(MotionField::Focus, HasFocus());
 }
 
 void TextField::OnEnabledChanged(bool enabled) noexcept
@@ -2226,6 +2373,8 @@ void TextField::OnEnabledChanged(bool enabled) noexcept
         _passwordRevealInteraction.pressed         = false;
         _passwordRevealInteraction.keyboardFocused = false;
         RemaskPasswordReveal();
+        // Nothing keeps moving on a disabled field (W5.4): its hover and focus motion lands.
+        LandMotion();
     }
     // A focused field disabled or enabled again: its caret stops blinking, or blinks again from now.
     if (ControlHost* const host = GetHost(); host && HasFocus())

@@ -369,6 +369,9 @@ void TestCaretClockEmbeddedHiddenPopupAndHiddenOwner()
     auto& host          = view.Controls();
     auto theme          = host.GetTheme();
     theme.reducedMotion = false;
+    // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere), so the caret is
+    // the only thing the focus changes below schedule.
+    theme.highContrast = true;
     host.SetTheme(theme);
     host.DebugSetCaretBlinkSettingsForTest(Settings{530u, 0u});
     auto root   = std::make_unique<DxUi::Panel>();
@@ -420,6 +423,11 @@ void TestCaretClockNativeSettingChangeAndDeviceLoss()
     AttachedHostWindow window(DxUi::WindowHost::PresentationMode::HwndSwapChain, true);
     auto& host = window.Host();
     EnableMotionForTest(host);
+    // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere), so the caret is
+    // the only thing the focus changes below schedule.
+    auto theme         = host.GetTheme();
+    theme.highContrast = true;
+    host.SetTheme(theme);
     // A long period, on the real clock: no flip falls inside the short pumps below.
     host.DebugSetCaretBlinkSettingsForTest(Settings{60'000u, 0u});
     auto root   = std::make_unique<DxUi::Panel>();

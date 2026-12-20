@@ -617,6 +617,8 @@ void TestFrameScheduleGatesOnWindowFixtures()
         const RunRecord run    = RunWindow(*definition, variant);
         uint64_t editableTicks = 0u;
         uint64_t readOnlyTicks = 0u;
+        uint64_t focusTicks    = 0u;
+        uint64_t focusRenders  = 0u;
         for (size_t phase = 0u; phase < run.phases.size(); ++phase)
             for (const StepRecord& step : run.phases[phase].steps)
             {
@@ -627,10 +629,17 @@ void TestFrameScheduleGatesOnWindowFixtures()
                     editableTicks += step.work.frame.tickCalls;
                 if (definition == &Fx1::kDefinition && phase == Fx1::kReadOnly)
                     readOnlyTicks += step.work.frame.tickCalls;
+                if (definition == &Fx1::kDefinition && phase == Fx1::kReadOnlyFocus)
+                {
+                    focusTicks += step.work.frame.tickCalls;
+                    focusRenders += step.work.frame.renders;
+                }
             }
         if (definition == &Fx1::kDefinition)
         {
             std::cerr << "    [FIXTURE] FX1 editable (window, fixture clock): " << editableTicks << " caret ticks in 10 s\n";
+            // W5.4: the focus change before the read-only phase moves the two fields' focus looks (recorded, not gated).
+            std::cerr << "    [FIXTURE] FX1 readonly-focus (window, fixture clock): " << focusTicks << " Tick calls, " << focusRenders << " renders\n";
             // W3.2: the caret blinks for the 5 s caret timeout FX1 pins (10 flips at 530 ms), then nothing is armed; the read-only
             // caret is steady.
             Require(editableTicks <= 20u && editableTicks >= 9u, "G1: FX1 editable ticks its caret at most 20 times in 10 s on the window host");

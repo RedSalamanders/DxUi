@@ -588,13 +588,16 @@ void TestFrameScheduleNativeFx1CaretWakesInRealTime()
                 "W3.2: 0 wakes after the caret timeout, with the caret shown");
     }
     {
-        scene->Step(context, Fx1::kReadOnly, 0u); // focuses the read-only field
+        scene->Step(context, Fx1::kReadOnlyFocus, 0u); // focuses the read-only field
         const WorkCounterScope readOnly;
         PumpFor(2'000u);
         Require(TimerWakes(readOnly.Delta()) == 0u && host.DebugIsCaretClockVisibleForTest() && host.DebugGetFrameScheduleWakeForTest().kind == 0u,
                 "W3.2: a focused read-only field wakes nothing and shows a steady caret");
         host.SetFocusControl(nullptr, false);
         scene->Step(context, Fx1::kWarm, 0u); // the editable field again: its caret restarts
+        // W5.4: the two fields' focus looks move under spring.micro; they land (and release their blocks) before the window
+        // is minimized, so the restore below counts the caret alone.
+        PumpFor(1'000u);
     }
     {
         ShowWindow(window.Hwnd(), SW_SHOWMINNOACTIVE);
@@ -828,7 +831,12 @@ void TestFrameScheduleEmbeddedEmptiedScheduleRebases()
         callbacks.requestPreparation = [](void* context) noexcept { ++static_cast<Wakes*>(context)->count; };
         DxUi::EmbeddedHost view;
         RequireSucceeded(view.Attach(pool, StoppedTestClock(callbacks)), "attach the rebase view");
-        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere), so the blur
+        // leaves the caret as the only thing it unschedules; the caret still blinks. This test needs the schedule to empty at
+        // the blur itself, outside a wake; a blur whose look still moves is TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands.
+        DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
+        theme.highContrast       = true;
+        view.Controls().SetTheme(theme);
         auto root    = std::make_unique<DxUi::Panel>();
         auto* field  = root->AddChild<DxUi::TextField>(L"caret");
         auto* slider = root->AddChild<DxUi::Slider>();
@@ -863,6 +871,168 @@ void TestFrameScheduleEmbeddedEmptiedScheduleRebases()
     run(true, 5'000u, afterIdle, wakesAfterBlur);
     Require(wakesAfterBlur == 1u, "after the blur, a request that invalidates nothing still wakes the application");
     Require(afterIdle == withoutGap && afterIdle > 20.0 && afterIdle < 80.0, "the first advance after the idle gap does not count the gap");
+}
+
+// W5.4: a blur while a TextField's focus look still moves (spring.micro, the default theme) keeps the schedule until the look
+// lands. The schedule empties at that landing, inside a wake, and nothing ticks after it; the blurred field's caret does not
+// blink meanwhile; and the next animation starts afresh there, as after a schedule emptied outside a wake (F3).
+void TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands()
+{
+    struct Wakes
+    {
+        size_t count = 0u;
+    };
+    const auto run = [](bool blurInFlight, double& sampled, size_t& wakesOnRequest)
+    {
+        GraphicsFixture gpu;
+        const auto pool = MakeSchedulePool(gpu);
+        Wakes wakes;
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.context            = &wakes;
+        callbacks.requestPreparation = [](void* context) noexcept { ++static_cast<Wakes*>(context)->count; };
+        DxUi::EmbeddedHost view;
+        RequireSucceeded(view.Attach(pool, StoppedTestClock(callbacks)), "attach the blur view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* field  = root->AddChild<DxUi::TextField>(L"caret");
+        auto* slider = root->AddChild<DxUi::Slider>();
+        auto* probe  = root->AddChild<ScheduleProbe>();
+        field->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 32.0f));
+        slider->SetBounds(D2D1::RectF(0.0f, 40.0f, 220.0f, 80.0f));
+        slider->SetValue(20.0);
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare the blur view");
+        uint64_t appClock = 1'000u;
+        static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
+        if (blurInFlight)
+        {
+            view.Controls().SetFocusControl(field, false);
+            // Five frames into the focus look (the first advance takes the baseline), then the blur turns it back.
+            for (int frame = 0; frame < 6; ++frame)
+            {
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+                RequireSucceeded(view.Prepare(320u, 120u), "prepare a frame of the focus look");
+            }
+            view.Controls().SetFocusControl(nullptr, false);
+            Require(AnimationRequested(view.GetAnimationRequest()), "a blur whose focus look still moves keeps the schedule");
+            RequireSucceeded(view.Prepare(320u, 120u), "prepare the blur");
+            size_t advances = 0u;
+            while (AnimationRequested(view.GetAnimationRequest()))
+            {
+                Require(++advances <= 64u, "the blurred focus look lands within a second of the application's clock");
+                const WorkCounterScope wake;
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+                Require(wake.Delta().frame.tickCalls <= 1u && view.Controls().DebugIsCaretClockVisibleForTest() && field->DebugIsCaretVisible(),
+                        "the look's wake ticks the field alone, and the blurred caret does not blink");
+                RequireSucceeded(view.Prepare(320u, 120u), "prepare a frame of the look");
+            }
+            Require(advances >= 2u, "the look moves over several wakes before it lands");
+            const WorkCounterScope after;
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            Require(after.Delta().frame.tickCalls == 0u && ! AnimationRequested(view.GetAnimationRequest()), "nothing ticks after the look lands");
+        }
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare at rest");
+        appClock += 5'000u;
+        const size_t before = wakes.count;
+        view.Controls().RequestAnimation(*probe); // a request that invalidates nothing itself
+        wakesOnRequest = wakes.count - before;
+        Require(slider->RequestValue(view.Controls(), 80.0), "a value animation starts");
+        static_cast<void>(view.AdvanceAnimation(appClock));
+        static_cast<void>(view.AdvanceAnimation(appClock + 50u));
+        sampled = slider->DebugGetDisplayedValue();
+    };
+    double withoutGap = 0.0, afterLanding = 0.0;
+    size_t wakesFresh = 0u, wakesAfterLanding = 0u;
+    run(false, withoutGap, wakesFresh);
+    run(true, afterLanding, wakesAfterLanding);
+    Require(wakesAfterLanding == 1u, "after the landing, a request that invalidates nothing still wakes the application");
+    Require(afterLanding == withoutGap && afterLanding > 20.0 && afterLanding < 80.0, "the first advance after the landing and the gap does not count the gap");
+}
+
+// W5.4: a TextField whose hover and focus looks move (spring.micro, the default theme) and that is then destroyed, taken out of
+// its tree or hidden: the host keeps nothing for it and ticks nothing after (AddressSanitizer catches a field touched after
+// its destruction). A later frame of each motion repaints the field alone.
+void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide()
+{
+    enum class Action : uint8_t
+    {
+        Destroy,
+        Detach,
+        Hide,
+    };
+    constexpr D2D1_RECT_F kFieldBounds{8.0f, 8.0f, 208.0f, 40.0f};
+    for (const Action action : {Action::Destroy, Action::Detach, Action::Hide})
+    {
+        GraphicsFixture gpu;
+        const auto pool = MakeSchedulePool(gpu);
+        DxUi::EmbeddedHost view;
+        RequireSucceeded(view.Attach(pool, StoppedTestClock()), "attach the lifetime view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        // A long blink period: the focused caret flips nowhere in the frames below.
+        view.Controls().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{60'000u, 0u});
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* panel = root.get();
+        auto* field = root->AddChild<DxUi::TextField>(L"looks");
+        field->SetBounds(kFieldBounds);
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare the lifetime view");
+        uint64_t appClock = 1'000u;
+        static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare at rest");
+        // The hover, then the focus, each measured at a frame after its first.
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
+        for (const bool focus : {false, true})
+        {
+            if (focus)
+                view.Controls().SetFocusControl(field, false);
+            Require(view.Controls().DebugScheduleHoldsControlForTest(field), focus ? "the focus look moves" : "the hover look moves");
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 120u), "the motion's first frame");
+            const WorkCounterScope later;
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 120u), "a later frame of the motion");
+            const auto frame = later.Delta().frame;
+            std::cout << "    [W5.4] TextField " << (focus ? "focus" : "hover") << " motion, a later frame: " << frame.paintRegionRects
+                      << " region rectangle(s), " << frame.pixelsPainted << " pixels painted (the field is 200x32), whole " << frame.paintRegionFull << "\n";
+            // The field's paint extent: its 200x32 bounds and 3 px around them (measured: 206x38 px at 96 DPI).
+            Require(frame.paintRegionFull == 0u && frame.paintRegionRects == 1u && frame.pixelsPainted != 0u && frame.pixelsPainted <= (200u + 6u) * (32u + 6u),
+                    "a later frame of the TextField's motion repaints the field alone");
+            Require(view.Controls().DebugScheduleHoldsControlForTest(field), "the look still moves");
+        }
+        const WorkCounterScope after;
+        std::unique_ptr<DxUi::Control> taken;
+        switch (action)
+        {
+            case Action::Destroy: view.Controls().SetRoot(std::make_unique<DxUi::Panel>()); break;
+            case Action::Detach:
+                taken = panel->TakeChild(0u);
+                Require(taken.get() == field && ! view.Controls().DebugScheduleHoldsControlForTest(field), "the field taken out leaves the schedule");
+                break;
+            case Action::Hide: field->SetVisible(false); break;
+        }
+        for (int frame = 0; frame < 32; ++frame)
+        {
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 120u), "a frame after the action");
+        }
+        // The caret's next flip is a minute away: the request left, if any, is that deadline, never every frame.
+        Require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                "a field destroyed, taken out or hidden in flight asks for no frame");
+        Require(after.Delta().frame.tickCalls <= (action == Action::Destroy ? 1u : 0u),
+                "a field destroyed, taken out or hidden in flight is not ticked (a new root's discovery tick aside)");
+        if (action == Action::Hide)
+        {
+            // Shown again: its looks have landed; the held request for its block's release is served once, then nothing.
+            field->SetVisible(true);
+            RequireSucceeded(view.Prepare(320u, 120u), "prepare the shown field");
+            const WorkCounterScope shown;
+            for (int frame = 0; frame < 4; ++frame)
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            Require(shown.Delta().frame.tickCalls <= 1u && view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                    "the shown field is ticked at most once, to release its block, then asks for no frame");
+        }
+        taken.reset();
+    }
 }
 
 // F4: requests made before Attach reach the dispatcher once the host has a window.

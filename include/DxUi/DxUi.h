@@ -4965,12 +4965,16 @@ public:
     bool OnCopy(ControlHost& host) override;
     bool OnSelectAll(ControlHost& host) override;
     [[nodiscard]] WindowHostCursorKind ResolveCursorKind(ControlHost& host, D2D1_POINT_2F pointDip) const noexcept override;
+    // A field leaving its host, or hidden, lands its hover and focus motion (W5.4).
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnHidden() noexcept override;
 
 protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
     [[nodiscard]] bool MeasureDependsOnMaximum() const noexcept override;
     void OnBoundsChanged() noexcept override;
     void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
     void OnEnabledChanged(bool enabled) noexcept override;
     void OnFlowDirectionChanged() noexcept override;
     void OnDensityChanged() noexcept override;
@@ -5068,6 +5072,30 @@ private:
     void SelectWordAt(size_t hitIndex) noexcept;
     [[nodiscard]] bool NotifyChanged();
 
+    // Motion (W5.4): the frame's hover and focus progress (border and fill; the accent bar's opacity), one spring.micro field
+    // each, defined in src/Controls/DxUi.TextInput.cpp. Allocated by the first state change that moves on a host and released
+    // by the Tick that lands its last field; _motionRest always holds each field's target (bit per MotionField).
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Focus,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
+    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    void MoveMotion(MotionField field, bool on) noexcept;
+    // Lands every field (a disabled or hidden field, or one leaving its host); the block goes at the next tick.
+    void LandMotion() noexcept;
+
     friend struct SharedTextInputAccess;
 
     wchar_t _pendingLeadSurrogate = 0;
@@ -5156,6 +5184,7 @@ private:
     bool _clearButtonHovered = false;
     bool _clearButtonEnabled = true;
     PasswordRevealSubcontrolState _passwordRevealInteraction;
+    uint8_t _motionRest = 0u; // W5.4: bit per MotionField, its target
     std::optional<D2D1_COLOR_F> _caretColorOverride;
     float _textPaddingLeftDip              = 8.0f;
     float _textPaddingRightDip             = 8.0f;
@@ -5164,6 +5193,7 @@ private:
     bool _hasExplicitHorizontalTextPadding = false;
     bool _hasExplicitVerticalTextPadding   = false;
     SingleLineSelectionClickSequence _selectionClickSequence;
+    std::unique_ptr<Motion, MotionDeleter> _motion; // W5.4: held only while a field moves
     std::vector<EditHistoryState> _undoHistory;
     std::vector<EditHistoryState> _redoHistory;
     DirectEditMergeKind _directEditMergeKind = DirectEditMergeKind::None;

@@ -386,7 +386,7 @@ void TestFramePacingIdleArmsNothing()
     PumpFor(300u);
     Require(host.DebugGetFramePacerStateForTest().paced, "the FX1 host is paced");
 
-    scene->Step(context, Fx1::kReadOnly, 0u); // focuses the read-only field
+    scene->Step(context, Fx1::kReadOnlyFocus, 0u); // focuses the read-only field
     PumpFor(300u);
     {
         const WorkCounterScope readOnly;
@@ -399,6 +399,9 @@ void TestFramePacingIdleArmsNothing()
     }
     host.SetFocusControl(nullptr, false);
     scene->Step(context, Fx1::kWarm, 0u); // the editable field: its caret blinks
+    // The two fields' focus looks move under spring.micro (W5.4): they land before the caret's wakes are counted, when the
+    // caret's deadline is all that is scheduled.
+    Require(PumpUntil(10'000u, [&host] { return host.DebugGetFrameScheduleWakeForTest().kind == 2u; }), "the focus looks land");
     {
         const WorkCounterScope editable;
         PumpFor(3'000u);
