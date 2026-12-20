@@ -990,11 +990,27 @@ source file do not run at the same time.
   - What it hides: the suite stops at its first failing test, and in the program's default run about 440 test
     calls follow this group. None of them has run on the merged code in a whole run of the suite (the
     conductor's round on `df6b0e7c8` stopped there, as a worker's two runs did).
-  - [ ] A worker corrects the test (launched on 20 December 2026): the paste that proves the two round trips no
-    longer follows the document's limit, what the largest paste does is stated apart with its reason, no library
-    change; then it runs the suite whole and reports what fails after this test. If a document the limit allows
-    is one whose Rich view the editor refuses to build, that is reported for `main`, not corrected here.
-  - [ ] Open: whether this correction also goes to `main` on its own (the developer's call; `main` fails today).
+  - [x] A worker corrected the test on 20 December 2026 (tests only) and ran the suite whole. Its correction is
+    NOT on this branch: `main` corrected the same test the same day (below), and `main`'s version is kept.
+    What the worker found, on the code before that merge:
+    - The paste of 46,815 characters, which made two items, already ended with the Rich view showing the
+      source (a parse published, no semantic document): the old "two and two" was met without a Rich view.
+    - Pasted into the scene's 18,720-unit document: up to 25,000 characters the Rich view is built; from
+      30,000 it shows the source with a parse; from 200,000 no parse is published, hence one item. Which
+      limit refuses which was not established.
+    - With its correction the suite stopped at the next test, `TestRichProjectionMaximumSourceStorageBudget`,
+      with an uncaught C++ exception, in Debug and in Release. Read by the conductor in the test: its seed
+      of unique lines is built from the limit (`0x1000 + line` as one UTF-16 unit), which at 131,072 lines
+      wraps through the surrogates and the line feed: a seed that is no longer valid text.
+  - [x] `main` corrects both tests: pull request 416 (merged on 20 December 2026, `d913ddae3`; its commits
+    "Exercise a full-size paste within the rich layout budget" and "Keep large-source resource fixtures valid
+    Unicode"). Its paste test now requires that the full-size paste publishes a rich document. `main` is
+    merged into this branch since that day (`d23c2ef10`, an ordinary merge, no conflict; the format check,
+    the documentation tests, the plan anchors, the motion core scan and the changelog check pass on it).
+    The question of a correction of its own for `main` is closed by this.
+  - [ ] Not done: the suite `Embedded` whole on the merged tip, in Debug and in Release (the conductor's next
+    round). Until it passes whole, the tests after the borrowed scheduler's group count as proven only where
+    an entry names a run of their own group.
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
