@@ -931,18 +931,29 @@ source file do not run at the same time.
   3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
   (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
   at once and pass alone: a pixel difference that depends on load is not explained.
-- [ ] `TestRoundTrips` (suite `Embedded`, `Tests/Embedded/Embedded.Tests.BorrowedScheduler.h`) fails on this
-  machine in Debug since 19 December 2026: the largest paste an editor takes (243,423 characters) makes one
-  scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the rest
-  of the build"). Seen three times of three: by a worker on 19 December at 23:21 and again on 20 December after
-  the reboot, and in the conductor's round on this branch (`df6b0e7c8`, 20 December). The test's file and the
-  editor's sources are those of `main` (`c1235ddbb`), which this branch merged on 19 December. The `main`
-  commit `73f4a9d27` (18 December 2026) raised the document's limit from 65,536 to 262,144 units, so the test's
-  paste grew; its printed text still names the old limit. Two workers reported the suite passing whole in Debug
-  on the merged code that same day, so the result may depend on the machine's load. The suite stops at its first
-  failing test: the tests registered after this one did not run in those three runs. A worker is looking at it
-  on `main` (launched on 20 December 2026): whether it fails there, and whether the owner's first slice is
-  bounded by a count or by the clock.
+- [ ] `TestRoundTrips` (suite `Embedded`, `Tests/Embedded/Embedded.Tests.BorrowedScheduler.h`) fails since `main`
+  was merged into this branch on 19 December 2026: the largest paste an editor takes (243,423 characters) makes
+  one scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the
+  rest of the build"). It fails on `main` itself (`c1235ddbb`): a worker ran it alone on 20 December 2026, five
+  times in Debug and five in Release on `main` and five in Debug on this branch (`df6b0e7c8`), 15 failures of 15
+  with the same figures. The `main` commit `73f4a9d27` (18 December 2026) raised the document's limit from
+  65,536 to 262,144 units and left the test as it was; the test derives its paste from the limit, so the paste
+  grew from 46,815 characters (2 round trips and 2 items in every run of the conductor and of two workers up to
+  19 December, read in their logs) to 243,423. Read in the code by that worker: the owner's first slice is
+  bounded by a count (4,096 work units), not by the clock, so the machine's speed does not decide the result.
+  Not established: why no second item follows (its guess: the Markdown parse of that text is refused for
+  capacity, 32,768 node records, so no build is needed).
+  - Corrected on 20 December 2026: this entry first said that two workers had seen the suite pass whole on the
+    merged code and that the result might depend on load. Their logs show the paste of 46,815 characters: their
+    runs were on code from before the merge.
+  - What it hides: the suite stops at its first failing test, and in the program's default run about 440 test
+    calls follow this group. None of them has run on the merged code in a whole run of the suite (the
+    conductor's round on `df6b0e7c8` stopped there, as a worker's two runs did).
+  - [ ] A worker corrects the test (launched on 20 December 2026): the paste that proves the two round trips no
+    longer follows the document's limit, what the largest paste does is stated apart with its reason, no library
+    change; then it runs the suite whole and reports what fails after this test. If a document the limit allows
+    is one whose Rich view the editor refuses to build, that is reported for `main`, not corrected here.
+  - [ ] Open: whether this correction also goes to `main` on its own (the developer's call; `main` fails today).
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
