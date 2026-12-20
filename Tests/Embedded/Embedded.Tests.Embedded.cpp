@@ -764,7 +764,10 @@ __declspec(noinline) static void TestTickDirtying(GraphicsFixture& gpu)
     fieldPtr->SetBounds(D2D1::RectF(8, 8, 300, 48));
     view.Controls().SetRoot(std::move(field));
     // The caret blinks only with motion on, at the user's blink time: both pinned, never read from this desktop.
+    // In High Contrast the field's focus look lands at once (W5.4: elsewhere it moves under spring.micro and its ticks
+    // repaint the field until it lands), so the caret's phase is the only thing a tick can change here.
     auto motion          = view.Controls().GetTheme();
+    motion.highContrast  = true;
     motion.reducedMotion = false;
     view.Controls().SetTheme(motion);
     view.Controls().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
