@@ -337,8 +337,9 @@ source file do not run at the same time.
           In Release, the same round: the suites `TextField`, `EditorControls`, `Tree`, `Animation` and
           `Rendering` pass whole (the catalog: 57 rows in three themes, 169 runs, 0 failed); `Embedded`
           stops at the same test.
-        - [ ] Not done: `Embedded` whole with the corrected test, in Debug and in Release (the conductor's
-          round is running); the suite `NativeTextInput`, which takes the focus (with the developer's
+        - [x] With the corrected test (`3f22bae5c`, the conductor's next round the same day): `Embedded`
+          passes whole in Debug and in Release.
+        - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement).
       - [ ] The `ComboBox` field (hover, pressed or open, focus; each variant): a worker is on it since 20
         December 2026. It lists first every test that focuses, hovers or opens a `ComboBox` and then asserts
@@ -1107,22 +1108,23 @@ source file do not run at the same time.
     merged into this branch since that day (`d23c2ef10`, an ordinary merge, no conflict; the format check,
     the documentation tests, the plan anchors, the motion core scan and the changelog check pass on it).
     The question of a correction of its own for `main` is closed by this.
-  - [ ] Not done: the suite `Embedded` whole on the merged tip, in Debug and in Release (the conductor's next
-    round). Until it passes whole, the tests after the borrowed scheduler's group count as proven only where
-    an entry names a run of their own group.
-    - The conductor's round of 20 December 2026 (`f1e91bd6c`, Debug and Release): `Embedded` passes both paste
-      tests and stops later, at `TestTickDirtying` (see the `TextField` under `W5.4`; corrected in the test).
-      The tests registered after that one have still not run on the merged tip. The next round, with the
-      corrected test, is running.
+  - [x] The suite `Embedded` passes whole on the merged tip, in Debug and in Release (the conductor's round
+    of 20 December 2026 at `3f22bae5c`): the first whole run since `main` broke the paste test. On the way:
+    - The conductor's round before it (`f1e91bd6c`, Debug and Release): `Embedded` passed both paste tests and
+      stopped later, at `TestTickDirtying` (see the `TextField` under `W5.4`; corrected in the test). No
+      other failure was behind it.
+    - Since that whole run the branch gained the video memory tests and the `Tree` row hover fade; their
+      own entries name their runs.
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
   ("failed underline rollback is fatal"); the child before it, `layout-effect-rollback`, ended in 1.1 s. A
   worker's run of the suite the same day, before `main` was merged, passed. This branch does not change the
   rich text layout; the merge of `main` does (`src/Controls/DxUi.RichTextLayout.cpp` and others, not read for
-  this). In Release, in the same round, the suite passed and that child ended in 0.4 s. Not explained: the
-  load, or a fault that came with `main`. Owed: the suite again in Debug (in the round that is running), and
-  on `main` itself if it fails again.
+  this). In Release, in the same round, the suite passed and that child ended in 0.4 s; in Debug, in the next
+  round (`3f22bae5c`), the suite passed and the child ended in 0.5 s. Seen once in three runs and not
+  explained: the load, or a fault that came with `main`. Kept open: if it shows again, the suite is run on
+  `main` itself.
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
