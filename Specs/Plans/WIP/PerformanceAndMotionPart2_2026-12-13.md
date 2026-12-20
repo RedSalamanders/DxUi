@@ -528,15 +528,56 @@ source file do not run at the same time.
           `Animation`, `Rendering` and `WindowHost` pass whole in Debug, `Tree` and `Animation` whole in
           Release; the embedded control motion, paint region and cut region groups pass in both builds,
           with the two hover rows at 15 frames at 60 Hz and the fade test under a selection, a scroll and
-          a model change. `Embedded` whole is owed again with this change in (the next round).
+          a model change. `Embedded` passes whole in Debug with this change in (`e02f11e9c`, the round of
+          the Alt keys). In Release that run stopped at its first test, which is not of this change (see
+          "Checks owed across items"): owed again.
         - [ ] Not done: the frozen pictures in the gallery.
-      - [ ] The `Tree`'s selection highlight, then its reorder drop glide: a worker is on them since 20
-        December 2026. Asked of it: every colour that depends on the selection moves together (a text that
-        flips over a fill half way is a fault); in High Contrast, where a selection is two system colours,
-        it lands at once; a change of more rows than slots (a range, select all) lands at once; the
-        selection events of UI Automation stay at the change. The glide is built only if it needs no
-        second motion pattern and no copy of a row record; otherwise the worker stops and says what it
-        needs.
+      - [x] The `Tree`'s selection highlight is on this branch since 20 December 2026 (`623196102`, and
+        `b9db5bf5d` for the setup of an older test), built by a worker. Every colour the selection changes
+        moves together under `spring.micro`: the fill, the text, the icon, the expander, the badge and the
+        focus colour, and on a placeholder row the failed text and the pill. The fade starts from the
+        row's unselected look, with its hover fill where one stands. Four slots in the `Tree`'s motion
+        block, which is released at rest: no byte more at rest. The selection events of UI Automation stay
+        at the change.
+        - Lands at once: a change of more than four rows, High Contrast, reduced motion, rainbow mode, a
+          model change, a switch between single and multiple selection. The `MenuBar` moves its selection
+          look in High Contrast and the `Tree` does not: the two differ, to settle with `W5.14`.
+        - The worker's figures, 36 rows in view at 1280x720: the first frame repaints the whole `Tree`
+          (921,600 pixels, as before the change), then 15 frames at 60 Hz repaint the changed rows alone,
+          25,200 pixels a row. Under a held arrow key over eight rows at most four looks move at once and
+          the frames allocate nothing.
+        - Rows "Tree selection in" and "Tree selection out" (73 `Row` lines on the tip); in High Contrast
+          the catalog expects no start for them, as for a focus change (the shared rule of the catalog was
+          edited for it). Three tests in the paint region group.
+        - Older tests changed, their assertions kept: `TestTreeIdIndexBytesPerVisibleRow` runs under
+          reduced motion (its key press started a fade whose block, under the stopped clock, was counted:
+          120,718 bytes against a limit of 120,256; 120,094 in Debug and 120,078 in Release now);
+          `TestTreeHoverFadeUnderSelectionScrollAndModelChange` settles after it clears the selection.
+        - The worker's runs: the catalog and the cut region group in Debug, in Release and with the
+          sanitizer (63 rows on its base, 187 runs, 0 failed; the two rows failed 6 times before the
+          change); the suites `Tree`, `Accessibility`, `Animation`, `Control`, `Rendering`, `Tooltip`,
+          `EditorControls` and `WindowHost` whole in Debug, and `Embedded` whole in Debug after the
+          correction of the older test.
+        - Checked by the conductor: the library change, read whole; the worker's kept logs; format,
+          documentation, plan anchors, motion core, changelog and retained cache registry on the merged
+          tip.
+        - [ ] A cost to correct, read by the conductor and confirmed by the worker; not built, the
+          worker's budget being spent. With multiple selection on, every selection change copies the whole
+          selection (two allocations and every selected id) and then walks the selection before and the
+          selection after with a lookup for each id, without stopping at the fifth changed row: with
+          100,000 rows selected, one Ctrl+click copies about 1.6 MB, where the toggle itself allocated
+          nothing. The held arrow key test runs with single selection and counts the frames only. To do,
+          by a next worker: the change is compared over the rows in view, in a fixed record with no
+          allocation; the count of four is then of the rows in view (a click that replaces a selection
+          lying out of view fades the clicked row in, where it lands today).
+        - [ ] Not done: the conductor's own runs on the merged tip (its round is running); the suites whole
+          in Release; the frozen pictures in the gallery.
+      - [ ] The `Tree`'s reorder drop glide is NOT built: the worker stopped, as asked. A reorder shows a
+        marker and the row never follows the pointer; the drop calls the delegate, and the application's
+        model then publishes a change that the `Tree` cannot tell from any other. A glide needs the drop
+        marked as a reorder, the item's new row, and one row moved across many (a band closing where it
+        left and one opening where it lands), which the rows' glide of `W5.5` cannot express: its bands
+        shift whole ranges below a key. It goes with `W5.5`.
       - [ ] The `Grid`'s row hover, then its selection highlight: a worker is on them since 20 December
         2026. Decided by the conductor for the `Grid`, whose paint asks the model: a fade frame may ask
         the cells of the fading rows it repaints, as any repaint does; the pointer move itself asks no
@@ -1202,6 +1243,14 @@ source file do not run at the same time.
       other failure was behind it.
     - Since that whole run the branch gained the video memory tests and the `Tree` row hover fade; their
       own entries name their runs.
+- [ ] The suite `Embedded` stopped once at its first test in Release (the conductor's round of 20 December 2026,
+  `e02f11e9c`, five workers building meanwhile): the sampling pass of the frame attribution, which runs a
+  fixture for 0.3 s beside a sampling thread, took no sample inside a preparation or a composition ("the
+  sampler takes samples inside preparation and composition"). The same round passed it in Debug, and the
+  rounds before passed it in both builds. The test is part 1's (`W0.7`) and this plan does not change what it
+  measures. Read as the load, not shown. The suite stops at its first failure, so nothing else of `Embedded`
+  ran in Release in that round: it runs again in the next one. If the test fails again, it is made to wait
+  for a sample instead of a fixed time.
 - [ ] The tooling check `Tools/tests/Test-CountedCreation.ps1` fails on `main` itself (`d913ddae3`), so on
   this branch too (the conductor's run, 20 December 2026: 5 of 6 pass): three raw DirectWrite creations in
   `src/Controls/DxUi.RichPageFlow.h` (`CreateTextFormat` at line 68, `CreateTextLayout` at lines 85 and 95),
@@ -1478,12 +1527,16 @@ source file do not run at the same time.
             printed figures, the 20-spell series, the failures with the bound at 0).
         - [x] The conductor's run in Debug on this branch (`eb5c576dc`, 20 December 2026): the suite
           `WindowHost` passes whole, the video memory tests included.
-        - [ ] The conductor's run in Release, the 25 tests by name, the same round: 20 pass, with the figures
+        - [x] The conductor's second run in Release (`e02f11e9c`, 20 December 2026): the 25 tests by name
+          all pass, the shown window rendering 38 times in 300 ms in each of the six cases, and the suite
+          `WindowHost` passes whole in Release. The failure of the first run, kept below, is read as the
+          load.
+        - The conductor's first run in Release, the 25 tests by name, the round before: 20 pass, with the figures
           of the worker (9,478,144 B held, 9,216,000 B after the clear, 262,144 B of cache), then
           `TestVideoMemoryIdleWhileUnseen` FAILS a condition it sets before it measures: a shown, animating
           window must render 3 times in 300 ms, and it rendered 38, then 5, then 2 times in three cases of
           the same run, while five workers were building (14 to 32 in the Debug run). The 4 tests after it
-          did not run. Read as the load, not shown: the 25 tests run again in the next round.
+          did not run.
         - Not measured again: the AMD Radeon (the tests cannot choose their adapter), so the Radeon
           figures in the texts are those of 19 December 2026.
         - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
@@ -1963,9 +2016,18 @@ source file do not run at the same time.
         the gate's lines in both builds, the tests' printed figures); and on the tip the format,
         documentation, plan anchor, motion core, changelog and retained cache registry checks.
       - The control's size, read by the worker from the debug symbols: 568 bytes in x64 Debug (`Panel`: 400).
+    - [x] The conductor's own build and runs of the corrected control (`e02f11e9c`, 20 December 2026): the
+      suites `Accessibility`, `Animation`, `Control` and `NewControls` pass whole in Debug and in Release, and
+      `Embedded` passes whole in Debug with the control's tests in it (the gate: 19 animated frames at 30 Hz,
+      37 at 60 Hz, 87 at 144 Hz, no layout pass and no allocation in a frame).
+    - [ ] The tooling check `Tools/tests/Test-AssignSetters.ps1` fails because of the `Expander` (11 of 13 pass;
+      the conductor's run on the tip, 20 December 2026; first seen by a worker): `SetExpanded` and
+      `SetCallerAcknowledged` assign without `Control::Assign` and are not on the reviewed allow list, and
+      `SetTitle`, `SetLeadingIcon`, `SetSummary` and `SetContentHeight` are rows of no assignment gate. The full
+      `validate.ps1` runs it. Given to the third worker as a commit of its own.
     - [ ] Not done for the corrected control:
-      - The conductor's own build and runs on the merged tip (its next round): the control's tests,
-        `Accessibility`, `Animation`, `Control`, `NewControls` and `Embedded` whole, in Debug and in Release.
+      - `Embedded` whole in Release: the run stopped at its first test, which is not of the control (see
+        "Checks owed across items").
       - The allocations of one toggle on the window host: only the embedded gate above counts them.
       - What a content draws in its overlay pass is not painted while it collapses (read in the code by the
         worker and by the conductor; no test): it ends at the toggle, not with the fade.
@@ -2025,8 +2087,10 @@ source file do not run at the same time.
         held, of Space, Enter, Left and Right a `Button` handled 2, a `Toggle` 4, a `Checkbox` 3, a
         `ColorSwatch` 2 and a `RadioButton` 2, their callbacks ran, and the `Checkbox` lost its indeterminate
         mark. The test stops at its first requirement, so the window host's part of it did not run there.
-      - [ ] Not done: the suites on the corrected code (the round that is running): `NewControls`, `Control`
-        and `Accessibility` in Debug and in Release, `WindowHost` in Release.
+      - [x] The conductor's runs on the corrected code (`e02f11e9c`, 20 December 2026): the suites
+        `NewControls`, `Control`, `Accessibility` and `Animation` pass whole in Debug and in Release, and
+        `WindowHost` whole in Release. In both builds the test reports no key handled with Alt held for each
+        of the five controls, no callback, and the `Checkbox` still indeterminate.
       - [ ] The same gap read at one place each: a non-editable `ComboBox` opens its list at Space and Enter
         with no look at Alt (given on 20 December 2026 to the worker that corrects the `ComboBox`'s open
         look), and the `MenuBar` activates at Space and Enter (its keys belong to the menu suites, which
