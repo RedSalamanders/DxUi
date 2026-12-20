@@ -1868,7 +1868,8 @@ source file do not run at the same time.
       - What a content draws in its overlay pass is not painted while it collapses (read in the code by the
         worker and by the conductor; no test): it ends at the toggle, not with the fade.
       - The sanitizer on the suites (only the control's own tests ran with it), and ARM64.
-      - A second independent reading, of the corrected control.
+      - A second independent reading, of the corrected control: a reader is on it since 20 December 2026 (it
+        builds and runs nothing).
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
