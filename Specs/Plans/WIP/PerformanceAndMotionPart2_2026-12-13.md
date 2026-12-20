@@ -265,7 +265,13 @@ source file do not run at the same time.
       - The worker's runs: the new test and the catalog (154 runs, 0 failed) in Debug, in Release and with the
         sanitizer; the suites `Grid`, `Tree`, `Accessibility` and `Animation` whole in Debug. Not run by it:
         `Test-Changes.ps1`; `Embedded` whole (it stops at the paste test).
-      - [ ] Not done: the conductor's runs on this branch (a round is running).
+      - [x] The conductor's runs (`76eb35a33`, 20 December 2026): the suites `Grid`, `Animation`, `Control`,
+        `NewControls`, `Accessibility`, `Rendering` and `Tree` whole in Debug and `Grid`, `Animation` and
+        `Control` whole in Release passed; the embedded catalog and the paint regions group, each run alone,
+        passed in both builds; the format check and the motion core scan pass. The conductor's logs repeat
+        the worker's measure (a spinner: 8 ticks, 7 repaints, 342,608 pixels in one second; a marquee: 62
+        ticks) and the rows' phase against the clock at the four rates. Not run by the conductor: the
+        sanitizer.
       - [ ] A text left stale, to correct when the slice ends: the "Durations" entry of
         `Specs/DesignSystem/README.md` still names the tree expander (240 ms), the grid sort glyph and scroll
         bar hot colour (140 ms) and the menu slider item (160 ms) as controls that have not moved onto the
@@ -356,9 +362,11 @@ source file do not run at the same time.
         Debug. It did not commit, because the suite `Embedded` failed in `TestRoundTrips`: that test fails on
         this branch without the change (see "Checks owed across items"). The conductor read the change,
         committed it and renamed its fragment for what it holds.
-        - [ ] Not done: the conductor's runs on this branch; the window-host catalog in Release and with the
-          sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar` (with the
-          developer's agreement).
+        - [x] The conductor's runs (`76eb35a33`, 20 December 2026), the same round as the `Grid` spinner's:
+          the suites above whole, the window-host catalog among them, in Debug and in Release; the embedded
+          catalog in both builds.
+        - [ ] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
+          (with the developer's agreement).
     - [ ] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
       2026 (`4e8237074`): a change of the hovered row repaints the row that lost the hover and the row that
       gained it, each as `Paint` clips it, and nothing else (it repainted the whole `Tree`). A scrollbar hot
@@ -1633,14 +1641,47 @@ source file do not run at the same time.
     ticks, 0 paints and no nodes in the snapshot; reduced motion lands at once; harness gallery captures at frozen
     progress 0, 0.5 and 1 in Light, Dark and High Contrast.
   - **Needs**: `W5.1`, `W5.3`, `W5.5`, `W3.4`. **Size**: M.
-  - [ ] A worker is on it (launched on 20 December 2026, from `bb661ed44`). The conductor's choices, to confirm on
-    the built result: the control lives in source files of its own; the state changes at the toggle and only the
-    picture moves (content that hides is still painted, clipped and fading, but already out of navigation, input
-    and the UI Automation tree); the layout commits once and the reveal clips the content to the height shown;
-    siblings glide only in a panel that opted in to layout transitions ("Opt-in per panel"), elsewhere they move
-    at once; if adding the control to `FX11` would change a number an existing gate or receipt of that fixture
-    holds, the gate's scene is built as a step of its own instead. The suite `Gallery` takes the focus and is owed
-    for the new tile (with the developer's agreement).
+  - [ ] The control is on this branch since 20 December 2026 (`d519c1534`, `ad9600eab`), built by a worker from
+    the conductor's choices: source files of its own (`src/Controls/DxUi.Expander.cpp`); the state changes at the
+    toggle and only the picture moves (content that hides is still painted, clipped and fading, but already out of
+    navigation, input and the UI Automation tree); the layout commits once and the reveal clips the content to the
+    height shown; siblings glide only in a panel that opted in to layout transitions ("Opt-in per panel").
+    - The surface: `Expander final : public Panel` with `SetContent`, title, leading icon and summary,
+      `SetContentHeight`, `GetLayoutHeight`, `SetExpanded` (no callback), `RequestExpanded` (the user's path),
+      the caller-acknowledged mode and the changed callback; collapsed by default; a 40 DIP header.
+    - Where the worker left the conductor's brief, to confirm on the result: the chevron turns with the reveal on
+      `spring.spatial` (not on `spring.control`), so that one toggle makes exactly one start; the clip and the
+      opacity are applied in the `Expander`'s own paint, not through the content's `W5.3` setters, which stay the
+      application's; the header has one height; the `Expander` owns the visibility of its content.
+    - What the item's text gets wrong, found by the worker: the UI Automation tree is flat below the root, so
+      the content's elements follow the header's element while expanded and are not its children (nesting them
+      needs a structure like the radio group's); a `StackPanel` is laid out by the application, so "the layout
+      commits once" there means the application gives the stack `GetLayoutHeight()` in the changed callback.
+    - The gate as measured by the worker, in Debug: above ten siblings in a `StackPanel` whose layout
+      transition is on, at 30, 60, 144 and 240 Hz, one toggle makes 1 start of the `Expander` and 10 of 10
+      siblings glide; 0 arranges, 0 measures and 0 allocations during the motion (19, 37, 87 and 144 frames); 0
+      ticks after the landing. The landing frame of a collapse invalidates one measure (the content is hidden
+      then) and runs none. `FX11` itself is not changed: the scene is the test's own, on that fixture's schedule.
+      Collapsed content: 0 paints and 0 ticks over 20 frames, no element in the snapshot. Reduced motion: no
+      start, the content hidden in the call. Pointer, keyboard, focus and the UI Automation state and events
+      through the test client pass on the window host. Two rows of the catalog ("Expander reveal", "Expander
+      hover").
+    - Seen failing first, by temporary breaks of the control: the gate, the collapsed content, reduced motion,
+      the focus move, the window host's Tab and UI Automation tests. Not seen failing: the reversal, the
+      acknowledged refusal, the height change in flight, the embedded UI Automation test.
+    - The worker's runs, Debug only: its tests; the suites `Foundation`, `EditorControls`, `Accessibility`,
+      `Control`, `NewControls` and `Rendering` whole before its last correction (one line: the header drew
+      below the bounds it was given, which the frame verifier of `Animation` caught), and `Animation` whole
+      after it.
+    - [ ] Not done by the worker, which stopped at its budget: the gallery tile and its captures at frozen
+      progress 0, 0.5 and 1 in three themes; any run in Release or with the sanitizer; `Embedded` whole;
+      `Test-Changes.ps1`; the allocations of a toggle on the window host and the control's size.
+    - [ ] `./validate.ps1 -CompilerFree` FAILS on this branch since the control is in: "Gallery/catalog control
+      count mismatch" (`docs/gallery/generation.json` says 35 controls, the catalog 36). Only a republished
+      gallery with the new tile corrects it; it must be corrected before any push.
+    - [ ] A review of the control's code by a second reader is running (20 December 2026); a second worker
+      then builds the tile, makes the runs above and corrects what the review finds. The suite `Gallery` takes
+      the focus and is owed for the new tile (with the developer's agreement).
 
 - [ ] **W10.4 DxUi-owned GPU backend (conditional).**
   - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes
