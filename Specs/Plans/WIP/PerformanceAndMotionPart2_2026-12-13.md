@@ -443,7 +443,12 @@ source file do not run at the same time.
           day, corrected since).
         - Read in the code and not tested: High Contrast (the fill fades there as elsewhere: it is a
           hover look, not the focus ring), rainbow mode, an expansion or a reorder during a fade.
-        - [ ] Not done: the conductor's runs on this branch; the frozen pictures in the gallery.
+        - [x] The conductor's runs on this branch (`eb5c576dc`, 20 December 2026): the suites `Tree`,
+          `Animation`, `Rendering` and `WindowHost` pass whole in Debug, `Tree` and `Animation` whole in
+          Release; the embedded control motion, paint region and cut region groups pass in both builds,
+          with the two hover rows at 15 frames at 60 Hz and the fade test under a selection, a scroll and
+          a model change. `Embedded` whole is owed again with this change in (the next round).
+        - [ ] Not done: the frozen pictures in the gallery.
       - [ ] The `Tree`'s selection highlight, then its reorder drop glide: a worker is on them since 20
         December 2026. Asked of it: every colour that depends on the selection moves together (a text that
         flips over a fill half way is a fault); in High Contrast, where a selection is two system colours,
@@ -1381,9 +1386,16 @@ source file do not run at the same time.
             in Debug and with the sanitizer; the suite `WindowHost` whole in Debug (it passes again).
             The conductor read the change and compared the report with the logs (the 26 results, the
             printed figures, the 20-spell series, the failures with the bound at 0).
-        - [ ] Not done: the conductor's runs on this branch (the suite `WindowHost` whole in Debug and the
-          video memory tests in Release). Not measured again: the AMD Radeon (the tests cannot choose
-          their adapter), so the Radeon figures in the texts are those of 19 December 2026.
+        - [x] The conductor's run in Debug on this branch (`eb5c576dc`, 20 December 2026): the suite
+          `WindowHost` passes whole, the video memory tests included.
+        - [ ] The conductor's run in Release, the 25 tests by name, the same round: 20 pass, with the figures
+          of the worker (9,478,144 B held, 9,216,000 B after the clear, 262,144 B of cache), then
+          `TestVideoMemoryIdleWhileUnseen` FAILS a condition it sets before it measures: a shown, animating
+          window must render 3 times in 300 ms, and it rendered 38, then 5, then 2 times in three cases of
+          the same run, while five workers were building (14 to 32 in the Debug run). The 4 tests after it
+          did not run. Read as the load, not shown: the 25 tests run again in the next round.
+        - Not measured again: the AMD Radeon (the tests cannot choose their adapter), so the Radeon
+          figures in the texts are those of 19 December 2026.
         - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
           the suites `WindowHost` and `Rendering` whole in Debug; the 25 video memory tests but the message
           orders one in Release; both tests seen failing on the unchanged library with the new bound.
@@ -1906,10 +1918,25 @@ source file do not run at the same time.
         still jumps.
       - The keys: a press with Alt held is left to the system, as the `Grid`, the `Tree` and the password
         reveal of a `TextField` already do. Ctrl and Shift change nothing.
-    - [ ] Found on the way, older than this plan and not corrected here: `Button`, `Toggle`, `Checkbox` and
-      `RadioButton` act on Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on
-      a focused one acts and also opens the window menu. Read in their `OnKeyDown` and in the window
-      host's key and system character handling; not run. Not assigned.
+    - [ ] Found on the way, older than this plan: `Button`, `Toggle`, `Checkbox` and `RadioButton` act on
+      Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on a focused one acts
+      and also opens the window menu. The developer asked on 20 December 2026 to correct it in this work
+      ("Do this task here"); corrected on this branch by the conductor (`e02f11e9c`):
+      - `Button`, `Toggle`, `Checkbox`, `RadioButton` and `ColorSwatch` (the same handler shape) report a
+        press with Alt held as not handled. That covers Left and Right of a `Toggle` and a `Checkbox`, which
+        swallowed Alt+Left and Alt+Right; a `Checkbox` keeps its indeterminate mark. Ctrl and Shift change
+        nothing; a `Button`'s drop-down keys (F4, Alt+Down) stay. The rule is in the input specification;
+        one changelog fragment.
+      - One test (`TestAltHeldKeysAreLeftByButtonLikeControls`, suite `NewControls`): each control with Alt
+        in the modifiers, the window host's own system key message on a focused control, Alt+Down on a
+        drop-down `Button`, and the same keys without Alt.
+      - [ ] Not built or run yet by anyone: the round that is running first runs the test on the code
+        before the correction (it must fail there: the commit `1829dc955`, kept on the local branch
+        `pm2/alt-keys-tests-only`, holds the test alone), then the suites `NewControls`, `Control`,
+        `Accessibility` in Debug and in Release and `WindowHost` in Release.
+      - [ ] Left as they are, the same gap read at one place each: a non-editable `ComboBox` opens its list
+        at Space and Enter with no look at Alt (its file is with a worker), and the `MenuBar` activates at
+        Space and Enter (its keys belong to the menu suites, which take the focus). Not assigned.
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
