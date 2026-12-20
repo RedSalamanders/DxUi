@@ -561,15 +561,45 @@ source file do not run at the same time.
         - Checked by the conductor: the library change, read whole; the worker's kept logs; format,
           documentation, plan anchors, motion core, changelog and retained cache registry on the merged
           tip.
-        - [ ] A cost to correct, read by the conductor and confirmed by the worker; not built, the
-          worker's budget being spent. With multiple selection on, every selection change copies the whole
-          selection (two allocations and every selected id) and then walks the selection before and the
-          selection after with a lookup for each id, without stopping at the fifth changed row: with
-          100,000 rows selected, one Ctrl+click copies about 1.6 MB, where the toggle itself allocated
-          nothing. The held arrow key test runs with single selection and counts the frames only. To do,
-          by a worker launched the same day: the change is compared over the rows in view, with no
-          allocation; the count of four is then of the rows in view (a click that replaces a selection
-          lying out of view fades the clicked row in, where it lands today).
+        - [x] A cost, read by the conductor and confirmed by the worker: with multiple selection on,
+          every selection change copied the whole selection (two allocations and every selected id) and
+          then walked the selection before and the selection after with a lookup for each id, without
+          stopping at the fifth changed row. Corrected on 20 December 2026 by a second worker
+          (`9a7e44d49`): a change is compared over the rows in view, with no copy and no allocation for
+          the fade.
+          - What is compared: with a single selection, the row that left and the row that joined. With a
+            multiple selection, a record on the stack of the change (about 1.2 KB, no member more in the
+            `Tree`, no byte more at rest) of the rows the paint visits and one more on each side, each
+            with its item and whether it was selected; after the change, the recorded rows in view at
+            the new scroll position are compared, up to the fifth that changed (then every look lands).
+          - What follows for the user: the count of four is of the rows in view; a click that replaces a
+            selection lying out of view fades the clicked row in (it landed before); an arrow key at the
+            edge of the view moves the look of the row that leaves and of the row it brings in; a row
+            brought in by a larger jump takes its look at once; select all lands every look at once; with
+            multiple selection, a view of more than about 125 rows lands every change at once (the
+            record's size, from the view's height and never from the size of the selection). All of it
+            is in the specification.
+          - The figures, in Debug, from the worker's kept logs (the test seen failing first): a Ctrl+click
+            that removes one row in view from about 100,000 selected made 61 allocations of 5,063,474
+            bytes, 4 of them the fade's; it makes 57 of 3,463,332 bytes, none the fade's, and one look
+            moves. Shift+Down adding one row: 24 allocations of 4,000,540 bytes before, 20 of 2,400,414
+            after, none the fade's. In Release after the change: 13 and 4 allocations, none the fade's (a
+            weaker proof there: the count goes by the call stack, which the optimiser may fold).
+          - The worker's runs: the cut region, control motion, data path and paint region groups in
+            Debug, in Release and with the sanitizer; the suite `Tree` whole in Debug and in Release;
+            `Embedded` whole in Debug. One older test changed, its assertion kept (a set of three rows is
+            made with the three rows in view).
+          - Checked by the conductor: the library change, read whole; the worker's kept logs; the quick
+            checks on the merged tip.
+          - [ ] The brief was wrong on one point, and the rest of the cost is older than the fade: the
+            toggle itself allocates. A pointer's Ctrl+click on a `Tree` with multiple selection collects
+            every visible row's id and copies the selection several times: the 57 allocations of about
+            3.46 MB above (13 in Release) for 100,000 selected rows. Not corrected; not assigned.
+          - [ ] With a multiple selection, a change whose ids are not already collected (a plain click,
+            the setter of one item, a removal through UI Automation) reads the rows around the view from
+            the model once more, before the repaint reads them. Bounded by the view; a model that does not
+            assign into its strings in place allocates during those reads. Not measured on a real model.
+          - [ ] Not done: the conductor's own build and runs of this correction (the next round).
         - [ ] Not done: the conductor's own runs on the merged tip (its round is running); the suites whole
           in Release; the frozen pictures in the gallery.
       - [ ] The `Tree`'s reorder drop glide is NOT built: the worker stopped, as asked. A reorder shows a
