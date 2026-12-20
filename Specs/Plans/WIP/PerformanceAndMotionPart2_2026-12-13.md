@@ -341,12 +341,43 @@ source file do not run at the same time.
           passes whole in Debug and in Release.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement).
-      - [ ] The `ComboBox` field (hover, pressed or open, focus; each variant): a worker is on it since 20
-        December 2026. It lists first every test that focuses, hovers or opens a `ComboBox` and then asserts
-        on ticks, repaints or the schedule, and runs each by name: a suite that stops at an earlier failure
-        hides them (the `TextField`'s `TestTickDirtying`).
-      - [ ] The `TagPicker` frame, which must show its inner `ComboBox`'s in-between look: not started. Its
-        paint is in `src/Controls/DxUi.Controls.cpp`, which the tooltip fade and then the `ScrollPanel` hold.
+      - [x] The `ComboBox` field's hover, open and focus looks move under `spring.micro` for each variant
+        (`67b5f999e`, 20 December 2026, built by a worker on the `TextField` model): one progress each in a
+        block held only while one moves (the control grows by the pointer: 1,168 bytes in Debug, 1,056 in
+        Release); the frame alone is mixed (field fill and border, drop button fill and border, split line,
+        the Modern focus accent), the text, caret, selection, chevron and popup do not move. The Edit variant
+        draws no open look, so its open lands; in High Contrast focus lands and hover and open move. Eight
+        catalog rows (71 `Row` lines on the tip), one test of a look in flight at destroy, detach, hide and
+        disable. No earlier test was changed: the worker listed the tests that hover, focus or open a
+        `ComboBox` and assert at once, and each passed inside its suite.
+        - The worker's runs: the catalog in Debug, in Release and with the sanitizer (67 rows on its base,
+          199 runs, 0 failed; 24 failed on the library before the change); the suites `ComboBox`,
+          `NewControls`, `TextField`, `Theme`, `Control`, `Rendering`, `Accessibility`, `Animation` and
+          `Embedded` whole in Debug before its last formatting, `Animation` and `ComboBox` after it;
+          `ComboBox`, `Rendering` and `Embedded` whole in Release.
+        - Checked by the conductor: the library change, read whole; the worker's kept logs (the three
+          catalog logs, the 24 failures and the failing new test on its base); format, documentation, plan
+          anchors, motion core, changelog and retained cache registry on the merged tip.
+        - [ ] A cost to correct: while the popup is open, each frame of the open look repaints the WHOLE
+          view (76,800 pixels of the test's 320 by 240 view, about 10 frames per opening), because an open
+          popup makes the box's painted reach unbounded (`W4.10`) and the motion invalidates the box as a
+          whole. A hover or a focus frame repaints the box alone (7,828 pixels), but not while the popup is
+          open. Before this change an opening repainted once. To correct with the popup work, which holds
+          the same file: the motion's frames invalidate the field's rectangle only.
+        - [ ] Two widenings of the catalog for the open rows, accepted for now: the first frame after the
+          change is left out of the allocation clause (it is the popup's own first paint, which builds its
+          surface), and the frozen ends may differ from the pictures by up to 4,022 pixels (the popup's;
+          the logs show 4,016 differing, all inside the popup). The second is a count, not a place: to
+          narrow to the popup's rectangle with the popup work.
+        - [ ] Not done: the conductor's own runs on the merged tip; the suite `NativeTextInput`, which
+          takes the focus (with the developer's agreement); the frozen pictures in the gallery.
+      - [ ] The `TagPicker` frame: not started. It still snaps and shows no wrong in-between picture, since
+        its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
+        about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
+        the inner box's shown look through `ComboBoxMotionAccess::ShownFieldStyle` (internal). Its paint is
+        in `src/Controls/DxUi.Controls.cpp`, which the tooltip fade and then the `ScrollPanel` hold. The
+        comment at the `TagPicker` rows of the catalog says its frame "moves with the ComboBox": not true
+        yet, to correct with it.
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
