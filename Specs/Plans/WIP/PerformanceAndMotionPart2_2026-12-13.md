@@ -363,7 +363,8 @@ source file do not run at the same time.
           popup makes the box's painted reach unbounded (`W4.10`) and the motion invalidates the box as a
           whole. A hover or a focus frame repaints the box alone (7,828 pixels), but not while the popup is
           open. Before this change an opening repainted once. To correct with the popup work, which holds
-          the same file: the motion's frames invalidate the field's rectangle only.
+          the same file: the motion's frames invalidate the field's rectangle only. A worker is on it
+          since 20 December 2026, with the narrowing below and the Alt gap of the `ComboBox`.
         - [ ] Two widenings of the catalog for the open rows, accepted for now: the first frame after the
           change is left out of the allocation clause (it is the popup's own first paint, which builds its
           surface), and the frozen ends may differ from the pictures by up to 4,022 pixels (the popup's;
@@ -371,6 +372,11 @@ source file do not run at the same time.
           narrow to the popup's rectangle with the popup work.
         - [ ] Not done: the conductor's own runs on the merged tip; the suite `NativeTextInput`, which
           takes the focus (with the developer's agreement); the frozen pictures in the gallery.
+      - [ ] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
+        row to row under `spring.micro`, as the `Tree`'s row hover: the same worker, as a second commit if
+        its budget allows. It stops and reports if a fading row needs the popup's whole surface made again
+        at each frame. The popup opening and closing with motion is not in it: it needs the host files,
+        which other workers hold.
       - [ ] The `TagPicker` frame: not started. It still snaps and shows no wrong in-between picture, since
         its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
         about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
@@ -1968,9 +1974,10 @@ source file do not run at the same time.
         mark. The test stops at its first requirement, so the window host's part of it did not run there.
       - [ ] Not done: the suites on the corrected code (the round that is running): `NewControls`, `Control`
         and `Accessibility` in Debug and in Release, `WindowHost` in Release.
-      - [ ] Left as they are, the same gap read at one place each: a non-editable `ComboBox` opens its list
-        at Space and Enter with no look at Alt (its file is with a worker), and the `MenuBar` activates at
-        Space and Enter (its keys belong to the menu suites, which take the focus). Not assigned.
+      - [ ] The same gap read at one place each: a non-editable `ComboBox` opens its list at Space and Enter
+        with no look at Alt (given on 20 December 2026 to the worker that corrects the `ComboBox`'s open
+        look), and the `MenuBar` activates at Space and Enter (its keys belong to the menu suites, which
+        take the focus: not assigned).
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
