@@ -238,14 +238,38 @@ source file do not run at the same time.
       - The worker's runs: the catalog (50 rows, 148 runs in three themes, 0 failed) and
         `TestTreeChevronTurnsOnRowsNotReady` in Debug, in Release and with the sanitizer; the row seen failing
         on the library before the change; 19 suites whole in Debug.
-      - [ ] Not done: the conductor's runs on this branch (queued).
-    - [ ] The `Grid` spinner and marquee (`curve.loop`, `steps` for the spinner): the chevron's worker stopped
-      at its budget before them; a second worker is on them (launched on 19 December 2026). Their two entries
-      are the last "later slice" entries of the allow list. They share the traps met so far (a change before
-      the first paint lands at once; a disabled control must land its values; an in-between colour must be one
-      of the paint's transition brushes; a `Grid` row takes the row flag above; a block made on demand does not
-      know the value shown before it). Noted by the first worker for this point: `Grid::Tick` repaints the
-      whole `Grid` at every frame while a spinner shows, although its picture changes only every 120 ms.
+      - [x] The conductor's runs (`df6b0e7c8`, 20 December 2026): the suites `Tree` and `Animation` whole in
+        Debug and in Release and `Accessibility` whole in Debug passed (the window-host catalog: every part 0
+        failed). The suite `Embedded` ran in both builds up to the borrowed scheduler's paste test, which
+        fails for a reason of its own ("Checks owed across items"); the embedded catalog is before it and
+        passed. Not run by the conductor: the sanitizer; what `Embedded` runs after that test.
+    - [ ] The `Grid` spinner and marquee are on this branch since 20 December 2026 (`76eb35a33`), under
+      `curve.loop`: one loop in the `Grid`'s motion block serves the busy header's glyph, the spinner cells and
+      the indeterminate marquee cells; it runs while one of them shows and stops when none does, when the
+      `Grid` is hidden, disabled or off its host, and under reduced motion. The allow list holds no "later
+      slice" entry any more (31 entries, none for a control still to move).
+      - What a user sees change: a spinner glyph lasts 125 ms (120 before; 16 steps of the 2,000 ms loop); a
+        marquee band crosses its track in 2,000 ms (1,400 before); both start with the loop, not from the
+        host's absolute clock. Under reduced motion a marquee shows its band centred (it drew none before) and
+        a spinner its first glyph; a disabled `Grid`'s spinner stops (it kept turning).
+      - What it costs, the worker's measure over one second with one cell in view, the same in Debug and in
+        Release: spinners alone 8 ticks (62 before), 1 every-frame wake (62), 7 repaints (62) and 342,608
+        pixels invalidated (3,034,528); a marquee as before (62 ticks, 62 repaints). Each repaint is still the
+        whole `Grid`: repainting only the cells that show a spinner needs a record of those cells, open.
+      - Two rows of the catalog ("Grid busy header spinner", "Grid indeterminate marquee"; a loop row checks
+        one start, the phase against the clock at four rates, at most one tick per step, 0 allocations in
+        Release, the stop, and no start under reduced motion) and one new test
+        (`TestGridSpinnerAsksOneTickPerStep`), all seen failing on the library before the change. Five older
+        tests changed: three ask a deadline or a marquee where they asked a frame of a spinner, two attach
+        their `Grid` to a host or step the clock by 125 ms.
+      - The worker's runs: the new test and the catalog (154 runs, 0 failed) in Debug, in Release and with the
+        sanitizer; the suites `Grid`, `Tree`, `Accessibility` and `Animation` whole in Debug. Not run by it:
+        `Test-Changes.ps1`; `Embedded` whole (it stops at the paste test).
+      - [ ] Not done: the conductor's runs on this branch (a round is running).
+      - [ ] A text left stale, to correct when the slice ends: the "Durations" entry of
+        `Specs/DesignSystem/README.md` still names the tree expander (240 ms), the grid sort glyph and scroll
+        bar hot colour (140 ms) and the menu slider item (160 ms) as controls that have not moved onto the
+        tokens, and its list of moved controls names neither the `Tree`, the `Grid` nor the `MenuBar`.
     - `Tree` hover and selection highlight (`spring.micro`; the expander chevron is done, above), reorder drop
       glide (`spring.spatial`).
     - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
@@ -1170,7 +1194,23 @@ source file do not run at the same time.
         show within 1 MiB of the level before the first spell and count no clear. It loses what the clear
         returned while unseen, the 2,883,584 B above on a rich scene (bounded in principle by the 32 MiB
         texture cap): the two numbers the developer was given. The specification, the hosting guide and the
-        fragment say so. Not done: the conductor's runs on this branch (queued).
+        fragment say so.
+        - [ ] The conductor's runs on this branch (`df6b0e7c8`, 20 December 2026) FAIL in one test, and for a
+          reason that is not the branch's code: since the reboot of that day the tests' default hardware
+          adapter is the NVIDIA RTX 5080 (the AMD Radeon until 19 December; nothing in the repository chose
+          it). `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware` fails there in Debug (suite
+          `WindowHost`) and in Release (by name) with the same figures: a minimized `HwndSwapChain` window at
+          1920x1080 holds 9,478,144 B where its closed window leaves 9,216,000 B, 262,144 B more than the
+          test allows (64 KiB). On the AMD Radeon the two were equal (9,428,992 B, 19 December). The test's
+          reference is trimmed WITH the Direct2D clear and the minimized window without it, so the conductor
+          reads the 262,144 B as Direct2D's cache, which the decision keeps: not verified. The test program
+          stops at its first failure: the video memory tests registered after this one have never run on
+          the RTX 5080.
+        - [ ] A worker is on it (launched on 20 December 2026): every video memory test alone on the RTX
+          5080; a probe that says what the minimized and the hidden window hold above the reference;
+          whether a trim WITH the clear leaves memory at every hide on this adapter as it did on the AMD
+          Radeon (reported, the library is not changed); the tests corrected to assert what holds on any
+          adapter; the RTX 5080's figures beside the AMD Radeon's in the texts.
         - The worker's runs: the two tests and the transitions test 8 times each in Release and 3 in Debug;
           the suites `WindowHost` and `Rendering` whole in Debug; the 25 video memory tests but the message
           orders one in Release; both tests seen failing on the unchanged library with the new bound.
@@ -1326,7 +1366,12 @@ source file do not run at the same time.
       gate in Debug, in Release and with the sanitizer; `Embedded`, `Control`, `Grid`, `Tree`, `Animation`,
       `Accessibility`, `WindowHost` and `Rendering` whole in Debug; 19 suites whole in Debug after its
       formatting.
-    - [ ] Not done: the conductor's runs on this branch (queued).
+    - [x] The conductor's runs (`df6b0e7c8`, 20 December 2026): the suites `Rendering` and `Grid` whole in
+      Debug and in Release and `Control` whole in Debug passed (the window host's test of the single delivery
+      among them); the hover gate asks 11 cells at each of its 14 steps in both builds. The embedded host's
+      tests of the delivery come after the paste test at which the suite `Embedded` stops, so the conductor
+      ran their group alone (`--test-pointer-hit`) in Debug and in Release: exit 0, "embedded pointer move
+      reaches its control once" passed. Not run by the conductor: the sanitizer.
 - [ ] UI Automation raises no bounds-changed event for rich elements: a move of a `RichTextEditor` by a transform
   or a scroll raises the event for the control's own fragment and the password reveal button only, not for its
   semantic and annotation elements, so a client that keeps their rectangles is not told (they are right when
