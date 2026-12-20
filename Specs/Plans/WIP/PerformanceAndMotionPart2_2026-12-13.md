@@ -370,8 +370,13 @@ source file do not run at the same time.
           surface), and the frozen ends may differ from the pictures by up to 4,022 pixels (the popup's;
           the logs show 4,016 differing, all inside the popup). The second is a count, not a place: to
           narrow to the popup's rectangle with the popup work.
-        - [ ] Not done: the conductor's own runs on the merged tip; the suite `NativeTextInput`, which
-          takes the focus (with the developer's agreement); the frozen pictures in the gallery.
+        - [x] The conductor's own build and runs (`b9db5bf5d`, 20 December 2026): the suites `ComboBox`,
+          `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release, `NewControls` in
+          Debug. A later frame of the hover or of the focus motion repaints 7,828 pixels in one
+          rectangle (the box is 200 by 32); a later frame of the open motion repaints the whole view
+          (76,800 pixels), the cost listed above.
+        - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
+          agreement); the frozen pictures in the gallery.
       - [ ] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
         row to row under `spring.micro`, as the `Tree`'s row hover: the same worker, as a second commit if
         its budget allows. It stops and reports if a fading row needs the popup's whole surface made again
@@ -426,9 +431,14 @@ source file do not run at the same time.
           fade, asks for nothing while hidden (a hidden view asks for no frame) and goes on with it when
           the view is shown again, where a window host lands it at the change (the test "presents no
           frame" leaves the embedded host out). To correct: the fade lands at the change on a hidden view.
-        - [ ] Not done: the conductor's own runs on the merged tip; the allocations of a fade frame on the
-          window host (its test program counts none); the hardware adapter; the suites `Embedded` and
-          `WindowHost` whole with the change; a picture at a frozen progress in the gallery.
+        - [x] The conductor's own build and runs (`b9db5bf5d`, 20 December 2026): the suites `Tooltip`,
+          `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release. In Release the
+          third frame of a fade at 60 Hz repaints the tooltip's 2,688 pixels of 12,000 in one rectangle
+          on the embedded host, and on the window host presents those 2,688 pixels alone; the fade takes
+          9 frames at 60 Hz there.
+        - [ ] Not done: the allocations of a fade frame on the window host (its test program counts
+          none); the hardware adapter; the suite `WindowHost` whole with the change; a picture at a
+          frozen progress in the gallery.
         - A layer an application places in a control tree does not fade (a limit, written in the
           specification).
       - The first worker's finding, kept for the record: the fade cannot be made in the tooltip's own code.
@@ -600,8 +610,11 @@ source file do not run at the same time.
             the model once more, before the repaint reads them. Bounded by the view; a model that does not
             assign into its strings in place allocates during those reads. Not measured on a real model.
           - [ ] Not done: the conductor's own build and runs of this correction (the next round).
-        - [ ] Not done: the conductor's own runs on the merged tip (its round is running); the suites whole
-          in Release; the frozen pictures in the gallery.
+        - [x] The conductor's own build and runs of the fade as first built (`b9db5bf5d`, 20 December
+          2026): the suites `Tree`, `Animation`, `Rendering` and `Embedded` pass whole in Debug and in
+          Release; the catalog counts 71 rows in three themes there (211 runs, none failed); under a
+          held arrow key at most four looks move and the frames allocate nothing in Release.
+        - [ ] Not done: the frozen pictures in the gallery.
       - [ ] The `Tree`'s reorder drop glide is NOT built: the worker stopped, as asked. A reorder shows a
         marker and the row never follows the pointer; the drop calls the delegate, and the application's
         model then publishes a change that the `Tree` cannot tell from any other. A glide needs the drop
@@ -1309,14 +1322,14 @@ source file do not run at the same time.
       other failure was behind it.
     - Since that whole run the branch gained the video memory tests and the `Tree` row hover fade; their
       own entries name their runs.
-- [ ] The suite `Embedded` stopped once at its first test in Release (the conductor's round of 20 December 2026,
+- [x] The suite `Embedded` stopped once at its first test in Release (the conductor's round of 20 December 2026,
   `e02f11e9c`, five workers building meanwhile): the sampling pass of the frame attribution, which runs a
   fixture for 0.3 s beside a sampling thread, took no sample inside a preparation or a composition ("the
   sampler takes samples inside preparation and composition"). The same round passed it in Debug, and the
   rounds before passed it in both builds. The test is part 1's (`W0.7`) and this plan does not change what it
-  measures. Read as the load, not shown. The suite stops at its first failure, so nothing else of `Embedded`
-  ran in Release in that round: it runs again in the next one. If the test fails again, it is made to wait
-  for a sample instead of a fixed time.
+  measures. Read as the load, not shown. Run again in the next round (`b9db5bf5d`, the same day, three workers
+  building meanwhile): the test passes and `Embedded` passes whole in Release, as in Debug. If the test fails
+  again, it is made to wait for a sample instead of a fixed time.
 - [ ] The tooling check `Tools/tests/Test-CountedCreation.ps1` fails on `main` itself (`d913ddae3`), so on
   this branch too (the conductor's run, 20 December 2026: 5 of 6 pass): three raw DirectWrite creations in
   `src/Controls/DxUi.RichPageFlow.h` (`CreateTextFormat` at line 68, `CreateTextLayout` at lines 85 and 95),
@@ -1324,7 +1337,9 @@ source file do not run at the same time.
   file came with the manuscript typesetting change (pull request 416) and is the same here as on `main`; this
   plan does not touch it. `Tools/tests/Invoke-ToolingTests.ps1` runs the check, so the full `validate.ps1`
   cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
-  corrected here: put to the developer as a task of its own.
+  corrected here: put to the developer as a task of its own. The conductor's run of every tooling test on
+  `b9db5bf5d` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
+  two that fail.
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
@@ -2096,8 +2111,8 @@ source file do not run at the same time.
       the gate. 13 of 13 pass (the conductor's run on the merged tip); the worker ran the gate on the
       embedded host (162 setters) and on the window host, in Debug and Release.
     - [ ] Not done for the corrected control:
-      - `Embedded` whole in Release: the run stopped at its first test, which is not of the control (see
-        "Checks owed across items").
+      - `Embedded` whole in Release: passes on `b9db5bf5d` (20 December 2026), with the control as first
+        corrected; the second corrections run in the round after it.
       - The allocations of one toggle on the window host: only the embedded gate above counts them.
       - What a content draws in its overlay pass is not painted while it collapses (read in the code by the
         worker and by the conductor; no test): it ends at the toggle, not with the fade.
