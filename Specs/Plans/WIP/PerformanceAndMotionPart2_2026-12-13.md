@@ -443,9 +443,19 @@ source file do not run at the same time.
         - Read in the code and not tested: High Contrast (the fill fades there as elsewhere: it is a
           hover look, not the focus ring), rainbow mode, an expansion or a reorder during a fade.
         - [ ] Not done: the conductor's runs on this branch; the frozen pictures in the gallery.
-      - [ ] Not started, and not in that brief: the selection highlight, the reorder drop glide, and the
-        `Grid`'s row hover, where each fade frame would also ask the model for the row's cells (the `FX9`
-        gate counts 11 cells for a hover step today).
+      - [ ] The `Tree`'s selection highlight, then its reorder drop glide: a worker is on them since 20
+        December 2026. Asked of it: every colour that depends on the selection moves together (a text that
+        flips over a fill half way is a fault); in High Contrast, where a selection is two system colours,
+        it lands at once; a change of more rows than slots (a range, select all) lands at once; the
+        selection events of UI Automation stay at the change. The glide is built only if it needs no
+        second motion pattern and no copy of a row record; otherwise the worker stops and says what it
+        needs.
+      - [ ] The `Grid`'s row hover, then its selection highlight: a worker is on them since 20 December
+        2026. Decided by the conductor for the `Grid`, whose paint asks the model: a fade frame may ask
+        the cells of the fading rows it repaints, as any repaint does; the pointer move itself asks no
+        more than today (the `FX9` gate keeps its 11 cells for a hover step); a row that is pending,
+        unresolved or whose read fails shows its state at once and is never read for the fade. The worker
+        reports the cells asked per frame and per hover change.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
