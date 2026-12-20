@@ -1070,11 +1070,12 @@ The `Expander` (W5.15) header is a Group element named from its title that expos
 Expand and Collapse go through the same request path as a click: idempotent against the current state, refused with
 `UIA_E_ELEMENTNOTENABLED` while disabled (or when the request is not accepted), and in the caller-acknowledged mode they
 report the request and change nothing until the application sets the state. A state change raises the
-ExpandCollapseState property change. The library's tree is flat below the window: the content's elements follow the
+ExpandCollapseState property change once (a toggle made from inside another, from the focus move, included); a refused
+request raises none. The library's tree is flat below the window: the content's elements follow the
 header's element while expanded and leave the tree at the toggle (a whole publication follows, as for a structure change);
 focus inside a content that collapses moves to the header first, or, when the application made the header not focusable,
 leaves the content at the toggle (no element keeps it). Enter and Space toggle at the key press and at each repeat, as a
-`Toggle`.
+`Toggle`; a key pressed with Alt is left unhandled for the system (Alt+Space opens the window menu).
 
 A RadioButton is a RadioButton element with SelectionItem, selected while it is checked, and no Invoke. Select chooses
 it as its mnemonic does, focus included. RemoveFromSelection of the chosen one, and AddToSelection while its group holds

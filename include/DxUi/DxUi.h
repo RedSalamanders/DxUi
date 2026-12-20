@@ -6202,6 +6202,8 @@ private:
         void operator()(HeaderTexts* texts) const noexcept;
     };
     void AdoptContent() noexcept;
+    // Hides every child but the content (one added through the Panel base): at a content, a host joined and a toggle.
+    void HideOtherChildren() noexcept;
     void PaintHeaderRow(ControlHost& host, const D2D1_RECT_F& header, const ButtonVisualStyle& style, float reveal) const noexcept;
     // Measures a content with no set height at the Expander's width while expanded (MeasureOverride measures it otherwise).
     void MeasureContentHeight() const noexcept;

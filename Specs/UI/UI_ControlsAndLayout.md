@@ -1681,19 +1681,26 @@ High Contrast in the header's text colour. Given less than its parts need (under
 chevron with its padding), the header shrinks the icon and chevron boxes to its height, leaves out a part with no room
 and draws nothing outside its bounds. `SetContent<T>` replaces its one content child, which it owns like a Panel child and places below the header,
 the width of the Expander and `SetContentHeight` high. With no height set, the Expander measures the content at its own
-width when it expands and whenever `GetLayoutHeight` is asked (and a measured parent measures it with the Expander), so
-a StackPanel, which measures no child, gets the content's height too. `GetLayoutHeight` is the header plus, while
-expanded, the content; a measured parent (FlexPanel, FormPanel) asks it, and an application that lays out a StackPanel
-gives the stack that height from the changed callback and lays it out again. The content is the first child: a child
-added through the `Panel` base is owned and follows the Expander's host, flow direction, density and DPI, but is never
-painted, arranged, hit, ticked or focused (`SetContent` removes it).
+width when it expands and whenever `GetLayoutHeight` is asked, so a StackPanel, which measures no child, gets the
+content's height too. `GetLayoutHeight` is the header plus, while expanded, the content; a measuring parent (FlexPanel,
+FormPanel) does not ask it but measures the Expander, whose measure gives the same height, and an application that lays
+out a StackPanel gives the stack that height from the changed callback and lays it out again. The content keeps its
+expanded place below the header at every bounds change, collapsed too. The content is the first child: a child added
+through the `Panel` base is owned and follows the Expander's host, flow direction, density and DPI; the Expander hides it
+when it takes a content, joins a host and toggles, so from then on it is never painted, ticked or in the painted extent,
+and it is never arranged, hit or focused (`SetContent` removes it). Nothing tells the Expander of a child added while it
+is on its host: such a child shows until the next of those three events.
 
 The state changes at the toggle and the layout commits once to it: `IsExpanded`, the measured height, the hit test, the
 logical children (the Tab order and native text input), the UI Automation state and tree. Only the picture moves: one
 reveal progress on `spring.spatial` clips the content to the height it shows and fades it by the same progress, and turns
 the chevron; the siblings below glide through a parent whose layout transition is on (W5.5), so no layout runs during the
-motion. A reversal continues from what is shown, with its velocity. A content height changed during the reveal lands on
-the new height (the reveal is a progress of the content's height). While a collapse moves, the content is painted
+motion. An expand moves in every parent. A collapse moves only when the Expander's direct parent is a StackPanel,
+FlexPanel or FormPanel whose layout transition is on (`Expander::CollapseMoves`, the one place of the rule): elsewhere the
+siblings below move up at once over the content's place, so the collapse lands at the toggle, and a transition turned off
+while a collapse moves lands it at the next tick. Only the direct parent is read: an Expander in a plain Panel inside a
+gliding stack lands its collapse. A reversal continues from what is shown, with its velocity. A content height changed
+during the reveal lands on the new height (the reveal is a progress of the content's height). While a collapse moves, the content is painted
 (clipped, fading) but is already out of navigation, input and UI Automation; once it lands the Expander hides the content
 (`SetVisible(false)`: the Expander owns its content's visibility), so collapsed content is not measured, arranged,
 ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion, a disabled or hidden
@@ -1701,10 +1708,18 @@ Expander and one not yet painted land at once. The reveal moves in High Contrast
 Leaving the logical tree does not cut the content off from its Expander: in every state the Expander gives its content
 the host it joins or leaves (a content set on a collapsed Expander before the tree is attached joins the host with it),
 and passes on flow direction, density, DPI and hiding changes, as a `PageHost` does for its pages. The Expander paints a
-collapsing content itself, under the content's own painting scope.
+collapsing content itself, under the content's own painting scope; the content's overlay drawing ends at the toggle of a
+collapse, as it leaves the logical tree. A content set while a collapse moves lands the collapse and is never shown. A
+frame in which only the hover or the focus ring moves repaints the header alone (with the ring's 3 DIP reach for the
+ring); a frame of the reveal repaints the Expander and its content. The state and the reveal's rest are written together
+before any call that can run application code, so a toggle that such code re-enters (an invalidation callback, a focus
+handler, a second toggle) ends with the reveal resting or moving toward the state the Expander has.
 
 A click on the header (press and release in it with the left button), Enter and Space toggle, at the key press and at
-each repeat of a held key, as a `Toggle` does (no control of the library filters a key's repeats). Focus inside a content
+each repeat of a held key, as a `Toggle` does (no control of the library filters a key's repeats). A key pressed with Alt
+is left to the system (Alt+Space opens the window menu): the Expander neither toggles nor reports it handled. A disabled
+Expander is not hit: the host's hit test passes a disabled control by, as for any control, and the point reaches the
+control beneath. Focus inside a content
 that collapses moves to the header first; when the header cannot take it (the application made it not focusable), the
 focus leaves the content at the toggle, as the host prunes a focus whose control left the tree. `SetExpanded` changes
 the state and does not call back; `RequestExpanded(host, expanded)` is the user's path (pointer, keys, UI Automation),

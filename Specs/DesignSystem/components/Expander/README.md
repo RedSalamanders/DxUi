@@ -14,15 +14,18 @@ outside its bounds. The content sits below the header, the Expander's width.
   `SetCallerAcknowledged(true)` the application decides each toggle and calls `SetExpanded`.
 - **Motion**: one reveal on `spring.spatial` clips the content to the height it shows, fades it by the same progress
   and turns the chevron 90 degrees; the state, the layout and the accessibility tree change at the toggle, so no layout
-  runs during the motion. A reversal continues from what is shown. Hover and the focus ring move on `spring.micro`.
+  runs during the motion. An expand always moves; a collapse moves only in a StackPanel, FlexPanel or FormPanel whose
+  layout transition is on (the direct parent), and lands at the toggle elsewhere, where the siblings below move up at
+  once. A reversal continues from what is shown. Hover and the focus ring move on `spring.micro`.
   Reduced motion lands every change at once and asks for no tick. In High Contrast the reveal still moves and the focus
   ring draws at once.
 - **Collapsed**: the content is hidden once the collapse lands; it is not painted, ticked, hit or focused and has no
-  UI Automation element. Focus inside a content that collapses moves to the header.
+  UI Automation element. Focus inside a content that collapses moves to the header; when the application made the header
+  not focusable, the focus leaves the content at the toggle.
 - **Metrics**: header 40, padding 12, chevron box 16, icon box 16 (both at most the header's height), gap 8, summary at
   most 40 % of the room between the icon and the chevron, header corner as the Button's.
 - **Accessibility**: a Group named from the title, with ExpandCollapse only. Enter and Space toggle at the key press,
-  as a Toggle.
+  as a Toggle; a key pressed with Alt is left to the system.
 
 The preview is a static HTML rendition styled by `bundle.css` from the tokens; the real control is painted by DxUi.lib
 with Direct2D. The gallery captures under Assets › Gallery are the authoritative rendering.

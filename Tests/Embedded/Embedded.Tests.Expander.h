@@ -24,6 +24,8 @@ namespace ExpanderTests
 {
 constexpr float kContentHeight = 120.0f;
 constexpr size_t kSiblings     = 10u;
+// The allocations of the one frame of a toggle that re-creates the chevron's end glyph's text layout (the gate, test 1).
+constexpr size_t kGlyphFrameAllocations = 4u;
 
 struct ExpanderView
 {
@@ -234,8 +236,9 @@ inline void TestExpanderToggleGateOnFx11(GraphicsFixture& gpu)
                     // measure runs): counted apart.
                     (view.TickRequested() ? layout.measureInvalidations : landingInvalidations) += delta.layout.measureInvalidations;
                     // The one frame that draws the chevron's end glyph again re-creates its text layout: the region paints of the
-                    // previous toggle painted over its place without drawing it, so the host released it (W9.5). Counted apart.
-                    if (made != 0u && delta.text.textLayoutCacheMisses != 0u)
+                    // previous toggle painted over its place without drawing it, so the host released it (W9.5). Counted apart, and
+                    // only that: one text layout cache miss and at most kGlyphFrameAllocations allocations (4 in Debug and Release).
+                    if (made != 0u && delta.text.textLayoutCacheMisses == 1u && made <= kGlyphFrameAllocations)
                     {
                         glyphAllocations += made;
                         ++glyphFrames;
@@ -274,6 +277,8 @@ inline void TestExpanderToggleGateOnFx11(GraphicsFixture& gpu)
                   "W5.15 gate: no measure or arrange runs and no bounds change during the motion");
             Check(frameAllocations == 0u && glyphFrames <= 1u,
                   "W5.15 gate: no frame of the motion allocates but the one that draws the chevron's end glyph again");
+            Check(expand ? landingInvalidations == 0u : landingInvalidations <= 1u,
+                  "W5.15 gate: the landing invalidates the hidden content's layout at most once for a collapse, never for an expand");
             Check(ticksAfter == 0u && frameTicksAfter == 0u, "W5.15 gate: nothing ticks after the landing");
             Check(view.content->IsVisible() == expand, "W5.15 gate: a collapse that landed hides the content, an expand shows it");
         }
@@ -976,7 +981,9 @@ inline void TestExpanderKeysAsAToggleAndDisabledHit(GraphicsFixture& gpu)
     std::cout << "W5.15 test 19: flips over Enter and Space held for three presses: Expander " << expanderFlips << ", Toggle " << toggleFlips
               << "; at a disabled header the host finds the Expander " << (hit == expander) << ", the control beneath " << (hit == behind) << "\n";
     Check(expanderFlips == toggleFlips, "W5.15 test 19: held keys toggle the Expander as they toggle a Toggle");
-    Check(hit == behind, "W5.15 test 19: a disabled header is not hit; the point reaches the control beneath");
+    // What this proves: the host's hit test passes a disabled control by (the parent's walk skips it, as any disabled control),
+    // so the point reaches the control beneath; Expander::HitTest itself does not look at the enabled state.
+    Check(hit == behind, "W5.15 test 19: the host's hit test passes a disabled Expander by, as any disabled control; the point reaches the control beneath");
     view.Settle();
 }
 
@@ -1360,6 +1367,171 @@ inline void TestExpanderCollapseLandsWhereSiblingsDoNotGlide(GraphicsFixture& gp
     glide.Settle();
 }
 
+// ---- 26. A toggle that application code re-enters ---------------------------------------------------------------------------
+// (a) The view's invalidation callback (requestPreparation) takes the Expander out of its host during an expand: once the call
+// returns, the reveal rests where the state is, and the Expander, placed on a second view, paints its content. (b) The content
+// holds the focus; the content's focus-loss handler, run by the collapse's focus move, makes a second toggle (a collapse): one
+// coherent state (collapsed, the reveal moving to 0 or resting there, the content out of the tree and, once landed, hidden). The
+// state event such a toggle raises is counted on the window host (TestExpanderUiaStateAndEvents).
+
+inline void TestExpanderReentryEndsInOneState(GraphicsFixture& gpu)
+{
+    bool restsWithState = false;
+    {
+        struct Reentry
+        {
+            std::function<void()> action;
+            static void Request(void* context) noexcept
+            {
+                auto& self = *static_cast<Reentry*>(context);
+                if (self.action)
+                    std::exchange(self.action, nullptr)();
+            }
+        } reentry;
+        DxUi::EmbeddedHost view;
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.15 test 26: graphics");
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.context            = &reentry;
+        callbacks.requestPreparation = &Reentry::Request;
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "W5.15 test 26: attach");
+        auto root            = std::make_unique<DxUi::Panel>();
+        DxUi::Panel* const r = root.get();
+        auto* const expander = root->AddChild<DxUi::Expander>(L"Re-entered section");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+        Hr(expander->SetContentHeight(120.0f), "W5.15 test 26: content height");
+        auto* const content = expander->SetContent<CountedFill>();
+        view.Controls().SetRoot(std::move(root));
+        uint64_t clockMs = 1'000'000u;
+        for (size_t frame = 0u; frame < 4u; ++frame)
+        {
+            clockMs += 16u;
+            static_cast<void>(view.AdvanceAnimation(clockMs));
+            Hr(view.Prepare(320u, 400u, 96.0f), "W5.15 test 26: frame");
+        }
+        std::unique_ptr<DxUi::Control> taken;
+        reentry.action = [&] { taken = r->TakeChild(0u); };
+        expander->SetExpanded(true);
+        const bool tookOut  = taken != nullptr;
+        const float reveal  = expander->DebugGetRevealProgress(view.Controls());
+        const bool coherent = ! expander->DebugIsRevealMoving() && reveal == (expander->IsExpanded() ? 1.0f : 0.0f);
+        SimpleView second(gpu);
+        if (taken)
+            second.view.Controls().SetRoot(std::move(taken));
+        Hr(second.Frame(), "W5.15 test 26: the second view's frame");
+        second.Settle();
+        ContentPaints paints{content, 0u, nullptr, 0u};
+        DxUi::Detail::SetPaintObserverForTest(&ContentPaints::Observe, &paints);
+        second.view.MarkDirty();
+        Hr(second.Frame(), "W5.15 test 26: a frame on the second view");
+        DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+        std::cout << "W5.15 test 26 (a): taken out during the expand " << tookOut << "; expanded " << expander->IsExpanded() << ", reveal " << reveal
+                  << ", content visible " << content->IsVisible() << "; on the second view the content paints " << paints.paints << " time(s)\n";
+        restsWithState = tookOut && coherent && (! expander->IsExpanded() || paints.paints > 0u);
+    }
+    {
+        SimpleView view(gpu);
+        auto* const stack = view.SetRoot(std::make_unique<DxUi::StackPanel>());
+        stack->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 400.0f));
+        stack->SetLayoutTransitionEnabled(true);
+        auto* const expander = stack->AddChild<DxUi::Expander>(L"Re-entered section");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+        Hr(expander->SetContentHeight(120.0f), "W5.15 test 26: content height");
+        auto* const probe = expander->SetContent<FocusLossProbe>();
+        expander->SetExpanded(true);
+        Hr(view.Frame(), "W5.15 test 26: first frame");
+        view.Settle();
+        auto& host = view.view.Controls();
+        host.SetFocusControl(probe, false);
+        bool nested   = false;
+        probe->onBlur = [&] { nested = expander->RequestExpanded(host, ! expander->IsExpanded()); };
+        size_t calls  = 0u;
+        expander->SetOnExpandedChanged([&](bool) { ++calls; });
+        const bool accepted = expander->RequestExpanded(host, false);
+        Hr(view.Frame(), "W5.15 test 26: the toggle's frame");
+        const bool collapsed = ! expander->IsExpanded() && expander->GetLogicalChildCount() == 0u && host.GetFocusControl() == expander;
+        view.Settle();
+        const bool landed = expander->DebugGetRevealProgress(host) == 0.0f && ! probe->IsVisible();
+        std::cout << "W5.15 test 26 (b): nested toggle accepted " << nested << ", outer accepted " << accepted << ", " << calls << " callback(s); collapsed "
+                  << collapsed << ", landed hidden " << landed << "\n";
+        Check(collapsed && landed, "W5.15 test 26: a toggle made from inside the first ends in one coherent state");
+    }
+    Check(restsWithState, "W5.15 test 26: the reveal rests where the state is after a re-entered toggle, and an expanded content is painted");
+}
+
+// ---- 27. A second child added through the Panel base ------------------------------------------------------------------------
+// An indeterminate ProgressBar added through a Panel& beside the content, below the Expander's bounds: hidden by the Expander when
+// the tree joins its host (it is never ticked and the Expander's painted extent does not reach it), and one added on the host is
+// hidden at the next toggle or content.
+inline void TestExpanderSecondChildIsNeverTickedOrInTheExtent(GraphicsFixture& gpu)
+{
+    SimpleView view(gpu);
+    auto root            = std::make_unique<DxUi::Panel>();
+    auto* const expander = root->AddChild<DxUi::Expander>(L"One content");
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+    Hr(expander->SetContentHeight(120.0f), "W5.15 test 27: content height");
+    static_cast<void>(expander->SetContent<DxUi::Panel>());
+    DxUi::Panel& asPanel = *expander;
+    auto* const extra    = asPanel.AddChild<DxUi::ProgressBar>();
+    extra->SetBounds(D2D1::RectF(10.0f, 300.0f, 300.0f, 308.0f));
+    extra->SetIndeterminate(true);
+    expander->SetExpanded(true);
+    view.SetRoot(std::move(root));
+    Hr(view.Frame(), "W5.15 test 27: first frame");
+    size_t asked       = 0u;
+    uint64_t tickCalls = 0u;
+    for (size_t frame = 0u; frame < 20u; ++frame)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        // The first frame's request is the attach's own (it asks one frame, which ticks nothing): counted from the second.
+        asked += frame != 0u && AnimationRequested(view.view.GetAnimationRequest()) ? 1u : 0u;
+        view.clockMs += 16u;
+        static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+        Hr(view.Frame(), "W5.15 test 27: frame");
+        tickCalls += scope.Delta().frame.tickCalls;
+    }
+    D2D1_RECT_F extent{};
+    const bool bounded = DxUi::PaintExtentAccess::LocalExtent(view.view.Controls(), *expander, extent);
+    // One added while the Expander is on its host is hidden at the next toggle.
+    auto* const later = asPanel.AddChild<DxUi::ColorSwatch>(0xFFC03030u);
+    later->SetBounds(D2D1::RectF(10.0f, 320.0f, 200.0f, 340.0f));
+    expander->SetExpanded(false);
+    std::cout << "W5.15 test 27: second child visible " << extra->IsVisible() << ", ticks asked in " << asked << " of the 19 frames after the first, "
+              << tickCalls << " Tick calls; the Expander's extent reaches " << extent.bottom << " DIP (bounded " << bounded
+              << "); a child added on the host is visible " << later->IsVisible() << " after a toggle\n";
+    Check(! extra->IsVisible() && asked == 0u && tickCalls == 0u, "W5.15 test 27: a second child is never ticked");
+    Check(bounded && extent.bottom <= 160.0f + DxUi::kLibraryPaintReachDip, "W5.15 test 27: a second child does not widen the painted extent");
+    Check(! later->IsVisible(), "W5.15 test 27: a second child added on the host is hidden at the next toggle");
+}
+
+// ---- 28. A content set while a collapse moves ----------------------------------------------------------------------------------
+// The collapse of an expanded section moves (its StackPanel glides); a new content is set in its second frame: the new content,
+// never expanded, is never shown or painted, and the reveal lands at the replacement.
+inline void TestExpanderContentSetWhileCollapsingIsNeverShown(GraphicsFixture& gpu)
+{
+    ExpanderView view(gpu, true, false, true);
+    view.progress->SetIndeterminate(false);
+    view.Settle();
+    view.expander->SetExpanded(false);
+    view.Frame();
+    view.Advance(16u);
+    const bool moving = view.expander->DebugIsRevealMoving();
+    auto* const fresh = view.expander->SetContent<CountedFill>(0xFF00FFu);
+    ContentPaints paints{fresh, 0u, nullptr, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&ContentPaints::Observe, &paints);
+    size_t shownFrames = 0u;
+    for (size_t frame = 0u; frame < 60u; ++frame)
+    {
+        view.view.MarkDirty();
+        view.Advance(16u);
+        shownFrames += fresh->IsVisible() ? 1u : 0u;
+    }
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    std::cout << "W5.15 test 28: the collapse moved at the replacement " << moving << "; the new content shown in " << shownFrames << " of 60 frames, painted "
+              << paints.paints << " time(s); reveal moving after " << view.expander->DebugIsRevealMoving() << "\n";
+    Check(moving && shownFrames == 0u && paints.paints == 0u, "W5.15 test 28: a content set while a collapse moves is never shown");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderToggleGateOnFx11", &TestExpanderToggleGateOnFx11},
     {L"TestExpanderCollapsedContentCostsNothing", &TestExpanderCollapsedContentCostsNothing},
@@ -1386,6 +1558,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderTitleAndSummaryShareTheRow", &TestExpanderTitleAndSummaryShareTheRow},
     {L"TestExpanderHeaderMotionRepaintsTheHeaderAlone", &TestExpanderHeaderMotionRepaintsTheHeaderAlone},
     {L"TestExpanderCollapseLandsWhereSiblingsDoNotGlide", &TestExpanderCollapseLandsWhereSiblingsDoNotGlide},
+    {L"TestExpanderReentryEndsInOneState", &TestExpanderReentryEndsInOneState},
+    {L"TestExpanderSecondChildIsNeverTickedOrInTheExtent", &TestExpanderSecondChildIsNeverTickedOrInTheExtent},
+    {L"TestExpanderContentSetWhileCollapsingIsNeverShown", &TestExpanderContentSetWhileCollapsingIsNeverShown},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

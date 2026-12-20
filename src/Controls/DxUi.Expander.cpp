@@ -143,10 +143,40 @@ const Control* Expander::GetContent() const noexcept
 
 void Expander::AdoptContent() noexcept
 {
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    // A content set while a collapse moves replaces the one whose picture moved: the collapse lands, and its place repaints.
+    if (! _expanded && _motion && ! _motion->fields[static_cast<size_t>(MotionField::Reveal)].IsAtRest())
+    {
+        Detail::LandAnimated(_motion->fields[static_cast<size_t>(MotionField::Reveal)]);
+        Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
+        RouteAffects(Affects::Paint);
+        if (lifetime.expired())
+            return;
+    }
+    HideOtherChildren();
+    if (lifetime.expired())
+        return;
     ArrangeContent();
-    // A content added while collapsed (or while its hide lands) is hidden at once: it is not in the tree until expanded.
+    if (lifetime.expired())
+        return;
+    // A content added while collapsed is hidden at once: it is not in the tree until expanded.
     if (Control* const content = GetContent(); content && ! _expanded)
         content->SetVisible(false);
+}
+
+void Expander::HideOtherChildren() noexcept
+{
+    // One content: a child added beside it through the Panel base is never shown, so never ticked, painted or in the painted
+    // extent. Nothing tells the Expander of such a child: it is hidden here, when the Expander takes a content, joins a host or
+    // toggles (a child added between those shows until the next of them).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const Control* const content      = GetContent();
+    for (size_t index = 0u; ! lifetime.expired() && index < AccessChildren().size(); ++index)
+    {
+        Control* const child = AccessChildren()[index].get();
+        if (child && child != content && child->IsVisible())
+            child->SetVisible(false);
+    }
 }
 
 void Expander::SetTitle(std::wstring title)
@@ -388,27 +418,37 @@ void Expander::SetExpanded(bool expanded) noexcept
             if (! current())
                 return;
         }
+        // The focus move ran application code, which may have toggled the section itself: that toggle reached its state whole.
+        if (_expanded == expanded)
+            return;
     }
+    // The state and the reveal's rest are written together, before any call that can run application code (an invalidation
+    // callback, a focus or state handler): whatever that code does next, the reveal rests where the state is.
     _expanded = expanded;
+    MoveMotion(MotionField::Reveal, expanded, ! expanded && ! CollapseMoves());
+    // The rest of the work holds while this toggle's state does (a toggle made from inside it finished its own) and the
+    // Expander lives; the parts that need the host also while it stays on it.
+    const auto mine = [&]() noexcept { return ! lifetime.expired() && _expanded == expanded; };
+    if (! mine())
+        return;
+    HideOtherChildren();
+    if (! mine())
+        return;
     if (expanded)
     {
         MeasureContentHeight();
         ArrangeContent();
-        SyncContentVisibility();
-        if (! current())
+        if (! mine())
             return;
     }
+    // A hide that landed at once (reduced motion, before the first paint, no host, a parent that does not glide) hides the
+    // content now; an expand shows it.
+    SyncContentVisibility();
+    if (! mine())
+        return;
     // The state is final now: the measured height, the hit test and the UI Automation state. Only the picture moves.
     RouteAffects(Affects::Layout | Affects::Hit | Affects::Paint | Affects::SemanticState);
-    if (! current())
-        return;
-    MoveMotion(MotionField::Reveal, expanded, ! expanded && ! CollapseMoves());
-    if (! current())
-        return;
-    // A hide that landed at once (reduced motion, before the first paint, no host, a parent that does not glide) hides the
-    // content now.
-    SyncContentVisibility();
-    if (! current())
+    if (! mine() || ! current())
         return;
     if (host)
     {
@@ -537,11 +577,16 @@ void Expander::PaintHeaderRow(ControlHost& host, const D2D1_RECT_F& header, cons
     const ThemePalette& theme = host.GetTheme();
     if (! _summary.empty())
     {
-        const float room         = (textEnd - textStart) * kSummaryMaxShare;
-        const auto& cached       = _headerTexts->summary;
-        const float natural      = cached && cached->text == _summary && cached->dpi == host.GetDpi() && cached->heightDip == height
-                                       ? cached->naturalWidthDip
-                                       : MeasureSingleLineTextWidthDip(&host, _summary, FontRole::Small, height, ResolveReadingDirection(flow));
+        const float room   = (textEnd - textStart) * kSummaryMaxShare;
+        const auto& cached = _headerTexts->summary;
+        // The cached width holds while the layout's whole key holds, its format included (DrawFailedRowText's own key): a font
+        // the host changed for the role measures again.
+        const bool cacheHolds =
+            cached && cached->text == _summary && cached->dpi == host.GetDpi() && cached->heightDip == height &&
+            cached->format.get() ==
+                host.GetTextFormat(FontRole::Small, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(flow));
+        const float natural =
+            cacheHolds ? cached->naturalWidthDip : MeasureSingleLineTextWidthDip(&host, _summary, FontRole::Small, height, ResolveReadingDirection(flow));
         const float summaryWidth = (std::min)(std::ceil(natural), room);
         if (summaryWidth > 0.0f)
         {
@@ -619,12 +664,10 @@ void Expander::Paint(ControlHost& host) const
     const D2D1_RECT_F place = content->GetBounds();
     const D2D1_RECT_F clip  = D2D1::RectF(place.left, place.top, place.right, place.top + (place.bottom - place.top) * shown);
     dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    {
-        const CountedPaintLayer layer(
-            host, *dc, D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), shown), nullptr);
-        paintContent();
-    }
-    dc->PopAxisAlignedClip();
+    const auto popClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); }); // a content's paint that throws pops it too
+    const CountedPaintLayer layer(
+        host, *dc, D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), shown), nullptr);
+    paintContent();
 }
 
 bool Expander::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -747,9 +790,10 @@ void Expander::OnCaptureLost(ControlHost& host)
         RequestInvalidate();
 }
 
-bool Expander::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
+bool Expander::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
-    if (! IsEnabled() || ! HasFocus())
+    // A press with Alt is the system's (Alt+Space opens the window menu): left unhandled, it reaches DefWindowProc.
+    if (! IsEnabled() || ! HasFocus() || ModifiersContainAlt(modifiers))
         return false;
     // Enter and Space toggle at the key press, a held key at each repeat, as a Toggle does (the library's control whose state
     // flips; no control of the library filters a key's repeats).
@@ -841,5 +885,7 @@ void Expander::PropagateHost(ControlHost* host) noexcept
     LandMotion();
     if (! host && ! lifetime.expired())
         SyncContentVisibility();
+    if (host && ! lifetime.expired())
+        HideOtherChildren();
 }
 } // namespace DxUi

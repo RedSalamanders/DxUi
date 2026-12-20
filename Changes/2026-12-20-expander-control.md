@@ -14,10 +14,17 @@
     flow direction, density, DPI and hiding changes; a collapse paints it, clipped and fading, until it lands.
   - With no content height set, the content is measured at the Expander's width when it expands and when
     `GetLayoutHeight` is asked, so a StackPanel gets its height too. The content is the first child; another child
-    added through the `Panel` base is owned but never painted, hit or focused.
-  - A left click, Enter and Space toggle, the keys at each press as a Toggle; focus inside a collapsing content moves to
+    added through the `Panel` base is owned, never hit or focused, and hidden (so never ticked or painted) when the
+    Expander takes a content, joins a host or toggles.
+  - An expand always moves; a collapse moves only in a StackPanel, FlexPanel or FormPanel parent whose layout transition
+    is on, and lands at the toggle elsewhere, where the siblings below would cover the fading content.
+  - A frame in which only the hover or the focus ring moves repaints the header alone. A toggle re-entered by
+    application code ends with the reveal where the state is, and a content set while a collapse moves is never shown.
+  - A left click, Enter and Space toggle, the keys at each press as a Toggle; a key pressed with Alt is left to the
+    system (Alt+Space opens the window menu). Focus inside a collapsing content moves to
     the header, or leaves at once when the header is not focusable. `RequestExpanded` refuses a request through a host
     the Expander is not in, and the changed callback tells only a state the Expander has. UI Automation exposes a Group
     named from the title with ExpandCollapse only.
-  - Two rows of the control motion catalog cover it ("Expander reveal", "Expander hover"); the embedded tests run alone
+  - Three rows of the control motion catalog cover it ("Expander reveal", "Expander reveal with content", "Expander
+    hover"); the embedded tests run alone
     with `DxUi.EmbeddedTests.exe --test-expander <name|all>`.

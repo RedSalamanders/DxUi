@@ -10461,10 +10461,24 @@ struct ExpanderWindow
     ExpanderWindow(ExpanderWindow&&)                 = delete;
     ExpanderWindow& operator=(ExpanderWindow&&)      = delete;
     ~ExpanderWindow()                                = default;
-    void Message(UINT message, WPARAM wParam, LPARAM lParam)
+    // Returns whether the host handled the message (a message it leaves goes to DefWindowProc in a real window).
+    bool Message(UINT message, WPARAM wParam, LPARAM lParam)
     {
         bool handled = false;
         static_cast<void>(window.Host().HandleMessage(window.Hwnd(), message, wParam, lParam, handled));
+        return handled;
+    }
+};
+
+// Counts the ExpandCollapse state events a host raises (where it raises them, not where a client hears them: UI Automation may
+// deliver one twice).
+struct ExpanderStateEvents
+{
+    size_t count = 0u;
+    static void Record(const DxUi::AccessibilityRaisedEventForTest& event, void* context) noexcept
+    {
+        if (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_ExpandCollapseExpandCollapseStatePropertyId)
+            ++static_cast<ExpanderStateEvents*>(context)->count;
     }
 };
 
@@ -10505,6 +10519,10 @@ void TestExpanderPointerKeyboardAndFocus()
     test.Message(WM_KEYUP, VK_SPACE, 0);
     Require(expander->IsExpanded() && test.changes.size() == 4u, "Space released after the focus left toggles nothing more");
     test.window.Host().SetFocusControl(expander, false);
+    // Alt+Space is the system's (the window menu): the focused header neither toggles nor reports the press handled.
+    const bool altSpaceHandled = test.Message(WM_SYSKEYDOWN, VK_SPACE, LPARAM{1} << 29);
+    static_cast<void>(test.Message(WM_SYSKEYUP, VK_SPACE, LPARAM{1} << 29));
+    Require(! altSpaceHandled && expander->IsExpanded() && test.changes.size() == 4u, "Alt+Space on the header toggles nothing and is left to the system");
     // The right button toggles nothing; a press whose capture is lost toggles nothing at the release.
     test.Message(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(10, 10));
     test.Message(WM_RBUTTONUP, 0, MAKELPARAM(10, 10));
@@ -10562,9 +10580,23 @@ void TestExpanderUiaStateAndEvents()
         return std::ranges::find(names, std::wstring(L"Inside the section")) != names.end();
     };
     walk.Expect(! contentListed(), "the collapsed content has no element");
+    // Each toggle makes the host raise the state event exactly once; a refused request raises none.
+    ExpanderStateEvents raised;
+    DebugSetAccessibilityEventRecorderForTest(&ExpanderStateEvents::Record, &raised);
+    const auto clearRecorder = wil::scope_exit([] { DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto raisedBy      = [&](auto&& change) -> size_t
+    {
+        static_cast<void>(walk.client.WaitOutTheStream());
+        const size_t before = raised.count;
+        change();
+        test.window.PumpMessages(50);
+        static_cast<void>(walk.client.WaitOutTheStream());
+        return raised.count - before;
+    };
     const auto hear = [&](bool expanded)
     {
         static_cast<void>(walk.client.WaitOutTheStream());
+        const size_t before = raised.count;
         const size_t mark   = walk.client.Mark();
         const auto heardAll = [&]
         {
@@ -10580,6 +10612,9 @@ void TestExpanderUiaStateAndEvents()
         static_cast<void>(test.expander->RequestExpanded(test.window.Host(), expanded));
         walk.Expect(walk.client.WaitUntil(UiaTest::Client::kNotificationDeadlineMs, heardAll),
                     expanded ? "the client hears the section expand" : "the client hears the section collapse");
+        test.window.PumpMessages(50);
+        static_cast<void>(walk.client.WaitOutTheStream());
+        walk.Expect(raised.count - before == 1u, expanded ? "the expand raises the state event once" : "the collapse raises the state event once");
     };
     hear(true);
     walk.Expect(header() != 0u && contentListed(), "the expanded content has its elements");
@@ -10599,18 +10634,39 @@ void TestExpanderUiaStateAndEvents()
     Require(pattern != nullptr && invoke == nullptr, "the header exposes ExpandCollapse only");
     wil::com_ptr_nothrow<IExpandCollapseProvider> expand;
     RequireSucceeded(pattern.query_to(expand.put()), "the ExpandCollapse interface");
-    const size_t before = test.changes.size();
-    RequireSucceeded(expand->Expand(), "Expand");
-    RequireSucceeded(expand->Expand(), "a repeated Expand");
+    const size_t before       = test.changes.size();
+    const size_t expandEvents = raisedBy([&]
+    {
+        RequireSucceeded(expand->Expand(), "Expand");
+        RequireSucceeded(expand->Expand(), "a repeated Expand");
+    });
     Require(test.expander->IsExpanded() && test.changes.size() == before + 1u, "a repeated Expand toggles once");
+    Require(expandEvents == 1u, "a repeated Expand raises the state event once");
     test.expander->SetEnabled(false);
-    Require(expand->Collapse() == UIA_E_ELEMENTNOTENABLED && test.expander->IsExpanded(), "a disabled section refuses Collapse");
+    const size_t disabledEvents =
+        raisedBy([&] { Require(expand->Collapse() == UIA_E_ELEMENTNOTENABLED && test.expander->IsExpanded(), "a disabled section refuses Collapse"); });
     test.expander->SetEnabled(true);
     // Caller-acknowledged mode: the request reaches the application, which refuses it.
     test.expander->SetCallerAcknowledged(true);
-    RequireSucceeded(expand->Collapse(), "Collapse in the acknowledged mode");
+    const size_t refusedEvents = raisedBy([&] { RequireSucceeded(expand->Collapse(), "Collapse in the acknowledged mode"); });
     Require(test.expander->IsExpanded() && test.changes.size() == before + 2u && ! test.changes.back(),
             "in the acknowledged mode the request is reported and the state stays until the application sets it");
+    Require(disabledEvents == 0u && refusedEvents == 0u, "a refused request raises no state event");
+    // A second toggle made from inside the first: the focus leaves the content as it collapses, and the application's
+    // focus-changed callback toggles the section again (a collapse too). One state is reached, and announced once.
+    test.expander->SetCallerAcknowledged(false);
+    test.window.Host().SetFocusControl(test.inside, false);
+    bool once = true;
+    test.window.Host().SetOnFocusChanged([&](Control* focused)
+    {
+        if (focused != test.inside && std::exchange(once, false))
+            static_cast<void>(test.expander->RequestExpanded(test.window.Host(), ! test.expander->IsExpanded()));
+    });
+    const size_t nestedEvents = raisedBy([&] { static_cast<void>(test.expander->RequestExpanded(test.window.Host(), false)); });
+    test.window.Host().SetOnFocusChanged(nullptr);
+    Require(! once && ! test.expander->IsExpanded() && test.window.Host().GetFocusControl() == test.expander,
+            "a toggle made from the focus move of a collapse ends collapsed, the focus on the header");
+    Require(nestedEvents == 1u, "a toggle made from inside the first raises the state event once");
 }
 
 // A tree whose rows come from a prepared source says the same when its focused item expands or collapses. The diff never
