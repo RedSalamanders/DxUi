@@ -300,9 +300,29 @@ source file do not run at the same time.
         warm phase already does for the editable field; what the focus change costs is stated in the
         specification. Five older tests of the caret clock and of the frame schedule met the same fact and were
         adapted by that worker (two let the look land first, three run in High Contrast).
-      - [ ] A second worker finishes it (launched on 19 December 2026): the fixture, the five tests looked at
-        again, one new test (after a blur the schedule empties when the look lands, and the timeline starts
-        anew then), the proof not yet run, the commit. Then the `ComboBox` field and the `TagPicker` frame.
+      - [ ] The `TextField` part is on this branch since 20 December 2026 (`a5272956a`), finished by a second
+        worker. The fixture `FX1` plays its focus changes to the read-only and to the multiline field in
+        phases of their own (`readonly-focus`, `multiline-focus`), so its idle phases measure a field at rest
+        and the gate keeps its number. Two new tests: after a blur whose look still moves the schedule stays
+        until the look lands and empties then (`TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands`,
+        seen failing with the look made to snap); a field destroyed, detached or hidden while a look moves
+        leaves no every-frame request (`TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide`).
+        One change to the built part: the focus look moves toward the focus the field has once its blur
+        handler ran.
+        - Older tests adapted, none changed in what it proves (the worker's list): two of the caret clock,
+          the frame schedule's rebase test and three scenes of the animation request run in High Contrast,
+          where the focus look lands at once; the unseen caret cost, the caret flip regions, the partial
+          present and the frame pacing tests let the look land before they measure.
+        - A later frame of a hover or focus change repaints the field and 3 px around it (206x38 pixels on
+          the test's field), not the window. A `NumericStepper`'s field moves the same way; the
+          `RichTextEditor`'s frame, which reads the same resolver, still snaps.
+        - The worker's runs: the catalog in Debug, in Release and with the sanitizer (the two rows: 8, 15, 33
+          and 54 frames at 30, 60, 144 and 240 Hz); every suite but `Embedded` whole in Debug (that one
+          stopped at the paste test, which `main` has corrected since); `Rendering` whole and the named
+          tests of `Animation` and `WindowHost` in Release.
+        - [ ] Not done: the conductor's runs on this branch; the suite `NativeTextInput`, which takes the
+          focus (with the developer's agreement).
+      - [ ] The `ComboBox` field and the `TagPicker` frame: not started; a worker follows.
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
