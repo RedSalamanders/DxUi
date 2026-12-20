@@ -114,6 +114,10 @@ struct Row final
     // changes at `loopSteps` instants per loop) is ticked once per step, never on the frames between.
     bool loops         = false;
     uint32_t loopSteps = 0u;
+    // The change opens a popup, which shows at once and makes its retained surface at its first paint after each opening (W2.4,
+    // released when it closes): the first frame after the change is the popup's, not the motion's, and is left out of the
+    // allocation clause; every later frame of the motion still allocates nothing.
+    bool firstFrameShowsPopup = false;
 };
 
 template <typename T> [[nodiscard]] T& As(Scene& scene) noexcept
@@ -503,6 +507,38 @@ inline DxUi::Control* MakeQuietCaretTextField(DxUi::Panel& parent)
     return field;
 }
 
+// A ComboBox of the variant, with items so its popup opens. The field's frame is the row's: the box is selection-only (an
+// editable box's caret keeps its own clock and shows at once with focus, as the TextField rows' caret) and shows no text (a
+// Modern box's text moves to its focus accent's inset at once, which is not a frame color).
+template <DxUi::ComboBoxVariant Variant> DxUi::Control* MakeCatalogComboBox(DxUi::Panel& parent)
+{
+    auto* const comboBox = parent.AddChild<DxUi::ComboBox>();
+    comboBox->SetVariant(Variant);
+    comboBox->SetEditable(false);
+    comboBox->SetItems({DxUi::ComboBox::Item{L"one", L"One"}, DxUi::ComboBox::Item{L"two", L"Two"}});
+    comboBox->SetSelectedIndex(std::nullopt);
+    return comboBox;
+}
+
+// The box focused under keyboard modality before its popup opens, so the key changes the open look alone.
+inline void FocusUnderKeyboardModality(Scene& scene)
+{
+    Focus(scene, true);
+    KeyboardModality(scene);
+}
+
+// The popup's pixels in the open rows' pictures (see the rows).
+constexpr size_t kComboBoxPopupSlack = 4'022u;
+
+// The focused box's popup opened and closed by F4 (the field shows its open look while the popup is open).
+inline void TogglePopupByKey(Scene& scene, bool on)
+{
+    if (As<DxUi::ComboBox>(scene).IsPopupOpen() == on)
+        return;
+    static_cast<void>(scene.port->DispatchKey(VK_F4, true));
+    static_cast<void>(scene.port->DispatchKey(VK_F4, false));
+}
+
 // W5.4 review L2: the Selector and Hyperlink variants move as the other variants do.
 constexpr std::array kVariantRows{
     Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
@@ -785,6 +821,42 @@ constexpr std::array kRows{
     // between its resting looks on hover and on focus under spring.micro, and the accent bar at its bottom fades with focus.
     Row{"TextField hover border and fill", MotionToken::SpringMicro, MakeQuietCaretTextField, None, Hover},
     Row{"TextField focus border and accent bar", MotionToken::SpringMicro, MakeQuietCaretTextField, KeyboardModality, Focus},
+    // A ComboBox's field moves between its resting looks on hover, on the popup opening and closing and on focus under
+    // spring.micro, for each variant: the field's fill and border, the drop button's fill and border, the split line and (Modern)
+    // the left focus accent; the Modern drop button's background fades in and out. The Edit variant draws no open look: its
+    // open lands (no row). The popup shows and goes at once: in the catalog's 60 DIP scene it opens over the field's lower part
+    // ([3,34)-(177,60), at most 4,022 pixels in the three themes), so the open rows' frozen ends may differ from the pictures
+    // before and after the change by the popup's pixels (kComboBoxPopupSlack); frozen 0.5 still differs from both ends.
+    Row{"ComboBox Window hover", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>, None, Hover},
+    Row{"ComboBox Window open",
+        MotionToken::SpringMicro,
+        MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>,
+        FocusUnderKeyboardModality,
+        TogglePopupByKey,
+        1u,
+        CatalogTheme::Light,
+        kComboBoxPopupSlack,
+        false,
+        false,
+        0u,
+        true},
+    Row{"ComboBox Window focus border", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>, KeyboardModality, Focus},
+    Row{"ComboBox Edit hover", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Edit>, None, Hover},
+    Row{"ComboBox Edit focus border", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Edit>, KeyboardModality, Focus},
+    Row{"ComboBox Modern hover", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Modern>, None, Hover},
+    Row{"ComboBox Modern open",
+        MotionToken::SpringMicro,
+        MakeCatalogComboBox<DxUi::ComboBoxVariant::Modern>,
+        FocusUnderKeyboardModality,
+        TogglePopupByKey,
+        1u,
+        CatalogTheme::Light,
+        kComboBoxPopupSlack,
+        false,
+        false,
+        0u,
+        true},
+    Row{"ComboBox Modern focus accent", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Modern>, KeyboardModality, Focus},
 };
 
 constexpr uint32_t kWidth  = 200u;
@@ -1013,7 +1085,8 @@ inline bool RunRow(const Row& row, Scene& scene)
             scene.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
             scene.port->BeginCounting();
             Frame(scene, "W5.4 catalog frame");
-            allocated += scene.port->EndCounting();
+            const size_t frameAllocated = scene.port->EndCounting();
+            allocated += row.firstFrameShowsPopup && step == 1u ? 0u : frameAllocated;
             // The field is sampled on the host's animation clock (the view's, which need not equal the application's).
             const uint64_t nowUs = DxUi::Detail::AnimationClockUs(scene.port->Controls().GetAnimationTickMs());
             const float value    = started->scalar ? started->scalar->Sample(nowUs).value : reference.Target();

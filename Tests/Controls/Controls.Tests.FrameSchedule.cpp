@@ -1035,6 +1035,103 @@ void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide()
     }
 }
 
+// W5.4: a ComboBox whose field looks move (hover, focus, then the popup's open look; spring.micro, the default theme) and that
+// is then destroyed, taken out of its tree, hidden or disabled: its looks land, the host keeps nothing for it and ticks nothing
+// after (AddressSanitizer catches a box touched after its destruction). A later frame of the hover and focus motion repaints the
+// box alone; the open look's frames are printed (the open popup makes the box's painted reach unbounded, W4.10).
+void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable()
+{
+    enum class Action : uint8_t
+    {
+        Destroy,
+        Detach,
+        Hide,
+        Disable,
+    };
+    constexpr D2D1_RECT_F kBoxBounds{8.0f, 8.0f, 208.0f, 40.0f};
+    for (const Action action : {Action::Destroy, Action::Detach, Action::Hide, Action::Disable})
+    {
+        GraphicsFixture gpu;
+        const auto pool = MakeSchedulePool(gpu);
+        DxUi::EmbeddedHost view;
+        RequireSucceeded(view.Attach(pool, StoppedTestClock()), "attach the combo lifetime view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* panel = root.get();
+        auto* combo = root->AddChild<DxUi::ComboBox>();
+        combo->SetVariant(DxUi::ComboBoxVariant::Window); // selection-only: no caret clock
+        combo->SetItems({DxUi::ComboBox::Item{L"one", L"One"}, DxUi::ComboBox::Item{L"two", L"Two"}});
+        combo->SetBounds(kBoxBounds);
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(320u, 240u), "prepare the combo lifetime view");
+        uint64_t appClock = 1'000u;
+        static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
+        RequireSucceeded(view.Prepare(320u, 240u), "prepare at rest");
+        // The hover, then the focus, each measured at a frame after its first; then the popup's open look.
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
+        for (const int look : {0, 1, 2})
+        {
+            const char* const name = look == 0 ? "hover" : (look == 1 ? "focus" : "open");
+            if (look == 1)
+                view.Controls().SetFocusControl(combo, false);
+            if (look == 2)
+            {
+                static_cast<void>(view.DispatchKey(VK_F4, true));
+                Require(combo->IsPopupOpen(), "F4 opens the focused box's popup");
+            }
+            Require(view.Controls().DebugScheduleHoldsControlForTest(combo), "the box's look moves");
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 240u), "the motion's first frame");
+            const WorkCounterScope later;
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 240u), "a later frame of the motion");
+            const auto frame = later.Delta().frame;
+            std::cout << "    [W5.4] ComboBox " << name << " motion, a later frame: " << frame.paintRegionRects << " region rectangle(s), "
+                      << frame.pixelsPainted << " pixels painted (the box is 200x32), whole " << frame.paintRegionFull << "\n";
+            // The box's paint extent: its 200x32 bounds and a few pixels around them, as the TextField's.
+            if (look != 2)
+                Require(frame.paintRegionFull == 0u && frame.paintRegionRects == 1u && frame.pixelsPainted != 0u &&
+                            frame.pixelsPainted <= (200u + 6u) * (32u + 6u),
+                        "a later frame of the ComboBox's hover or focus motion repaints the box alone");
+            Require(view.Controls().DebugScheduleHoldsControlForTest(combo), "the look still moves");
+        }
+        const WorkCounterScope after;
+        std::unique_ptr<DxUi::Control> taken;
+        switch (action)
+        {
+            case Action::Destroy: view.Controls().SetRoot(std::make_unique<DxUi::Panel>()); break;
+            case Action::Detach:
+                taken = panel->TakeChild(0u);
+                Require(taken.get() == combo && ! view.Controls().DebugScheduleHoldsControlForTest(combo), "the box taken out leaves the schedule");
+                break;
+            case Action::Hide: combo->SetVisible(false); break;
+            case Action::Disable: combo->SetEnabled(false); break;
+        }
+        for (int frame = 0; frame < 32; ++frame)
+        {
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 240u), "a frame after the action");
+        }
+        Require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                "a box destroyed, taken out, hidden or disabled in flight asks for no frame");
+        // A new root's discovery tick, or the one tick that releases a landed block, aside.
+        Require(after.Delta().frame.tickCalls <= (action == Action::Detach || action == Action::Hide ? 0u : 1u),
+                "a box destroyed, taken out, hidden or disabled in flight is not ticked");
+        if (action == Action::Hide)
+        {
+            // Shown again: its looks have landed; the held request for its block's release is served once, then nothing.
+            combo->SetVisible(true);
+            RequireSucceeded(view.Prepare(320u, 240u), "prepare the shown box");
+            const WorkCounterScope shown;
+            for (int frame = 0; frame < 4; ++frame)
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            Require(shown.Delta().frame.tickCalls <= 1u && view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                    "the shown box is ticked at most once, to release its block, then asks for no frame");
+        }
+        taken.reset();
+    }
+}
+
 // F4: requests made before Attach reach the dispatcher once the host has a window.
 void TestFrameScheduleRequestsBeforeAttachArmTheDispatcher()
 {

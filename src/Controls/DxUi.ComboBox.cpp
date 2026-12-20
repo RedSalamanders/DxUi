@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.ScrollMotion.h"
 #include "DxUi.TextEditHistory.h"
@@ -668,39 +669,217 @@ void ComboBox::SetOnPopupRequested(std::function<bool()> onPopupRequested)
     ReplaceControlCallback(_onPopupRequested, std::move(onPopupRequested));
 }
 
+// The ComboBox's motion (W5.4): one spring.micro progress per ComboBox::MotionField (hover, open, focus) for the field's frame:
+// its fill and border, the drop button's fill and border, the split line and the left focus accent. The text, the caret, the
+// selection, the chevron and the popup do not move with them.
+struct ComboBox::Motion final
+{
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u, "Apply passes three fields");
+};
+
+void ComboBox::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+float ComboBox::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float ComboBox::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    if (_motion)
+        return _motion->fields[static_cast<size_t>(field)].Value(host);
+    return MotionRestProgress(field);
+}
+
+void ComboBox::MoveMotion(MotionField field, bool on) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const auto index                    = static_cast<size_t>(field);
+    const auto bit                      = static_cast<uint8_t>(1u << index);
+    const bool wasOn                    = (_motionRest & bit) != 0u;
+    ControlHost* const host             = GetHost();
+    // Focus lands in High Contrast, where its border and accent do not fade (the paint draws them at its target there), and the
+    // Edit variant draws no open look.
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast) ||
+                      (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
+        // the other fields at rest on their targets and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void ComboBox::LandMotion() noexcept
+{
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::PropagateHost(ControlHost* host) noexcept
+{
+    // A motion in flight lands where it goes (no host ticks it there); its block goes at the next tick on the new host.
+    if (GetHost() != host && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Control::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::OnHidden() noexcept
+{
+    // A hidden box is not ticked: its hover, open and focus motion lands.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Control::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Control::OnHoverChanged(host, hovered);
+    MoveMotion(MotionField::Hover, hovered);
+}
+
+ComboBoxVisualStyle ComboBox::ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept
+{
+    const ThemePalette& theme = host.GetTheme();
+    const bool keyboardFocus  = host.IsKeyboardFocusVisible();
+    ComboBoxVisualStyle style = ResolveComboBoxVisualStyle(theme, variant, enabled, IsHovered(), _open, HasFocus(), HasFocus() && keyboardFocus);
+    if (! _motion)
+        return style;
+    // The frame follows the hover, open and focus progress: each progress mixes the style resolved at its two ends, each color
+    // in the space of its ends at rest (every other field at its target), and a part drawn at one end only (the Modern drop
+    // button's background, its left focus accent) fades from or to its transparent form. In High Contrast focus does not fade:
+    // it is drawn at its target.
+    const auto resolve = [&](bool hovered, bool opened, bool focused) noexcept
+    { return ResolveComboBoxVisualStyle(theme, variant, enabled, hovered, opened, focused, focused && keyboardFocus); };
+    const auto mix = [](const ComboBoxVisualStyle& from,
+                        const ComboBoxVisualStyle& to,
+                        float t,
+                        const ComboBoxVisualStyle& restFrom,
+                        const ComboBoxVisualStyle& restTo) noexcept
+    {
+        ComboBoxVisualStyle mixed = t < 0.5f ? from : to;
+        const auto pair           = [&](D2D1_COLOR_F ComboBoxVisualStyle::* color, bool ComboBoxVisualStyle::* shown) noexcept
+        {
+            const auto end = [&](const ComboBoxVisualStyle& at) noexcept { return shown ? Detail::ShownColor(at.*color, at.*shown) : at.*color; };
+            mixed.*color   = Detail::MixMotionColor(end(from), end(to), t, end(restFrom), end(restTo));
+        };
+        pair(&ComboBoxVisualStyle::fieldFill, nullptr);
+        pair(&ComboBoxVisualStyle::fieldBorder, nullptr);
+        pair(&ComboBoxVisualStyle::buttonFill, &ComboBoxVisualStyle::showButtonBackground);
+        pair(&ComboBoxVisualStyle::buttonBorder, &ComboBoxVisualStyle::showButtonBackground);
+        pair(&ComboBoxVisualStyle::splitStroke, nullptr);
+        pair(&ComboBoxVisualStyle::focusAccent, &ComboBoxVisualStyle::showLeftFocusAccent);
+        mixed.showButtonBackground = from.showButtonBackground || to.showButtonBackground;
+        mixed.showLeftFocusAccent  = from.showLeftFocusAccent || to.showLeftFocusAccent;
+        return mixed;
+    };
+    const float hoverRest = MotionRestProgress(MotionField::Hover);
+    const bool focusRest  = MotionRestProgress(MotionField::Focus) >= 0.5f;
+    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    // Hover then open at one end of focus; then focus between its two ends.
+    const auto atFocus = [&](bool focusEnd)
+    {
+        return Detail::ResolveMixed(
+            [&](bool hovered, bool opened) noexcept { return resolve(hovered, opened, focusEnd); }, [&](bool hovered, bool opened) noexcept {
+            return resolve(hovered, opened, focusRest);
+        }, mix, MotionProgress(host, MotionField::Hover), hoverRest, MotionProgress(host, MotionField::Open));
+    };
+    ComboBoxVisualStyle frame{};
+    if (focus <= 0.0f)
+        frame = atFocus(false);
+    else if (focus >= 1.0f)
+        frame = atFocus(true);
+    else
+    {
+        const bool hoverEnd = hoverRest >= 0.5f;
+        const bool openEnd  = MotionRestProgress(MotionField::Open) >= 0.5f;
+        frame               = mix(atFocus(false), atFocus(true), focus, resolve(hoverEnd, openEnd, false), resolve(hoverEnd, openEnd, true));
+    }
+    // Only the frame moves: the text, caret, selection and chevron colors, and the text's inset, stay the resolved style's.
+    style.fieldFill            = frame.fieldFill;
+    style.fieldBorder          = frame.fieldBorder;
+    style.buttonFill           = frame.buttonFill;
+    style.buttonBorder         = frame.buttonBorder;
+    style.splitStroke          = frame.splitStroke;
+    style.focusAccent          = frame.focusAccent;
+    style.showButtonBackground = frame.showButtonBackground;
+    style.showLeftFocusAccent  = frame.showLeftFocusAccent;
+    return style;
+}
+
+ComboBoxVisualStyle ComboBoxMotionAccess::ShownFieldStyle(const ComboBox& comboBox, const ControlHost& host, ComboBoxVariant variant, bool enabled) noexcept
+{
+    return comboBox.ResolveShownStyle(host, variant, enabled);
+}
+
 void ComboBox::Paint(ControlHost& host) const
 {
-    _caretInkKnown            = false; // known again only where this paint works the caret's ink out
+    _caretInkKnown = false; // known again only where this paint works the caret's ink out
+    // A hover, open or focus change in flight (W5.4) draws its in-between frame colors through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     const ThemePalette& theme = host.GetTheme();
     const ComboBoxVisualStyle style =
         ResolveComboBoxVisualStyle(theme, _variant, IsEnabled(), IsHovered(), _open, HasFocus(), HasFocus() && host.IsKeyboardFocusVisible());
-    const D2D1_RECT_F bounds       = SnapRectToPixel(host, GetBounds());
-    const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+    // The frame as shown (W5.4): the resolved style at rest, its colors in between while the hover, open or focus moves.
+    const ComboBoxVisualStyle frame = _motion ? ResolveShownStyle(host, _variant, IsEnabled()) : style;
+    const D2D1_RECT_F bounds        = SnapRectToPixel(host, GetBounds());
+    const D2D1_COLOR_F transparent  = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     if (_chromeVisible)
     {
-        DrawRoundedRect(host, bounds, style.fieldFill, style.showOuterBorder ? style.fieldBorder : transparent, style.cornerRadiusDip);
+        DrawRoundedRect(host, bounds, frame.fieldFill, frame.showOuterBorder ? frame.fieldBorder : transparent, frame.cornerRadiusDip);
     }
 
     const D2D1_RECT_F buttonRect = GetDropButtonRect();
-    if (_chromeVisible && style.showButtonBackground)
+    if (_chromeVisible && frame.showButtonBackground)
     {
-        DrawRoundedRect(host, buttonRect, style.buttonFill, style.buttonBorder, std::max(3.0f, style.cornerRadiusDip - 1.0f));
+        DrawRoundedRect(host, buttonRect, frame.buttonFill, frame.buttonBorder, std::max(3.0f, frame.cornerRadiusDip - 1.0f));
     }
-    if (_chromeVisible && style.showButtonSplit)
+    if (_chromeVisible && frame.showButtonSplit)
     {
         if (auto* dc = host.GetDeviceContext())
         {
-            if (auto* brush = host.GetSolidBrush(style.splitStroke))
+            if (auto* brush = host.GetSolidBrush(frame.splitStroke))
             {
                 const float splitX = HairlineCenterDip(host, buttonRect.left);
                 dc->DrawLine(D2D1::Point2F(splitX, GetBounds().top + 3.0f), D2D1::Point2F(splitX, GetBounds().bottom - 3.0f), brush, HairlineWidthDip(host));
             }
         }
     }
-    if (_chromeVisible && style.showLeftFocusAccent)
+    if (_chromeVisible && frame.showLeftFocusAccent)
     {
         const D2D1_RECT_F accentRect = D2D1::RectF(GetBounds().left + 3.0f, GetBounds().top + 3.0f, GetBounds().left + 6.0f, GetBounds().bottom - 3.0f);
-        DrawRoundedRect(host, accentRect, style.focusAccent, style.focusAccent, 1.5f);
+        DrawRoundedRect(host, accentRect, frame.focusAccent, frame.focusAccent, 1.5f);
     }
 
     const std::wstring_view text =
@@ -1842,14 +2021,24 @@ bool ComboBox::DebugIsPopupOpen() const noexcept
 
 bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    // Only the caret blinks; an open list has nothing that moves on its own, so it keeps no frames ticking. The host's
+    // The caret keeps its own clock; an open list has nothing that moves on its own, so it keeps no frames ticking. The host's
     // caret clock flips the phase and arms the next flip.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (_editable && HasFocus() && CaretClockAccess::Tick(host, *this, nowTickMs))
     {
         // Only a blink-phase flip changes pixels, and only the caret's (W4.7); a tick within one phase leaves the surface clean.
         InvalidateCaretFlip(host, *this, _caretInkKnown ? &_caretInkDip : nullptr);
+        if (lifetime.expired())
+            return false;
     }
-    return false;
+    // The field's hover, open and focus motion (W5.4), while its block is held: once every field has landed the block is
+    // released (_motionRest holds each field's target).
+    if (! _motion)
+        return false;
+    const bool more = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
 }
 
 bool ComboBox::OnSelectAll(ControlHost& host)
@@ -2377,6 +2566,9 @@ void ComboBox::ResetEditableCaretBlink(ControlHost& host) noexcept
 void ComboBox::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled box (W5.4): its hover, open and focus motion lands.
+    if (! enabled)
+        LandMotion();
     // A focused editable box disabled or enabled again: its caret stops blinking, or blinks again from now.
     if (ControlHost* const host = GetHost(); host && _editable && HasFocus())
         ResetEditableCaretBlink(*host);
@@ -2408,6 +2600,9 @@ void ComboBox::OnFocusChanged(ControlHost& host, bool focused)
         ClosePopup();
         Invalidate(host);
     }
+    // The field's border and focus accent move toward the new focus look (W5.4), after the caret and popup work above, in their
+    // order. It moves toward the focus the box has now: a handler that focused it again already moved it there.
+    MoveMotion(MotionField::Focus, HasFocus());
 }
 
 void ComboBox::OnBoundsChanged() noexcept
@@ -2485,6 +2680,9 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
     _activePopupIndex = (_selectedIndex && FindPopupListIndexForItem(_selectedIndex.value())) ? _selectedIndex : GetPopupItemIndexAt(0u);
     _hoveredPopupIndex.reset();
     EnsurePopupSelectionVisible(&host);
+    // The field's open look (the drop button's pressed fill and border) moves in under spring.micro (W5.4); the popup itself
+    // shows at once.
+    MoveMotion(MotionField::Open, true);
 }
 
 bool ComboBox::RequestPopup(ControlHost& host)
@@ -2522,6 +2720,8 @@ void ComboBox::ClosePopup() noexcept
     _activePopupIndex.reset();
     _hoveredPopupIndex.reset();
     ResetPopupLayout();
+    // The field's open look moves out under spring.micro (W5.4); the popup itself goes at once.
+    MoveMotion(MotionField::Open, false);
 }
 
 void ComboBox::MaybeAutoOpenPopup(ControlHost& host) noexcept

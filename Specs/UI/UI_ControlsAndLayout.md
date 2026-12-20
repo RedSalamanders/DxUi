@@ -451,6 +451,21 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     100 ms steps, four ticks of each field, which the fixture plays in a phase of its own before each idle phase); a blur
     whose look still moves keeps the host's schedule until it lands, and the schedule empties then. A `NumericStepper`'s
     field moves the same way. The `RichTextEditor`'s frame, which reads the same resolver, still snaps.
+  - `ComboBox` field hover, open and focus: `spring.micro`, for each `ComboBoxVariant` ("ComboBox Window hover", "ComboBox
+    Window open", "ComboBox Window focus border", "ComboBox Edit hover", "ComboBox Edit focus border", "ComboBox Modern
+    hover", "ComboBox Modern open", "ComboBox Modern focus accent"). One progress each in the box's motion block, held only
+    while one moves (the control grows by the block's pointer). The field's fill and border, the drop button's fill and
+    border, the split line and the Modern left focus accent are the resting looks of the two ends of each progress, mixed in
+    the space of their ends at rest; a part drawn at one end only (the Modern drop button's background, its focus accent)
+    fades from or to its transparent form. The open look follows the popup opening and closing, which itself shows and goes
+    at once; the Edit variant draws no open look, so its open lands. A frame of the hover or focus motion repaints the box
+    alone; a frame of the open look while the popup is open repaints the whole view, as any repaint of a box whose open popup
+    makes its painted reach unbounded (W4.10). The text, caret, selection, placeholder, chevron, the
+    text's inset and the popup do not move. In High Contrast focus lands at once; hover and open move. Under reduced motion,
+    before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
+    hidden or leaving its host in flight lands. The box's shown field look is read through `ComboBoxMotionAccess` by a frame
+    drawn around it; the `TagPicker`'s frame does not read it yet and still snaps (its inner box hides its chrome, so no
+    in-between frame of its own shows).
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached

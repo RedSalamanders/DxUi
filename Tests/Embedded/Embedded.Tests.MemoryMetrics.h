@@ -92,6 +92,14 @@ inline constexpr size_t kTextFieldBytes = 1056;
 inline constexpr size_t kTextFieldBytes = 960;
 #endif
 static_assert(sizeof(DxUi::TextField) <= kTextFieldBytes, "TextField grew: lower memory first, or re-measure with the reason");
+// W5.4 (2026-12-20): ComboBox moved its field's hover, open and focus looks onto the motion core, a lazily held block released
+// at rest (a pointer: 1160 bytes before in Debug; its rest bits fill padding), measured x64 Debug and Release.
+#if _ITERATOR_DEBUG_LEVEL != 0
+inline constexpr size_t kComboBoxBytes = 1168;
+#else
+inline constexpr size_t kComboBoxBytes = 1056;
+#endif
+static_assert(sizeof(DxUi::ComboBox) <= kComboBoxBytes, "ComboBox grew: lower memory first, or re-measure with the reason");
 
 inline void PrintControlSizes()
 {
@@ -100,7 +108,7 @@ inline void PrintControlSizes()
               << sizeof(DxUi::ThroughputGraphSample) << ", Slider " << sizeof(DxUi::Slider) << ", ProgressBar " << sizeof(DxUi::ProgressBar)
               << ", ThroughputGraph " << sizeof(DxUi::ThroughputGraph) << ", PageIndicator " << sizeof(DxUi::PageIndicator) << ", TabControl "
               << sizeof(DxUi::TabControl) << ", Splitter " << sizeof(DxUi::Splitter) << ", ColorSwatch " << sizeof(DxUi::ColorSwatch) << ", ColorPicker "
-              << sizeof(DxUi::ColorPicker) << ", TextField " << sizeof(DxUi::TextField) << " bytes\n";
+              << sizeof(DxUi::ColorPicker) << ", TextField " << sizeof(DxUi::TextField) << ", ComboBox " << sizeof(DxUi::ComboBox) << " bytes\n";
 }
 
 // Live objects the D3D11 debug layer reports for a device, its own ID3D11Device record excluded. Objects that only

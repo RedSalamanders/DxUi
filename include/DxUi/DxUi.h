@@ -5314,6 +5314,9 @@ public:
     bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     bool OnCopy(ControlHost& host) override;
     bool OnSelectAll(ControlHost& host) override;
+    // A box leaving its host, or hidden, lands its field's hover, open and focus motion (W5.4).
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnHidden() noexcept override;
 
     [[nodiscard]] D2D1_RECT_F GetHitBounds() const noexcept override;
 
@@ -5321,6 +5324,7 @@ protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
     [[nodiscard]] bool MeasureDependsOnMaximum() const noexcept override;
     void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
     void OnEnabledChanged(bool enabled) noexcept override;
     void OnBoundsChanged() noexcept override;
     [[nodiscard]] Control* HitTestOverlay(D2D1_POINT_2F point) override;
@@ -5419,6 +5423,36 @@ private:
     [[nodiscard]] D2D1_RECT_F GetDropButtonRect() const noexcept;
     void DragPopupScrollbarThumb(D2D1_POINT_2F point) noexcept;
 
+    // Motion (W5.4): the field's hover, open and focus progress, one spring.micro field each, defined in
+    // src/Controls/DxUi.ComboBox.cpp. Allocated by the first state change that moves on a host and released by the Tick that
+    // lands its last field; _motionRest always holds each field's target (bit per MotionField).
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Open,
+        Focus,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    friend struct ComboBoxMotionAccess;
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
+    // first paint on it, when hidden or disabled, under reduced motion, for focus in High Contrast, and for the open look of
+    // the Edit variant (which draws none).
+    void MoveMotion(MotionField field, bool on) noexcept;
+    // Lands every field (a disabled or hidden box, or one leaving its host); the block goes at the next tick.
+    void LandMotion() noexcept;
+    // The field's look as this box shows it at the host's clock, resolved for `variant`: the resolved style itself at rest,
+    // its frame colors mixed by the hover, open and focus progress while they move (ComboBoxMotionAccess reads it).
+    [[nodiscard]] ComboBoxVisualStyle ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept;
+
     std::vector<Item> _items;
     friend struct SharedTextInputAccess;
 
@@ -5485,6 +5519,7 @@ private:
     // The open popup's retained surface (W2.4): shadow passes, the backdrop's clip geometry and gradients (its blur is the view's
     // own surface, W5.12). Made at the first paint of an open popup, released when it closes.
     mutable std::unique_ptr<PopupSurfaceCache, Detail::PopupSurfaceCacheDeleter> _popupSurfaceCache;
+    std::unique_ptr<Motion, MotionDeleter> _motion; // W5.4: held only while a field moves
     bool _dragPopupScrollbar = false;
     bool _dragSelecting      = false;
     bool _chromeVisible      = true;
@@ -5494,6 +5529,7 @@ private:
     bool _editable                                 = false;
     bool _autoOpenOnTextInput                      = false;
     bool _open                                     = false;
+    uint8_t _motionRest                            = 0u; // W5.4: bit per MotionField, its target
     wchar_t _pendingLeadSurrogate                  = 0;
     size_t _maxVisibleItemsOverride                = 0u;
     float _minimumPopupItemHeightDip               = 0.0f;
