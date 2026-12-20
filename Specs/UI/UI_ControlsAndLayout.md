@@ -486,9 +486,13 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     border, the split line and the Modern left focus accent are the resting looks of the two ends of each progress, mixed in
     the space of their ends at rest; a part drawn at one end only (the Modern drop button's background, its focus accent)
     fades from or to its transparent form. The open look follows the popup opening and closing, which itself shows and goes
-    at once; the Edit variant draws no open look, so its open lands. A frame of the hover or focus motion repaints the box
-    alone; a frame of the open look while the popup is open repaints the whole view, as any repaint of a box whose open popup
-    makes its painted reach unbounded (W4.10). The text, caret, selection, placeholder, chevron, the
+    at once; the Edit variant draws no open look, so its open lands. A frame of the hover, open or focus motion repaints the
+    field alone (its bounds and reach: 7,828 pixels for a 200 by 32 DIP box at 96 DPI), and never the whole view with the
+    popup open: the open popup makes the box's painted reach unbounded (W4.10), so the box maps the field's rectangle to the
+    view itself. With the popup open that rectangle meets what the popup's blurred pane reads (W5.12), so the region grows to the
+    popup as well (W4.9): 33,558 pixels for that box and its two-item popup in a 320 by 240 view, where each such frame
+    repainted the whole view's 76,800 before. The opening and the closing themselves, and the first frame of a hover change,
+    repaint as any repaint of the box. The text, caret, selection, placeholder, chevron, the
     text's inset and the popup do not move. In High Contrast focus lands at once; hover and open move. Under reduced motion,
     before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
     hidden or leaving its host in flight lands. The box's shown field look is read through `ComboBoxMotionAccess` by a frame

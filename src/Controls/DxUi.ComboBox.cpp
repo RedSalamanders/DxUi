@@ -837,6 +837,40 @@ ComboBoxVisualStyle ComboBox::ResolveShownStyle(const ControlHost& host, ComboBo
     return style;
 }
 
+void ComboBox::InvalidateFieldFrame(ControlHost& host) const noexcept
+{
+    // Moved to another host by the wake's application code: a whole repaint there (the field is in `host`'s terms).
+    if (GetHost() != &host)
+    {
+        RequestInvalidate();
+        return;
+    }
+    // What the motion moves is the field's frame, drawn inside the box's bounds and reach; the popup over it does not change.
+    const D2D1_RECT_F bounds = GetBounds();
+    const D2D1_RECT_F field  = D2D1::RectF(
+        bounds.left - kLibraryPaintReachDip, bounds.top - kLibraryPaintReachDip, bounds.right + kLibraryPaintReachDip, bounds.bottom + kLibraryPaintReachDip);
+    const AttestedInvalidation reported(&host);
+    if (! _open)
+    {
+        PaintExtentAccess::InvalidateInk(host, *this, field);
+        return;
+    }
+    // The open popup makes the box's painted reach unbounded (W4.10), where InvalidateInk repaints the whole view: the field is
+    // mapped to the view here as InvalidateInk maps an ink rectangle, and the popup's part over it repaints inside it.
+    D2D1_RECT_F rect = field;
+    RenderEffectsAccess::Apply(*this, false, rect);
+    if (! Detail::PaintRegionsEnabled() || ! PaintExtentAccess::MapToView(host, GetParent(), false, rect))
+    {
+        PaintExtentAccess::Invalidate(host, *this);
+        return;
+    }
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    PaintExtentAccess::AddDip(host, rect);
+    // The region frame, attested: the field's look is drawn, never published.
+    PaintExtentAccess::RequestHoverFrame(host);
+}
+
 ComboBoxVisualStyle ComboBoxMotionAccess::ShownFieldStyle(const ComboBox& comboBox, const ControlHost& host, ComboBoxVariant variant, bool enabled) noexcept
 {
     return comboBox.ResolveShownStyle(host, variant, enabled);
@@ -1669,7 +1703,9 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         UpdatePopupLayout(&host);
     }
 
-    if ((virtualKey == VK_F4 || (! _editable && (virtualKey == VK_SPACE || virtualKey == VK_RETURN))) && ! _items.empty())
+    // Space and Enter with Alt held are the system's or the application's (Alt+Space opens the window menu): never a toggle of
+    // the list. F4, Alt+Down and Alt+Up stay the box's.
+    if ((virtualKey == VK_F4 || (! _editable && ! ModifiersContainAlt(modifiers) && (virtualKey == VK_SPACE || virtualKey == VK_RETURN))) && ! _items.empty())
     {
         if (_open)
         {
@@ -2032,10 +2068,11 @@ bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
             return false;
     }
     // The field's hover, open and focus motion (W5.4), while its block is held: once every field has landed the block is
-    // released (_motionRest holds each field's target).
+    // released (_motionRest holds each field's target). Each frame repaints the field alone (InvalidateFieldFrame).
     if (! _motion)
         return false;
-    const bool more = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    const bool more = _motion->Apply([&](auto&... fields) noexcept
+    { return Detail::AnimatedAssignmentDetail::AdvanceAndRepaint(*this, host, nowTickMs, [&]() noexcept { InvalidateFieldFrame(host); }, fields...); });
     if (! lifetime.expired())
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     return more;

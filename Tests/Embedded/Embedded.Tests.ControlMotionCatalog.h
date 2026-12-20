@@ -940,10 +940,11 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
                             const std::vector<uint8_t>& end,
                             const std::vector<uint8_t>& after)
     {
-        // The pixels where two pictures differ; a difference is printed with its bounds, so a gap is found without a debugger.
+        // The pixels where two pictures differ outside the row's frozenEndArea; a difference is printed with its bounds, so
+        // a gap is found without a debugger.
         const auto differ = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
         {
-            size_t count  = 0u;
+            size_t count = 0u, inside = 0u;
             uint32_t left = gpu.width, top = gpu.height, right = 0u, bottom = 0u;
             for (uint32_t y = 0u; y < gpu.height && a.size() == b.size(); ++y)
                 for (uint32_t x = 0u; x < gpu.width; ++x)
@@ -953,6 +954,11 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
                                    a.begin() + static_cast<std::ptrdiff_t>(at + 4u),
                                    b.begin() + static_cast<std::ptrdiff_t>(at)))
                         continue;
+                    if (x >= row.frozenEndArea.left && x < row.frozenEndArea.right && y >= row.frozenEndArea.top && y < row.frozenEndArea.bottom)
+                    {
+                        ++inside;
+                        continue;
+                    }
                     ++count;
                     left   = (std::min)(left, x);
                     top    = (std::min)(top, y);
@@ -961,7 +967,10 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
                 }
             if (count > 0u)
                 std::cout << "    frozen pictures \"" << row.name << "\" (" << (on ? "on" : "off") << "): " << count << " pixels differ inside [" << left << ','
-                          << top << ")-(" << right << ',' << bottom << ")\n";
+                          << top << ")-(" << right << ',' << bottom << ")" << (inside > 0u ? " outside its frozen end area" : "") << '\n';
+            if (inside > 0u)
+                std::cout << "    frozen pictures \"" << row.name << "\" (" << (on ? "on" : "off") << "): " << inside
+                          << " pixels differ inside its frozen end area\n";
             return count;
         };
         require(before != after, on, "the change shows");

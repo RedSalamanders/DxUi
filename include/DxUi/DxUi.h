@@ -5452,6 +5452,8 @@ private:
     // The field's look as this box shows it at the host's clock, resolved for `variant`: the resolved style itself at rest,
     // its frame colors mixed by the hover, open and focus progress while they move (ComboBoxMotionAccess reads it).
     [[nodiscard]] ComboBoxVisualStyle ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept;
+    // A frame of that motion repaints the field alone (its bounds and reach), the popup open or not.
+    void InvalidateFieldFrame(ControlHost& host) const noexcept;
 
     std::vector<Item> _items;
     friend struct SharedTextInputAccess;

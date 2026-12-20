@@ -1037,8 +1037,9 @@ void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide()
 
 // W5.4: a ComboBox whose field looks move (hover, focus, then the popup's open look; spring.micro, the default theme) and that
 // is then destroyed, taken out of its tree, hidden or disabled: its looks land, the host keeps nothing for it and ticks nothing
-// after (AddressSanitizer catches a box touched after its destruction). A later frame of the hover and focus motion repaints the
-// box alone; the open look's frames are printed (the open popup makes the box's painted reach unbounded, W4.10).
+// after (AddressSanitizer catches a box touched after its destruction). A later frame of the hover, focus and open motion repaints
+// the box alone, never the whole view, also while the popup is open (which makes the box's painted reach unbounded, W4.10) and for
+// a hover change made then: with the popup open, the box and the popup whose blurred pane reads the box's edge.
 void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable()
 {
     enum class Action : uint8_t
@@ -1049,6 +1050,8 @@ void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable
         Disable,
     };
     constexpr D2D1_RECT_F kBoxBounds{8.0f, 8.0f, 208.0f, 40.0f};
+    // How far around the popup its shadow and its blurred pane's read extent reach, at most (W5.12).
+    constexpr float kPopupReadReachDip = 24.0f;
     for (const Action action : {Action::Destroy, Action::Detach, Action::Hide, Action::Disable})
     {
         GraphicsFixture gpu;
@@ -1067,17 +1070,24 @@ void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable
         uint64_t appClock = 1'000u;
         static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
         RequireSucceeded(view.Prepare(320u, 240u), "prepare at rest");
-        // The hover, then the focus, each measured at a frame after its first; then the popup's open look.
+        // The hover, then the focus, each measured at a frame after its first; then the popup's open look, and a hover change
+        // made while the popup is open (the pointer leaves the box for a place the popup does not cover).
         static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
-        for (const int look : {0, 1, 2})
+        size_t wider = 0u;
+        for (const int look : {0, 1, 2, 3})
         {
-            const char* const name = look == 0 ? "hover" : (look == 1 ? "focus" : "open");
+            const char* const name = look == 0 ? "hover" : (look == 1 ? "focus" : (look == 2 ? "open" : "hover with the popup open"));
             if (look == 1)
                 view.Controls().SetFocusControl(combo, false);
             if (look == 2)
             {
                 static_cast<void>(view.DispatchKey(VK_F4, true));
                 Require(combo->IsPopupOpen(), "F4 opens the focused box's popup");
+            }
+            if (look == 3)
+            {
+                static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 300.0f, 230.0f}));
+                Require(combo->IsPopupOpen() && ! combo->IsHovered(), "the pointer leaves the box with its popup open");
             }
             Require(view.Controls().DebugScheduleHoldsControlForTest(combo), "the box's look moves");
             static_cast<void>(view.AdvanceAnimation(appClock += 16u));
@@ -1086,15 +1096,31 @@ void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable
             static_cast<void>(view.AdvanceAnimation(appClock += 16u));
             RequireSucceeded(view.Prepare(320u, 240u), "a later frame of the motion");
             const auto frame = later.Delta().frame;
+            // The box's paint extent: its 200x32 bounds and a few pixels around them, as the TextField's. With the popup open, the
+            // popup's blurred pane reads the view under it and around it, the field's lower edge included (W5.12): a region that
+            // meets that read extent grows to it (W4.9), so the frame also repaints the popup, never the rest of the view.
+            uint64_t bound = (200u + 6u) * (32u + 6u);
+            if (combo->IsPopupOpen())
+            {
+                const D2D1_RECT_F popup = combo->DebugGetPopupBounds();
+                const D2D1_RECT_F both  = D2D1::RectF((std::min)(kBoxBounds.left, popup.left) - kPopupReadReachDip,
+                                                      (std::min)(kBoxBounds.top, popup.top) - kPopupReadReachDip,
+                                                      (std::max)(kBoxBounds.right, popup.right) + kPopupReadReachDip,
+                                                      (std::max)(kBoxBounds.bottom, popup.bottom) + kPopupReadReachDip);
+                bound                   = static_cast<uint64_t>(std::ceil(both.right - both.left) * std::ceil(both.bottom - both.top));
+                std::cout << "    [W5.4] ComboBox popup bounds (" << popup.left << ", " << popup.top << ")-(" << popup.right << ", " << popup.bottom
+                          << ") DIP\n";
+            }
             std::cout << "    [W5.4] ComboBox " << name << " motion, a later frame: " << frame.paintRegionRects << " region rectangle(s), "
-                      << frame.pixelsPainted << " pixels painted (the box is 200x32), whole " << frame.paintRegionFull << "\n";
-            // The box's paint extent: its 200x32 bounds and a few pixels around them, as the TextField's.
-            if (look != 2)
-                Require(frame.paintRegionFull == 0u && frame.paintRegionRects == 1u && frame.pixelsPainted != 0u &&
-                            frame.pixelsPainted <= (200u + 6u) * (32u + 6u),
-                        "a later frame of the ComboBox's hover or focus motion repaints the box alone");
+                      << frame.pixelsPainted << " pixels painted (the box is 200x32, the bound " << bound << "), whole " << frame.paintRegionFull
+                      << ", popup open " << combo->IsPopupOpen() << "\n";
+            const bool boxAlone = frame.paintRegionFull == 0u && frame.paintRegionRects == 1u && frame.pixelsPainted != 0u && frame.pixelsPainted <= bound;
+            wider += boxAlone ? 0u : 1u;
+            Require(look < 2 || combo->IsPopupOpen(), "the popup stays open");
             Require(view.Controls().DebugScheduleHoldsControlForTest(combo), "the look still moves");
         }
+        // Required once all four are printed, so a run that fails shows each look's figures.
+        Require(wider == 0u, "a later frame of the ComboBox's hover, focus or open motion repaints the box alone, the popup open or not");
         const WorkCounterScope after;
         std::unique_ptr<DxUi::Control> taken;
         switch (action)

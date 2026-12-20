@@ -118,6 +118,10 @@ struct Row final
     // released when it closes): the first frame after the change is the popup's, not the motion's, and is left out of the
     // allocation clause; every later frame of the motion still allocates nothing.
     bool firstFrameShowsPopup = false;
+    // Where in the catalog's picture (its pixels, kWidth by kHeight from the top left) the pictures frozen at 0 and 1 may differ
+    // from the pictures before and after the change, beyond frozenEndSlack's count: the popup a change opens or closes, which
+    // shows and goes at once. Empty (the default): nowhere. A row that sets it says why.
+    D2D1_RECT_U frozenEndArea{};
 };
 
 template <typename T> [[nodiscard]] T& As(Scene& scene) noexcept
@@ -573,8 +577,8 @@ inline void FocusUnderKeyboardModality(Scene& scene)
     KeyboardModality(scene);
 }
 
-// The popup's pixels in the open rows' pictures (see the rows).
-constexpr size_t kComboBoxPopupSlack = 4'022u;
+// The popup's rectangle in the open rows' pictures, its shadow included (see the rows).
+constexpr D2D1_RECT_U kComboBoxPopupArea{3u, 34u, 177u, 60u};
 
 // The focused box's popup opened and closed by F4 (the field shows its open look while the popup is open).
 inline void TogglePopupByKey(Scene& scene, bool on)
@@ -907,8 +911,9 @@ constexpr std::array kRows{
     // spring.micro, for each variant: the field's fill and border, the drop button's fill and border, the split line and (Modern)
     // the left focus accent; the Modern drop button's background fades in and out. The Edit variant draws no open look: its
     // open lands (no row). The popup shows and goes at once: in the catalog's 60 DIP scene it opens over the field's lower part
-    // ([3,34)-(177,60), at most 4,022 pixels in the three themes), so the open rows' frozen ends may differ from the pictures
-    // before and after the change by the popup's pixels (kComboBoxPopupSlack); frozen 0.5 still differs from both ends.
+    // ([3,34)-(177,60) in the three themes), so the open rows' frozen ends may differ from the pictures before and after the
+    // change inside the popup's rectangle alone (kComboBoxPopupArea): a wrong field colour outside it fails the row. Frozen 0.5
+    // still differs from both ends.
     Row{"ComboBox Window hover", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>, None, Hover},
     Row{"ComboBox Window open",
         MotionToken::SpringMicro,
@@ -917,11 +922,12 @@ constexpr std::array kRows{
         TogglePopupByKey,
         1u,
         CatalogTheme::Light,
-        kComboBoxPopupSlack,
+        0u,
         false,
         false,
         0u,
-        true},
+        true,
+        kComboBoxPopupArea},
     Row{"ComboBox Window focus border", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>, KeyboardModality, Focus},
     Row{"ComboBox Edit hover", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Edit>, None, Hover},
     Row{"ComboBox Edit focus border", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Edit>, KeyboardModality, Focus},
@@ -933,11 +939,12 @@ constexpr std::array kRows{
         TogglePopupByKey,
         1u,
         CatalogTheme::Light,
-        kComboBoxPopupSlack,
+        0u,
         false,
         false,
         0u,
-        true},
+        true,
+        kComboBoxPopupArea},
     Row{"ComboBox Modern focus accent", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Modern>, KeyboardModality, Focus},
 };
 
