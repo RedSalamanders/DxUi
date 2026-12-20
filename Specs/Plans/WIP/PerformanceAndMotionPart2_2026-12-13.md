@@ -339,14 +339,31 @@ source file do not run at the same time.
         - [ ] Not done: the conductor's runs on this branch; the window-host catalog in Release and with the
           sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar` (with the
           developer's agreement).
-    - [ ] Slice three, third group: a worker is on the `Tree` row hover (launched on 19 December 2026). First
-      a change of the hovered row repaints its two rows alone, as the `Grid` does (read in the code: it
-      repaints the whole `Tree` today, so a fade would repaint the whole control at every frame). Then the
-      hover fill fades in and out under `spring.micro`, each fading row in a slot of the motion block as the
-      chevrons are. The conductor's choices, to confirm on the built result: only the fill moves; where a
-      row's text colour depends on its hover (rainbow mode) the hover lands at once; a selected row shows
-      its selection as today. A gate that counts the cost of one hover change is not changed by the worker:
-      it stops and reports. Not in its brief: the selection highlight, the reorder drop glide, the `Grid`.
+    - [ ] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
+      2026 (`4e8237074`): a change of the hovered row repaints the row that lost the hover and the row that
+      gained it, each as `Paint` clips it, and nothing else (it repainted the whole `Tree`). A scrollbar hot
+      part or a tooltip change keeps its whole repaint; during an expansion's glide the whole `Tree`
+      repaints, the rows being drawn away from their places. The repaint is declared to UI Automation as
+      the pulse step's is: the hovered row is not part of the `Tree`'s accessibility record.
+      - The worker's measure, 36 rows in view at 1280x720 on WARP: one hover change between rows repaints
+        50,400 pixels (921,600 before), onto or off one row 25,200.
+      - One test (`TestTreeHoverRepaintsItsRows`: no more pixels than the rows concerned and a picture equal
+        to a fresh whole paint, in Light and in Dark, with a row half out of view too), seen failing on the
+        library before the change. No older test changed.
+      - The worker's runs: the test in Debug, in Release and with the sanitizer; every suite but `Embedded`
+        whole in Debug (`Embedded` stops at the paste test; its groups `--test-paint-regions` and
+        `--test-caret-flip-regions`, run alone, passed).
+      - [ ] Not done: the conductor's runs on this branch.
+      - [ ] Open, found by the worker: when the pointer enters or leaves the `Tree` as a control, the host's
+        own hover change (`PaintExtentAccess::AddHoverChange`) still repaints the whole `Tree`. Removing it
+        is a change of the host, for every control, not of the `Tree`.
+      - [ ] The second point is not started (the worker reached its budget): the hover fill fading in and
+        out under `spring.micro`, each fading row in a slot of the motion block as the chevrons are. A second
+        worker is on it (launched on 20 December 2026). The conductor's choices, to confirm on the built
+        result: only the fill moves; where a row's text colour depends on its hover (rainbow mode) the hover
+        lands at once; a selected row shows its selection as today. A gate that counts the cost of one hover
+        change is not changed by the worker: it stops and reports. Not in its brief: the selection
+        highlight, the reorder drop glide, the `Grid`.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
@@ -1203,7 +1220,9 @@ source file do not run at the same time.
           1920x1080 holds 9,478,144 B where its closed window leaves 9,216,000 B, 262,144 B more than the
           test allows (64 KiB). On the AMD Radeon the two were equal (9,428,992 B, 19 December). The test's
           reference is trimmed WITH the Direct2D clear and the minimized window without it, so the conductor
-          reads the 262,144 B as Direct2D's cache, which the decision keeps: not verified. The test program
+          reads the 262,144 B as Direct2D's cache, which the decision keeps: not verified. One run supports
+          it: a worker's `WindowHost` run in Debug on the RTX 5080 that day, on a base that still made the
+          clear (`33eabdb3d`), prints 9,216,000 B for the minimized and for the hidden window. The test program
           stops at its first failure: the video memory tests registered after this one have never run on
           the RTX 5080.
         - [ ] A worker is on it (launched on 20 December 2026): every video memory test alone on the RTX
