@@ -940,7 +940,9 @@ not add up. `HwndSwapChain` mode, the default, is not affected: its steps return
 unseen.
 
 In both modes the trim of step 4 leaves no growth: on the AMD Radeon measured (driver of December 2026, Windows 11 build
-26300), the first hide or minimize of the FX13 window, shown again, leaves 503,808 B once and the next 40 leave nothing.
+26300), the first hide or minimize of the FX13 window, shown again, leaves 503,808 B once and the next 40 leave nothing;
+on the NVIDIA RTX 5080 of the same machine the first ends 49,152 B below the level before it and the next 19 leave
+nothing (below).
 The trim made `ID2D1Device::ClearResources(0)` until 19 December 2026, and that call is why it no longer does. On that
 hardware, Release and Debug builds, every `ClearResources` of the shared stack followed by a shown frame left 2,097,152 B
 of local video memory (2,600,960 B the first time), and private bytes grew about as much: 40 hides or minimizes, each
@@ -955,8 +957,19 @@ that time before the hide. What the trim gives up: on a 1920x1080 scene that fil
 and 16 sizes, 40 gradients, a Gaussian blur, a shadow effect and the library's transient surface with and without its
 blurred backdrop), the level while hidden is 18,845,696 B without the clear and was 15,962,112 B with it: the clear
 returned 2,883,584 B there, and never more than the 32 MiB texture cap (`kNativeDirect2DTextureMemoryBytes`) on any
-scene. On the FX13 window the level while unseen is the same with and without it. WARP reports no video memory and its
-private bytes show no growth either way.
+scene. On the FX13 window on that Radeon the level while unseen is the same with and without it. WARP reports no video
+memory and its private bytes show no growth either way.
+
+On the NVIDIA GeForce RTX 5080 of the same machine (the default adapter there since 20 December 2026, driver of December
+2026; the same FX13 window at 1920x1080 and the same source), neither Radeon figure holds. The clear left nothing behind:
+over 6 and over 20 minimizes or hides, each shown again, in both modes, the first show ends 49,152 B below the level
+before the first spell and each later one leaves nothing, alike with a `ClearResources(0)`, flush and trim after each
+minimize or hide and without it (Release, one run each). And what the trim gives up is measurable: minimized or hidden,
+that window holds 9,478,144 B without the clear and 9,216,000 B with it, which is what the closed window leaves, so the
+clear returned 262,144 B of Direct2D's caches of that window while unseen (Release and Debug). The video memory tests
+compare an unseen window with its closed window after a Direct2D clear made by the test, exactly, and before it within
+1 MiB for what Direct2D's caches of that window keep.
+
 A minimize gives the memory back inside its `WM_SIZE`. A hide gives it back one message later: it posts the host a
 message of its own (`RedSalamanders.DxUi.WindowHost.HiddenRelease.v1`), and the steps above run when the window receives
 it, if the host is still attached to that window and the window is still hidden. `DestroyWindow` hides a shown window

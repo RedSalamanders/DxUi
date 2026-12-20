@@ -334,7 +334,8 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
 
 // What a 1080p FX13 window leaves on the retained stack after its first present and close. No message is pumped after the
 // close, and there (measured on the AMD Radeon) only a Direct2D clear returned the window's last 10 MiB, so the reference's
-// trim keeps the clear that the unseen trim no longer makes.
+// trim keeps the clear that the unseen trim no longer makes: the reference holds none of Direct2D's caches, and an unseen
+// window is compared with it before and after the same clear (RequireUnseenHoldsTheClosedLevel).
 [[nodiscard]] uint64_t ClosedWindowLeaves(Mode mode)
 {
     uint64_t left = 0u;
@@ -351,6 +352,46 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
 }
 
 constexpr uint64_t kAllocationSlack = 64u * 1024u; // one allocation granule of the driver
+
+// What Direct2D's caches of the FX13 window may hold on the shared stack while the window is minimized or hidden: the unseen
+// trim keeps them (no ClearResources; Rendering_Win32Host.md, "Video memory"), the closed window's reference does not. Measured
+// at 1920x1080: nothing on the AMD Radeon (19 December 2026), 262,144 B on the NVIDIA RTX 5080 (20 December 2026, Release and
+// Debug). The bound is four times the larger: far below the 2,883,584 B a 1080p scene that fills Direct2D's caches kept on the
+// Radeon and below the stack's 32 MiB texture cap, so a window that kept anything near those, or a chain, still fails.
+constexpr uint64_t kFx13Direct2DCacheBound = kMiB;
+
+// The probe of what an unseen window holds above its closed window's reference: Direct2D's clear with a flush and a trim through
+// the seam (the reference's own trim), the same 5 compositor frames, then the reading.
+[[nodiscard]] uint64_t LocalAfterDirect2DClear(Application* application, bool defaultAdapter)
+{
+    DxUi::TrimNativeDeviceStackSteps(true, true, true);
+    CompositorFrames(5, application);
+    return defaultAdapter ? DefaultAdapterLocal() : Video().localUsageBytes;
+}
+
+// A minimized or hidden window holds its closed window's level plus Direct2D's cache, which the unseen trim keeps: once that
+// cache is cleared through the seam it holds no more than its closed window leaves (the chain and everything else are returned),
+// and before, no more than that level plus kFx13Direct2DCacheBound. `beside` is what other devices of the process hold on the
+// adapter (an application's own device), 0 when nothing else does.
+void RequireUnseenHoldsTheClosedLevel(bool minimized, uint64_t unseen, uint64_t cleared, uint64_t closed, uint64_t beside)
+{
+    const uint64_t cache = unseen > cleared ? unseen - cleared : 0u;
+    std::cout << std::format("  [VIDEO] {} window: {} B local, {} B after a Direct2D clear and trim through the seam (Direct2D's cache {} B, bound {} B); "
+                             "a closed window leaves {} B{}\n",
+                             minimized ? "minimized" : "hidden",
+                             unseen,
+                             cleared,
+                             cache,
+                             kFx13Direct2DCacheBound,
+                             closed,
+                             beside != 0u ? std::format(", beside {} B of the application's device", beside) : std::string{});
+    Require(cleared <= beside + closed + kAllocationSlack,
+            minimized ? "a minimized window, once Direct2D's cache is cleared, holds no more video memory than its closed window leaves"
+                      : "a hidden window, once Direct2D's cache is cleared, holds no more video memory than its closed window leaves");
+    Require(unseen <= beside + closed + kFx13Direct2DCacheBound + kAllocationSlack,
+            minimized ? "a minimized window holds no more video memory than its closed window leaves plus Direct2D's bounded cache"
+                      : "a hidden window holds no more video memory than its closed window leaves plus Direct2D's bounded cache");
+}
 
 // G1: nothing is armed and nothing wakes while minimized.
 void RequireMinimizedHostIdle(Application& application)
@@ -377,7 +418,8 @@ constexpr int kCompositionSpells = 6;
 
 // What the spells may leave on the device, all of them together (Rendering_Win32Host.md, "Video memory"): on the AMD Radeon
 // measured, the first spell's trim and show left 503,808 B once and the later ones nothing. A trim that called
-// ID2D1Device::ClearResources left 2,097,152 B more at every spell (2,600,960 B the first time), so 6 spells left 13 MB.
+// ID2D1Device::ClearResources left 2,097,152 B more at every spell (2,600,960 B the first time), so 6 spells left 13 MB. On the
+// NVIDIA RTX 5080 the first spell left -49,152 B and the later ones nothing, with that clear or without it (20 spells).
 constexpr uint64_t kTrimResidue = kMiB;
 
 // The process's local video memory once the compositor has had 5 frames.
@@ -476,14 +518,74 @@ void RequireHiddenWindowReturnsItsSurface(Application& application, uint64_t clo
     Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u,
             "hiding releases the swap chain and trims the native device stack once");
     Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
-    Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
+    RequireUnseenHoldsTheClosedLevel(false, hidden.localUsageBytes, LocalAfterDirect2DClear(&application, false), closed, 0u);
+}
+
+// The number of spells DXUI_TEST_UNSEEN_SPELLS_REPORT asks for (the report below), 0 when it is not set.
+[[nodiscard]] int UnseenSpellsToReport() noexcept
+{
+    std::array<wchar_t, 8u> value{};
+    const DWORD length = GetEnvironmentVariableW(L"DXUI_TEST_UNSEEN_SPELLS_REPORT", value.data(), static_cast<DWORD>(value.size()));
+    if (length == 0u || length >= value.size())
+        return 0;
+    int spells = 0;
+    for (DWORD index = 0u; index < length && value[index] >= L'0' && value[index] <= L'9'; ++index)
+        spells = spells * 10 + (value[index] - L'0');
+    return spells;
+}
+
+// Report only, run alone by name with DXUI_TEST_UNSEEN_SPELLS_REPORT=<spells>: does a trim that makes Direct2D's clear leave
+// video memory behind at every hide or minimize on this adapter (Rendering_Win32Host.md, "Video memory": the unseen trim made
+// one until 19 December 2026)? In both modes, the FX13 window goes through <spells> minimizes (or hides), each restored (or
+// shown), once as the library trims and once with a Direct2D clear, flush and trim through the seam after each minimize or
+// hide. Prints each spell's levels; asserts nothing.
+void ReportUnseenSpells(bool minimize, int spells)
+{
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+        for (const bool clear : {false, true})
+            OnCleanThread([&]
+            {
+                Application application(mode, false);
+                const uint64_t first = SettledLocal(application);
+                uint64_t previous    = first;
+                for (int spell = 1; spell <= spells; ++spell)
+                {
+                    if (minimize)
+                        application.Minimize();
+                    else
+                        application.Hide();
+                    if (clear)
+                        DxUi::TrimNativeDeviceStackSteps(true, true, true);
+                    const uint64_t unseen = SettledLocal(application);
+                    if (minimize)
+                        static_cast<void>(application.Restore());
+                    else
+                        application.Show();
+                    const uint64_t shown = SettledLocal(application);
+                    std::cout << std::format("  [SPELLS] {} {} {} the clear, spell {} of {}: shown before {} B; {} {} B; shown again {} B "
+                                             "(this spell {} B, since before the first {} B)\n",
+                                             ModeName(mode),
+                                             minimize ? "minimize" : "hide",
+                                             clear ? "with" : "without",
+                                             spell,
+                                             spells,
+                                             previous,
+                                             minimize ? "minimized" : "hidden",
+                                             unseen,
+                                             shown,
+                                             static_cast<int64_t>(shown) - static_cast<int64_t>(previous),
+                                             static_cast<int64_t>(shown) - static_cast<int64_t>(first));
+                    previous = shown;
+                }
+            });
 }
 } // namespace
 
 // Gate clause 1 (hardware FX13): "minimized native window <= 8 MiB local video memory", in both modes. Judged as worded and
 // reported (NOT MET on the hardware measured: the device keeps a floor once it has presented). Asserted in both modes: the
 // minimize releases the chain and trims the stack once, the host holds no chain, and the minimize arms nothing and wakes
-// nothing (G1). HwndSwapChain: a minimized window holds nothing more than its closed window would leave on the device.
+// nothing (G1). HwndSwapChain: a minimized window holds nothing more than its closed window would leave on the device once
+// Direct2D's cache, which the unseen trim keeps, is cleared through the seam, and at most kFx13Direct2DCacheBound more before.
 // CompositionSwapChain: the compositor may keep the released chain until the restore (Rendering_Win32Host.md, "Video
 // memory"), so over kCompositionSpells minimizes, each restored, a minimized window holds no more than just before its minimize
 // and every restore is back at the level before the first minimize plus at most the one-time residue (kTrimResidue), so the
@@ -496,6 +598,11 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
     if (! HardwareAvailable())
     {
         SkipDxUiTest("the minimized video memory budget is judged on a hardware adapter (WARP reports no video memory)");
+        return;
+    }
+    if (const int spells = UnseenSpellsToReport(); spells > 0)
+    {
+        ReportUnseenSpells(true, spells);
         return;
     }
     OnCleanThread([&]
@@ -540,8 +647,8 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
             Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u,
                     "minimizing releases the swap chain and trims the native device stack once");
             Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a minimized host holds no swap chain");
-            Require(minimized.localUsageBytes <= closed + kAllocationSlack, "a minimized window holds no more video memory than its closed window leaves");
             RequireMinimizedHostIdle(application);
+            RequireUnseenHoldsTheClosedLevel(true, minimized.localUsageBytes, LocalAfterDirect2DClear(&application, false), closed, 0u);
         });
     }
 }
@@ -550,7 +657,8 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
 // 2 x 4 bytes per client pixel (16,588,800 B at 1920x1080). Both readings are reported: the return against surfaceBytes as
 // worded, and the return against what the window held above what its closed window leaves. Asserted in HwndSwapChain mode: the
 // hide releases the chain and trims the stack once, the host holds no chain, and a hidden window holds no more than its closed
-// window leaves. In CompositionSwapChain mode the compositor may keep the released chain until the show (Rendering_Win32Host.md,
+// window leaves once Direct2D's cache is cleared through the seam (kFx13Direct2DCacheBound more before). In
+// CompositionSwapChain mode the compositor may keep the released chain until the show (Rendering_Win32Host.md,
 // "Video memory"), so over kCompositionSpells hides, each shown again, the same release and the absence of a chain are asserted,
 // a hidden window holds no more than just before its hide and every show is back at the level before the first hide plus at most
 // the one-time residue (kTrimResidue), so the spells do not add up; whether the chain came back while hidden is reported, not
@@ -563,6 +671,11 @@ void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
     if (! HardwareAvailable())
     {
         SkipDxUiTest("the hidden video memory return is judged on a hardware adapter (WARP reports no video memory)");
+        return;
+    }
+    if (const int spells = UnseenSpellsToReport(); spells > 0)
+    {
+        ReportUnseenSpells(false, spells);
         return;
     }
     for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
@@ -980,7 +1093,8 @@ void TestVideoMemoryWarpReportsNoVideoMemory()
 
 // While an EmbeddedHost is attached on the thread (W2.4 keeps the native stack alive) a minimized native window still releases
 // its chain and the stack is trimmed. The application's own device (here a hardware GraphicsFixture with its 1080p target)
-// counts in the process's usage too: the number is reported with and without that share.
+// counts in the process's usage too: the number is reported with and without that share. Beside that device the minimized window
+// holds its closed window's level once Direct2D's cache is cleared through the seam, and at most kFx13Direct2DCacheBound more before.
 void TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware()
 {
     if (! Desktop())
@@ -1017,8 +1131,9 @@ void TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware()
                                      closed,
                                      kMinimizedBudget,
                                      minimized <= kMinimizedBudget ? "met" : "NOT MET");
-            Require(minimized <= application + closed + kAllocationSlack,
-                    "with an EmbeddedHost attached a minimized window holds no more than its closed window leaves, beside the application's device");
+            // Beside the application's device, as without an EmbeddedHost: the closed window's level, plus Direct2D's bounded cache
+            // until that cache is cleared through the seam.
+            RequireUnseenHoldsTheClosedLevel(true, minimized, LocalAfterDirect2DClear(&window, true), closed, application);
         }
         view.Detach();
     });

@@ -577,7 +577,8 @@ next show; it does not grow while the window is unseen. The default
 `HwndSwapChain` mode returns it while the window is unseen. Repeated hides or minimizes do not add up: the trim makes no
 Direct2D `ClearResources`, because on the AMD Radeon measured each one followed by a frame left 2 MiB on the device until
 it was released (a driver's retention, not an object DxUi keeps); Direct2D's caches stay while the window is unseen
-(2.75 MiB on a 1080p scene that fills them). A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
+(2.75 MiB on a 1080p scene that fills them, on that Radeon). On an NVIDIA RTX 5080 the same clear left nothing behind,
+and what the caches of the 1080p `FX13` application window keep while it is unseen was 256 KiB. A hide, minimize, resize or destroy your control's `Paint` (or a message pumped during it) makes
 of its own window waits for the frame being drawn to end: that frame presents nothing, and the release follows it. The restore or show
 (`WM_SIZE`, `WM_SHOWWINDOW`, or `SetWindowPos(SWP_SHOWWINDOW)`, which sends no `WM_SHOWWINDOW`) paints one whole frame,
 which creates the chain again. A hidden window used to keep its chain, so a show after a hide cost nothing; now each show
