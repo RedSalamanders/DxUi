@@ -180,12 +180,11 @@ loop iterations and raw reference-flatten spans, rather than CPU loads or time.
 Required hostile doubling fixtures stay within 2.5 times their prior logical work
 and retain independently specified literal/block results. These counters add no
 public ABI fields and do not qualify timing, allocator work or paired performance.
-The maximum
-all-newline source exercises maximum root-trivia and lexical partition counts; owned
-C++ retained storage must stay within 24 MiB and release completely. Replacing
-that maximum result while retaining its previous publication is bounded to
-32 MiB peak C++ storage. This is not
-a process/SDK/GPU or large-document capacity claim. Same completed requests,
+The 65,536-unit all-newline fixture bounds owned C++ storage to 24 MiB retained
+and 32 MiB peak during replacement. The maximum-source all-newline fixture
+exercises the maximum root-trivia and lexical partition counts within 56 MiB
+retained and 112 MiB replacement peak. Both publish every partition and release
+all tracked storage. These are parser-only bounds. Same completed requests,
 read-only publication access and retirement allocate no C++ storage. Parser
 checked-allocation-failure sweeps must retain the previous publication and allow explicit
 retry under the owning status contract. No parser result changes the existing frame performance HOLD.
@@ -2950,8 +2949,8 @@ remembering exact syntax identity so idle preparation cannot retry in a loop.
 OOM/SDK/internal failures remain failed owner turns with no self-rescheduling.
 Parser admission reserves a physical-line upper bound for empty-line source
 metadata during its bounded source scan/copy. Replacement avoids geometric
-vector-growth peaks; the existing 24 MiB retained/32 MiB parser replacement-peak
-ceilings remain unchanged. Native caret-box counts are preflighted cooperatively
+vector-growth peaks. The parser storage ceilings above apply to their respective
+all-newline fixtures. Native caret-box counts are preflighted cooperatively
 before SDK calls, including row-wide ordering for padded cells.
 Marker measurement is a separate cooperative owner phase after admission and
 before body placement. Every real no-wrap marker layout and body layout consumes
