@@ -980,6 +980,187 @@ inline void TestExpanderKeysAsAToggleAndDisabledHit(GraphicsFixture& gpu)
     view.Settle();
 }
 
+// ---- Group: the header's picture -------------------------------------------------------------------------------------------
+// The view's surface read back (320 x 400 at 96 DPI, so a DIP is a pixel) and compared with the same frame without the
+// Expander: a pixel that differs is the Expander's ink. The theme draws the header's text in pure blue and the subdued text
+// in pure red, so the title (and chevron) and the summary are told apart by colour.
+struct HeaderPicture
+{
+    std::vector<uint8_t> drawn;
+    std::vector<uint8_t> without;
+
+    [[nodiscard]] bool Ink(UINT x, UINT y) const noexcept
+    {
+        const size_t at = (static_cast<size_t>(y) * 320u + x) * 4u;
+        for (size_t channel = 0u; channel < 4u; ++channel)
+        {
+            if (std::abs(static_cast<int>(drawn[at + channel]) - static_cast<int>(without[at + channel])) > 8)
+                return true;
+        }
+        return false;
+    }
+    [[nodiscard]] bool Red(UINT x, UINT y) const noexcept // BGRA
+    {
+        const size_t at = (static_cast<size_t>(y) * 320u + x) * 4u;
+        return Ink(x, y) && drawn[at + 2u] > drawn[at] + 40u && drawn[at + 2u] > drawn[at + 1u] + 40u;
+    }
+    [[nodiscard]] bool Blue(UINT x, UINT y) const noexcept
+    {
+        const size_t at = (static_cast<size_t>(y) * 320u + x) * 4u;
+        return Ink(x, y) && drawn[at] > drawn[at + 2u] + 40u && drawn[at] > drawn[at + 1u] + 40u;
+    }
+};
+
+inline DxUi::ThemePalette PictureTheme(bool highContrast)
+{
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    theme.text               = D2D1::ColorF(0.0f, 0.0f, 1.0f, 1.0f);
+    theme.subduedText        = D2D1::ColorF(1.0f, 0.0f, 0.0f, 1.0f);
+    theme.highContrast       = highContrast;
+    theme.reducedMotion      = true;
+    return theme;
+}
+
+// One Expander header painted at `bounds` on a Panel root, the given flow direction and theme.
+inline HeaderPicture PaintHeader(GraphicsFixture& gpu,
+                                 const D2D1_RECT_F& bounds,
+                                 std::wstring_view title,
+                                 std::wstring_view summary,
+                                 std::wstring_view icon,
+                                 DxUi::FlowDirection flow,
+                                 bool highContrast)
+{
+    SimpleView view(gpu);
+    view.view.Controls().SetTheme(PictureTheme(highContrast));
+    auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+    auto* const expander = root->AddChild<DxUi::Expander>(std::wstring(title));
+    expander->SetSummary(std::wstring(summary));
+    expander->SetLeadingIcon(std::wstring(icon));
+    expander->SetFlowDirection(flow);
+    expander->SetBounds(bounds);
+    const auto read = [&]
+    {
+        view.view.MarkDirty();
+        Hr(view.Frame(), "W5.15 header picture: frame");
+        DxUi::WindowHostBitmapCapture surface;
+        Hr(view.view.DebugReadSurfaceForTest(surface), "W5.15 header picture: surface read");
+        Check(surface.widthPx == 320u && surface.heightPx == 400u, "W5.15 header picture: the surface has the view's size");
+        return std::move(surface.bgraPixels);
+    };
+    HeaderPicture picture;
+    picture.drawn = read();
+    expander->SetVisible(false);
+    picture.without = read();
+    return picture;
+}
+
+// ---- 20. A header in bounds smaller than its parts --------------------------------------------------------------------------
+// Bounds of 20 x 8 and 300 x 6 DIP, every part set: no pixel outside the bounds.
+inline void TestExpanderHeaderStaysInsideSmallBounds(GraphicsFixture& gpu)
+{
+    for (const D2D1_RECT_F bounds : {D2D1::RectF(40.0f, 40.0f, 60.0f, 48.0f), D2D1::RectF(10.0f, 100.0f, 310.0f, 106.0f)})
+    {
+        const HeaderPicture picture = PaintHeader(gpu, bounds, L"A section title", L"3 items", L"\xE713", DxUi::FlowDirection::LeftToRight, false);
+        size_t outside = 0u, inside = 0u;
+        for (UINT y = 0u; y < 400u; ++y)
+        {
+            for (UINT x = 0u; x < 320u; ++x)
+            {
+                if (! picture.Ink(x, y))
+                    continue;
+                const float px = static_cast<float>(x), py = static_cast<float>(y);
+                const bool in = px >= bounds.left && px < bounds.right && py >= bounds.top && py < bounds.bottom;
+                ++(in ? inside : outside);
+            }
+        }
+        std::cout << "W5.15 test 20: bounds " << (bounds.right - bounds.left) << " x " << (bounds.bottom - bounds.top) << " DIP: " << inside
+                  << " pixels drawn inside, " << outside << " outside\n";
+        Check(outside == 0u, "W5.15 test 20: the header draws nothing outside its bounds");
+    }
+}
+
+// ---- 21. The header in right-to-left flow ------------------------------------------------------------------------------------
+// The spec: the chevron at the trailing end (right in left-to-right flow, left in right-to-left), 12 DIP from the edge in a
+// 16 DIP box; the title from the leading edge.
+inline void TestExpanderHeaderMirrorsInRightToLeft(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 200.0f, 320.0f, 240.0f);
+    for (const DxUi::FlowDirection flow : {DxUi::FlowDirection::LeftToRight, DxUi::FlowDirection::RightToLeft})
+    {
+        const bool rtl                  = flow == DxUi::FlowDirection::RightToLeft;
+        const HeaderPicture chevronOnly = PaintHeader(gpu, bounds, L"", L"", L"", flow, false);
+        const HeaderPicture withTitle   = PaintHeader(gpu, bounds, L"Section title", L"", L"", flow, false);
+        const UINT chevronLeft          = rtl ? 12u : 292u;
+        size_t chevronIn = 0u, chevronOut = 0u;
+        UINT titleMin = 320u, titleMax = 0u;
+        for (UINT y = 200u; y < 240u; ++y)
+        {
+            for (UINT x = 0u; x < 320u; ++x)
+            {
+                if (chevronOnly.Ink(x, y))
+                    ++(x >= chevronLeft && x < chevronLeft + 16u ? chevronIn : chevronOut);
+                if (withTitle.Ink(x, y) && ! chevronOnly.Ink(x, y))
+                {
+                    titleMin = (std::min)(titleMin, x);
+                    titleMax = (std::max)(titleMax, x);
+                }
+            }
+        }
+        std::cout << "W5.15 test 21: " << (rtl ? "right to left" : "left to right") << ": chevron pixels in its column " << chevronIn << ", elsewhere "
+                  << chevronOut << "; title ink from x " << titleMin << " to " << titleMax << "\n";
+        Check(chevronIn > 0u && chevronOut == 0u, "W5.15 test 21: the chevron sits at the trailing end, 12 DIP from the edge");
+        Check(rtl ? (titleMax <= 308u && titleMax >= 296u && titleMin > 40u) : (titleMin >= 12u && titleMin <= 24u && titleMax < 280u),
+              "W5.15 test 21: the title starts 12 DIP from the leading edge");
+    }
+}
+
+// ---- 22. The summary's colour --------------------------------------------------------------------------------------------
+// The summary is subdued (the theme's subdued text) and, in High Contrast, in the header's text colour.
+inline void TestExpanderSummaryColourInHighContrast(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 200.0f, 320.0f, 240.0f);
+    for (const bool highContrast : {false, true})
+    {
+        const HeaderPicture picture = PaintHeader(gpu, bounds, L"", L"Summary", L"", DxUi::FlowDirection::LeftToRight, highContrast);
+        size_t red = 0u, ink = 0u;
+        for (UINT y = 200u; y < 240u; ++y)
+        {
+            for (UINT x = 0u; x < 284u; ++x) // the text room, before the chevron's column
+            {
+                ink += picture.Ink(x, y) ? 1u : 0u;
+                red += picture.Red(x, y) ? 1u : 0u;
+            }
+        }
+        std::cout << "W5.15 test 22: " << (highContrast ? "High Contrast" : "default") << ": summary ink " << ink << " pixels, " << red
+                  << " in the subdued colour\n";
+        Check(ink > 0u && (highContrast ? red == 0u : red > 0u), "W5.15 test 22: the summary is subdued, and in the header's text colour in High Contrast");
+    }
+}
+
+// ---- 23. The title and the summary share the row ----------------------------------------------------------------------------
+// A short summary takes its own width (not 40 % of the row); a long title takes the rest and is trimmed where its box ends,
+// never drawn over the summary.
+inline void TestExpanderTitleAndSummaryShareTheRow(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds    = D2D1::RectF(0.0f, 200.0f, 320.0f, 240.0f);
+    const HeaderPicture picture = PaintHeader(
+        gpu, bounds, L"A long section title that needs much more room than this header row has to give it", L"3", L"", DxUi::FlowDirection::LeftToRight, false);
+    UINT titleMax = 0u, summaryMin = 320u;
+    for (UINT y = 200u; y < 240u; ++y)
+    {
+        for (UINT x = 0u; x < 284u; ++x)
+        {
+            if (picture.Red(x, y))
+                summaryMin = (std::min)(summaryMin, x);
+            else if (picture.Blue(x, y))
+                titleMax = (std::max)(titleMax, x);
+        }
+    }
+    std::cout << "W5.15 test 23: the title's ink ends at x " << titleMax << ", the summary's starts at x " << summaryMin << "\n";
+    Check(summaryMin < 284u && titleMax < summaryMin, "W5.15 test 23: the title is trimmed before the summary");
+    Check(static_cast<float>(titleMax) > 12.0f + 272.0f * 0.6f, "W5.15 test 23: a short summary leaves the title more than 60 % of the row");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderToggleGateOnFx11", &TestExpanderToggleGateOnFx11},
     {L"TestExpanderCollapsedContentCostsNothing", &TestExpanderCollapsedContentCostsNothing},
@@ -1000,6 +1181,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderSecondChildIsInert", &TestExpanderSecondChildIsInert},
     {L"TestExpanderCallbacksAndLandingStates", &TestExpanderCallbacksAndLandingStates},
     {L"TestExpanderKeysAsAToggleAndDisabledHit", &TestExpanderKeysAsAToggleAndDisabledHit},
+    {L"TestExpanderHeaderStaysInsideSmallBounds", &TestExpanderHeaderStaysInsideSmallBounds},
+    {L"TestExpanderHeaderMirrorsInRightToLeft", &TestExpanderHeaderMirrorsInRightToLeft},
+    {L"TestExpanderSummaryColourInHighContrast", &TestExpanderSummaryColourInHighContrast},
+    {L"TestExpanderTitleAndSummaryShareTheRow", &TestExpanderTitleAndSummaryShareTheRow},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

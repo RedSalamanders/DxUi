@@ -1630,9 +1630,13 @@ enabled and visible
 
 `Expander` (W5.15) is a section header that reveals and hides one content child. The Expander is the header itself: a
 focusable row of `kHeaderHeightDip` (40 DIP) with the title (leading), an optional leading icon, an optional trailing
-summary (at most 40 % of the width, trimmed) and the disclosure chevron (`DrawDisclosureChevron`, at the trailing end,
-mirrored in right-to-left flow), drawn with the subtle Button rules (hover, press, focus ring; High Contrast system
-colours). `SetContent<T>` replaces its one content child, which it owns like a Panel child and places below the header,
+summary and the disclosure chevron (`DrawDisclosureChevron`, at the trailing end, mirrored in right-to-left flow), drawn
+with the subtle Button rules (hover, press, focus ring; High Contrast system colours). The summary takes its measured
+width, at most 40 % of the room between the icon and the chevron, and the title the rest; each is trimmed with an
+ellipsis where its box ends (the library's shared trimmed row text). The summary is in the subdued text colour, and in
+High Contrast in the header's text colour. Given less than its parts need (under 40 DIP high, or narrower than the
+chevron with its padding), the header shrinks the icon and chevron boxes to its height, leaves out a part with no room
+and draws nothing outside its bounds. `SetContent<T>` replaces its one content child, which it owns like a Panel child and places below the header,
 the width of the Expander and `SetContentHeight` high. With no height set, the Expander measures the content at its own
 width when it expands and whenever `GetLayoutHeight` is asked (and a measured parent measures it with the Expander), so
 a StackPanel, which measures no child, gets the content's height too. `GetLayoutHeight` is the header plus, while

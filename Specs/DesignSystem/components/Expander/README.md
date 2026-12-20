@@ -3,8 +3,10 @@
 Section header that reveals and hides one content child.
 
 The Expander is the header: a 40-DIP row with the title, an optional leading icon, an optional trailing summary in
-`subduedText` and the disclosure chevron at the trailing end. It draws with the subtle Button rules (hover, press and
-focus ring; High Contrast system colours). The content sits below the header, the Expander's width.
+`subduedText` (the header's text colour in High Contrast) and the disclosure chevron at the trailing end. It draws with
+the subtle Button rules (hover, press and focus ring; High Contrast system colours). The summary takes its measured
+width, the title the rest; both end in an ellipsis when cut. A header given less room than its parts draws nothing
+outside its bounds. The content sits below the header, the Expander's width.
 
 - **Consumer supplies**: the title, the content (`SetContent<T>`), its height (`SetContentHeight`, or measured), and
   `SetOnExpandedChanged(bool)`. In a StackPanel the application gives the stack `GetLayoutHeight()` from that callback
@@ -17,10 +19,10 @@ focus ring; High Contrast system colours). The content sits below the header, th
   ring draws at once.
 - **Collapsed**: the content is hidden once the collapse lands; it is not painted, ticked, hit or focused and has no
   UI Automation element. Focus inside a content that collapses moves to the header.
-- **Metrics**: header 40, padding 12, chevron box 16, icon box 16, gap 8, summary at most 40 % of the width, header
-  corner as the Button's.
-- **Accessibility**: a Group named from the title, with ExpandCollapse only. Enter and Space toggle (Space at its
-  release).
+- **Metrics**: header 40, padding 12, chevron box 16, icon box 16 (both at most the header's height), gap 8, summary at
+  most 40 % of the room between the icon and the chevron, header corner as the Button's.
+- **Accessibility**: a Group named from the title, with ExpandCollapse only. Enter and Space toggle at the key press,
+  as a Toggle.
 
 The preview is a static HTML rendition styled by `bundle.css` from the tokens; the real control is painted by DxUi.lib
 with Direct2D. The gallery captures under Assets › Gallery are the authoritative rendering.

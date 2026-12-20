@@ -6159,10 +6159,17 @@ private:
     {
         void operator()(Motion* motion) const noexcept;
     };
+    // The title's and the summary's trimmed text layouts, made at the first paint and kept while their text, width and DPI hold.
+    struct HeaderTexts;
+    struct HeaderTextsDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(HeaderTexts* texts) const noexcept;
+    };
     void AdoptContent() noexcept;
+    void PaintHeaderRow(ControlHost& host, const D2D1_RECT_F& header, const ButtonVisualStyle& style, float reveal) const noexcept;
     // Measures a content with no set height at the Expander's width while expanded (MeasureOverride measures it otherwise).
     void MeasureContentHeight() const noexcept;
-    // Calls unction on every child from walked on: those the panel's walk of the logical children did not visit.
+    // Calls the function on every child from the index walked on: those the panel's walk of the logical children did not visit.
     template <typename Function> void ReachUnwalkedChildren(size_t walked, Function&& function) noexcept;
     [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
@@ -6180,6 +6187,7 @@ private:
     std::wstring _summary;
     std::shared_ptr<const std::function<void(bool)>> _onExpandedChanged;
     std::unique_ptr<Motion, MotionDeleter> _motion;
+    mutable std::unique_ptr<HeaderTexts, HeaderTextsDeleter> _headerTexts;
     std::optional<float> _contentHeightDip;
     mutable float _measuredContentHeightDip = 0.0f;
     bool _expanded                          = false;

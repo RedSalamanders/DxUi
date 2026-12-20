@@ -7,6 +7,9 @@
     order and the UI Automation tree change at once; one reveal on `spring.spatial` clips and fades the content and
     turns the chevron, and the siblings below glide when their panel's layout transition is on. Collapsed content is
     hidden once the collapse lands and costs no tick, paint or UI Automation node. Reduced motion lands at once.
+  - The summary takes its measured width, at most 40 % of the row, and the title the rest; both end in an ellipsis
+    when cut. In High Contrast the summary takes the header's text colour. A header given less room than its parts
+    draws nothing outside its bounds.
   - Out of the logical tree, a collapsed content still follows its Expander: it joins and leaves hosts with it and hears
     flow direction, density, DPI and hiding changes; a collapse paints it, clipped and fading, until it lands.
   - With no content height set, the content is measured at the Expander's width when it expands and when

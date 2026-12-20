@@ -402,6 +402,108 @@ bool Expander::DebugIsRevealMoving() const noexcept
 }
 #endif
 
+struct Expander::HeaderTexts final
+{
+    std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter> title;
+    std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter> summary;
+
+    HeaderTexts()                              = default;
+    ~HeaderTexts()                             = default;
+    HeaderTexts(const HeaderTexts&)            = delete;
+    HeaderTexts& operator=(const HeaderTexts&) = delete;
+    HeaderTexts(HeaderTexts&&)                 = delete;
+    HeaderTexts& operator=(HeaderTexts&&)      = delete;
+};
+
+void Expander::HeaderTextsDeleter::operator()(HeaderTexts* texts) const noexcept
+{
+    delete texts;
+}
+
+void Expander::PaintHeaderRow(ControlHost& host, const D2D1_RECT_F& header, const ButtonVisualStyle& style, float reveal) const noexcept
+{
+    auto* const dc     = host.GetDeviceContext();
+    const float width  = RectWidth(header);
+    const float height = header.bottom - header.top;
+    if (! dc || ! (width > 0.0f) || ! (height > 0.0f))
+        return;
+    if (! _headerTexts)
+    {
+        _headerTexts.reset(new (std::nothrow) HeaderTexts());
+        if (! _headerTexts)
+            return;
+    }
+    // Nothing of the row leaves the bounds it is given: the boxes shrink to a lower header, a part with no room is not drawn,
+    // and the row is clipped to the header (a glyph's ink may reach past its box).
+    dc->PushAxisAlignedClip(header, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const auto popClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
+
+    // The header row, start to end: the icon, the title, the summary, the chevron (mirrored in right-to-left flow).
+    const bool rtl           = IsRightToLeft();
+    const FlowDirection flow = GetFlowDirection();
+    const float centerY      = (header.top + header.bottom) * 0.5f;
+    const float chevronSide  = (std::min)(kChevronBoxDip, height);
+    const float iconSide     = (std::min)(kIconBoxDip, height);
+    const auto box           = [&](float fromStart, float boxWidth) noexcept
+    {
+        const float left = rtl ? header.right - fromStart - boxWidth : header.left + fromStart;
+        return D2D1::RectF(left, header.top, left + boxWidth, header.bottom);
+    };
+    const auto square = [&](const D2D1_RECT_F& column, float side) noexcept
+    { return D2D1::RectF(column.left, centerY - side * 0.5f, column.right, centerY + side * 0.5f); };
+    float textEnd = width;
+    if (const float chevronStart = width - kHeaderPaddingDip - chevronSide; chevronStart >= 0.0f)
+    {
+        DrawDisclosureChevron(host,
+                              square(box(chevronStart, chevronSide), chevronSide),
+                              Detail::ClampProgress(reveal),
+                              style.text,
+                              rtl ? ChevronDirection::Left : ChevronDirection::Right);
+        textEnd = chevronStart - kHeaderGapDip;
+    }
+    float textStart = (std::min)(kHeaderPaddingDip, width);
+    if (! _leadingIcon.empty() && textStart + iconSide <= textEnd)
+    {
+        DrawCenteredText(host,
+                         _leadingIcon,
+                         square(box(textStart, iconSide), iconSide),
+                         host.HasFluentIconFont() ? FontRole::Icon : FontRole::Body,
+                         style.text,
+                         DWRITE_TEXT_ALIGNMENT_CENTER,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                         false,
+                         flow);
+        textStart += iconSide + kHeaderGapDip;
+    }
+    if (! (textEnd > textStart))
+        return;
+    // The summary takes its own width up to 40 % of the text room, the title the rest; both end in an ellipsis when cut. In
+    // High Contrast the summary takes the header's text colour (a subdued colour is not a system colour).
+    const ThemePalette& theme = host.GetTheme();
+    if (! _summary.empty())
+    {
+        const float room         = (textEnd - textStart) * kSummaryMaxShare;
+        const auto& cached       = _headerTexts->summary;
+        const float natural      = cached && cached->text == _summary && cached->dpi == host.GetDpi() && cached->heightDip == height
+                                       ? cached->naturalWidthDip
+                                       : MeasureSingleLineTextWidthDip(&host, _summary, FontRole::Small, height, ResolveReadingDirection(flow));
+        const float summaryWidth = (std::min)(std::ceil(natural), room);
+        if (summaryWidth > 0.0f)
+        {
+            DrawFailedRowText(host,
+                              _headerTexts->summary,
+                              _summary,
+                              FontRole::Small,
+                              box(textEnd - summaryWidth, summaryWidth),
+                              IsEnabled() && ! theme.highContrast ? theme.subduedText : style.text,
+                              flow);
+            textEnd -= summaryWidth + kHeaderGapDip;
+        }
+    }
+    if (textEnd > textStart && ! _title.empty())
+        DrawFailedRowText(host, _headerTexts->title, _title, FontRole::Body, box(textStart, textEnd - textStart), style.text, flow);
+}
+
 void Expander::Paint(ControlHost& host) const
 {
     const ThemePalette& theme = host.GetTheme();
@@ -409,7 +511,6 @@ void Expander::Paint(ControlHost& host) const
     const TransitionBrushScope transition(
         host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     const D2D1_RECT_F header = HeaderRect();
-    const bool rtl           = IsRightToLeft();
     const float hover        = MotionProgress(host, MotionField::Hover);
     const float focus        = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
     const bool focusShown    = HasFocus() || focus > 0.0f;
@@ -429,63 +530,8 @@ void Expander::Paint(ControlHost& host) const
     if (style.showFocus && keyboardFocus)
         PaintFocusRing(host, header, kHeaderCornerDip, focus);
 
-    // The header row, start to end: the icon, the title, the summary, the chevron (mirrored in right-to-left flow).
-    const float reveal  = MotionProgress(host, MotionField::Reveal);
-    const float centerY = (header.top + header.bottom) * 0.5f;
-    const auto box      = [&](float fromStart, float width) noexcept
-    {
-        const float left = rtl ? header.right - fromStart - width : header.left + fromStart;
-        return D2D1::RectF(left, header.top, left + width, header.bottom);
-    };
-    const float chevronStart     = RectWidth(header) - kHeaderPaddingDip - kChevronBoxDip;
-    const D2D1_RECT_F chevronBox = box(chevronStart, kChevronBoxDip);
-    DrawDisclosureChevron(host,
-                          D2D1::RectF(chevronBox.left, centerY - kChevronBoxDip * 0.5f, chevronBox.right, centerY + kChevronBoxDip * 0.5f),
-                          Detail::ClampProgress(reveal),
-                          style.text,
-                          rtl ? ChevronDirection::Left : ChevronDirection::Right);
-    float textStart = kHeaderPaddingDip;
-    if (! _leadingIcon.empty())
-    {
-        const D2D1_RECT_F icon = box(textStart, kIconBoxDip);
-        DrawCenteredText(host,
-                         _leadingIcon,
-                         D2D1::RectF(icon.left, centerY - kIconBoxDip * 0.5f, icon.right, centerY + kIconBoxDip * 0.5f),
-                         host.HasFluentIconFont() ? FontRole::Icon : FontRole::Body,
-                         style.text,
-                         DWRITE_TEXT_ALIGNMENT_CENTER,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         GetFlowDirection());
-        textStart += kIconBoxDip + kHeaderGapDip;
-    }
-    float textEnd = chevronStart - kHeaderGapDip;
-    if (! _summary.empty() && textEnd > textStart)
-    {
-        const float summaryWidth = (textEnd - textStart) * kSummaryMaxShare;
-        DrawCenteredText(host,
-                         _summary,
-                         box(textEnd - summaryWidth, summaryWidth),
-                         FontRole::Small,
-                         IsEnabled() ? theme.subduedText : style.text,
-                         DWRITE_TEXT_ALIGNMENT_TRAILING,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         GetFlowDirection());
-        textEnd -= summaryWidth + kHeaderGapDip;
-    }
-    if (textEnd > textStart && ! _title.empty())
-    {
-        DrawCenteredText(host,
-                         _title,
-                         box(textStart, textEnd - textStart),
-                         FontRole::Body,
-                         style.text,
-                         DWRITE_TEXT_ALIGNMENT_LEADING,
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         GetFlowDirection());
-    }
+    const float reveal = MotionProgress(host, MotionField::Reveal);
+    PaintHeaderRow(host, header, style, reveal);
 
     // The content: at rest expanded it paints as a panel's child; while the reveal moves, clipped to the height shown and faded
     // by the same progress; collapsed and landed, not at all (it is hidden).
