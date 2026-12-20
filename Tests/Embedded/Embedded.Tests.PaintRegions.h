@@ -3098,8 +3098,11 @@ __declspec(noinline) inline void TestTreeHoverFadeUnderSelectionScrollAndModelCh
         if (! moving(12u))
             failures.push_back(std::format("{}: row 11 unselected mid-fade shows its fill in flight", themeName));
         settled("the selection's fade landed");
+        // The selection cleared in a step of its own, its look landed before the scroll's frames are measured (W5.4: a
+        // selection change moves its row's look).
         view.tree->SetSelectedItemId(std::nullopt);
         static_cast<void>(view.probe.Frame());
+        view.Settle();
 
         // Scroll: row 11 to row 12, then the view scrolls two rows mid-fade; the fades go on with items 12 and 13.
         view.Pointer(DxUi::PointerAction::Move, view.RowPoint(12u));
@@ -3138,6 +3141,271 @@ __declspec(noinline) inline void TestTreeHoverFadeUnderSelectionScrollAndModelCh
     std::cout << "PASS W5.4 a Tree hover fade under a selection, a scroll and a model change (light, dark)\n";
 }
 
+// W5.4: a selection change moves the look of each row whose selection changed (spring.micro). Its first frame repaints the
+// whole Tree, as a selection change did before; every later frame of the fade repaints no more pixels than the rows whose
+// look moves and equals a fresh whole paint of the same instant, in the light and the dark theme, and nothing asks a frame
+// after the landing. In High Contrast the change lands at once: one frame, no tick after it.
+__declspec(noinline) inline void TestTreeSelectionFadeRepaintsItsRows(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    for (const bool dark : {false, true})
+    {
+        TreeHoverView view(gpu, dark);
+        const char* const themeName = dark ? "dark" : "light";
+        // `rows`: the rows whose look moves (each item is its row: the view is not scrolled), the bound of each later frame.
+        const auto step = [&](std::string_view what, std::initializer_list<size_t> rows, std::optional<uint64_t> itemId)
+        {
+            view.tree->SetSelectedItemId(itemId);
+            const DxUi::Detail::WorkCounters first = view.probe.Frame();
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, {}: the first frame differs from a whole fresh paint", themeName, what));
+            uint64_t fadePixels = 0u;
+            for (const size_t row : rows)
+                fadePixels += view.RowPixels(row);
+            size_t fadeFrames     = 0u;
+            uint64_t fadePixelSum = 0u, mostPixels = 0u;
+            while (view.Animating() && fadeFrames < 60u)
+            {
+                const DxUi::Detail::WorkCounters fade = view.FadeFrame();
+                ++fadeFrames;
+                fadePixelSum += fade.frame.pixelsPainted;
+                mostPixels = (std::max)(mostPixels, fade.frame.pixelsPainted);
+                if (fade.frame.paintRegionFull != 0u || fade.frame.pixelsPainted > fadePixels)
+                    failures.push_back(std::format("{}, {}, fade frame {}: {} pixels repainted, {} whole frames, bound {} pixels",
+                                                   themeName,
+                                                   what,
+                                                   fadeFrames,
+                                                   fade.frame.pixelsPainted,
+                                                   fade.frame.paintRegionFull,
+                                                   fadePixels));
+                if (view.ReadSurface() != view.FreshSurface())
+                    failures.push_back(std::format("{}, {}, fade frame {}: the frame differs from a whole fresh paint", themeName, what, fadeFrames));
+            }
+            std::cout << "  Tree selection, " << themeName << ", " << what << ": first frame " << first.frame.pixelsPainted << " pixels ("
+                      << first.frame.paintRegionFull << " whole), then " << fadeFrames << " fade frames on the host's clock, " << fadePixelSum
+                      << " pixels repainted (at most " << mostPixels << " in one, bound " << fadePixels << ")\n";
+            if (fadeFrames == 0u)
+                failures.push_back(std::format("{}, {}: the selection look does not move", themeName, what));
+            if (view.Animating() || view.tree->DebugGetFadingSelectionRowCount() != 0u)
+                failures.push_back(std::format("{}, {}: the Tree still asks frames after its fade", themeName, what));
+        };
+        step("row 10 selected", {10u}, 11u);
+        step("row 10 to row 11", {10u, 11u}, 12u);
+        step("row 11 to row 30", {11u, 30u}, 31u);
+        step("the selection cleared", {30u}, std::nullopt);
+    }
+    // High Contrast: a selected row uses system colours, and a colour between two of them is none: the change lands at once.
+    {
+        TreeHoverView view(gpu, false);
+        DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+        theme.reducedMotion      = false;
+        theme.highContrast       = true;
+        view.probe.view.Controls().SetTheme(theme);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        for (const std::optional<uint64_t> itemId : {std::optional<uint64_t>(6u), std::optional<uint64_t>(7u), std::optional<uint64_t>()})
+        {
+            view.tree->SetSelectedItemId(itemId);
+            if (view.tree->DebugGetFadingSelectionRowCount() != 0u)
+                failures.push_back("high contrast: a selection change moves a look");
+            static_cast<void>(view.probe.Frame());
+            if (view.Animating())
+                failures.push_back("high contrast: the Tree asks a frame after the selection change's frame");
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back("high contrast: the selection change's frame differs from a whole fresh paint");
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(),
+          "W5.4: a Tree selection fade repaints its rows alone after its first frame, as a fresh paint draws them; High Contrast lands at once");
+    std::cout << "PASS W5.4 a Tree selection change moves its rows' looks, each later frame repainting those rows alone, equal to a fresh paint "
+                 "(light, dark); in High Contrast it lands at once\n";
+}
+
+// W5.4: a held arrow key moves the selection one row per repeat. Eight repeats, one per frame at 60 Hz: no more rows' looks
+// move at once than the Tree's selection slots (four), the frames allocate nothing once warm, every frame equals a fresh paint
+// of its instant, and the run ends with every row at its resting look and no tick.
+__declspec(noinline) inline void TestTreeSelectionFadeUnderHeldArrowKey(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    constexpr size_t kSlots  = 4u;
+    TreeHoverView view(gpu, false);
+    view.probe.view.Controls().SetFocusControl(view.tree, false);
+    const auto hold = [&](uint64_t fromItem, bool count, size_t& most, size_t& frameAllocations)
+    {
+        view.tree->SetSelectedItemId(fromItem);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        for (size_t repeat = 0u; repeat < 8u; ++repeat)
+        {
+            static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true));
+            allocations      = 0u;
+            countAllocations = count;
+            static_cast<void>(view.FadeFrame());
+            countAllocations = false;
+            frameAllocations += allocations;
+            most = (std::max)(most, view.tree->DebugGetFadingSelectionRowCount());
+            Check(view.ReadSurface() == view.FreshSurface(), "W5.4: a frame of the held key equals a fresh paint of its instant");
+        }
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false));
+    };
+    // Warm: one run and its landing (the motion block, the transition brushes, the text layouts of the rows).
+    size_t most = 0u, frameAllocations = 0u;
+    hold(11u, false, most, frameAllocations);
+    view.Settle();
+    most = 0u;
+    hold(11u, true, most, frameAllocations);
+    std::cout << "  Tree selection under a held arrow key, eight repeats in eight frames: at most " << most << " rows' looks moving at once (" << kSlots
+              << " slots), " << frameAllocations << " C++ allocations in the frames\n";
+    Check(view.tree->GetSelectedItemId() == std::optional<uint64_t>(19u), "W5.4: eight repeats move the selection eight rows");
+    Check(most >= 2u, "W5.4: the held key leaves rows' looks moving");
+    Check(most <= kSlots, "W5.4: no more rows' looks move at once than the Tree's selection slots");
+    Check(frameAllocations == 0u, "W5.4: the held key's frames allocate nothing once warm");
+    view.Settle();
+    Check(view.tree->DebugGetFadingSelectionRowCount() == 0u, "W5.4: once the held key's looks have landed no row's look moves");
+    Check(view.ReadSurface() == view.FreshSurface(), "W5.4: every row shows its resting look");
+    const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+    for (size_t frame = 0u; frame < 10u; ++frame)
+        static_cast<void>(view.FadeFrame());
+    Check(DxUi::Detail::Work().frame.tickCalls == ticks, "W5.4: nothing ticks once the held key's looks have landed");
+    std::cout << "PASS W5.4 a held arrow key over eight rows moves at most four rows' looks at once, allocates nothing in its frames and lands "
+                 "with no tick\n";
+}
+
+// W5.4: the selection's look composed with the hover, and what a range, a scroll and a model change do to a look in flight.
+// A hovered row that is clicked while its hover fill fades in moves from its unselected look (its hover fill where it stands)
+// to its selected look, both moving. A range of more rows than slots (Shift+End) lands at once for every row; a change of a
+// few rows moves each. A scroll moves the moving looks with their items, which go on. A change the model publishes lands every
+// look. Every frame equals a fresh paint of its instant, in the light and the dark theme, and each end is the resting look.
+__declspec(noinline) inline void TestTreeSelectionFadeUnderHoverRangeScrollAndModelChange(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    for (const bool dark : {false, true})
+    {
+        TreeHoverView view(gpu, dark);
+        const char* const themeName = dark ? "dark" : "light";
+        const auto parity           = [&](std::string_view what)
+        {
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, {}: the frame differs from a whole fresh paint", themeName, what));
+        };
+        const auto moving = [](std::optional<float> progress) { return progress.has_value() && *progress > 0.0f && *progress < 1.0f; };
+        const auto frames = [&](std::string_view what, size_t count)
+        {
+            for (size_t frame = 0u; frame < count; ++frame)
+            {
+                static_cast<void>(view.FadeFrame());
+                parity(what);
+            }
+        };
+        const auto settled = [&](std::string_view what)
+        {
+            view.Settle();
+            parity(what);
+            if (view.tree->DebugGetFadingSelectionRowCount() != 0u || view.Animating())
+                failures.push_back(std::format("{}, {}: a look still moves after the landing", themeName, what));
+        };
+
+        // A hovered row clicked while its hover fill fades in: both move, each frame equals a fresh paint, both land.
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(9u));
+        view.Settle();
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u));
+        frames("row 9 to row 10", 2u);
+        view.Pointer(DxUi::PointerAction::Down, view.RowPoint(10u));
+        view.Pointer(DxUi::PointerAction::Up, view.RowPoint(10u));
+        static_cast<void>(view.probe.Frame());
+        parity("the hovered row 10 clicked");
+        frames("the hovered row 10 clicked", 2u);
+        if (! moving(view.tree->DebugGetHoverFillProgress(11u)) || ! moving(view.tree->DebugGetSelectionProgress(11u)))
+            failures.push_back(std::format("{}: the clicked row's hover fill and selection look both move", themeName));
+        settled("the clicked row's looks landed");
+        if (view.tree->GetSelectedItemId() != std::optional<uint64_t>(11u))
+            failures.push_back(std::format("{}: the click selects row 10", themeName));
+
+        // A range of more rows than slots lands at once; a change of a few rows moves each.
+        view.tree->SetMultiSelectEnabled(true);
+        static_cast<void>(view.probe.Frame());
+        view.probe.view.Controls().SetFocusControl(view.tree, false);
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true, MK_SHIFT));
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false, MK_SHIFT));
+        if (view.tree->DebugGetFadingSelectionRowCount() != 1u || ! view.tree->IsItemSelected(12u))
+            failures.push_back(std::format("{}: Shift+Down adds one row, whose look moves", themeName));
+        static_cast<void>(view.probe.Frame());
+        frames("Shift+Down", 2u);
+        settled("Shift+Down landed");
+        static_cast<void>(view.probe.view.DispatchKey(VK_END, true, MK_SHIFT));
+        static_cast<void>(view.probe.view.DispatchKey(VK_END, false, MK_SHIFT));
+        if (view.tree->DebugGetFadingSelectionRowCount() != 0u || view.tree->GetSelectedItemIds().size() < 10u)
+            failures.push_back(std::format("{}: Shift+End selects many rows at once, every look at rest", themeName));
+        static_cast<void>(view.probe.Frame());
+        if (view.Animating())
+            failures.push_back(std::format("{}: a range of more rows than slots asks a frame after its own", themeName));
+        parity("Shift+End");
+        const std::array<uint64_t, 3u> few{11u, 12u, 14u};
+        view.tree->SetSelectedItemIds(few);
+        static_cast<void>(view.probe.Frame());
+        if (view.tree->DebugGetFadingSelectionRowCount() != 0u)
+            failures.push_back(std::format("{}: a set that unselects more rows than slots lands at once", themeName));
+        const std::array<uint64_t, 2u> swap{11u, 13u};
+        view.tree->SetSelectedItemIds(swap);
+        if (view.tree->DebugGetFadingSelectionRowCount() != 3u)
+            failures.push_back(std::format("{}: a set that changes three rows moves three looks", themeName));
+        static_cast<void>(view.probe.Frame());
+        frames("three rows' looks", 3u);
+        settled("three rows' looks landed");
+        view.tree->SetMultiSelectEnabled(false);
+        static_cast<void>(view.probe.Frame());
+
+        // A scroll under a look in flight: the looks go on with their items at their new rows.
+        view.tree->SetSelectedItemId(13u);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        view.tree->SetSelectedItemId(14u);
+        static_cast<void>(view.probe.Frame());
+        frames("item 13 to item 14", 2u);
+        view.tree->DebugSetVerticalScrollOffset(40.0);
+        static_cast<void>(view.probe.Frame());
+        parity("scrolled two rows mid-look");
+        if (! moving(view.tree->DebugGetSelectionProgress(13u)) || ! moving(view.tree->DebugGetSelectionProgress(14u)))
+            failures.push_back(std::format("{}: a scroll keeps the looks of items 13 and 14 in flight", themeName));
+        frames("the looks after the scroll", 3u);
+        settled("the scroll's looks landed");
+        view.tree->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
+
+        // A model change under a look in flight: every look lands, the rows show their resting looks at their new places.
+        view.tree->SetSelectedItemId(16u);
+        static_cast<void>(view.probe.Frame());
+        frames("item 14 to item 16", 2u);
+        view.model.insertedAbove = 2u;
+        view.tree->NotifyDataChanged();
+        if (view.tree->DebugGetFadingSelectionRowCount() != 0u)
+            failures.push_back(std::format("{}: a model change lands every selection look", themeName));
+        static_cast<void>(view.probe.Frame());
+        parity("two rows inserted above mid-look");
+        settled("the model change's looks landed");
+        view.model.insertedAbove = 0u;
+        view.tree->NotifyDataChanged();
+        static_cast<void>(view.probe.Frame());
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "W5.4: a Tree selection look under a hover, a range, a scroll and a model change draws what a fresh paint draws");
+    std::cout << "PASS W5.4 a Tree selection look with a hover in flight, under a range, a scroll and a model change (light, dark)\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
@@ -3148,6 +3416,9 @@ inline void Run(GraphicsFixture& gpu)
     TestTreeHoverRepaintsItsRows(gpu);
     TestTreeHoverFadeCrossesRowsInSlots(gpu);
     TestTreeHoverFadeUnderSelectionScrollAndModelChange(gpu);
+    TestTreeSelectionFadeRepaintsItsRows(gpu);
+    TestTreeSelectionFadeUnderHeldArrowKey(gpu);
+    TestTreeSelectionFadeUnderHoverRangeScrollAndModelChange(gpu);
 }
 } // namespace GridCutRegions
 

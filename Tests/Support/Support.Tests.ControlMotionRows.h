@@ -446,6 +446,16 @@ inline void HoverTreeRowAway(Scene& scene, bool on)
     static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
 }
 
+// The Tree's selection (W5.4, third slice): the application selects the first row, or clears the selection.
+inline void SelectTreeFirstRow(Scene& scene, bool on)
+{
+    As<DxUi::Tree>(scene).SetSelectedItemId(on ? std::optional<uint64_t>(1u) : std::nullopt);
+}
+inline void UnselectTreeFirstRow(Scene& scene, bool on)
+{
+    SelectTreeFirstRow(scene, ! on);
+}
+
 // The Tree's expander chevron (W5.4, second slice): a folder with no children, so its expand turns its chevron alone (no row
 // glides); its delegate applies the toggle at once.
 class CatalogFolderTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
@@ -785,6 +795,10 @@ constexpr std::array kRows{
     // the Tree, out); the pointer off the row onto no row of the Tree fades it out (and back on, in).
     Row{"Tree row hover in", MotionToken::SpringMicro, MakeCatalogTree, None, Hover},
     Row{"Tree row hover out", MotionToken::SpringMicro, MakeCatalogTree, [](Scene& scene) { Hover(scene, true); }, HoverTreeRowAway},
+    // The Tree's selection look under spring.micro (it snapped before): the application selects the first row (its look moves
+    // in, every colour the selection changes with it) and clears the selection (it moves out).
+    Row{"Tree selection in", MotionToken::SpringMicro, MakeCatalogTree, None, SelectTreeFirstRow},
+    Row{"Tree selection out", MotionToken::SpringMicro, MakeCatalogTree, [](Scene& scene) { SelectTreeFirstRow(scene, true); }, UnselectTreeFirstRow},
     // The Tree's expander chevron turns under spring.control (a 240 ms cubic-bezier(0.55, 0.55, 0, 1) of its own before).
     Row{"Tree expander chevron", MotionToken::SpringControl, MakeCatalogFolderTree, None, ExpandFolder},
     // The Grid's busy header spinner and its indeterminate marquee loop on curve.loop (2,000 ms; they ran on 120 ms glyph steps
@@ -863,14 +877,15 @@ constexpr uint32_t kWidth  = 200u;
 constexpr uint32_t kHeight = 60u;
 
 // The row as it runs in `theme` (W5.4 review M3); false if it does not run there. A row set to a theme of its own runs once, in
-// it; every other row runs in Light, Dark and High Contrast, where a focus change lands at once by rule (M6).
+// it; every other row runs in Light, Dark and High Contrast, where a focus change lands at once by rule (M6), and so does a
+// Tree's selection (a selected row's system colours have no in-between, W5.4).
 [[nodiscard]] inline bool RowInTheme(const Row& row, CatalogTheme theme, Row& themed) noexcept
 {
     themed = row;
     if (row.theme != CatalogTheme::Light)
         return theme == CatalogTheme::Light;
     themed.theme = theme;
-    if (theme == CatalogTheme::HighContrast && row.apply == &Focus)
+    if (theme == CatalogTheme::HighContrast && (row.apply == &Focus || row.apply == &SelectTreeFirstRow || row.apply == &UnselectTreeFirstRow))
         themed.starts = 0u;
     return true;
 }

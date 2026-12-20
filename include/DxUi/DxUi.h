@@ -6709,6 +6709,10 @@ public:
     // W5.4: the rows whose hover fill moves, and an item's hover fill on the host's animation clock while it moves.
     [[nodiscard]] size_t DebugGetFadingHoverRowCount() const noexcept;
     [[nodiscard]] std::optional<float> DebugGetHoverFillProgress(uint64_t itemId) const noexcept;
+    // W5.4: the rows whose selection look moves, and an item's selection progress (0 unselected, 1 selected) on the host's
+    // animation clock while it moves.
+    [[nodiscard]] size_t DebugGetFadingSelectionRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetSelectionProgress(uint64_t itemId) const noexcept;
     // The whole row records the running expansion or collapse keeps: always empty since W5.5, which copies no row record (a
     // collapse's removed rows are drawn from one picture made before the model changes). Kept for source compatibility.
     [[nodiscard]] std::span<const TreeItemData> DebugGetExpansionRecords() const noexcept;
@@ -6849,6 +6853,19 @@ private:
                        bool land) noexcept;
     // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
     void LandHoverFills(ControlHost* host, bool fadingInOnly) noexcept;
+    // W5.4: the selection before a change (the set of a multi-selection, else the selected item), which MoveSelectionLooks
+    // compares with the selection after it: each row whose selection changed fades its look in or out (spring.micro) in a slot
+    // of the motion block with its item, or every row lands at once (more rows than slots, or a change that moves nothing).
+    struct SelectionBefore final
+    {
+        GridSelectionModel multi;
+        std::optional<uint64_t> primary;
+        bool multiSelect = false;
+    };
+    [[nodiscard]] SelectionBefore CaptureSelectionBefore() const noexcept;
+    void MoveSelectionLooks(const SelectionBefore& before) noexcept;
+    // Lands every moving selection look (the caller repaints the whole Tree).
+    void LandSelectionLooks() noexcept;
     void InvalidateTreeTextMeasurementCaches() const noexcept;
     [[nodiscard]] float MeasureCachedBadgeTextWidthDip(const ControlHost& host, std::wstring_view badgeText) const noexcept;
     [[nodiscard]] std::wstring ResolveCachedTreeTooltipText(const ControlHost& host,
@@ -7073,8 +7090,8 @@ private:
     };
     ScrollbarHotRest _verticalScrollbarHotRest{};
     // Motion (W5.4): the scrollbar's hot strengths (spring.micro), the turning expander chevrons (spring.control, a few
-    // slots) and the rows' moving hover fills (spring.micro, a few slots), defined in src/Controls/DxUi.Tree.cpp. Allocated by
-    // the first change that moves on a host; released once every field rests.
+    // slots), the rows' moving hover fills and selection looks (spring.micro, a few slots each), defined in
+    // src/Controls/DxUi.Tree.cpp. Allocated by the first change that moves on a host; released once every field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

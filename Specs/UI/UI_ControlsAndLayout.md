@@ -420,6 +420,11 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `Tree` row hover fill: `spring.micro`, rows of the catalog ("Tree row hover in", "Tree row hover out"). The row
     that gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the
     `Tree`'s motion block with its item; it snapped before. The rules are in "Tree row hover".
+  - `Tree` row selection look: `spring.micro`, rows of the catalog ("Tree selection in", "Tree selection out"). Each row
+    whose selection changes moves every colour the selection changes by one progress in one of four slots of the
+    `Tree`'s motion block with its item; it snapped before. It lands at once in High Contrast (the catalog's High
+    Contrast run expects one landing and no start) and when more rows change than slots. The rules are in "Tree row
+    selection".
 - The `MenuBar` item highlight (W5.4, third slice): `spring.micro`, rows of the catalog ("MenuBar item hover", "MenuBar
   item press", "MenuBar open item"). The highlighted item is the pressed one, else the selected one (the item whose menu
   is open, or the keyboard's item), else the hovered one, as before. Its look moves between its resting looks (none, the
@@ -1822,7 +1827,8 @@ row every few frames; a change that finds them busy lands the fill nearest its l
 the block never grows and a frame allocates nothing. A row the pointer returns to continues from the fill it shows, with
 its velocity. Only the fill moves: the text, icon, badge, expander and focus ring keep their resting colours, and the
 focus ring of a row that is not selected does not follow the hover. A selected row shows its selection: a fade under it
-goes on unseen, and a row unselected while its fill moves shows the fill of that instant and goes on. In rainbow mode,
+goes on unseen (seen through while the selection look itself moves, "Tree row selection"), and a row unselected while its
+fill moves shows the fill of that instant and goes on. In rainbow mode,
 where the hovered row's text follows its fill, the hover lands at once; in High Contrast the fill fades as elsewhere, a
 hover look and not the focus ring or the focus tint ("In High Contrast the focus ring and the focus tint do not fade").
 The change lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, and
@@ -1836,6 +1842,33 @@ as a hover change does, the landing frame included, then asks no tick; during an
 whole tree. At rest the tree holds no byte more: the slots live in the motion block, which goes once every field rests.
 On a tree of 36 rows in view at 1280x720, a move from one row to another repaints 50,400 pixels on each of 16 frames
 over 250 ms (806,400 in all) where it repainted 50,400 once.
+
+### Tree row selection
+
+The selection look moves (W5.4, `spring.micro`, about 220 ms): each row whose selection changes (selected now and not
+before, or the reverse) moves its look from where it shows to its new resting look, by one progress from its unselected
+look (0) to its selected look (1) in one of four slots of the tree's motion block with its item, never its row; the
+hover's slots are its own. Every colour the selection changes moves with that progress, so no text flips over a fill half
+way: the fill, the text, the icon, the expander chevron, the badge's fill and text (a dot badge is the text colour), the
+focus ring's colour, and on a row not loaded the placeholder pill's colours or the failed-state text. The unselected end is
+the row's look with its hover fill where that fill stands, so a hovered row that is clicked moves from its hover fill to its
+selection while its hover fill may still move under it; at 0 and at 1 the row draws exactly its resting look. Four slots
+hold the rows of a held arrow key, which moves the selection one row about every 33 ms; a change that finds them busy lands
+the look nearest its landing, so the block never grows and a frame allocates nothing. A change of more rows than the slots
+(a range such as Shift+End, Ctrl+A, `SetSelectedItemIds` of a new set) lands at once for every row, with the looks in
+flight. A selection the application sets (`SetSelectedItemId`, `SetSelectedItemIds`) moves as the user's does. The change
+lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, in High Contrast
+(a selected row uses system colours, and a colour between two of them is none, as "In High Contrast the focus ring and the
+focus tint do not fade" states for focus) and in rainbow mode (the row's fill and text come from its own tint, as for its
+hover); it makes one landing per row whose selection changed. A look in flight when one of these arrives is drawn at its
+target from the next frame. A scroll keeps each look with its item; a change the model publishes (an expansion, a
+collapse, a reorder, any other), a new model and a change of `SetMultiSelectEnabled` land every look (the tree repaints
+whole). The selection itself, the delegate's callbacks and the UI Automation events are those of the change, raised as
+before; the look's landing raises nothing. The first frame of a change repaints the whole tree, as before; the frames
+after it repaint the rows of the moving looks alone, the landing frame included, then ask no tick; a look asks for frames
+only while the last paint drew it. At rest the tree holds no byte more: the slots live in the motion block, which goes
+once every field rests. On a tree of 36 rows in view at 1280x720, a selection moved from one row to the next repaints the
+whole tree (921,600 pixels) once, as before, then 50,400 pixels on each of 15 frames over 250 ms (756,000 more).
 
 ### Tree expansion and collapse motion
 
