@@ -1930,10 +1930,13 @@ source file do not run at the same time.
       - One test (`TestAltHeldKeysAreLeftByButtonLikeControls`, suite `NewControls`): each control with Alt
         in the modifiers, the window host's own system key message on a focused control, Alt+Down on a
         drop-down `Button`, and the same keys without Alt.
-      - [ ] Not built or run yet by anyone: the round that is running first runs the test on the code
-        before the correction (it must fail there: the commit `1829dc955`, kept on the local branch
-        `pm2/alt-keys-tests-only`, holds the test alone), then the suites `NewControls`, `Control`,
-        `Accessibility` in Debug and in Release and `WindowHost` in Release.
+      - [x] Seen failing first (the conductor's run in Debug on `1829dc955`, a commit that holds the test
+        alone on the code before the correction, kept on the local branch `pm2/alt-keys-tests-only`): with Alt
+        held, of Space, Enter, Left and Right a `Button` handled 2, a `Toggle` 4, a `Checkbox` 3, a
+        `ColorSwatch` 2 and a `RadioButton` 2, their callbacks ran, and the `Checkbox` lost its indeterminate
+        mark. The test stops at its first requirement, so the window host's part of it did not run there.
+      - [ ] Not done: the suites on the corrected code (the round that is running): `NewControls`, `Control`
+        and `Accessibility` in Debug and in Release, `WindowHost` in Release.
       - [ ] Left as they are, the same gap read at one place each: a non-editable `ComboBox` opens its list
         at Space and Enter with no look at Alt (its file is with a worker), and the `MenuBar` activates at
         Space and Enter (its keys belong to the menu suites, which take the focus). Not assigned.
