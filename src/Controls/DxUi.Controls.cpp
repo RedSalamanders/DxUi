@@ -5117,7 +5117,8 @@ bool Button::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         return false;
     }
 
-    if (virtualKey == VK_SPACE || virtualKey == VK_RETURN)
+    // A press with Alt held is the system's or the application's (Alt+Space opens the window menu): never an invocation.
+    if ((virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers))
     {
         return Invoke(host, false);
     }
@@ -5563,6 +5564,12 @@ bool Toggle::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 bool Toggle::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    // A press with Alt held is the system's or the application's (Alt+Space opens the window menu, Alt+Left is an application's
+    // "back"): the Toggle changes nothing for it. Button::OnKeyDown keeps the drop-down keys.
+    if (ModifiersContainAlt(modifiers))
+    {
+        return Button::OnKeyDown(host, virtualKey, modifiers);
+    }
     if (virtualKey == VK_LEFT)
     {
         ApplyCheckedState(host, false, true);
@@ -5658,7 +5665,8 @@ bool Checkbox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         return false;
     }
 
-    if (virtualKey != VK_SPACE && virtualKey != VK_LEFT && virtualKey != VK_RIGHT)
+    // With Alt held the key is not the Checkbox's (Toggle::OnKeyDown leaves it): the indeterminate mark stays.
+    if (ModifiersContainAlt(modifiers) || (virtualKey != VK_SPACE && virtualKey != VK_LEFT && virtualKey != VK_RIGHT))
         return Toggle::OnKeyDown(host, virtualKey, modifiers);
 
     // As a click (OnMouseUp): the indicator's fields move with the checked state the key applies.
@@ -5965,7 +5973,8 @@ bool RadioButton::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
 bool RadioButton::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (virtualKey == VK_SPACE || virtualKey == VK_RETURN)
+    // A press with Alt held is the system's or the application's: never a selection.
+    if ((virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers))
     {
         SelectSelf(host);
         return true;
@@ -13463,7 +13472,7 @@ bool ColorSwatch::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     return wasPressed;
 }
 
-bool ColorSwatch::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
+bool ColorSwatch::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
     if (! IsEnabled())
@@ -13471,7 +13480,8 @@ bool ColorSwatch::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers
         return false;
     }
 
-    if (virtualKey == VK_SPACE || virtualKey == VK_RETURN)
+    // A press with Alt held is the system's or the application's (Alt+Space opens the window menu): never a click.
+    if ((virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers))
     {
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         if (const auto onClick = _onClick; onClick)

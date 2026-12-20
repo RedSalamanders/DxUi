@@ -3067,6 +3067,100 @@ void TestMutableCallbackCaptureStatePersistsForRadioControls()
     Require(itemCounts == std::vector<size_t>{1u, 2u}, "RadioButton retains mutable selected callback state across reselection");
 }
 
+// A key pressed with Alt held is the system's or the application's, never one of these controls' own: Alt+Space opens the
+// window menu (the window procedure passes the system character on), and a control that acted on the press too would do both.
+void TestAltHeldKeysAreLeftByButtonLikeControls()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    auto root            = std::make_unique<Panel>();
+    auto* const button   = root->AddChild<Button>(L"Button");
+    auto* const toggle   = root->AddChild<Toggle>(L"Toggle");
+    auto* const checkbox = root->AddChild<Checkbox>(L"Checkbox");
+    auto* const swatch   = root->AddChild<ColorSwatch>(0xFF336699u);
+    button->SetBounds(D2D1::RectF(0.0f, 0.0f, 120.0f, 28.0f));
+    toggle->SetBounds(D2D1::RectF(0.0f, 32.0f, 120.0f, 60.0f));
+    checkbox->SetBounds(D2D1::RectF(0.0f, 64.0f, 120.0f, 92.0f));
+    swatch->SetBounds(D2D1::RectF(0.0f, 96.0f, 28.0f, 124.0f));
+    size_t clicks = 0u, toggles = 0u, checks = 0u, swatchClicks = 0u, selections = 0u;
+    button->SetOnClick([&clicks]() { ++clicks; });
+    toggle->SetOnToggled([&toggles](bool) { ++toggles; });
+    checkbox->SetOnToggled([&checks](bool) { ++checks; });
+    checkbox->SetIndeterminate(true);
+    swatch->SetOnClick([&swatchClicks]() { ++swatchClicks; });
+    RadioButtons group;
+    RadioButton* const radio = group.AddItem(L"Radio");
+    group.SetOnSelectionChanged([&selections](int) { ++selections; });
+    host.SetRoot(std::move(root));
+
+    // What each control does with the keys it takes when Alt is in the modifiers (an embedded host passes them as it reads them).
+    // Counted for all five before anything is required, so a run on the code before the correction names every one.
+    size_t buttonActed = 0u, toggleActed = 0u, checkboxActed = 0u, swatchActed = 0u, radioActed = 0u;
+    for (const UINT key : {UINT{VK_SPACE}, UINT{VK_RETURN}, UINT{VK_LEFT}, UINT{VK_RIGHT}})
+    {
+        buttonActed += button->OnKeyDown(host, key, kModifierAlt) ? 1u : 0u;
+        toggleActed += toggle->OnKeyDown(host, key, kModifierAlt) ? 1u : 0u;
+        checkboxActed += checkbox->OnKeyDown(host, key, kModifierAlt) ? 1u : 0u;
+        swatchActed += swatch->OnKeyDown(host, key, kModifierAlt) ? 1u : 0u;
+        radioActed += radio->OnKeyDown(host, key, kModifierAlt) ? 1u : 0u;
+    }
+    std::cout << std::format("    keys handled with Alt held, of Space, Enter, Left and Right: Button {}, Toggle {}, Checkbox {}, ColorSwatch {}, "
+                             "RadioButton {}; callbacks {} {} {} {} {}; Checkbox still indeterminate {}\n",
+                             buttonActed,
+                             toggleActed,
+                             checkboxActed,
+                             swatchActed,
+                             radioActed,
+                             clicks,
+                             toggles,
+                             checks,
+                             swatchClicks,
+                             selections,
+                             checkbox->IsIndeterminate());
+    Require(buttonActed == 0u && clicks == 0u, "a Button leaves a key pressed with Alt held: no click");
+    Require(toggleActed == 0u && toggles == 0u && ! toggle->IsChecked(), "a Toggle leaves a key pressed with Alt held: no change");
+    Require(checkboxActed == 0u && checks == 0u && checkbox->IsIndeterminate(),
+            "a Checkbox leaves a key pressed with Alt held: no change, and its indeterminate mark stays");
+    Require(swatchActed == 0u && swatchClicks == 0u, "a ColorSwatch leaves a key pressed with Alt held: no click");
+    Require(radioActed == 0u && selections == 0u && ! radio->IsChecked(), "a RadioButton leaves a key pressed with Alt held: no selection");
+
+    // Through the host, as the window's own message: a system key press carries Alt, and one the focused control leaves is
+    // reported not handled, so the window procedure passes it on.
+    const auto altPressHandled = [&host](Control* focus, WPARAM key)
+    {
+        host.SetFocusControl(focus);
+        bool handled = true;
+        static_cast<void>(host.HandleMessage(nullptr, WM_SYSKEYDOWN, key, 0, handled));
+        return handled;
+    };
+    for (const WPARAM key : {WPARAM{VK_SPACE}, WPARAM{VK_RETURN}})
+    {
+        Require(! altPressHandled(button, key) && clicks == 0u, "the host reports Alt+Space and Alt+Enter on a focused Button as not handled");
+        Require(! altPressHandled(toggle, key) && toggles == 0u, "the host reports Alt+Space and Alt+Enter on a focused Toggle as not handled");
+        Require(! altPressHandled(checkbox, key) && checks == 0u, "the host reports Alt+Space and Alt+Enter on a focused Checkbox as not handled");
+        Require(! altPressHandled(swatch, key) && swatchClicks == 0u, "the host reports Alt+Space and Alt+Enter on a focused ColorSwatch as not handled");
+    }
+
+    // The drop-down key of a Button is a key with Alt held, and stays the Button's.
+    size_t dropDowns = 0u;
+    button->SetVariant(ButtonVariant::DropDown);
+    button->SetOnDropDownClick([&dropDowns]() { ++dropDowns; });
+    Require(button->OnKeyDown(host, VK_DOWN, kModifierAlt) && dropDowns == 1u, "Alt+Down still opens a drop-down Button");
+    Require(! button->OnKeyDown(host, VK_SPACE, kModifierAlt) && dropDowns == 1u, "Alt+Space is not a drop-down Button's either");
+    button->SetVariant(ButtonVariant::Standard);
+
+    // Without Alt the same keys act as before; Ctrl and Shift change nothing.
+    Require(button->OnKeyDown(host, VK_SPACE, 0u) && button->OnKeyDown(host, VK_RETURN, MK_CONTROL) && clicks == 2u,
+            "a Button is invoked by Space and by Ctrl+Enter");
+    Require(toggle->OnKeyDown(host, VK_SPACE, MK_SHIFT) && toggle->IsChecked() && toggles == 1u, "a Toggle flips at Shift+Space");
+    Require(toggle->OnKeyDown(host, VK_LEFT, 0u) && ! toggle->IsChecked() && toggles == 2u, "a Toggle turns off at Left");
+    Require(checkbox->OnKeyDown(host, VK_SPACE, 0u) && ! checkbox->IsIndeterminate() && checks == 1u,
+            "a Checkbox takes Space and leaves its indeterminate state");
+    Require(swatch->OnKeyDown(host, VK_RETURN, 0u) && swatchClicks == 1u, "a ColorSwatch is clicked by Enter");
+    Require(radio->OnKeyDown(host, VK_SPACE, 0u) && radio->IsChecked() && selections == 1u, "a RadioButton is selected by Space");
+}
+
 void TestMutableCallbackCaptureStatePersistsForPageIndicator()
 {
     using namespace DxUi;
@@ -3332,6 +3426,7 @@ void RunNewControlTests()
 {
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForComboBoxPopupRequest);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForRadioControls);
+    DXUI_RUN_TEST(TestAltHeldKeysAreLeftByButtonLikeControls);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForPageIndicator);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForSliderCallbacks);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForMenuBarCallbacks);

@@ -1155,6 +1155,13 @@ editing shortcut and types its character. Alt alone types nothing in an editor; 
 mnemonics and leaves one that names none to `DefWindowProc`, so Alt+Space opens the window menu and a menu bar takes its
 access keys, as over a Win32 edit control.
 
+A control that a key press invokes leaves a press with Alt held to the system and the application. Button, Toggle,
+Checkbox, RadioButton and ColorSwatch act on Space and Enter (Checkbox on Space only; Toggle and Checkbox also on Left
+and Right) only while Alt is not held, and report the press not handled otherwise: Alt+Space opens the window menu
+without invoking the focused control, and Alt+Enter and Alt+Left reach the application. AltGr is Ctrl+Alt and is left
+alone the same way. Ctrl and Shift change nothing: the press acts as without them. The drop-down keys of a Button (F4
+and Alt+Down) stay the Button's.
+
 Wheel scrolling honours the user's lines per notch, `WHEEL_PAGESCROLL` included, in Grid, Tree and a multiline
 TextField through one shared reading. A window host refreshes it on `WM_SETTINGCHANGE`, which it leaves to the
 application's window procedure as well; an embedded host refreshes it before each wheel event it dispatches. Grid sums fractional precision-touchpad deltas without losing or rounding them up (see
