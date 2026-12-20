@@ -326,7 +326,15 @@ source file do not run at the same time.
           and 54 frames at 30, 60, 144 and 240 Hz); every suite but `Embedded` whole in Debug (that one
           stopped at the paste test, which `main` has corrected since); `Rendering` whole and the named
           tests of `Animation` and `WindowHost` in Release.
-        - [ ] Not done: the conductor's runs on this branch; the suite `NativeTextInput`, which takes the
+        - [ ] The conductor's runs (`f1e91bd6c`, 20 December 2026), in Debug: the suites `TextField`,
+          `ReadOnly`, `ComboBox`, `NewControls`, `MultilineText`, `Accessibility`, `Animation`, `Control`,
+          `Theme` and `Rendering` pass whole. `Embedded` FAILS at `TestTickDirtying`, which the failing
+          paste test had hidden from the worker's runs: it focuses a `TextField` with motion on and asks
+          that a tick inside the caret's blink phase repaints nothing, and the focus look now moves
+          during its first frames. That is the change, not a fault of it. Corrected in the test the same
+          day: it runs in High Contrast, where the focus look lands at once, and asks the same of the
+          caret. Not run yet with the correction.
+        - [ ] Not done: the conductor's runs in Release; the suite `NativeTextInput`, which takes the
           focus (with the developer's agreement).
       - [ ] The `ComboBox` field and the `TagPicker` frame: not started; a worker follows.
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
@@ -671,7 +679,14 @@ source file do not run at the same time.
     - Not measured: the AMD Radeon, the window host on a hardware adapter, 200%, the prototype in Debug, with the
       sanitizer or under the frame verifier. A report-only test, `TestEmbeddedScrollPanelRigidScroll`, keeps
       today's figures: it asserts the rigidity at 100% only, and adds about 25 s to the suite `Embedded`.
-    - [ ] The decision is the developer's (asked on 20 December 2026): widen, or keep as it is.
+    - [x] Decided by the developer on 20 December 2026: "Yes, widen". A `ScrollPanel` draws its scrolled content
+      under an offset rounded to whole device pixels, through the device-scale paint.
+    - [ ] Not built: a worker builds it after the tooltip fade, which edits the same source file
+      (`src/Controls/DxUi.Controls.cpp`). With it, from the measurement above: the overlay pass, hit testing and
+      the anchors of popups and of UI Automation on the same rounded offset; a nested `ScrollPanel`; the upgrade
+      guide's text for application paint code under a scrolled ancestor; the report-only test turned into an
+      assertion at every scale, with its named rest; the gallery's changed pictures captured again. The
+      prototype of the measurement is kept outside the repository as a starting point.
   - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
     reading): a test comment said the
     two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
@@ -1039,6 +1054,17 @@ source file do not run at the same time.
   - [ ] Not done: the suite `Embedded` whole on the merged tip, in Debug and in Release (the conductor's next
     round). Until it passes whole, the tests after the borrowed scheduler's group count as proven only where
     an entry names a run of their own group.
+    - The conductor's round of 20 December 2026 (`f1e91bd6c`, Debug): `Embedded` passes both paste tests and
+      stops later, at `TestTickDirtying` (see the `TextField` under `W5.4`; corrected in the test). The tests
+      registered after that one have still not run on the merged tip.
+- [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
+  round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
+  `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
+  ("failed underline rollback is fatal"); the child before it, `layout-effect-rollback`, ended in 1.1 s. A
+  worker's run of the suite the same day, before `main` was merged, passed. This branch does not change the
+  rich text layout; the merge of `main` does (`src/Controls/DxUi.RichTextLayout.cpp` and others, not read for
+  this). Not explained: the load, or a fault that came with `main`. Owed: the suite again with less running,
+  and on `main` itself if it fails again.
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
