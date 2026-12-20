@@ -1057,6 +1057,25 @@ inline void TestEmbeddedPageSlideInTranslatedPanelKeepsTextRows(GraphicsFixture&
     CrispMotion::RunPageSlideKeepsTextRows<EmbeddedParity::EmbeddedParityScene>(make, "embedded", 3.3f);
 }
 
+// W5.13, the numbers for the ScrollPanel decision (report only, Embedded.Tests.CrispMotion.h RunScrollPanelRigidScroll): the
+// rigid-move scene scrolled inside a ScrollPanel by every k from 0 to 130 device pixels, against its frame at offset 0 moved
+// up by k. Printed per scale, not judged, except at 100%, where a scroll of k device pixels is k whole DIPs and draws the frame
+// at offset 0 moved (measured; Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel/README.md).
+inline void TestEmbeddedScrollPanelRigidScroll(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    const std::vector<CrispMotion::ScrollRigidSummary> rows =
+        CrispMotion::RunScrollPanelRigidScroll<EmbeddedParity::EmbeddedParityScene>(make, "embedded", "today");
+    for (const CrispMotion::ScrollRigidSummary& row : rows)
+        if (row.dpi == 96u && (row.offsets != 131u || row.differing != 0u))
+            IncrementalParity::Fail(
+                std::format("W5.13: a ScrollPanel scrolled by whole DIPs at 100% differs from its content at offset 0 moved at {} of {} offsets",
+                            row.differing,
+                            row.offsets));
+    std::cout << "PASS W5.13 embedded a ScrollPanel scrolled by k device pixels at 100% draws its content at offset 0 moved by k (131 offsets; "
+                 "125, 150 and 175% printed, not judged)\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestEmbeddedApplicationButtonChromeIsUnchanged(gpu);
@@ -1080,6 +1099,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestEmbeddedWholeTranslationPixelsUnchanged(gpu);
     TestEmbeddedDeviceScaleCostsNothing(gpu);
     TestEmbeddedScrolledCardKeepsTextOnItsBorder(gpu);
+    TestEmbeddedScrollPanelRigidScroll(gpu);
     TestEmbeddedTranslationSnapsY(gpu);
     CrispGridTests::RunAll(gpu); // L1 to L4 (Embedded.Tests.CrispGrid.h)
     TestEmbeddedSameColourShapesKeepTheirStatedSize(gpu);

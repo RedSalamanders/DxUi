@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1804,6 +1805,189 @@ template <typename Scene, typename MakeScene> void RunSlidingParentMovesRigidly(
               << " are the unmoved scene moved by the probe's whole device pixels, " << emojiOnly << " differ only in colour emoji, " << namedCases
               << " in a case left out by name (kRigidNamedExceptions, within its bound); " << sampledApart
               << " sampled after the frame at another row than the probe's\n";
+}
+// W5.13, the numbers for the ScrollPanel decision (report only): the rigid-move scene (BuildIdentityScene) as the content of a
+// ScrollPanel at the view's origin (660 x 480 DIP, no internal scroll bar, content 660 DIP tall: an extent of 180 DIP), scrolled
+// by k device pixels for every k from 0 to 130 at 100, 125, 150 and 175%. The offset is set as a scroll bar thumb or the
+// application sets it (SetScrollOffset(k / pixelsPerDip): nothing on the way snaps it), and every frame is a whole paint. Each
+// frame is compared with the frame at offset 0 moved up by k rows, over the viewport rows both show; a differing pixel belongs
+// to the element whose box (in content coordinates, grown by 2 DIP) is nearest. `addContent` adds controls of the caller's to
+// the content (their boxes appended to the elements). Prints one line per differing offset and one summary line per scale.
+inline constexpr float kScrolledContentDip = 660.0f;
+struct ScrollRigidSummary final
+{
+    UINT dpi                 = 0u;
+    size_t offsets           = 0u; // k = 0 to the last
+    size_t differing         = 0u; // offsets whose frame differs from the frame at 0 moved up by k
+    size_t wholeDipOffsets   = 0u; // offsets that are whole DIPs (k * 96 / dpi whole)
+    size_t differingWholeDip = 0u;
+    size_t maxPixels         = 0u;
+    int maxLevels            = 0;
+    std::vector<std::tuple<std::string, size_t, size_t, int>> elements; // name, offsets it differs at, most pixels, most levels
+};
+[[nodiscard]] inline RigidComparison CompareScrolled(
+    const ParityFrame& reference, const ParityFrame& scrolled, const std::vector<IdentityElement>& elements, float scale, int k)
+{
+    RigidComparison result;
+    result.counts.assign(elements.size() + 1u, 0u);
+    result.largestOf.assign(elements.size() + 1u, 0);
+    const auto right  = static_cast<UINT>((std::min)(static_cast<float>(scrolled.widthPx), std::floor(660.0f * scale)));
+    const auto bottom = static_cast<UINT>((std::min)(static_cast<float>(scrolled.heightPx), std::floor(480.0f * scale)));
+    if (k < 0 || static_cast<UINT>(k) >= bottom || reference.widthPx != scrolled.widthPx || reference.heightPx != scrolled.heightPx)
+        return result;
+    for (UINT y = 0u; y + static_cast<UINT>(k) < bottom; ++y)
+        for (UINT x = 0u; x < right; ++x)
+        {
+            const size_t at   = (static_cast<size_t>(y) * scrolled.widthPx + x) * 4u;
+            const size_t from = (static_cast<size_t>(y + static_cast<UINT>(k)) * scrolled.widthPx + x) * 4u;
+            int difference    = 0;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                difference = (std::max)(difference, std::abs(static_cast<int>(scrolled.bgra[at + channel]) - static_cast<int>(reference.bgra[from + channel])));
+            if (difference == 0)
+                continue;
+            ++result.pixels;
+            result.largest = (std::max)(result.largest, difference);
+            size_t owner   = elements.size();
+            float nearest  = FLT_MAX;
+            const float sx = static_cast<float>(x) + 0.5f, sy = static_cast<float>(y + static_cast<UINT>(k)) + 0.5f; // content pixels
+            for (size_t index = 0u; index < elements.size(); ++index)
+            {
+                const D2D1_RECT_F& r = elements[index].dip;
+                if (! (sx >= (r.left - 2.0f) * scale && sx < (r.right + 2.0f) * scale && sy >= (r.top - 2.0f) * scale && sy < (r.bottom + 2.0f) * scale))
+                    continue;
+                const float outX     = (std::max)({0.0f, r.left * scale - sx, sx - r.right * scale});
+                const float outY     = (std::max)({0.0f, r.top * scale - sy, sy - r.bottom * scale});
+                const float distance = outX * outX + outY * outY;
+                if (distance < nearest)
+                {
+                    nearest = distance;
+                    owner   = index;
+                }
+            }
+            ++result.counts[owner];
+            result.largestOf[owner] = (std::max)(result.largestOf[owner], difference);
+        }
+    return result;
+}
+template <typename Scene, typename MakeScene>
+[[nodiscard]] std::unique_ptr<Scene> BuildScrolledIdentityScene(MakeScene& make,
+                                                                UINT dpi,
+                                                                IdentityTreeModel& model,
+                                                                DxUi::ScrollPanel*& scroll,
+                                                                std::vector<IdentityElement>& elements,
+                                                                const std::function<void(DxUi::ScrollPanel&, std::vector<IdentityElement>&)>& addContent)
+{
+    std::unique_ptr<Scene> scene = make();
+    if constexpr (requires { scene->ShowWithoutActivation(); })
+        scene->ShowWithoutActivation();
+    scene->SetDpi(dpi);
+    DxUi::ThemePalette theme = CrispGeometry::CrispTheme(false);
+    theme.reducedMotion      = false;
+    scene->Host().SetTheme(theme);
+    scene->Host().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{INFINITE, 0u}); // a steady caret
+    auto root = std::make_unique<DxUi::Panel>();
+    scroll    = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetInternalScrollbarEnabled(false);
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 660.0f, 480.0f));
+    DxUi::TextField* field = nullptr;
+    elements               = BuildIdentityScene(*scroll, model, field);
+    if (addContent)
+        addContent(*scroll, elements);
+    scroll->SetContentHeight(kScrolledContentDip);
+    scene->slots[0] = root.get();
+    scene->slots[1] = scroll;
+    scene->SetRoot(std::move(root));
+    scene->Host().SetFocusControl(field, false);
+    field->SetSelectionRange(0u, 5u);
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        scene->Advance(16u);
+        static_cast<void>(scene->Capture(false));
+    }
+    return scene;
+}
+template <typename Scene, typename MakeScene>
+std::vector<ScrollRigidSummary> RunScrollPanelRigidScroll(MakeScene make,
+                                                          std::string_view host,
+                                                          std::string_view variant,
+                                                          const std::function<void(DxUi::ScrollPanel&, std::vector<IdentityElement>&)>& addContent = {},
+                                                          int lastK                                                                                = 130)
+{
+    std::vector<ScrollRigidSummary> summaries;
+    for (const UINT dpi : CrispGeometry::kDpis)
+    {
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        IdentityTreeModel model;
+        DxUi::ScrollPanel* scroll = nullptr;
+        std::vector<IdentityElement> elements;
+        std::unique_ptr<Scene> scene = BuildScrolledIdentityScene<Scene>(make, dpi, model, scroll, elements, addContent);
+        scroll->SetScrollOffset(0.0f);
+        scene->Advance(16u);
+        const ParityFrame reference = scene->Capture(true);
+        ScrollRigidSummary summary;
+        summary.dpi = dpi;
+        std::vector<std::tuple<std::string, size_t, size_t, int>> perElement;
+        for (const IdentityElement& element : elements)
+            perElement.emplace_back(element.name, 0u, 0u, 0);
+        perElement.emplace_back("outside every element", 0u, 0u, 0);
+        for (int k = 0; k <= lastK; ++k)
+        {
+            const float offsetDip = static_cast<float>(k) / scale;
+            scroll->SetScrollOffset(offsetDip);
+            scene->Advance(16u);
+            const ParityFrame now = scene->Capture(true);
+            const bool wholeDip   = (k * 96) % static_cast<int>(dpi) == 0;
+            ++summary.offsets;
+            summary.wholeDipOffsets += wholeDip ? 1u : 0u;
+            const RigidComparison comparison = CompareScrolled(reference, now, elements, scale, k);
+            if (comparison.pixels == 0u)
+                continue;
+            ++summary.differing;
+            summary.differingWholeDip += wholeDip ? 1u : 0u;
+            summary.maxPixels = (std::max)(summary.maxPixels, comparison.pixels);
+            summary.maxLevels = (std::max)(summary.maxLevels, comparison.largest);
+            std::string line  = std::format("  {} {} W5.13 scroll rigid {} dpi k {} ({:.4f} DIP{}): {} pixels differ, largest {}",
+                                            host,
+                                            variant,
+                                            dpi,
+                                            k,
+                                            offsetDip,
+                                            wholeDip ? ", whole DIPs" : "",
+                                            comparison.pixels,
+                                            comparison.largest);
+            for (size_t index = 0u; index < comparison.counts.size(); ++index)
+            {
+                if (comparison.counts[index] == 0u)
+                    continue;
+                auto& [name, offsets, pixels, levels] = perElement[index];
+                ++offsets;
+                pixels = (std::max)(pixels, comparison.counts[index]);
+                levels = (std::max)(levels, comparison.largestOf[index]);
+                line += std::format("; {} {} (largest {})", name, comparison.counts[index], comparison.largestOf[index]);
+            }
+            std::cout << line << '\n';
+        }
+        std::string elementsText;
+        for (const auto& [name, offsets, pixels, levels] : perElement)
+            if (offsets != 0u)
+            {
+                elementsText += std::format("; {} at {} offsets, at most {} pixels by {} levels", name, offsets, pixels, levels);
+                summary.elements.emplace_back(name, offsets, pixels, levels);
+            }
+        std::cout << std::format("SCROLLRIGID {} {} {} dpi: {} of {} offsets differ ({} of the {} whole-DIP offsets), at most {} pixels by {} levels{}\n",
+                                 host,
+                                 variant,
+                                 dpi,
+                                 summary.differing,
+                                 summary.offsets,
+                                 summary.differingWholeDip,
+                                 summary.wholeDipOffsets,
+                                 summary.maxPixels,
+                                 summary.maxLevels,
+                                 elementsText);
+        summaries.push_back(std::move(summary));
+    }
+    return summaries;
 }
 // Round 4a, point 2 (re-review finding 4): a page a transition paints live inside a translated subtree takes the scale the host
 // keeps, not one derived from the world, and its world's Y lands on whole device pixels as RenderEffectsAccess::Push rounds it.
