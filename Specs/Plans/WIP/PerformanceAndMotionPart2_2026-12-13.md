@@ -406,13 +406,46 @@ source file do not run at the same time.
       - [ ] Open, found by the worker: when the pointer enters or leaves the `Tree` as a control, the host's
         own hover change (`PaintExtentAccess::AddHoverChange`) still repaints the whole `Tree`. Removing it
         is a change of the host, for every control, not of the `Tree`.
-      - [ ] The second point is not started (the worker reached its budget): the hover fill fading in and
-        out under `spring.micro`, each fading row in a slot of the motion block as the chevrons are. A second
-        worker is on it (launched on 20 December 2026). The conductor's choices, to confirm on the built
-        result: only the fill moves; where a row's text colour depends on its hover (rainbow mode) the hover
-        lands at once; a selected row shows its selection as today. A gate that counts the cost of one hover
-        change is not changed by the worker: it stops and reports. Not in its brief: the selection
-        highlight, the reorder drop glide, the `Grid`.
+      - [x] The second point, built by a second worker and on this branch since 20 December 2026
+        (`f244e9c67`): the hover fill of the row left fades out and that of the row entered fades in under
+        `spring.micro` (about 220 ms), each in one of four slots of the motion block with its item, as the
+        chevrons are. Read whole by the conductor.
+        - Only the fill moves: the text, the icon, the badge, the chevron and the focus ring keep their
+          resting look. A selected row shows its selection; a fade under it goes on unseen and asks for no
+          frame. In rainbow mode outside High Contrast, where the text follows the hover, the hover lands
+          at once; so it does under reduced motion, before the first paint, disabled, hidden, without a
+          host and while the host resets its interaction state (no row is read then).
+        - A row entered again continues from the fill it shows. A fifth fading row lands the one nearest
+          its end first, so the block never grows. `NotifyDataChanged` lands the fill fading in (the
+          hovered row is kept by its index); the fills fading out go on with their items wherever the
+          next paint finds them. `SetModel` lands them all.
+        - New for an application: to know which item the row left shows, the `Tree` reads that one row
+          from the model at a hover change, unless its fill is still fading in. A row that is not ready,
+          or whose read fails, shows its new state at once.
+        - Cost, 36 rows at 1280x720 on WARP: one hover change between two rows was 1 frame of 50,400
+          pixels and is now 16 frames of 50,400 pixels over 250 ms (806,400 in all), no whole frame. A
+          fading row is painted, and read from the model, at each of those frames. The `Tree` is not
+          larger at rest; the motion block is allocated once at the first move after rest.
+        - Tests: the rows "Tree row hover in" and "Tree row hover out" (8, 15 frames at 30, 60 Hz; 63
+          rows in the catalog now); `TestTreeHoverFadeCrossesRowsInSlots` and
+          `TestTreeHoverFadeUnderSelectionScrollAndModelChange`; `TestTreeHoverRepaintsItsRows` now runs
+          with motion on and asks of every fade frame what it asked of the first (the rows alone, equal
+          to a fresh paint). Each seen failing on the library before the change (the logs read by the
+          conductor). Changed besides: a counting test model can now insert rows above.
+        - A wording the worker set and the conductor accepts: the frames of a crossing allocate nothing
+          in every build; the pointer moves themselves allocate at most once (the block) in Release and
+          are not counted in Debug or with the sanitizer (checked-iterator proxies of the move's own
+          containers).
+        - The worker's runs: the embedded groups of the `Tree`, the paint regions, the catalog, the crisp
+          geometry and others in Debug and in Release, three of them with the sanitizer and under load;
+          19 suites whole in Debug (`Embedded` and `WindowHost` stopped at the two failures known that
+          day, corrected since).
+        - Read in the code and not tested: High Contrast (the fill fades there as elsewhere: it is a
+          hover look, not the focus ring), rainbow mode, an expansion or a reorder during a fade.
+        - [ ] Not done: the conductor's runs on this branch; the frozen pictures in the gallery.
+      - [ ] Not started, and not in that brief: the selection highlight, the reorder drop glide, and the
+        `Grid`'s row hover, where each fade frame would also ask the model for the row's cells (the `FX9`
+        gate counts 11 cells for a hover step today).
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
