@@ -387,8 +387,52 @@ source file do not run at the same time.
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
-      - [ ] The tooltip's fade is NOT built: the worker found that it cannot be made in the tooltip's own
-        code and wrote none. Read by that worker, not yet checked by the conductor: a host paints its tooltip
+      - [x] The tooltip's fade is on this branch since 20 December 2026 (`f39a9735c`), built by a second
+        worker with the host files, on the conductor's choices below. The host's own layer fades its picture
+        in at a show and out at a hide under `curve.fade` (140 ms) on the window host and on the embedded
+        host; the state, the delays, hit testing and UI Automation change at once as before.
+        - A hide keeps the picture (its text and its layout, moved and not copied) in a block held only
+          while the fade moves. A hide during a fade in, or a show during a fade out, goes on from the
+          opacity shown; a new text or a new place while shown is drawn at once, with no cross-fade.
+        - Lands at once: the end of an inspection (Escape, F1, a press outside), a DPI change, a host seen
+          hidden, a detach, a window host that presents no frame, reduced motion. A theme change does not
+          land it. It fades in High Contrast too.
+        - At rest: 0 ticks, 0 wakes, 16 bytes more in the layer, so in each host. A fade frame repaints the
+          tooltip's rectangle as a region: at 60 Hz, 1 rectangle of 2,688 pixels of a 12,000 pixel view, 0
+          pixels changed outside it, 0 allocations (embedded host). Frames per fade on the embedded host:
+          6, 10, 22 and 35 at 30, 60, 144 and 240 Hz, the opacity equal to the token at each. On the window
+          host in real time a fade takes 17 fade ticks and 18 renders on paced frames, with 0 timer wakes.
+          The fade's ticks are counted apart (`frame.tooltipFadeTicks`).
+        - No catalog row: the catalog drives a control of the tree, and the host's layer is not one. Two
+          tests carry its clauses instead (`TestTooltipFadeOnTheEmbeddedHost`, in the embedded catalog
+          group, and `TestTooltipFadeOnTheWindowHost`, suite `Tooltip`), each seen failing with the fade made
+          to snap.
+        - Older tests changed: the tooltip tests that read the schedule right after a show or a hide let the
+          fade land first. One count was widened, in
+          `TestTooltipFollowsItsTargetBetweenDeadlinesInRealTime`: one timer wake, or none when a frame of
+          the fade resolved the target (the case of a shown tooltip whose target is hidden through an
+          ancestor: 1 before, 0 after). Accepted by the conductor: the test still asks for one target
+          validation and no deadline tick. The gates that count what a tooltip costs (`G1`, the `FX14`
+          gates, the wake gates) are unchanged and pass with the same figures in the worker's runs.
+        - The worker's runs, all on WARP: the suites `Tooltip`, `Animation`, `Accessibility`, `Control` and
+          `Rendering` whole in Debug; the `WindowHost` tooltip, frame pacing and partial present tests by
+          name in Debug; the embedded groups in Debug and in Release; the tooltip, frame schedule and
+          `FX14` tests by name in Release; the suite `Tooltip` whole and the embedded catalog group with
+          the sanitizer.
+        - Checked by the conductor: the library change, read whole; the worker's kept logs (the two
+          failing-first runs, the figures above, the suite results); format, documentation, plan anchors,
+          motion core, changelog and retained cache registry on the merged tip.
+        - [ ] A limit, read and not run: an embedded view that is hidden when its tooltip changes starts a
+          fade, asks for nothing while hidden (a hidden view asks for no frame) and goes on with it when
+          the view is shown again, where a window host lands it at the change (the test "presents no
+          frame" leaves the embedded host out). To correct: the fade lands at the change on a hidden view.
+        - [ ] Not done: the conductor's own runs on the merged tip; the allocations of a fade frame on the
+          window host (its test program counts none); the hardware adapter; the suites `Embedded` and
+          `WindowHost` whole with the change; a picture at a frozen progress in the gallery.
+        - A layer an application places in a control tree does not fade (a limit, written in the
+          specification).
+      - The first worker's finding, kept for the record: the fade cannot be made in the tooltip's own code.
+        Read by that worker: a host paints its tooltip
         layer only while it has a tooltip and ticks it only when the show or hide deadline is due, and a
         frame that layer asks for is dropped, since it has no host of its own; a fade out must go on painting
         after the hide, when the layer already answers hidden; a layer placed in a control tree is hidden at
@@ -397,7 +441,7 @@ source file do not run at the same time.
         holds a text, so each frame of a fade would repaint the whole view. What a fade needs: the two hosts
         paint their layer while its picture shows and tick it while it moves
         (`src/Controls/DxUi.WindowHost.cpp`, `src/Rendering/Embedded.cpp`), and a layer in a tree repaints
-        its rectangle as a region. A next worker takes it with those files, once the `TextField` work is on this
+        its rectangle as a region. A next worker took it with those files, once the `TextField` work was on this
         branch (both change the frame schedule's tests). The conductor's choices for it: the fade is for the
         host's own layer, which draws every tooltip of the library; a layer an application places in a control
         tree keeps showing and hiding at once, stated as a limit; a new text while one shows replaces it with no
@@ -1157,6 +1201,14 @@ source file do not run at the same time.
       other failure was behind it.
     - Since that whole run the branch gained the video memory tests and the `Tree` row hover fade; their
       own entries name their runs.
+- [ ] The tooling check `Tools/tests/Test-CountedCreation.ps1` fails on `main` itself (`d913ddae3`), so on
+  this branch too (the conductor's run, 20 December 2026: 5 of 6 pass): three raw DirectWrite creations in
+  `src/Controls/DxUi.RichPageFlow.h` (`CreateTextFormat` at line 68, `CreateTextLayout` at lines 85 and 95),
+  where every counted resource is to be created through the helpers of `src/Support/CountedCreation.h`. The
+  file came with the manuscript typesetting change (pull request 416) and is the same here as on `main`; this
+  plan does not touch it. `Tools/tests/Invoke-ToolingTests.ps1` runs the check, so the full `validate.ps1`
+  cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
+  corrected here: put to the developer as a task of its own.
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
