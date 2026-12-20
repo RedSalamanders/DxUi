@@ -2055,11 +2055,15 @@ source file do not run at the same time.
       suites `Accessibility`, `Animation`, `Control` and `NewControls` pass whole in Debug and in Release, and
       `Embedded` passes whole in Debug with the control's tests in it (the gate: 19 animated frames at 30 Hz,
       37 at 60 Hz, 87 at 144 Hz, no layout pass and no allocation in a frame).
-    - [ ] The tooling check `Tools/tests/Test-AssignSetters.ps1` fails because of the `Expander` (11 of 13 pass;
-      the conductor's run on the tip, 20 December 2026; first seen by a worker): `SetExpanded` and
-      `SetCallerAcknowledged` assign without `Control::Assign` and are not on the reviewed allow list, and
-      `SetTitle`, `SetLeadingIcon`, `SetSummary` and `SetContentHeight` are rows of no assignment gate. The full
-      `validate.ps1` runs it. Given to the third worker as a commit of its own.
+    - [x] The tooling check `Tools/tests/Test-AssignSetters.ps1` failed because of the `Expander` (11 of 13;
+      the conductor's run on 20 December 2026; first seen by a worker): `SetExpanded` and
+      `SetCallerAcknowledged` assigned without `Control::Assign` and were not on the reviewed allow list, and
+      `SetTitle`, `SetLeadingIcon`, `SetSummary` and `SetContentHeight` were rows of no assignment gate.
+      Corrected by the third worker (`2f3f21674`): `SetCallerAcknowledged` assigns through `Control::Assign`;
+      `SetExpanded` is on the allow list with its reason (the focus leaves a collapsing content before the
+      state is stored, and application code may toggle the section during that move); five rows added to
+      the gate. 13 of 13 pass (the conductor's run on the merged tip); the worker ran the gate on the
+      embedded host (162 setters) and on the window host, in Debug and Release.
     - [ ] Not done for the corrected control:
       - `Embedded` whole in Release: the run stopped at its first test, which is not of the control (see
         "Checks owed across items").
@@ -2097,14 +2101,58 @@ source file do not run at the same time.
         the `Expander`) and that a collapsed content is not arranged (it keeps its expanded place); no text
         says that what a content draws in its overlay pass ends at the collapse; the design system page
         leaves out the focus rule for a header that cannot take the focus.
-    - [ ] A third worker corrects these (launched on 20 December 2026), each defect shown first by a test
-      that fails. The conductor's choices, the first to confirm by the developer:
+    - [x] A third worker corrected these on 20 December 2026 (`b65c92fdb`, `1131bbec6`, `0b2f3777b`, then the
+      setter commit above), each defect shown first by a test that fails where one could be written. The
+      conductor's choices, the first to confirm by the developer:
       - The overlap: a collapse moves only in a parent whose layout transition is on; elsewhere it lands at
-        once (the content is hidden at the toggle). An expand moves everywhere. One limit stays and is to be
+        once (the content is hidden at the toggle). An expand moves everywhere. One limit stays and is
         written in the texts: when a panel further up does not glide either, what lies below that panel
         still jumps.
       - The keys: a press with Alt held is left to the system, as the `Grid`, the `Tree` and the password
         reveal of a `TextField` already do. Ctrl and Shift change nothing.
+      - What is built, with the figures of the tests seen failing first (the worker's kept logs, read by
+        the conductor):
+        - A frame of the hover repaints the header alone: 12,800 pixels and no paint of the content, where
+          it was 52,160 pixels with the content painted in each of 15 frames. A frame of the focus ring
+          repaints the header and the ring's reach (13,760 pixels); the content is still painted in those
+          frames, because the ring reaches 3 DIP into its top edge. A press and a release repaint the
+          header alone.
+        - The collapse rule is one condition, `Expander::CollapseMoves`: the direct parent is a
+          `StackPanel`, a `FlexPanel` or a `FormPanel` with its layout transition on. Before, a collapse
+          in a panel that does not glide drew 129,616 pixels of its content over the next section during
+          40 frames; now none, and no frame is asked. A transition turned off while a collapse moves
+          lands it at the next tick.
+        - Alt+Space on the header toggles nothing and reaches the system.
+        - A toggle re-entered from application code ends in one state: the state and the reveal's rest are
+          written together before any call that can run application code. Before, a section taken off
+          its view inside an expand stayed expanded with its content never painted.
+        - A second child added through the panel base is hidden when the section takes a content, joins a
+          host or toggles: it was ticked in 20 of 20 frames and widened the painted extent from 163 to
+          311 DIP. One limit, written in the specification: a child added while the section is on its
+          host shows until the next of those three events.
+        - A content set while a collapse moves is never shown (it was, in 37 of 60 frames).
+        - The summary's cached width also compares the text format (read, no test: no public call changes
+          the small font of a test host). The content's clip is popped when a content's paint throws.
+        - The gate tests now require one text layout creation and at most 4 allocations in the frame that
+          draws the chevron again, at most one invalidation at a collapse's landing and none at an
+          expand's, and one state event for each toggle on the window host.
+      - Read and left as it is: a popup layer placed inside the content paints its children in their own
+        layer, which the reveal's clip and fade do not reach.
+      - Earlier tests whose scene changed: the catalog's two reveal rows and the window accessibility tests
+        hold the section in a `StackPanel` with its transition on, so that a collapse still moves there.
+      - The worker's runs: the control's 28 tests and the suites `Accessibility`, `Animation`, `Control`,
+        `NewControls` and `Embedded` whole in Debug; the control's tests, `Accessibility`, `Animation`, the
+        motion catalog and both assignment gates in Release; the control's tests and its two window
+        accessibility tests with the sanitizer, no report.
+      - Checked by the conductor: the library change, read whole; each kept log of a test failing first;
+        format, documentation, plan anchors, motion core, changelog, retained cache registry and the
+        setter check on the merged tip (76 `Row` lines in the catalog).
+      - [ ] Not done: the conductor's own build and runs on the merged tip (the next round); the
+        allocations of one hover on the header (no test counts them); the input's own frame, which the
+        host still repaints wider than the header (52,160 pixels for a hover, the whole view for a focus
+        change: the host's whole-control hover change and focus change, listed with W5.4).
+      - [ ] Put to the developer on 20 December 2026, not answered: whether a collapse lands at once in a
+        panel whose layout transition is off (built so), or keeps its fade there.
     - [ ] Found on the way, older than this plan: `Button`, `Toggle`, `Checkbox` and `RadioButton` act on
       Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on a focused one acts
       and also opens the window menu. The developer asked on 20 December 2026 to correct it in this work
