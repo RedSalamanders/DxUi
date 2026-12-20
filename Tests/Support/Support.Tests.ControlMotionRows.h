@@ -821,6 +821,18 @@ constexpr std::array kRows{
         [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Expander>(L"Section"); },
         None,
         Hover},
+    // The reveal with a content (an expand, then a collapse): the frames of a content clipped and faded below the header.
+    Row{"Expander reveal with content",
+        MotionToken::SpringSpatial,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const expander = parent.AddChild<DxUi::Expander>(L"Section");
+    static_cast<void>(expander->SetContentHeight(40.0f));
+    static_cast<void>(expander->SetContent<DxUi::Button>(L"Inside"));
+    return expander;
+},
+        None,
+        [](Scene& scene, bool on) { As<DxUi::Expander>(scene).SetExpanded(on); }},
     // W5.4, the second slice: the Grid's sort glyph cross-fades under spring.micro (it ran its own 140 ms linear fade before).
     Row{"Grid sort glyph", MotionToken::SpringMicro, MakeCatalogGrid, None, SortColumn, 1u, CatalogTheme::Light, 0u, true},
     // The scrollbars' track and thumb hot colour under spring.micro (a linear 140 ms transition of their own before): the pointer

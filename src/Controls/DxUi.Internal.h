@@ -1151,6 +1151,30 @@ struct PaintExtentAccess final
     {
         control._paintFlags = static_cast<uint8_t>(control._paintFlags | kPainted);
     }
+    // Tests only: the region the host's next frame repaints, in device pixels of the view: the box around its rectangles and
+    // the sum of their areas; `full` when the frame repaints the whole view.
+    struct PendingRegion final
+    {
+        RECT box{};
+        uint64_t pixels = 0u;
+        bool full       = false;
+    };
+    [[nodiscard]] static PendingRegion PendingRegionForTest(const ControlHost& host) noexcept
+    {
+        PendingRegion region{};
+        region.full = host._paintRegion.full;
+        for (size_t index = 0u; index < host._paintRegion.count; ++index)
+        {
+            const RECT& rect = host._paintRegion.rects[index];
+            region.pixels += static_cast<uint64_t>(rect.right - rect.left) * static_cast<uint64_t>(rect.bottom - rect.top);
+            region.box = index == 0u ? rect
+                                     : RECT{(std::min)(region.box.left, rect.left),
+                                            (std::min)(region.box.top, rect.top),
+                                            (std::max)(region.box.right, rect.right),
+                                            (std::max)(region.box.bottom, rect.bottom)};
+        }
+        return region;
+    }
 #endif
     // Resolves kind and declaration when a control joins a host (PropagateHost).
     static void Resolve(Control& control) noexcept;
@@ -1205,6 +1229,9 @@ struct PaintExtentAccess final
     // requests a frame. Falls back to Invalidate where the ink cannot be trusted: a control that is not a library editor whose
     // text cannot escape (`kClipsText`), an unbounded or undeclared extent (an open ComboBox popup), regions switched off.
     static void InvalidateInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept;
+    // InvalidateInk for a library control whose Paint keeps everything a change draws inside `inkDip` itself, whatever its
+    // class's text flag: the Expander's header (DxUi.Expander.cpp, where it is defined). The same fallbacks otherwise.
+    static void InvalidateOwnInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept;
     // Hover moved onto or off `control` (it and what it paints below it), and every ancestor that paints the hover of a
     // control inside it (kPaintsInnerHover). Requests no frame.
     static void AddHoverChange(ControlHost& host, const Control& control) noexcept;

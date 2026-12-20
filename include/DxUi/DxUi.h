@@ -6215,6 +6215,8 @@ private:
     void SyncContentVisibility() noexcept;
     void ArrangeContent() noexcept;
     [[nodiscard]] D2D1_RECT_F HeaderRect() const noexcept;
+    // Repaints the header alone (its hover, press or focus ring), with the focus ring's reach when `ring`.
+    void InvalidateHeader(ControlHost& host, bool ring) const noexcept;
     [[nodiscard]] float ContentHeight() const noexcept;
     [[nodiscard]] bool ContentHoldsFocus(const ControlHost& host) const noexcept;
 

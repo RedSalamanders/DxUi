@@ -1161,6 +1161,90 @@ inline void TestExpanderTitleAndSummaryShareTheRow(GraphicsFixture& gpu)
     Check(static_cast<float>(titleMax) > 12.0f + 272.0f * 0.6f, "W5.15 test 23: a short summary leaves the title more than 60 % of the row");
 }
 
+// ---- 24. The header's motion repaints the header alone ------------------------------------------------------------------------
+// An expanded Expander (320 x 160 DIP at the view's top, region paints on) whose content (120 DIP below the header) fills its
+// bounds and counts its paints, a focusable control with no motion below it. A hover in and out by the pointer, a focus in and out by Tab: in every frame
+// the header's motion ticks, the region is the header (a hover) or the header with the focus ring's reach, 3 DIP (the ring's
+// outer stroke, PaintFocusRing), and the content is painted only where that reach meets it: never in a hover's frames. The
+// frame of the input itself is the host's (its hover and focus changes add the whole control) and is counted apart.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class CountedFill final : public DxUi::Control
+{
+public:
+    CountedFill() noexcept
+    {
+        DeclarePaintOverhang(); // its extent is its bounds: what it draws
+    }
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (auto* const dc = host.GetDeviceContext())
+        {
+            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(0x30A040u)))
+                dc->FillRectangle(GetBounds(), brush);
+        }
+    }
+};
+#pragma warning(pop)
+
+inline void TestExpanderHeaderMotionRepaintsTheHeaderAlone(GraphicsFixture& gpu)
+{
+    SimpleView view(gpu);
+    auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+    auto* const expander = root->AddChild<DxUi::Expander>(L"Painted section");
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+    Hr(expander->SetContentHeight(120.0f), "W5.15 test 24: content height");
+    auto* const content = expander->SetContent<CountedFill>();
+    expander->SetExpanded(true);
+    auto* const after = root->AddChild<FocusLossProbe>(); // takes the focus with no motion of its own
+    after->SetBounds(D2D1::RectF(0.0f, 200.0f, 200.0f, 232.0f));
+    Hr(view.Frame(), "W5.15 test 24: first frame");
+    view.Settle();
+    auto& host = view.view.Controls();
+    ContentPaints paints{content, 0u, nullptr, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&ContentPaints::Observe, &paints);
+    const auto restore = wil::scope_exit([] { DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr); });
+    bool held          = true;
+    // One input, then its frames until nothing ticks: the region and the content's paints of each.
+    const auto phase = [&](const char* name, bool ring, auto&& input)
+    {
+        input();
+        const DxUi::PaintExtentAccess::PendingRegion first = DxUi::PaintExtentAccess::PendingRegionForTest(host);
+        size_t before                                      = paints.paints;
+        Hr(view.Frame(), "W5.15 test 24: the input's frame");
+        const size_t inputPaints = paints.paints - before;
+        size_t frames = 0u, contentPaints = 0u, outside = 0u;
+        uint64_t mostPixels = 0u;
+        const LONG reach    = ring ? 3 : 0;
+        for (; frames < 120u && AnimationRequested(view.view.GetAnimationRequest()); ++frames)
+        {
+            view.clockMs += 16u;
+            static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            const DxUi::PaintExtentAccess::PendingRegion region = DxUi::PaintExtentAccess::PendingRegionForTest(host);
+            mostPixels                                          = (std::max)(mostPixels, region.full ? 320u * 400u : region.pixels);
+            outside += region.full || (region.pixels != 0u && (region.box.left < -reach || region.box.top < -reach || region.box.right > 320 + reach ||
+                                                               region.box.bottom > 40 + reach))
+                           ? 1u
+                           : 0u;
+            before = paints.paints;
+            Hr(view.Frame(), "W5.15 test 24: a frame of the motion");
+            contentPaints += paints.paints - before;
+        }
+        std::cout << "W5.15 test 24: " << name << ": the input's frame " << (first.full ? 320u * 400u : first.pixels) << " pixels and " << inputPaints
+                  << " content paint(s); " << frames << " frames of the motion, at most " << mostPixels << " pixels each (the header " << 320u * 40u
+                  << ", with the ring's reach " << 320u * 43u << "), " << outside << " beyond the header" << (ring ? " and its ring" : "") << ", "
+                  << contentPaints << " content paint(s)\n";
+        held = held && frames > 2u && outside == 0u && (ring || contentPaints == 0u);
+    };
+    phase("hover in", false, [&] { static_cast<void>(view.view.DispatchPointer(DxUi::PointerEvent{DxUi::PointerAction::Move, 40.0f, 20.0f})); });
+    phase("hover out", false, [&] { static_cast<void>(view.view.DispatchPointer(DxUi::PointerEvent{DxUi::PointerAction::Leave, 40.0f, 20.0f})); });
+    phase("focus in by Tab", true, [&] { static_cast<void>(view.view.DispatchKey(VK_TAB, true)); });
+    const bool headerFocused = host.GetFocusControl() == expander;
+    phase("focus out by Tab", true, [&] { static_cast<void>(view.view.DispatchKey(VK_TAB, true)); });
+    Check(headerFocused && host.GetFocusControl() == after, "W5.15 test 24: Tab moves the focus onto the header, then past it");
+    Check(held, "W5.15 test 24: a frame of the header's motion repaints the header (with the ring's reach for the ring), the content never in a hover");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderToggleGateOnFx11", &TestExpanderToggleGateOnFx11},
     {L"TestExpanderCollapsedContentCostsNothing", &TestExpanderCollapsedContentCostsNothing},
@@ -1185,6 +1269,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderHeaderMirrorsInRightToLeft", &TestExpanderHeaderMirrorsInRightToLeft},
     {L"TestExpanderSummaryColourInHighContrast", &TestExpanderSummaryColourInHighContrast},
     {L"TestExpanderTitleAndSummaryShareTheRow", &TestExpanderTitleAndSummaryShareTheRow},
+    {L"TestExpanderHeaderMotionRepaintsTheHeaderAlone", &TestExpanderHeaderMotionRepaintsTheHeaderAlone},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

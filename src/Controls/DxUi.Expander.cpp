@@ -15,18 +15,55 @@ namespace DxUi
 {
 namespace
 {
-constexpr float kHeaderPaddingDip = 12.0f;
-constexpr float kChevronBoxDip    = 16.0f;
-constexpr float kIconBoxDip       = 16.0f;
-constexpr float kHeaderGapDip     = 8.0f;
-constexpr float kSummaryMaxShare  = 0.4f; // the summary takes at most this share of the header's text width
-constexpr float kHeaderCornerDip  = kButtonCornerRadiusDip;
+constexpr float kHeaderPaddingDip  = 12.0f;
+constexpr float kChevronBoxDip     = 16.0f;
+constexpr float kIconBoxDip        = 16.0f;
+constexpr float kHeaderGapDip      = 8.0f;
+constexpr float kSummaryMaxShare   = 0.4f; // the summary takes at most this share of the header's text width
+constexpr float kHeaderCornerDip   = kButtonCornerRadiusDip;
+constexpr float kFocusRingReachDip = 3.0f; // PaintFocusRing's outer stroke: 2 DIP out, 2 DIP wide
 
 [[nodiscard]] float RectWidth(const D2D1_RECT_F& rect) noexcept
 {
     return (std::max)(0.0f, rect.right - rect.left);
 }
 } // namespace
+
+void PaintExtentAccess::InvalidateOwnInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept
+{
+    D2D1_RECT_F own{};
+    if (! Detail::PaintRegionsEnabled() || control._host != &host || ! OwnExtent(host, control, own))
+    {
+        Invalidate(host, control);
+        return;
+    }
+    D2D1_RECT_F rect = D2D1::RectF(
+        (std::max)(inkDip.left, own.left), (std::max)(inkDip.top, own.top), (std::min)(inkDip.right, own.right), (std::min)(inkDip.bottom, own.bottom));
+    if (! (rect.right > rect.left) || ! (rect.bottom > rect.top))
+        return;
+    RenderEffectsAccess::Apply(control, false, rect); // W5.3
+    if (! MapToView(host, control._parent, false, rect))
+    {
+        Invalidate(host, control);
+        return;
+    }
+    if (! (rect.right > rect.left) || ! (rect.bottom > rect.top))
+        return;
+    if (! host._paintRegion.full)
+        AddDip(host, rect);
+    host.RequestRegionFrame();
+}
+
+// A change of the header alone (its hover, press or focus ring) repaints the header, with the focus ring's reach when the ring
+// changes (`ring`): never the content below it. Declared: none of these is in the Expander's accessibility record.
+void Expander::InvalidateHeader(ControlHost& host, bool ring) const noexcept
+{
+    D2D1_RECT_F ink = HeaderRect();
+    if (ring)
+        ink = D2D1::RectF(ink.left - kFocusRingReachDip, ink.top - kFocusRingReachDip, ink.right + kFocusRingReachDip, ink.bottom + kFocusRingReachDip);
+    const AttestedInvalidation declared(&host);
+    PaintExtentAccess::InvalidateOwnInk(host, *this, ink);
+}
 
 // The panel's walks (host, flow direction, density, hiding, DPI) visit the logical children: the content while expanded,
 // nothing while collapsed. Every child the walk did not visit (the collapsed content, a child added through the Panel base) is
@@ -580,9 +617,17 @@ bool Expander::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     if (_motion)
     {
-        // A frame of the reveal repaints the content's place too: a hide draws the content below the header's bounds.
-        const auto repaint = [this]() noexcept
+        // A frame of the reveal (its landing included) repaints the content's place too: a hide draws the content below the
+        // header's bounds. A frame in which only the hover or the focus ring moved repaints the header alone.
+        const bool revealMoves = ! _motion->fields[static_cast<size_t>(MotionField::Reveal)].IsAtRest();
+        const bool ringMoves   = ! _motion->fields[static_cast<size_t>(MotionField::Focus)].IsAtRest();
+        const auto repaint     = [this, &host, revealMoves, ringMoves]() noexcept
         {
+            if (! revealMoves && GetHost() == &host)
+            {
+                InvalidateHeader(host, ringMoves);
+                return;
+            }
             AssignAccess::InvalidateFrame(*this);
             if (Control* const content = GetContent())
                 AssignAccess::InvalidateFrame(*content);
@@ -645,7 +690,7 @@ bool Expander::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
         return true;
     _pressed = true;
     host.CaptureMouse(this);
-    Invalidate(host);
+    InvalidateHeader(host, false);
     return true;
 }
 
@@ -655,7 +700,7 @@ bool Expander::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButto
         return false;
     _pressed = false;
     host.ReleaseMouseCapture();
-    Invalidate(host);
+    InvalidateHeader(host, false);
     if (PointInRect(HeaderRect(), point))
         static_cast<void>(RequestExpanded(host, ! _expanded));
     return true;
@@ -664,7 +709,11 @@ bool Expander::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButto
 void Expander::OnCaptureLost(ControlHost& host)
 {
     Panel::OnCaptureLost(host);
-    if (std::exchange(_pressed, false))
+    if (! std::exchange(_pressed, false))
+        return;
+    if (GetHost() == &host)
+        InvalidateHeader(host, false);
+    else
         RequestInvalidate();
 }
 
