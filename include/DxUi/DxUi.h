@@ -7292,6 +7292,10 @@ private:
     [[nodiscard]] GridSortGlyphVisualState ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, float progress) const noexcept;
     // The sort glyph's cross-fade progress as Paint shows it (W5.4: the motion block's field on the host's clock; 1 at rest).
     [[nodiscard]] float GetShownSortGlyphProgress(const ControlHost& host) const noexcept;
+    // W5.4: the loop of the spinners, busy header and indeterminate marquees (curve.loop) as Paint shows it (its phase in
+    // [0, 1); 0 at rest), and its tick: started, stopped and woken as what shows it needs. Returns whether it asks the next frame.
+    [[nodiscard]] float GetShownLoopPhase(const ControlHost& host) const noexcept;
+    bool AdvanceLoop(ControlHost& host, uint64_t nowTickMs, bool shown, bool frames) noexcept;
     [[nodiscard]] std::optional<size_t> ResolveHeaderBusyColumn() const noexcept;
     bool UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
@@ -7545,8 +7549,9 @@ private:
     float _dragThumbOffsetDip = 0.0f;
     bool _headerBusy          = false;
     mutable std::optional<bool> _animatedVisibleCells;
-    // What the last Tick found looping (spinners, busy headers, the sort glyph), stated to the frame schedule (W3.4).
-    bool _motionLooping = false;
+    // W5.4: an indeterminate marquee in view (or one that may be: the answer came from the model, not a whole paint), so the
+    // loop moves every frame; spinners alone step (Grid::AdvanceLoop).
+    mutable bool _marqueeShown = false;
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
     std::wstring _emptyStateText;
@@ -7569,9 +7574,9 @@ private:
     size_t _debugLastHeaderReorderFromDisplayIndex             = 0u;
     size_t _debugLastHeaderReorderRawTargetDisplayIndex        = 0u;
     size_t _debugLastHeaderReorderNormalizedTargetDisplayIndex = 0u;
-    // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, and the scrollbars'
-    // hot strengths (spring.micro), defined in src/Controls/DxUi.Grid.cpp. Allocated by the first change that moves on a host;
-    // released once every field rests.
+    // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, the scrollbars'
+    // hot strengths (spring.micro) and the loop of the spinners and marquees (curve.loop), defined in src/Controls/DxUi.Grid.cpp.
+    // Allocated by the first change that moves on a host; released once every field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

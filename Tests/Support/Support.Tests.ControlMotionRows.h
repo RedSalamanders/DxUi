@@ -109,6 +109,11 @@ struct Row final
     // container) counts allocations a Release build does not: the Grid's cell loan and row style. Its allocation clause is
     // required only where the library adds no proxies (the convention of Embedded.Tests.PerformanceGridDataPaths.h).
     bool paintConstructsStandardContainers = false;
+    // The change starts a loop (curve.loop), which never lands: the row runs RunRow's loop check (its phase is the clock's at
+    // every rate, it stops and is ticked no more once nothing shows it) and has no frozen pictures. A stepped loop (its picture
+    // changes at `loopSteps` instants per loop) is ticked once per step, never on the frames between.
+    bool loops         = false;
+    uint32_t loopSteps = 0u;
 };
 
 template <typename T> [[nodiscard]] T& As(Scene& scene) noexcept
@@ -256,6 +261,71 @@ inline DxUi::Control* MakeCatalogGrid(DxUi::Panel& parent)
     auto* const grid = parent.AddChild<DxUi::Grid>();
     grid->SetModel(&model);
     return grid;
+}
+
+// The loop rows' first frames (W5.4): the paint that shows a spinner or a marquee asks for the tick that starts the loop.
+inline void FramesThatStartTheLoop(Scene& scene);
+
+// The busy header's spinner (the loop in steps): the column's header shows the busy glyph.
+inline void BusyHeader(Scene& scene, bool on)
+{
+    As<DxUi::Grid>(scene).SetHeaderBusy(on);
+    FramesThatStartTheLoop(scene);
+}
+
+// One row whose cell is an indeterminate marquee while the row's change is on (a text cell otherwise).
+class CatalogMarqueeGridModel final : public DxUi::IGridModel
+{
+public:
+    bool marquee = false;
+
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 1u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t /*columnIndex*/) const override
+    {
+        DxUi::GridColumnDesc column;
+        column.id       = L"name";
+        column.title    = L"Name";
+        column.widthDip = 140.0f;
+        return column;
+    }
+    void GetCellData(size_t /*rowIndex*/, size_t /*columnIndex*/, DxUi::GridCellData& outCell) const override
+    {
+        outCell.kind     = marquee ? DxUi::GridCellKind::Marquee : DxUi::GridCellKind::Text;
+        outCell.text     = L"Motion";
+        outCell.progress = 0.0f;
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId == 0u ? std::optional<size_t>(0u) : std::nullopt;
+    }
+};
+
+[[nodiscard]] inline CatalogMarqueeGridModel& CatalogMarqueeModel() noexcept
+{
+    static CatalogMarqueeGridModel model;
+    return model;
+}
+
+inline DxUi::Control* MakeCatalogMarqueeGrid(DxUi::Panel& parent)
+{
+    CatalogMarqueeModel().marquee = false;
+    auto* const grid              = parent.AddChild<DxUi::Grid>();
+    grid->SetModel(&CatalogMarqueeModel());
+    return grid;
+}
+
+inline void IndeterminateMarquee(Scene& scene, bool on)
+{
+    CatalogMarqueeModel().marquee = on;
+    As<DxUi::Grid>(scene).NotifyDataChanged();
+    FramesThatStartTheLoop(scene);
 }
 
 // The sort glyph's cross-fade: the column sorted ascending, then no longer sorted (the glyph fades in, then out).
@@ -645,6 +715,10 @@ constexpr std::array kRows{
     Row{"Tree scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogTree, None, HoverTreeScrollbarThumb, 2u},
     // The Tree's expander chevron turns under spring.control (a 240 ms cubic-bezier(0.55, 0.55, 0, 1) of its own before).
     Row{"Tree expander chevron", MotionToken::SpringControl, MakeCatalogFolderTree, None, ExpandFolder},
+    // The Grid's busy header spinner and its indeterminate marquee loop on curve.loop (2,000 ms; they ran on 120 ms glyph steps
+    // and a 1,400 ms cycle of their own before): the spinner in 16 steps of 125 ms, one tick per step, the marquee every frame.
+    Row{"Grid busy header spinner", MotionToken::CurveLoop, MakeCatalogGrid, None, BusyHeader, 1u, CatalogTheme::Light, 0u, true, true, 16u},
+    Row{"Grid indeterminate marquee", MotionToken::CurveLoop, MakeCatalogMarqueeGrid, None, IndeterminateMarquee, 1u, CatalogTheme::Light, 0u, true, true},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)
@@ -705,6 +779,16 @@ inline void Settle(Scene& scene, uint64_t ms)
     }
 }
 
+// The frame whose paint shows the loop's cells and asks for a tick, then the frame of that tick (which starts the loop).
+inline void FramesThatStartTheLoop(Scene& scene)
+{
+    for (size_t frame = 0u; frame < 2u; ++frame)
+    {
+        scene.clockMs += 16u;
+        Frame(scene, "W5.4 catalog loop start frame");
+    }
+}
+
 inline void SetReducedMotion(Scene& scene, bool reduced)
 {
     scene.port->Controls().SetTheme(MakeCatalogTheme(scene.theme, reduced));
@@ -760,6 +844,96 @@ inline bool RunRow(const Row& row, Scene& scene)
             require(DxUi::Detail::Work().frame.tickCalls == ticks, "lands at once by rule: 0 ticks");
         }
         std::cout << "  " << row.name << ": lands at once by rule\n";
+        DxUi::Detail::InstallMotionProbe(previous);
+        return held;
+    }
+
+#if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
+    constexpr bool kLibraryAddsNoProxies = true;
+#else
+    constexpr bool kLibraryAddsNoProxies = false;
+#endif
+    if (row.loops)
+    {
+        // A loop (W5.4: the ProgressBar sweep's check, TestProgressBarSweepLoop, on a catalog row): one start under curve.loop;
+        // at every frame of each FX11 rate its phase is the clock's alone (the time since its start over the loop, whole loops
+        // dropped); a stepped loop is ticked once per step; its frames allocate nothing; once nothing shows it, it stops, the
+        // control releases its block and is ticked no more; under reduced motion it never starts.
+        const uint64_t loopUs = DxUi::Detail::GetMotionSpec(row.token).durationUs;
+        row.apply(scene, true);
+        Settle(scene, 500u);
+        row.apply(scene, false);
+        Settle(scene, 100u);
+        size_t allocated = 0u;
+        for (const unsigned rate : Fx11::kRates)
+        {
+            probe.Clear();
+            row.apply(scene, true);
+            const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*scene.control);
+            require(probe.CountFor(*scene.control) == row.starts, "the loop makes exactly the row's starts on the control");
+            require(started && started->token == row.token, "under the row's token");
+            require(started && started->scalar, "of an animated scalar");
+            if (! started || ! started->scalar)
+                break;
+            const uint64_t startUs = started->nowUs;
+            const uint64_t startMs = scene.clockMs;
+            const uint64_t ticks   = DxUi::Detail::Work().frame.tickCalls;
+            float worst            = 0.0f;
+            size_t frames          = 0u;
+            // Frames of the rate over 2.1 s, past one whole loop (its wrap included).
+            for (size_t step = 1u; Fx11::FrameTimeMs(rate, step) <= 2'100u; ++step)
+            {
+                scene.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
+                scene.port->BeginCounting();
+                Frame(scene, "W5.4 catalog loop frame");
+                allocated += scene.port->EndCounting();
+                const uint64_t nowUs = DxUi::Detail::AnimationClockUs(scene.port->Controls().GetAnimationTickMs());
+                const float expected = static_cast<float>((nowUs - startUs) % loopUs) / static_cast<float>(loopUs);
+                const float value    = started->scalar ? started->scalar->Sample(nowUs).value : -1.0f;
+                const float phase    = value - std::floor(value);
+                worst                = (std::max)(worst, (std::min)(std::fabs(phase - expected), 1.0f - std::fabs(phase - expected)));
+                ++frames;
+            }
+            const uint64_t ticked = DxUi::Detail::Work().frame.tickCalls - ticks;
+            require(started->scalar && ! started->scalar->IsAtRest(), "the loop keeps running while it shows (it never lands)");
+            require(frames >= 2u, "the loop spans frames");
+            require(worst <= 1e-4f, "every frame's phase is the clock's alone, whatever the rate");
+            // 2.1 s of a loop in `loopSteps` steps crosses at most loopSteps * 2.1 / 2 + 1 step instants.
+            if (row.loopSteps != 0u)
+                require(ticked <= (row.loopSteps * 2'100'000u) / loopUs + 2u, "a stepped loop is ticked once per step, not on the frames between");
+            std::cout << "  " << row.name << " @" << rate << " Hz: " << frames << " frames, " << ticked << " ticks, |phase - clock| <= " << worst << '\n';
+
+            row.apply(scene, false);
+            require(started->scalar == nullptr, "M4: the control releases its motion block once nothing shows the loop");
+            const uint64_t stoppedTicks = DxUi::Detail::Work().frame.tickCalls;
+            for (size_t step = 0u; step < 10u; ++step)
+            {
+                scene.clockMs += 16u;
+                Frame(scene, "W5.4 catalog loop stopped frame");
+            }
+            require(DxUi::Detail::Work().frame.tickCalls == stoppedTicks, "0 ticks once nothing shows the loop");
+            Settle(scene, 100u);
+        }
+        if (row.paintConstructsStandardContainers && ! kLibraryAddsNoProxies)
+            std::cout << "  " << row.name << ": allocation clause not checked here (checked-iterator proxies of the paint's containers), counted " << allocated
+                      << '\n';
+        else
+            require(! scene.port->CountsAllocations() || allocated == 0u, "0 allocations over the loop's frames");
+
+        // Reduced motion: the loop never starts and nothing ticks.
+        SetReducedMotion(scene, true);
+        Settle(scene, 100u);
+        probe.Clear();
+        row.apply(scene, true);
+        require(probe.CountFor(*scene.control) == 0u, "reduced motion: no start");
+        const uint64_t reducedTicks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t step = 0u; step < 10u; ++step)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "W5.4 catalog reduced frame");
+        }
+        require(DxUi::Detail::Work().frame.tickCalls == reducedTicks, "reduced motion: 0 ticks");
+        row.apply(scene, false);
         DxUi::Detail::InstallMotionProbe(previous);
         return held;
     }
@@ -825,11 +999,6 @@ inline bool RunRow(const Row& row, Scene& scene)
         row.apply(scene, false);
         Settle(scene, 1'000u);
     }
-#if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
-    constexpr bool kLibraryAddsNoProxies = true;
-#else
-    constexpr bool kLibraryAddsNoProxies = false;
-#endif
     if (row.paintConstructsStandardContainers && ! kLibraryAddsNoProxies)
         std::cout << "  " << row.name << ": allocation clause not checked here (checked-iterator proxies of the paint's containers), counted " << allocated
                   << '\n';

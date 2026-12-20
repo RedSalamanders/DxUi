@@ -1035,7 +1035,7 @@ inline bool CaptureControlMotion(GraphicsFixture& gpu, const std::filesystem::pa
         for (const Row& row : kRows)
         {
             Row themed = row;
-            if (! RowInTheme(row, theme, themed))
+            if (! RowInTheme(row, theme, themed) || themed.loops) // a loop has no picture after its change
                 continue;
             // A row set to a theme of its own runs in it, once: its folder is that theme's.
             const char* const folder = themed.theme == CatalogTheme::Light ? "light" : themed.theme == CatalogTheme::Dark ? "dark" : "high-contrast";
@@ -1319,8 +1319,9 @@ inline void TestControlMotionCatalog(GraphicsFixture& gpu)
             std::cout << " [" << themeName << "]\n";
             ++runs;
             failed += RunRow(themed, gpu) ? 0u : 1u;
-            // The paint reads each field: its pictures frozen at 0, 0.5 and 1 differ (a row that lands by rule does not move).
-            if (themed.starts > 0u)
+            // The paint reads each field: its pictures frozen at 0, 0.5 and 1 differ (a row that lands by rule does not move). A
+            // loop never lands (it has no picture after the change to compare with): its phase is checked against the clock.
+            if (themed.starts > 0u && ! themed.loops)
                 frozen += FrozenPicturesFollow(themed, gpu) ? 0u : 1u;
         }
     std::cout << "W5.4 control motion catalog: " << kRows.size() << " rows in three themes (" << runs << " runs), " << failed

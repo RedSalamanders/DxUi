@@ -46,10 +46,14 @@ constexpr size_t kCellGlyphRunSpareLimit = 64u;
 constexpr float kHeaderResizeHitDip          = 4.0f;
 constexpr float kHeaderReorderStartDip       = 6.0f;
 constexpr double kVisibleBoundaryEpsilonDip  = 0.001;
-constexpr uint64_t kSpinnerFrameDurationMs   = 120u;
-constexpr uint64_t kMarqueeCycleDurationMs   = 1400u;
 constexpr float kMarqueeBandFraction         = 0.32f;
 constexpr std::wstring_view kSpinnerFrames[] = {L"|", L"/", L"-", L"\\"};
+// W5.4: the spinners and the indeterminate marquees loop on curve.loop (2,000 ms). A spinner steps through it in 16 steps of
+// 125 ms (four turns of its four glyphs); a still loop (reduced motion, a disabled Grid) shows the first glyph and the marquee's
+// band centred, as the ProgressBar's indeterminate segment rests.
+constexpr uint64_t kSpinnerStepsPerLoop  = 16u;
+constexpr float kStillMarqueePhase       = 0.5f;
+constexpr float kSpinnerStepPhaseEpsilon = 1e-4f; // a phase sampled on a step boundary belongs to the step it starts
 // A measured line counts as complete when it fits the text rectangle within this tolerance.
 constexpr float kCellTextLineFitToleranceDip = 0.01f;
 
@@ -635,10 +639,16 @@ enum class CellTextDirection : uint8_t
     return visuals;
 }
 
-[[nodiscard]] std::wstring_view SpinnerFrameForTick(uint64_t tickMs) noexcept
+// The spinner's step at a loop phase in [0, 1), and its glyph.
+[[nodiscard]] uint64_t SpinnerStepForPhase(float phase) noexcept
 {
-    const size_t frameIndex = static_cast<size_t>((tickMs / kSpinnerFrameDurationMs) % std::size(kSpinnerFrames));
-    return kSpinnerFrames[frameIndex];
+    const float steps = std::floor(std::clamp(phase, 0.0f, 1.0f) * static_cast<float>(kSpinnerStepsPerLoop) + kSpinnerStepPhaseEpsilon);
+    return static_cast<uint64_t>(steps) % kSpinnerStepsPerLoop;
+}
+
+[[nodiscard]] std::wstring_view SpinnerFrameForPhase(float phase) noexcept
+{
+    return kSpinnerFrames[SpinnerStepForPhase(phase) % std::size(kSpinnerFrames)];
 }
 
 [[nodiscard]] D2D1_RECT_F ComputeProgressFillRect(const D2D1_RECT_F& trackRect, float progress) noexcept
@@ -647,11 +657,11 @@ enum class CellTextDirection : uint8_t
     return D2D1::RectF(trackRect.left, trackRect.top, trackRect.left + ((trackRect.right - trackRect.left) * clampedProgress), trackRect.bottom);
 }
 
-[[nodiscard]] D2D1_RECT_F ComputeMarqueeFillRect(const D2D1_RECT_F& trackRect, uint64_t tickMs) noexcept
+[[nodiscard]] D2D1_RECT_F ComputeMarqueeFillRect(const D2D1_RECT_F& trackRect, float phase) noexcept
 {
     const float widthDip      = std::max(0.0f, trackRect.right - trackRect.left);
     const float bandWidthDip  = std::max(12.0f, widthDip * kMarqueeBandFraction);
-    const float cyclePosition = static_cast<float>(tickMs % kMarqueeCycleDurationMs) / static_cast<float>(kMarqueeCycleDurationMs);
+    const float cyclePosition = std::clamp(phase, 0.0f, 1.0f);
     const float travelDip     = widthDip + bandWidthDip;
     const float left          = trackRect.left - bandWidthDip + (travelDip * cyclePosition);
     return D2D1::RectF(left, trackRect.top, std::min(trackRect.right, left + bandWidthDip), trackRect.bottom);
@@ -1991,7 +2001,9 @@ void Grid::ReleaseCellTextResources() noexcept
 
 // The Grid's motion (W5.4): the sort glyph's cross-fade progress from `sortFrom` (0) to `sortTo` (1) under spring.micro, a
 // critically damped spring that never passes 1, and each scrollbar's track and thumb hot strengths under spring.micro (a
-// field at rest shows the Grid's _...ScrollbarHotRest instead). The block is released once every field rests.
+// field at rest shows the Grid's _...ScrollbarHotRest instead), and the loop of the spinners, the busy header and the
+// indeterminate marquees: 0 to 1 repeated under curve.loop, running while one of them shows and at rest (phase 0) otherwise.
+// The block is released once every field rests.
 struct Grid::Motion final
 {
     Detail::AnimatedFloat sortGlyph{1.0f, Detail::MotionToken::SpringMicro};
@@ -2001,12 +2013,20 @@ struct Grid::Motion final
     Detail::AnimatedFloat verticalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
     Detail::AnimatedFloat horizontalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
     Detail::AnimatedFloat horizontalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat loop{0.0f, Detail::MotionToken::CurveLoop};
+    uint64_t loopStep = 0u; // the spinner step the last tick of the loop saw (a step that changes repaints)
 
+    // Every field: landing, release and the fold into StateMotion.
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot);
+        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot, loop);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot, loop);
+    }
+    // The fields that land (AdvanceAnimated asks their frames); the loop asks its own wakes (Grid::AdvanceLoop).
+    template <typename Function> decltype(auto) ApplyTransitions(Function&& function)
     {
         return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot);
     }
@@ -2056,8 +2076,8 @@ void Grid::OnHidden() noexcept
     // not painted has no next paint to release the ones it used last, so it returns them all until it is shown again.
     ReleaseCellTextResources();
     CancelRowWant(); // W10.3: a hidden Grid wants no rows; shown again, its next paint asks for them
-    // W5.4: a hidden Grid is not ticked; its motion (the sort glyph, the scrollbars' hot colour) lands, its block goes at the
-    // next tick.
+    // W5.4: a hidden Grid is not ticked; its motion (the sort glyph, the scrollbars' hot colour) lands and its loop stops, its
+    // block goes at the next tick.
     if (_motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     Control::OnHidden();
@@ -2067,8 +2087,8 @@ void Grid::OnHidden() noexcept
 void Grid::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
-    // Nothing keeps moving on a disabled Grid (W5.4): the sort glyph and the scrollbars' hot colour land, and the block goes at
-    // the next tick.
+    // Nothing keeps moving on a disabled Grid (W5.4): the sort glyph and the scrollbars' hot colour land, the loop stops (its
+    // spinners and marquees show their still picture), and the block goes at the next tick.
     if (! enabled && _motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     Detail::ReleaseMotionAtNextTick(*this, _motion);
@@ -5294,6 +5314,7 @@ void Grid::Paint(ControlHost& host) const
         if (wholePaint)
         {
             _animatedVisibleCells = false;
+            _marqueeShown         = false;
         }
         auto* dc = host.GetDeviceContext();
         if (! dc)
@@ -5404,8 +5425,10 @@ void Grid::Paint(ControlHost& host) const
         {
             dc->FillRectangle(headerRect, brush);
         }
-        const bool reducedMotion                     = theme.reducedMotion;
-        const uint64_t animationTickMs               = reducedMotion ? 0u : host.GetAnimationTickMs();
+        // W5.4: the spinners and marquees move with the loop (curve.loop) while motion is allowed (not reduced, the Grid
+        // enabled); otherwise they show their still picture.
+        const bool loopsMove                         = ! Detail::MotionLandsAtOnce(&host, *this);
+        const float loopPhase                        = GetShownLoopPhase(host);
         const float sortGlyphProgress                = GetShownSortGlyphProgress(host); // W5.4: its own wake, no frame request
         bool needsAnimation                          = false;
         const std::optional<size_t> busyHeaderColumn = ResolveHeaderBusyColumn();
@@ -5499,7 +5522,7 @@ void Grid::Paint(ControlHost& host) const
                              GetFlowDirection());
             if (drawBusyGlyph)
             {
-                needsAnimation  = ! reducedMotion;
+                needsAnimation  = loopsMove;
                 float busyLeft  = visibleCellRect.left + 8.0f;
                 float busyRight = visibleCellRect.right - 8.0f;
                 if (IsRightToLeft())
@@ -5510,7 +5533,7 @@ void Grid::Paint(ControlHost& host) const
                                                  ? D2D1::RectF(busyLeft, visibleCellRect.top + 2.0f, busyLeft + 14.0f, visibleCellRect.bottom - 2.0f)
                                                  : D2D1::RectF(busyRight - 14.0f, visibleCellRect.top + 2.0f, busyRight, visibleCellRect.bottom - 2.0f);
                 DrawCenteredText(host,
-                                 SpinnerFrameForTick(animationTickMs),
+                                 SpinnerFrameForPhase(loopsMove ? loopPhase : 0.0f),
                                  busyRect,
                                  FontRole::Header,
                                  headerStyle.busyGlyph,
@@ -5768,12 +5791,12 @@ void Grid::Paint(ControlHost& host) const
                                 cellRect.bottom - 3.0f);
                 if (cellData.kind == GridCellKind::Spinner)
                 {
-                    const bool cellAnimates = ! reducedMotion;
+                    const bool cellAnimates = loopsMove;
                     if (! verifierPaint)
                         _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
                     needsAnimation = needsAnimation || cellAnimates;
                     std::wstring displayText;
-                    const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
+                    const std::wstring_view frame = SpinnerFrameForPhase(loopsMove ? loopPhase : 0.0f);
                     if (cellData.text.empty())
                     {
                         displayText.assign(frame);
@@ -5797,9 +5820,12 @@ void Grid::Paint(ControlHost& host) const
                 }
                 else if (cellData.kind == GridCellKind::Marquee)
                 {
-                    const bool cellAnimates = ! reducedMotion && cellData.progress <= 0.0f;
+                    const bool cellAnimates = loopsMove && cellData.progress <= 0.0f;
                     if (! verifierPaint)
+                    {
                         _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
+                        _marqueeShown         = _marqueeShown || cellAnimates; // a marquee moves every frame (AdvanceLoop)
+                    }
                     needsAnimation              = needsAnimation || cellAnimates;
                     const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
                     if (trackRect.right > trackRect.left && trackRect.bottom > trackRect.top)
@@ -5812,7 +5838,7 @@ void Grid::Paint(ControlHost& host) const
                         }
 
                         D2D1_RECT_F fillRect = (cellData.progress > 0.0f) ? ComputeProgressFillRect(trackRect, cellData.progress)
-                                                                          : ComputeMarqueeFillRect(trackRect, animationTickMs);
+                                                                          : ComputeMarqueeFillRect(trackRect, loopsMove ? loopPhase : kStillMarqueePhase);
                         if (IsRightToLeft())
                         {
                             const float fillWidth = fillRect.right - fillRect.left;
@@ -6084,7 +6110,16 @@ void Grid::Paint(ControlHost& host) const
         // whole paint, which sets the flag afresh, so a region paint can never take an animated cell out of view.
         // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
         // found (spinners, busy header) goes on; the sort glyph moves in the motion block, which asks its own wakes (W5.4).
-        if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))
+        // W5.4: the loop of the spinners and marquees runs in the motion block and asks its own wakes (AdvanceLoop): a loop that
+        // should run and has not started asks for the Tick that starts it.
+        const bool loopShown = needsAnimation || (regionPaint && loopsMove && (_animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value()));
+        if (wholePaint && ! loopShown && _motion && ! _motion->loop.IsAtRest())
+        {
+            // Nothing in view shows the loop any more (the busy header cleared, the cells changed or scrolled away): the next
+            // tick stops it, whatever its next step's deadline.
+            MotionScheduleAccess::RequestOnce(host, *this);
+        }
+        else if (loopShown && (! _motion || _motion->loop.IsAtRest()))
         {
             // Spinners and busy headers loop (W3.4): an unseen Grid asks for no frames; the frame that shows it catches up.
             MotionScheduleAccess::Request(host, *this, kMotionLoop);
@@ -6323,9 +6358,9 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
 
 void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // What the last Tick found looping (spinners, busy headers), the motion block's fields (W5.4: the sort glyph and the
-    // scrollbars' hot colour), and the scroll motion's settle time.
-    loop         = _motionLooping && ! host.GetTheme().reducedMotion;
+    // The motion block's fields (W5.4: the sort glyph and the scrollbars' hot colour, and the loop of the spinners, busy
+    // header and marquees while it runs), and the scroll motion's settle time.
+    loop         = false;
     settleTickMs = 0u;
     if (_motion)
         _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
@@ -6362,42 +6397,100 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent())
             return false;
     }
-    // W5.4: the motion block's fields (the sort glyph, the scrollbars' hot colour) advance in one call, which repaints the Grid
-    // on a frame where one moves and asks their next wake; under reduced motion they land. Once every field rests the block goes.
+    // W5.4: the motion block's transitions (the sort glyph, the scrollbars' hot colour) advance in one call, which repaints the
+    // Grid on a frame where one moves and asks their next wake; under reduced motion they land.
     bool fieldsMoving = false;
     if (_motion)
     {
-        fieldsMoving = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+        fieldsMoving = _motion->ApplyTransitions([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
         if (! guard.IsCurrent())
             return false;
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
-    if (host.GetTheme().reducedMotion)
+    // W5.4: the loop runs while a spinner, the busy header or an indeterminate marquee shows and motion is allowed (not reduced,
+    // the Grid enabled, on its host); the cells in view come from the last whole paint, or from the model when unknown.
+    bool loopShown    = false;
+    bool marqueeShown = false;
+    if (! Detail::MotionLandsAtOnce(GetHost(), *this))
     {
-        return false;
+        const bool known                = _animatedVisibleCells.has_value();
+        const bool animatedVisibleCells = known ? *_animatedVisibleCells : HasAnimatedVisibleCells();
+        if (! guard.IsCurrent())
+        {
+            return false;
+        }
+        _animatedVisibleCells = animatedVisibleCells;
+        if (! known)
+            _marqueeShown = animatedVisibleCells; // which kind is not known: frames, until a whole paint tells
+        const bool headerBusy = ResolveHeaderBusyColumn().has_value();
+        if (! guard.IsCurrent())
+        {
+            return false;
+        }
+        loopShown    = headerBusy || animatedVisibleCells;
+        marqueeShown = animatedVisibleCells && _marqueeShown;
     }
+    const bool loopFrames = AdvanceLoop(host, nowTickMs, loopShown, marqueeShown);
+    if (! guard.IsCurrent())
+        return false;
+    // Once every field rests the block goes.
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return scrollMoving || fieldsMoving || loopFrames;
+}
 
-    const bool animatedVisibleCells = _animatedVisibleCells.has_value() ? *_animatedVisibleCells : HasAnimatedVisibleCells();
-    if (! guard.IsCurrent())
+bool Grid::AdvanceLoop(ControlHost& host, uint64_t nowTickMs, bool shown, bool frames) noexcept
+{
+    // W5.4: the loop of the spinners, the busy header and the indeterminate marquees is one animated scalar under curve.loop, 0
+    // to 1 repeated on the host's clock from the instant it starts. Nothing shows it: it stops, at rest (the next start begins
+    // at phase 0). A marquee in view moves every frame: the Grid repaints and asks the next frame. Spinners alone change only
+    // at their steps: the Grid repaints when the step changes and asks one tick at the next step, never a frame between.
+    const bool running = _motion && ! _motion->loop.IsAtRest();
+    if (! shown)
     {
+        if (running)
+            static_cast<void>(Detail::MoveAnimated(*this, _motion->loop, 0.0f, Detail::MotionToken::CurveLoop, true, Affects::None));
         return false;
     }
-    _animatedVisibleCells = animatedVisibleCells;
-    const bool headerBusy = ResolveHeaderBusyColumn().has_value();
-    if (! guard.IsCurrent())
+    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+    Motion& motion       = EnsureMotion();
+    if (! running || motion.loop.StartsAfter(nowUs))
     {
-        return false;
+        // Started here, in a Tick, with no wake of its own (this Tick asks it below) and no repaint (phase 0 is the picture of a
+        // loop at rest). A clock that went back behind its start starts it again.
+        motion.loop.Snap(0.0f);
+        motion.loop.Retarget(1.0f, Detail::MotionToken::CurveLoop, nowUs, Detail::HostMotionPolicy(host));
+        Detail::NoteMotion(*this, &motion.loop, &motion.loop, Detail::MotionToken::CurveLoop, nowUs, motion.loop.IsAtRest(), Detail::MotionFieldKind::Scalar);
+        motion.loopStep = 0u;
+        if (motion.loop.IsAtRest())
+            return false;
     }
-    const bool ticking   = headerBusy || animatedVisibleCells;
-    const bool needsTick = ticking || scrollMoving || fieldsMoving;
-    // Spinners and busy headers loop (StateMotion, W3.4).
-    _motionLooping = headerBusy || animatedVisibleCells;
-    // Spinners and busy headers paint from the tick time.
-    if (ticking)
+    static_cast<void>(motion.loop.Advance(nowUs, Detail::HostMotionPolicy(host)));
+    if (frames)
     {
         Invalidate(host);
+        return true;
     }
-    return needsTick;
+    const uint64_t stepUs    = (std::max)(uint64_t{1u}, uint64_t{Detail::GetMotionSpec(Detail::MotionToken::CurveLoop).durationUs} / kSpinnerStepsPerLoop);
+    const uint64_t startUs   = motion.loop.Motion().StartUs();
+    const uint64_t elapsedUs = nowUs > startUs ? nowUs - startUs : 0u;
+    const uint64_t step      = elapsedUs / stepUs;
+    const uint64_t dueUs     = startUs + (step + 1u) * stepUs;
+    MotionScheduleAccess::RequestAt(host, *this, (dueUs + 999u) / 1'000u, true, 0u);
+    // The repaint last: an embedded host's invalidation can run the application's code.
+    if (step % kSpinnerStepsPerLoop != motion.loopStep)
+    {
+        motion.loopStep = step % kSpinnerStepsPerLoop;
+        Invalidate(host);
+    }
+    return false;
+}
+
+float Grid::GetShownLoopPhase(const ControlHost& host) const noexcept
+{
+    // The loop's phase on the host's clock (W5.4), whole loops dropped; 0 at rest.
+    if (! _motion || _motion->loop.IsAtRest())
+        return 0.0f;
+    const float value = Detail::ShownValue(&host, _motion->loop);
+    return value - std::floor(value);
 }
 
 bool Grid::HasAnimatedVisibleCells() const

@@ -6494,7 +6494,12 @@ public:
         rowsRead.insert(row);
         if (onGetCellData)
             onGetCellData(row);
-        if (spinners && column == 0u)
+        if (column == 0u && (spinnerRow == row || marqueeRow == row))
+        {
+            cell.kind = spinnerRow == row ? DxUi::GridCellKind::Spinner : DxUi::GridCellKind::Marquee;
+            cell.text = L"busy"; // a marquee keeps progress 0: indeterminate
+        }
+        else if (spinners && column == 0u)
             cell.kind = DxUi::GridCellKind::Spinner;
         else if (column == 2u)
         {
@@ -6560,9 +6565,11 @@ public:
     bool gone              = false;   // the test marked the model destroyed: RequestRows then counts into *lateRequests
     uint64_t* lateRequests = nullptr; // outlives the fixture, so a call during its teardown is seen
     bool spinners          = false;   // column 0 of every row is a spinner (W10.3 slice 2)
-    bool tooltips          = false;   // every text cell has an explicit tooltip
-    size_t columnCount     = 3u;      // columns past the third are text columns (the slice 1b measurement has six)
-    float columnWidthDip   = 150.0f;  // the width of the text columns
+    std::optional<size_t> spinnerRow; // W5.4: column 0 of this row alone is a spinner
+    std::optional<size_t> marqueeRow; // W5.4: column 0 of this row alone is an indeterminate marquee
+    bool tooltips        = false;     // every text cell has an explicit tooltip
+    size_t columnCount   = 3u;        // columns past the third are text columns (the slice 1b measurement has six)
+    float columnWidthDip = 150.0f;    // the width of the text columns
 
 private:
     std::vector<DxUi::ModelRowState> _states;
@@ -6987,16 +6994,20 @@ void TestGridPlaceholdersWaitForTheGrace()
         Require(work.Delta().lists.gridPlaceholderCells > 0u, "rows scrolled in later show their bars at once");
     }
 
-    // A Grid that already ticks every frame (a busy header) keeps doing so: the grace deadline does not replace it.
+    // A Grid whose busy header spins keeps its spinner's wakes: the grace deadline does not replace them. W5.4: the spinner
+    // loops on curve.loop in steps of 125 ms and asks one tick per step (it asked every frame before): the frame after the paint
+    // starts its loop, and the first frame past 125 ms from that start (frame 9, before the grace ends at 150 ms) is its next step.
     PendingGridWindow busy(100u);
     busy.grid->SetHeaderBusy(true);
     busy.Paint();
-    for (uint64_t frame = 1u; frame <= 3u; ++frame)
+    for (uint64_t frame = 1u; frame <= 9u; ++frame)
     {
         const DxUi::Detail::WorkCounterScope work;
         busy.At(1'000u + frame * 16u);
         static_cast<void>(busy.window.Host().DebugAnimationTickForTest(busy.nowMs));
-        Require(work.Delta().frame.tickCalls >= 1u, std::format("the busy Grid is ticked at frame {} of the grace", frame).c_str());
+        const bool ticked = work.Delta().frame.tickCalls >= 1u;
+        if (frame == 1u || frame == 9u)
+            Require(ticked, std::format("the busy Grid is ticked at frame {} of the grace (its spinner's loop starts, then steps)", frame).c_str());
     }
 }
 
@@ -8882,6 +8893,128 @@ void TestGridFailedRowsCostNothingPerFrame()
     Require(! ScheduledDeadline(host).has_value(), "and still asks for no tick");
 }
 
+// --- W5.4, slice two: a cell's spinner and indeterminate marquee loop on curve.loop through the motion core.
+
+// What one second of driven clock asks of the host: the ticks the frame schedule asked for (every frame or a deadline), the
+// deadlines, and the repaints those ticks made (the window's update rectangle after each tick, in device pixels).
+struct GridLoopSecond final
+{
+    size_t ticks      = 0u;
+    size_t frameWakes = 0u;
+    size_t repaints   = 0u;
+    uint64_t pixels   = 0u;
+    std::vector<uint64_t> deadlines;
+};
+GridLoopSecond DriveGridLoopSecond(PendingGridWindow& fixture)
+{
+    auto& host         = fixture.window.Host();
+    const HWND hwnd    = fixture.window.Hwnd();
+    const uint64_t end = fixture.nowMs + 1'000u;
+    GridLoopSecond second;
+    while (second.ticks < 1'000u)
+    {
+        const auto wake = host.DebugGetFrameScheduleWakeForTest();
+        if (wake.kind == 0u)
+            break;
+        const uint64_t next = wake.kind == 1u ? fixture.nowMs + 16u : (std::max)(wake.dueTickMs, fixture.nowMs);
+        if (next > end)
+            break;
+        if (wake.kind == 1u)
+            ++second.frameWakes;
+        else
+            second.deadlines.push_back(next);
+        fixture.At(next);
+        static_cast<void>(host.DebugAnimationTickForTest(next));
+        ++second.ticks;
+        RECT update{};
+        if (GetUpdateRect(hwnd, &update, FALSE))
+        {
+            ++second.repaints;
+            second.pixels += static_cast<uint64_t>(update.right - update.left) * static_cast<uint64_t>(update.bottom - update.top);
+        }
+        ValidateRect(hwnd, nullptr);
+        fixture.Paint();
+        ValidateRect(hwnd, nullptr);
+    }
+    return second;
+}
+
+// Ticks whatever the schedule asks next (once), then reports whether it waits for nothing.
+bool GridScheduleGoesQuiet(PendingGridWindow& fixture)
+{
+    auto& host = fixture.window.Host();
+    if (const auto wake = host.DebugGetFrameScheduleWakeForTest(); wake.kind != 0u)
+    {
+        const uint64_t next = wake.kind == 1u ? fixture.nowMs + 16u : (std::max)(wake.dueTickMs, fixture.nowMs);
+        fixture.At(next);
+        static_cast<void>(host.DebugAnimationTickForTest(next));
+        fixture.Paint();
+    }
+    return host.DebugGetFrameScheduleWakeForTest().kind == 0u;
+}
+
+// A Grid with one spinner cell in view: after the frame that starts its loop, it asks one tick per step of the spinner
+// (curve.loop's 2,000 ms in 16 steps of 125 ms, four turns of its four glyphs) and no frame between two steps, and each step
+// repaints. Scrolled out of view, or hidden, it asks nothing more. An indeterminate marquee asks every frame while it shows.
+// The numbers of one second are printed for the plan (frames asked, pixels repainted).
+void TestGridSpinnerAsksOneTickPerStep()
+{
+    PendingGridWindow fixture(100u);
+    fixture.model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    fixture.model.spinnerRow = 1u;
+    auto& host               = fixture.window.Host();
+    const float scale        = host.GetDpi() / 96.0f;
+    const auto gridPixels    = static_cast<uint64_t>(std::lround(400.0f * scale) * std::lround(200.0f * scale));
+    fixture.Paint();
+    ValidateRect(fixture.window.Hwnd(), nullptr);
+    const GridLoopSecond spinner = DriveGridLoopSecond(fixture);
+    std::cout << std::format("    [W5.4] one spinner cell in view, one second: {} ticks ({} every-frame wakes, {} deadlines), {} repaints, {} pixels "
+                             "invalidated (the Grid is {} pixels)\n",
+                             spinner.ticks,
+                             spinner.frameWakes,
+                             spinner.deadlines.size(),
+                             spinner.repaints,
+                             spinner.pixels,
+                             gridPixels);
+    Require(spinner.frameWakes <= 1u,
+            std::format("past the frame that starts its loop the spinner asks no frame ({} every-frame wakes)", spinner.frameWakes).c_str());
+    Require(spinner.deadlines.size() >= 7u, std::format("the spinner asks a tick per step ({} in one second)", spinner.deadlines.size()).c_str());
+    for (size_t index = 1u; index < spinner.deadlines.size(); ++index)
+        Require(spinner.deadlines[index] - spinner.deadlines[index - 1u] == 125u,
+                std::format("steps are 125 ms apart ({} ms, then {} ms)", spinner.deadlines[index - 1u], spinner.deadlines[index]).c_str());
+    Require(spinner.repaints == spinner.deadlines.size(),
+            std::format("each step repaints once ({} repaints, {} steps)", spinner.repaints, spinner.deadlines.size()).c_str());
+
+    // Scrolled out of view: the tick that sees it stops the loop, then nothing is asked.
+    fixture.grid->DebugSetVerticalScrollOffset(24.0 * 60.0);
+    fixture.Paint();
+    Require(GridScheduleGoesQuiet(fixture), "a Grid whose spinner cell scrolled out of view asks no frame and no deadline");
+    // Back in view, then hidden.
+    fixture.grid->DebugSetVerticalScrollOffset(0.0);
+    fixture.Paint();
+    static_cast<void>(DriveGridLoopSecond(fixture));
+    fixture.grid->SetVisible(false);
+    Require(GridScheduleGoesQuiet(fixture), "a hidden Grid's spinner asks no frame and no deadline");
+
+    PendingGridWindow marquee(100u);
+    marquee.model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    marquee.model.marqueeRow = 1u;
+    marquee.Paint();
+    ValidateRect(marquee.window.Hwnd(), nullptr);
+    const GridLoopSecond band = DriveGridLoopSecond(marquee);
+    std::cout << std::format("    [W5.4] one indeterminate marquee cell in view, one second: {} ticks ({} every-frame wakes, {} deadlines), {} repaints, "
+                             "{} pixels invalidated\n",
+                             band.ticks,
+                             band.frameWakes,
+                             band.deadlines.size(),
+                             band.repaints,
+                             band.pixels);
+    Require(band.frameWakes >= 50u && band.repaints >= 50u, "an indeterminate marquee asks and repaints every frame while it shows");
+    marquee.grid->DebugSetVerticalScrollOffset(24.0 * 60.0);
+    marquee.Paint();
+    Require(GridScheduleGoesQuiet(marquee), "a Grid whose marquee cell scrolled out of view asks no frame and no deadline");
+}
+
 void RunGridTests()
 {
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -8918,6 +9051,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridPlaceholderPulseStaysInPhase);
     DXUI_RUN_TEST(TestGridPlaceholderPulseInAnUnseenWindow);
     DXUI_RUN_TEST(TestGridPlaceholderPulseCostIsMeasured);
+    DXUI_RUN_TEST(TestGridSpinnerAsksOneTickPerStep);
     DXUI_RUN_TEST(TestGridGesturesContinueWhenACallbackChangesAnotherControl);
     DXUI_RUN_TEST(TestGridClickSurvivesAFocusHandlerThatChangesAnotherControl);
     DXUI_RUN_TEST(TestGridRightClickMenuFollowsThePressedRow);

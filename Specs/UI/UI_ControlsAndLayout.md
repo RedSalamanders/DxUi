@@ -403,6 +403,20 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     paint, without a host, disabled or hidden, the chevron shows its state at once (one landing) and asks for no tick; a
     refused toggle lands its chevron where the model puts it. The rows' expand and collapse glide is unchanged ("Tree
     expansion and collapse motion").
+  - `Grid` spinners (a `Spinner` cell, the busy header's glyph) and indeterminate marquees (a `Marquee` cell with no
+    progress): `curve.loop`, rows of the catalog itself ("Grid busy header spinner", "Grid indeterminate marquee"). One
+    loop in the `Grid`'s motion block, 0 to 1 repeated on the host's clock from the tick that starts it, serves every one
+    of them; it runs while the last whole paint (or, when no paint has told, the model) shows one, and it stops, at rest,
+    when none shows, when the `Grid` is hidden, disabled or leaves its host, or under reduced motion. A spinner steps
+    through its four glyphs in 16 steps of 125 ms per loop (it showed a glyph for 120 ms of the host's absolute clock
+    before); a marquee band crosses its track once per loop, linearly, in 2,000 ms (1,400 ms before), and its phase starts
+    at 0 with the loop instead of from the host's absolute clock. While spinners alone show, the `Grid` is ticked once per
+    step, at its deadline, and repaints when the glyph changes; it asks for no frame between steps (it asked for every
+    frame before). A marquee in view repaints the `Grid` every frame, as before. Both repaint the whole `Grid` (the cells
+    that show them are not tracked); the placeholder pulse of rows not ready ("Rows not ready") is unchanged. A still
+    loop shows its still picture, as the `ProgressBar`'s indeterminate segment rests: a spinner its first glyph and a
+    marquee its band centred on its track (under reduced motion the band was not drawn before). The rows' allocation
+    clause is checked in Release only, as the sort glyph's.
 - The `MenuBar` item highlight (W5.4, third slice): `spring.micro`, rows of the catalog ("MenuBar item hover", "MenuBar
   item press", "MenuBar open item"). The highlighted item is the pressed one, else the selected one (the item whose menu
   is open, or the keyboard's item), else the hovered one, as before. Its look moves between its resting looks (none, the

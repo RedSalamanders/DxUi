@@ -114,20 +114,6 @@
       "reason": "kept public member: a read-only probe; returns the thumb's press look (0 to 1) as the last Tick showed it from the thumb field, the target at rest; drives nothing"
     },
     {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "kSpinnerFrameDurationMs",
-      "identifier": "kSpinnerFrameDurationMs",
-      "kind": "T",
-      "reason": "later slice: Grid spinner (curve.loop, steps)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "kMarqueeCycleDurationMs",
-      "identifier": "kMarqueeCycleDurationMs",
-      "kind": "T",
-      "reason": "later slice: Grid marquee (curve.loop)"
-    },
-    {
       "file": "src/Controls/DxUi.Menu.cpp",
       "symbol": "kCascadeHoverDelayMs",
       "identifier": "kCascadeHoverDelayMs",

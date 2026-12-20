@@ -2505,6 +2505,7 @@ __declspec(noinline) inline void TestGridHoverCountsBetweenPixels(GraphicsFixtur
 // the spinner's, one cell after the other.
 __declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(GraphicsFixture& gpu)
 {
+    constexpr uint64_t kSpinnerStepMs = 125u; // a spinner step: curve.loop's 2,000 ms in 16 steps (W5.4)
     const RegionsSwitch regions(true);
     const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
     DxUi::Detail::SetPaintRegionVerificationForTest(false);
@@ -2534,8 +2535,12 @@ __declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(Graphi
     };
     // The control: a tick and its frame with no hover before them (the flag is known from the whole paint). What the frame asks of
     // the model is whatever the spinner's animation repaints; a tick that also had to find the answer asks more than that.
-    model.cellCalls = 0u;
+    // W5.4: the spinner loops on curve.loop and repaints once per step of 125 ms (it repainted every frame before): the first
+    // tick starts its loop, and each later tick comes a whole step later, so it repaints the spinner once.
     scene.Advance(16u);
+    Frame(scene);
+    model.cellCalls = 0u;
+    scene.Advance(kSpinnerStepMs);
     Frame(scene);
     const size_t baseline = model.cellCalls;
     Check(baseline != 0u, "a tick of the motion loop repaints the spinner's cells (the control asks the model)");
@@ -2546,8 +2551,8 @@ __declspec(noinline) inline void TestGridHoverKeepsTheAnimatedCellsAnswer(Graphi
         moveTo(row);
         const std::optional<bool> answer = grid->DebugGetPaintBookkeeping().animatedVisibleCells;
         model.cellCalls                  = 0u;
-        scene.Advance(16u);
-        Frame(scene); // the tick of the motion loop, then the spinner's repaint
+        scene.Advance(kSpinnerStepMs);
+        Frame(scene); // the tick of the spinner's next step, then the spinner's repaint
         std::cout << "  hover onto row " << row << ": animated cells answer " << (answer ? (*answer ? "true" : "false") : "unknown")
                   << ", the next tick and frame asked " << model.cellCalls << " cells (" << baseline << " with no hover before it, " << columns
                   << " columns)\n";

@@ -1304,19 +1304,25 @@ void TestPanelTickPropagatesAnimatedGrid()
     ThemePalette theme  = host.GetTheme();
     theme.reducedMotion = false;
     host.SetTheme(theme);
-    Panel root;
+    // W5.4: the Grid's loop runs on its own host, and only an indeterminate marquee asks every frame (a spinner asks a tick per
+    // step): the Grid is attached and shows a marquee.
+    auto ownedRoot = std::make_unique<Panel>();
+    Panel& root    = *ownedRoot;
     root.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
 
     auto* grid = root.AddChild<Grid>();
     grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
 
     GridCellData cellData;
-    cellData.kind = GridCellKind::Spinner;
-    cellData.text = L"Loading";
+    cellData.kind     = GridCellKind::Marquee;
+    cellData.text     = L"Loading";
+    cellData.progress = 0.0f;
     SingleCellGridModel model(std::move(cellData));
     grid->SetModel(&model);
+    host.SetRoot(std::move(ownedRoot));
 
     Require(root.Tick(host, 0u), "panel tick propagates animated grid state");
+    host.SetRoot(nullptr); // before the model it reads goes
 }
 
 void TestGridTickReturnsFalseForTextOnlyCells()
@@ -1348,7 +1354,10 @@ void TestGridTickReturnsTrueForHeaderBusyIndicator()
     ThemePalette theme  = host.GetTheme();
     theme.reducedMotion = false;
     host.SetTheme(theme);
-    Grid grid;
+    // W5.4: the busy header's spinner loops on its own host under curve.loop in 16 steps of 125 ms: its tick asks the host for
+    // one tick at its next step and no frame (it asked every frame before).
+    auto owned = std::make_unique<Grid>();
+    Grid& grid = *owned;
     grid.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
 
     GridCellData cellData;
@@ -1357,8 +1366,14 @@ void TestGridTickReturnsTrueForHeaderBusyIndicator()
     SingleCellGridModel model(std::move(cellData));
     grid.SetModel(&model);
     grid.SetHeaderBusy(true);
+    host.SetRoot(std::move(owned));
+    host.DebugSetAnimationClockForTest(1'000u);
 
-    Require(grid.Tick(host, 0u), "header busy indicator requests animation ticks");
+    Require(! grid.Tick(host, 1'000u), "header busy indicator asks no frame between its steps");
+    const auto wake = host.DebugGetFrameScheduleWakeForTest();
+    Require(wake.kind == 2u && wake.dueTickMs == 1'125u, "header busy indicator requests an animation tick at its next spinner step");
+    host.DebugSetAnimationClockForTest(std::nullopt);
+    host.SetRoot(nullptr); // before the model it reads goes
 }
 
 void TestGridTickReturnsTrueForSortGlyphTransition()
@@ -1690,7 +1705,9 @@ void TestGridTickReturnsTrueForIndeterminateMarquee()
     ThemePalette theme  = host.GetTheme();
     theme.reducedMotion = false;
     host.SetTheme(theme);
-    Grid grid;
+    // W5.4: the marquee's loop runs on the Grid's own host: the Grid is attached, in a Panel root (a root takes the host's size).
+    auto owned = std::make_unique<Panel>();
+    Grid& grid = *owned->AddChild<Grid>();
     grid.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
 
     GridCellData cellData;
@@ -1699,8 +1716,10 @@ void TestGridTickReturnsTrueForIndeterminateMarquee()
     cellData.progress = 0.0f;
     SingleCellGridModel model(std::move(cellData));
     grid.SetModel(&model);
+    host.SetRoot(std::move(owned));
 
     Require(grid.Tick(host, 0u), "indeterminate marquee grid requests animation ticks");
+    host.SetRoot(nullptr); // before the model it reads goes
 }
 
 void TestGridTickReturnsFalseForDeterminateProgress()
