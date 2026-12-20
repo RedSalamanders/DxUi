@@ -279,10 +279,37 @@ source file do not run at the same time.
       - [ ] A second worker finishes it (launched on 19 December 2026): the fixture, the five tests looked at
         again, one new test (after a blur the schedule empties when the look lands, and the timeline starts
         anew then), the proof not yet run, the commit. Then the `ComboBox` field and the `TagPicker` frame.
-    - [ ] Slice three, second group: a worker is on the tooltip's show and hide (`curve.fade`; the state, the
-      delays and the accessibility events keep their instants, only the picture fades), then on the `MenuBar`
-      item highlight (`spring.micro`) (launched on 19 December 2026). The popups are not in it. The suite
-      `Menu` takes the focus and is owed for the `MenuBar` (with the developer's agreement).
+    - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
+      accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
+      (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
+      - [ ] The tooltip's fade is NOT built: the worker found that it cannot be made in the tooltip's own
+        code and wrote none. Read by that worker, not yet checked by the conductor: a host paints its tooltip
+        layer only while it has a tooltip and ticks it only when the show or hide deadline is due, and a
+        frame that layer asks for is dropped, since it has no host of its own; a fade out must go on painting
+        after the hide, when the layer already answers hidden; a layer placed in a control tree is hidden at
+        once by the hide (a hidden child is neither painted nor ticked), and delaying that would move the
+        instants of hit testing, layout and UI Automation; such a layer's paint extent has no bound while it
+        holds a text, so each frame of a fade would repaint the whole view. What a fade needs: the two hosts
+        paint their layer while its picture shows and tick it while it moves
+        (`src/Controls/DxUi.WindowHost.cpp`, `src/Rendering/Embedded.cpp`), and a layer in a tree repaints
+        its rectangle as a region. A next worker takes it with those files.
+      - [ ] The `MenuBar` item highlight is on this branch since 20 December 2026 (`9bd5b367c`). The
+        highlighted item is the one it was (the pressed one, else the selected one, else the hovered one); its
+        look fades in on the item it reaches and out of the item it leaves, and its tint moves between the
+        header's hover and pressed fills, under `spring.micro`; the text colour does not move. Three
+        progresses serve the whole bar in a block held only while one moves: a highlight that leaves an item
+        while another still fades out replaces that one, so at most two items are drawn in between (by
+        construction; no test sweeps the bar). The bar keeps 16 bytes more at rest (computed from its
+        members, not measured). Rows "MenuBar item hover", "MenuBar item press" and "MenuBar open item".
+        The worker's runs, on its base: the catalog in Debug, in Release and with the sanitizer (52 rows, 154
+        runs, 0 failed; the three rows seen failing with the highlight made to snap), and the suites
+        `Animation`, `Accessibility`, `Control`, `NewControls`, `EditorControls` and `Rendering` whole in
+        Debug. It did not commit, because the suite `Embedded` failed in `TestRoundTrips`: that test fails on
+        this branch without the change (see "Checks owed across items"). The conductor read the change,
+        committed it and renamed its fragment for what it holds.
+        - [ ] Not done: the conductor's runs on this branch; the window-host catalog in Release and with the
+          sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar` (with the
+          developer's agreement).
     - [ ] Slice three, third group: a worker is on the `Tree` row hover (launched on 19 December 2026). First
       a change of the hovered row repaints its two rows alone, as the `Grid` does (read in the code: it
       repaints the whole `Tree` today, so a fade would repaint the whole control at every frame). Then the
@@ -541,10 +568,36 @@ source file do not run at the same time.
 
     Corrected on 18 December 2026: this plan first asked to compare the two ways with each other, which says
     nothing about the cause (part 1 had measured them identical for a stroke). Widening the device-scale paint to
-    `ScrollPanel` content is NOT decided: the developer wants numbers first. A worker is measuring them
-    (launched on 20 December 2026), today's library against a prototype that is not committed: whether the
-    content is rigid while it scrolls by whole device pixels at 125, 150 and 175%, whether the pictures at rest
-    change, what a scroll frame costs, and what changes for an application's own paint code.
+    `ScrollPanel` content is NOT decided: the developer wanted numbers first. Measured by a worker on 20
+    December 2026 (`ec3b1ce81`; receipt `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel/`):
+    today's library against a prototype that is not committed (the drawn offset rounded to whole device pixels
+    and pushed through the device-scale paint), in Release, on WARP and on the RTX 5080 for the embedded host and
+    on WARP for the window host. The conductor compared the report's first table with the logs of the receipt and
+    corrected the hours it gave; it did not run the measurement again.
+    - While it scrolls: with the offset set to each whole device pixel from 0 to 130, the content differs from
+      itself moved at 87 to 130 of the 131 offsets at 125, 150 and 175% today (at most 12,289 to 24,548 pixels in
+      a frame: the text lands one device row off against its box) and at none at 100%. With the prototype what is
+      left is the `Toggle`'s stroke (3 to 7 pixels), 2 pixels of the `TabControl` and colour emoji by at most 4
+      levels; on the RTX 5080 nothing at 150 and 175%, and one emoji pixel by one level at 125%.
+    - At rest: the wheel's rests (a notch is 40 DIP: 50, 60 and 70 device pixels) are whole device pixels, and
+      there today's picture and the prototype's are the same but for emoji levels. A thumb drag and every frame
+      of the scroll spring land between pixels: there the prototype moves all the text onto its row, and the
+      whole content by up to half a pixel (the rounding), at 100% too. Of the gallery's 20 pictures of its one
+      `ScrollPanel` tile, the 10 at 125 and 175% change.
+    - Cost: none to see. The median frame is 1.6 to 3.8 ms both ways, a run makes 48,090 allocations both ways,
+      and the work counters move by less than 0.1% at 125, 150 and 175%.
+    - Application paint code: the three cases the upgrade guide names for a translated ancestor (a bitmap sized
+      from the context's DPI, a line snapped with the host's DPI times the world's scale, the world replaced by
+      its translation) would draw wrongly in every `ScrollPanel` scrolled away from 0 at 125, 150 and 175%, by
+      720 to 13,716 pixels per control; a control that follows the rule draws the same pixels. Today they draw
+      rightly in a `ScrollPanel`.
+    - Read and not measured: the overlay pass, hit testing and the anchors of popups and of UI Automation must
+      take the rounded offset too; a compositor layer is refused under the device-scale paint, so a promoted
+      control in scrolled content would fall back to the main surface (`W5.9`).
+    - Not measured: the AMD Radeon, the window host on a hardware adapter, 200%, the prototype in Debug, with the
+      sanitizer or under the frame verifier. A report-only test, `TestEmbeddedScrollPanelRigidScroll`, keeps
+      today's figures: it asserts the rigidity at 100% only, and adds about 25 s to the suite `Embedded`.
+    - [ ] The decision is the developer's (asked on 20 December 2026): widen, or keep as it is.
   - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
     reading): a test comment said the
     two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
@@ -873,6 +926,18 @@ source file do not run at the same time.
   3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
   (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
   at once and pass alone: a pixel difference that depends on load is not explained.
+- [ ] `TestRoundTrips` (suite `Embedded`, `Tests/Embedded/Embedded.Tests.BorrowedScheduler.h`) fails on this
+  machine in Debug since 19 December 2026: the largest paste an editor takes (243,423 characters) makes one
+  scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the rest
+  of the build"). Seen three times of three: by a worker on 19 December at 23:21 and again on 20 December after
+  the reboot, and in the conductor's round on this branch (`df6b0e7c8`, 20 December). The test's file and the
+  editor's sources are those of `main` (`c1235ddbb`), which this branch merged on 19 December. The `main`
+  commit `73f4a9d27` (18 December 2026) raised the document's limit from 65,536 to 262,144 units, so the test's
+  paste grew; its printed text still names the old limit. Two workers reported the suite passing whole in Debug
+  on the merged code that same day, so the result may depend on the machine's load. The suite stops at its first
+  failing test: the tests registered after this one did not run in those three runs. A worker is looking at it
+  on `main` (launched on 20 December 2026): whether it fails there, and whether the owner's first slice is
+  bounded by a count or by the clock.
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
