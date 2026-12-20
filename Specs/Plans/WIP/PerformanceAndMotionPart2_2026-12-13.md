@@ -2151,7 +2151,7 @@ source file do not run at the same time.
         leaves out the focus rule for a header that cannot take the focus.
     - [x] A third worker corrected these on 20 December 2026 (`b65c92fdb`, `1131bbec6`, `0b2f3777b`, then the
       setter commit above), each defect shown first by a test that fails where one could be written. The
-      conductor's choices, the first to confirm by the developer:
+      conductor's choices, the first confirmed by the developer on 20 December 2026 (below):
       - The overlap: a collapse moves only in a parent whose layout transition is on; elsewhere it lands at
         once (the content is hidden at the toggle). An expand moves everywhere. One limit stays and is
         written in the texts: when a panel further up does not glide either, what lies below that panel
@@ -2199,8 +2199,9 @@ source file do not run at the same time.
         allocations of one hover on the header (no test counts them); the input's own frame, which the
         host still repaints wider than the header (52,160 pixels for a hover, the whole view for a focus
         change: the host's whole-control hover change and focus change, listed with W5.4).
-      - [ ] Put to the developer on 20 December 2026, not answered: whether a collapse lands at once in a
-        panel whose layout transition is off (built so), or keeps its fade there.
+      - [x] Decided by the developer on 20 December 2026 ("Yes, land at once"): a collapse lands at once
+        in a panel that does not glide its children, as built; it keeps its motion only where the direct
+        parent glides. A collapse that keeps its fade everywhere is not taken.
     - [ ] Found on the way, older than this plan: `Button`, `Toggle`, `Checkbox` and `RadioButton` act on
       Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on a focused one acts
       and also opens the window menu. The developer asked on 20 December 2026 to correct it in this work
