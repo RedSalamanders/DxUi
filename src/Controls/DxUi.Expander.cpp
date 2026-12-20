@@ -241,7 +241,8 @@ bool Expander::IsExpanded() const noexcept
 
 void Expander::SetCallerAcknowledged(bool acknowledged) noexcept
 {
-    _callerAcknowledged = acknowledged;
+    // Read only by RequestExpanded: nothing paints, measures, hits or describes it.
+    Assign(_callerAcknowledged, acknowledged, Affects::None);
 }
 
 bool Expander::IsCallerAcknowledged() const noexcept

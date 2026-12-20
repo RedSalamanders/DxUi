@@ -68,6 +68,7 @@ $script:AllowList = [ordered]@{
     'FormField::SetValidation'                 = 'state and text on its Label part, which assigns; equality-guarded, returns S_FALSE'
     # Transitions and deadlines: these schedule work and answer whether anything changed.
     'Button::SetDisclosureExpanded'            = 'the first call snaps, later ones start the rotation and raise the expand/collapse event; equality-guarded'
+    'Expander::SetExpanded'                    = 'moves focus out of a collapsing content before the state is stored (application code may toggle it there), then starts the reveal, shows or hides the content and raises the expand/collapse event; equality-guarded'
     'TooltipLayer::SetTooltip'                 = 'cancels pending show and hide deadlines; returns whether anything changed'
     'TooltipLayer::SetTooltipDelayed'          = 'schedules the show deadline; returns whether anything changed'
     # The rich text editor: document and presentation options rebuild semantic layout through its own revisions.
