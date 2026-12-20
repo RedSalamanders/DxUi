@@ -334,8 +334,12 @@ source file do not run at the same time.
           during its first frames. That is the change, not a fault of it. Corrected in the test the same
           day: it runs in High Contrast, where the focus look lands at once, and asks the same of the
           caret. Not run yet with the correction.
-        - [ ] Not done: the conductor's runs in Release; the suite `NativeTextInput`, which takes the
-          focus (with the developer's agreement).
+          In Release, the same round: the suites `TextField`, `EditorControls`, `Tree`, `Animation` and
+          `Rendering` pass whole (the catalog: 57 rows in three themes, 169 runs, 0 failed); `Embedded`
+          stops at the same test.
+        - [ ] Not done: `Embedded` whole with the corrected test, in Debug and in Release (the conductor's
+          round is running); the suite `NativeTextInput`, which takes the focus (with the developer's
+          agreement).
       - [ ] The `ComboBox` field (hover, pressed or open, focus; each variant): a worker is on it since 20
         December 2026. It lists first every test that focuses, hovers or opens a `ComboBox` and then asserts
         on ticks, repaints or the schedule, and runs each by name: a suite that stops at an earlier failure
@@ -394,7 +398,11 @@ source file do not run at the same time.
       - The worker's runs: the test in Debug, in Release and with the sanitizer; every suite but `Embedded`
         whole in Debug (`Embedded` stops at the paste test; its groups `--test-paint-regions` and
         `--test-caret-flip-regions`, run alone, passed).
-      - [ ] Not done: the conductor's runs on this branch.
+      - [x] The conductor's runs (`f1e91bd6c`, 20 December 2026): the suite `Tree` whole in Debug and in
+        Release; the test itself ran inside the suite `Embedded` in both builds, before the test that stops
+        it, and its lines read in both logs: 50,400 pixels for a change from one row to another, 25,200 to
+        or from no row, 37,800 with a row half out of view, in the light and the dark theme; 921,600 (the
+        whole view) when the pointer enters or leaves the `Tree`, the point left open below.
       - [ ] Open, found by the worker: when the pointer enters or leaves the `Tree` as a control, the host's
         own hover change (`PaintExtentAccess::AddHoverChange`) still repaints the whole `Tree`. Removing it
         is a change of the host, for every control, not of the `Tree`.
@@ -1059,17 +1067,19 @@ source file do not run at the same time.
   - [ ] Not done: the suite `Embedded` whole on the merged tip, in Debug and in Release (the conductor's next
     round). Until it passes whole, the tests after the borrowed scheduler's group count as proven only where
     an entry names a run of their own group.
-    - The conductor's round of 20 December 2026 (`f1e91bd6c`, Debug): `Embedded` passes both paste tests and
-      stops later, at `TestTickDirtying` (see the `TextField` under `W5.4`; corrected in the test). The tests
-      registered after that one have still not run on the merged tip.
+    - The conductor's round of 20 December 2026 (`f1e91bd6c`, Debug and Release): `Embedded` passes both paste
+      tests and stops later, at `TestTickDirtying` (see the `TextField` under `W5.4`; corrected in the test).
+      The tests registered after that one have still not run on the merged tip. The next round, with the
+      corrected test, is running.
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
   ("failed underline rollback is fatal"); the child before it, `layout-effect-rollback`, ended in 1.1 s. A
   worker's run of the suite the same day, before `main` was merged, passed. This branch does not change the
   rich text layout; the merge of `main` does (`src/Controls/DxUi.RichTextLayout.cpp` and others, not read for
-  this). Not explained: the load, or a fault that came with `main`. Owed: the suite again with less running,
-  and on `main` itself if it fails again.
+  this). In Release, in the same round, the suite passed and that child ended in 0.4 s. Not explained: the
+  load, or a fault that came with `main`. Owed: the suite again in Debug (in the round that is running), and
+  on `main` itself if it fails again.
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
