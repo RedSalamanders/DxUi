@@ -207,7 +207,7 @@ Diagnostic children may emit bounded raw stack addresses on unexpected
 termination; ordinary suites and canonical benchmarks keep their normal path.
 
 Semantic source-format indexing is prepared once with the immutable semantic
-document, sharing its 65,536-unit admission. UIA collection queries do not parse,
+document, sharing its 262,144-unit admission. UIA collection queries do not parse,
 create layouts or mutate the document. Every observed C++ allocation in semantic
 child/header collection construction must either use a checked nonthrowing refusal returning E_OUTOFMEMORY
 with its documented retry/state guarantee, or enter the host fatal path. A caught bad_alloc is not a checked
@@ -216,8 +216,8 @@ payloads keep bounds/font strings out of unrelated control records. Preparing
 snapshot rectangles is separate from allocation-free composition and from the
 existing warm caret/visible-range query budget.
 
-Semantic coordinate preparation admits at most 65,536 source units, 131,072
-display units and 65,536 display spans. Primary source intervals are disjoint;
+Semantic coordinate preparation admits at most 262,144 source units, 524,288
+display units and 262,144 display spans. Primary source intervals are disjoint;
 building their caret indexes visits each owned source unit once plus shared
 edges, rather than once per repeated display occurrence. Sorting primary indices
 and resolving repeat ownership are bounded preparation work, not composition.
@@ -225,9 +225,11 @@ Coordinate/atomic-boundary queries allocate nothing. Fragment queries return
 owned vectors and may allocate; they belong to preparation/input/accessibility
 work, never Composite. Range returns use explicit fallible copies/prvalue elision
 so MSVC Debug iterator-proxy allocation cannot terminate in a noexcept move.
-The simultaneous maximum source/display/span fixture must retain at most eight
-MiB of C++ storage and release it completely. This is a map-only bound, excluding
-parser, geometry, histories, driver and GPU storage. Observe and inject every
+The repeated-span fixture with 65,536 source units, 131,072 display units and
+65,536 spans must retain at most 8 MiB of C++ storage. The same shape at all three
+current admission limits must retain at most 13 MiB. Both fixtures must release
+their storage completely. These are map-only bounds, excluding parser, geometry,
+histories, driver and GPU storage. Observe and inject every
 allocation in map creation, both fragment directions and atomic source edit
 staging; failures must leave held maps and complete Document state unchanged.
 The source transaction materializes its enclosing changed interval once and

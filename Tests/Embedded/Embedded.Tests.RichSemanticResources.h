@@ -494,40 +494,47 @@ static void TestRichSemanticFailureAndStorageBudgets()
         }
     });
     Check(queryRequests == 0u && checksum > 0u, "semantic scalar coordinate queries allocate nothing");
-    const std::wstring maximum(Document::MaximumUnits, L'x');
-    const std::wstring doubled(SourceDisplayMap::MaximumDisplayUnits, L'x');
-    std::vector<DisplaySpan> maximumSpans(0u);
-    maximumSpans.reserve(SourceDisplayMap::MaximumSpans);
-    // 32K source-backed two-unit spans followed by exact repeated occurrences:
-    // simultaneously exercises both maximum display and maximum span admission.
-    for (size_t occurrence = 0u; occurrence < 2u; ++occurrence)
-        for (size_t offset = 0u; offset < maximum.size(); offset += 2u)
-            maximumSpans.push_back({{offset, offset + 2u},
-                                    {occurrence * maximum.size() + offset, occurrence * maximum.size() + offset + 2u},
-                                    DisplaySpanKind::Source,
-                                    occurrence == 0u});
-    ptrdiff_t retained = 0, released = 0;
+    std::cout << "rich semantic map measuredRequests=" << swept << " coordinateQueryAllocations=" << queryRequests << '\n';
+    constexpr size_t budgetFixtureUnits = 65'536u;
+    for (const size_t sourceUnits : {budgetFixtureUnits, Document::MaximumUnits})
     {
-        const auto previousCounting = countLiveBytes;
-        const auto previousBytes    = liveBytes;
-        const auto restore          = wil::scope_exit([=] noexcept
+        const std::wstring source(sourceUnits, L'x');
+        const std::wstring display(sourceUnits * 2u, L'x');
+        std::vector<DisplaySpan> repeatedSpans(0u);
+        repeatedSpans.reserve(sourceUnits);
+        // Two-unit primary spans and their exact repetitions reach both map limits at maximum source length.
+        for (size_t occurrence = 0u; occurrence < 2u; ++occurrence)
+            for (size_t offset = 0u; offset < sourceUnits; offset += 2u)
+                repeatedSpans.push_back({{offset, offset + 2u},
+                                         {occurrence * sourceUnits + offset, occurrence * sourceUnits + offset + 2u},
+                                         DisplaySpanKind::Source,
+                                         occurrence == 0u});
+        if (sourceUnits == Document::MaximumUnits)
+            Check(display.size() == SourceDisplayMap::MaximumDisplayUnits && repeatedSpans.size() == SourceDisplayMap::MaximumSpans,
+                  "the maximum semantic map fixture reaches both admission limits");
+        ptrdiff_t retained = 0, released = 0;
         {
-            countLiveBytes = previousCounting;
-            liveBytes      = previousBytes;
-        });
-        countLiveBytes              = true;
-        liveBytes                   = 0;
-        {
-            const auto maximumMap = SourceDisplayMap::Build(maximum, doubled, maximumSpans);
-            retained              = liveBytes;
-            Check(maximumMap->ToDisplay(maximum.size()) == maximum.size() && maximumMap->ToSource(doubled.size()) == maximum.size(),
-                  "maximum repetitions retain primary and reverse end coordinates");
+            const auto previousCounting = countLiveBytes;
+            const auto previousBytes    = liveBytes;
+            const auto restore          = wil::scope_exit([=] noexcept
+            {
+                countLiveBytes = previousCounting;
+                liveBytes      = previousBytes;
+            });
+            countLiveBytes              = true;
+            liveBytes                   = 0;
+            {
+                const auto repeatedMap = SourceDisplayMap::Build(source, display, repeatedSpans);
+                retained               = liveBytes;
+                Check(repeatedMap->ToDisplay(sourceUnits) == sourceUnits && repeatedMap->ToSource(display.size()) == sourceUnits,
+                      "repetitions retain primary and reverse end coordinates");
+            }
+            released       = liveBytes;
+            countLiveBytes = false;
         }
-        released       = liveBytes;
-        countLiveBytes = false;
+        std::cout << "rich semantic map storage sourceUnits=" << sourceUnits << " displayUnits=" << display.size() << " spans=" << repeatedSpans.size()
+                  << " retainedCppBytes=" << retained << " releasedDelta=" << released << '\n';
+        const ptrdiff_t budget = (sourceUnits == budgetFixtureUnits ? 8 : 13) * 1024 * 1024;
+        Check(retained > 0 && retained <= budget && released == 0, "semantic map stays within its fixture budget and releases all owned C++ storage");
     }
-    Check(retained > 0 && retained <= 8 * 1024 * 1024 && released == 0, "maximum semantic map stays within eight MiB and releases all owned C++ storage");
-    std::cout << "rich semantic map measuredRequests=" << swept << " coordinateQueryAllocations=" << queryRequests << " maximumSourceUnits=" << maximum.size()
-              << " maximumDisplayUnits=" << doubled.size() << " spans=" << maximumSpans.size() << " retainedCppBytes=" << retained
-              << " releasedDelta=" << released << '\n';
 }
