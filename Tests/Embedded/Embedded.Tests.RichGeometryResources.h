@@ -330,11 +330,13 @@ static void TestRichDocumentGeometryMaximumStorageBudget()
     options.widthDip = 321.25f;
     for (size_t kind = 0u; kind < 3u; ++kind)
     {
+        // The fixed unique-line fixture uses one BMP character for each distinct line and stays below the surrogate range.
+        const size_t sourceUnits = kind == 2u ? 65'536u : Document::MaximumUnits;
         std::wstring seed;
         if (kind < 2u)
-            seed.assign(Document::MaximumUnits, kind ? L'a' : L'\n');
+            seed.assign(sourceUnits, kind ? L'a' : L'\n');
         else
-            for (size_t line = 0u; line < Document::MaximumUnits / 2u; ++line)
+            for (size_t line = 0u; line < sourceUnits / 2u; ++line)
             {
                 seed.push_back(static_cast<wchar_t>(0x1000u + line));
                 seed.push_back(L'\n');
@@ -362,10 +364,10 @@ static void TestRichDocumentGeometryMaximumStorageBudget()
             released       = liveBytes;
             countLiveBytes = false;
         }
-        std::cout << "rich geometry maximum kind=" << kind << " sourceUnits=65536 chunks=" << chunks << " retainedCppBytes=" << retained
+        std::cout << "rich geometry storage kind=" << kind << " sourceUnits=" << sourceUnits << " chunks=" << chunks << " retainedCppBytes=" << retained
                   << " releasedDelta=" << released << '\n';
         Check(chunks > 0u && chunks <= 128u && retained >= 0 && retained <= 24 * 1024 * 1024 && released == 0,
-              "maximum source bounds published geometry to 128 chunks and tracked C++ storage to 24 MiB, releasing every tracked byte");
+              "large source fixtures bound published geometry to 128 chunks and tracked C++ storage to 24 MiB, releasing every tracked byte");
     }
     // DirectWrite's own private heaps are outside this executable's C++ hooks;
     // the COM graph count is bounded independently, not reported as heap bytes.

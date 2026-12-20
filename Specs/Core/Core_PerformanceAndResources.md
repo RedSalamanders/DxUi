@@ -1866,9 +1866,9 @@ PreparedProjection must reuse immutable unchanged outer line blocks and avoid
 whole-source flattening during tracked edits. Its source/display prefix rebuild
 is linear in bounded physical-line count. Four complete mapping sweeps over the
 512-line fixture, including unchanged preparation, must request zero C++ bytes.
-The 1,024-line / 512-edit projection+source/history fixture retains at most 4 MiB;
-the 65,536-newline and 32,768-unique-line maximum-source fixtures each retain at
-most 16 MiB. Every fixture releases its tracked delta to zero. Share adjacent
+The 1,024-line / 512-edit projection+source/history fixture retains at most 4 MiB.
+The 65,536-newline, 32,768-unique-line, and maximum-source newline fixtures each
+retain at most 16 MiB. Every fixture releases its tracked delta to zero. Share adjacent
 equal line payloads. Exercise the changed preparation's genuine checked refusal
 seams and prove their documented prior-state preservation and permitted retry; exercise unexpected C++
 allocation failures in isolated fatal children. Measure
@@ -2878,8 +2878,9 @@ No per-control worker or
 periodic timer follows from reference DLL recalculation code.
 
 The 1,024-line/512-edit source/history/geometry fixture is bounded by 8 MiB retained
-and 16 MiB replacement-peak C++ storage. Maximum-source geometry fixtures are
-bounded by 24 MiB and 128 layouts. All tracked deltas must release to zero; these
+and 16 MiB replacement-peak C++ storage. The maximum-source newline and single-line
+geometry fixtures and the 32,768-unique-line fixture are each bounded by 24 MiB and
+128 layouts. All tracked deltas must release to zero. These
 limits exclude SDK-private heaps and do not establish whole-process acceptance.
 One raster image decode holds no duplicate encoded buffer and at most the encoded
 plus decoded size of tracked C++ storage, plus one decoded-size buffer only for a
