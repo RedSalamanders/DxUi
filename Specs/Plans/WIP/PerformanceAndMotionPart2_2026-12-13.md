@@ -633,7 +633,7 @@ source file do not run at the same time.
         - Decided by the conductor for the `Grid`, whose paint asks the model: a fade frame asks the cells
           of the fading rows it repaints, as any repaint does; the pointer move asks no cell more than
           before; a row that is pending, unresolved or whose read fails shows its state at once and is
-          never read for the fade. Put to the developer on 20 December 2026 (below).
+          never read for the fade. Accepted by the developer on 20 December 2026 (below).
         - The cost, from the worker's kept log (4 columns, 1280x720): a hover change from one row to the
           next repainted 50,720 pixels and asked 8 cells in one frame; it now does that and then, over 15
           frames at 60 Hz, repaints 760,800 pixels and asks 120 cells more (at most 8 in a frame,
@@ -653,9 +653,11 @@ source file do not run at the same time.
         - Checked by the conductor: the library change, read whole; the worker's kept logs (the figures
           above); format, documentation, plan anchors, motion core, changelog and retained cache registry
           on the merged tip.
-        - [ ] Put to the developer on 20 December 2026, not answered: whether the fade may ask the model
-          again at each of its frames (the conductor's choice, built), or the `Grid`'s hover stays
-          instant, or the fade keeps what the row drew (bytes for each fading row).
+        - [x] Decided by the developer on 20 December 2026 ("Yes, accept"): the fade may ask the model
+          again at each of its frames, as built. The two other ways put to the developer are not taken:
+          a hover that stays instant, and a fade that keeps what the row drew. The conductor's reading,
+          to tell the developer: the same holds for the fade of the `Grid`'s selection highlight, whose
+          frames repaint their rows in the same way.
         - [ ] Not done: the conductor's own runs on the merged tip (the round after the one running); the
           suites that hover a `Grid` row and were not run by name (`GridMultilineRendering`,
           `GridVirtualRows`, `ScrollFeel`); the frozen pictures in the gallery.
