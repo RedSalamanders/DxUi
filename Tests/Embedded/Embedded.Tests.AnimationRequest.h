@@ -278,7 +278,8 @@ inline void TestTooltipMarkWakesTheApplication()
         {DxUi::PointerAction::Move, (metrics.cellRect.left + metrics.cellRect.right) * 0.5f, (metrics.cellRect.top + metrics.cellRect.bottom) * 0.5f}));
     Check(host.HasTooltip() && host.GetTooltipText() == L"First row help", "the hovered Grid cell shows its tooltip");
     Hr(view.Prepare(320u, 200u), "prepare after the hover");
-    for (size_t turn = 0u; turn < 8u && AnimationRequested(view.GetAnimationRequest()); ++turn)
+    // The show fades the tooltip in under curve.fade (W5.4, 140 ms): its frames end within these turns.
+    for (size_t turn = 0u; turn < 16u && AnimationRequested(view.GetAnimationRequest()); ++turn)
         static_cast<void>(view.AdvanceAnimation(now += 16u));
     Hr(view.Prepare(320u, 200u), "prepare before the row change");
     const DxUi::EmbeddedAnimationRequest before = view.GetAnimationRequest();
@@ -360,6 +361,15 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
     field->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
     Hr(view.Prepare(320u, 200u), "prepare the caret field");
     static_cast<void>(view.AdvanceAnimation(1'001u));
+    // A show or a hide fades the tooltip's picture under curve.fade (W5.4, 140 ms): 16 ms frames from `from` until it lands,
+    // then the deadlines alone are requested. Returns the last frame's time.
+    const auto landFade = [&view](uint64_t from)
+    {
+        for (int frame = 0; frame < 64 && view.GetAnimationRequest().kind == Kind::Continuous; ++frame)
+            static_cast<void>(view.AdvanceAnimation(from += 16u));
+        Check(view.GetAnimationRequest().kind != Kind::Continuous, "the tooltip's fade lands");
+        return from;
+    };
 
     // A tooltip waiting to show across a pause (zero size for an hour of application time).
     Check(host.SetTooltipDelayed(L"Pause", D2D1::Point2F(20.0f, 20.0f)), "a tooltip waits to show");
@@ -378,6 +388,7 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
         static_cast<void>(view.AdvanceAnimation(now += 300u));
         Check(host.HasTooltip() && pause.Delta().frame.tooltipDeadlineTicks == 1u, "the show fires once, on time");
     }
+    static_cast<void>(landFade(now)); // within the 2 s below
     Check(IsDeadlineAt(view.GetAnimationRequest(), now + 5'000u), "the hide is 5 s after the show");
 
     // The shown tooltip's hide across a hidden period: held, with its remaining time on the view's timeline.
@@ -396,6 +407,7 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
         static_cast<void>(view.AdvanceAnimation(now += 3'000u));
         Check(! host.HasTooltip() && hidden.Delta().frame.tooltipDeadlineTicks == 1u, "the hide fires once, on time");
     }
+    now = landFade(now);
     Check(view.GetAnimationRequest().kind == Kind::None, "nothing is left");
 
     // A tooltip waiting to show across a hidden period is dropped, as on the native host: its pointer is not known on show.
@@ -414,11 +426,15 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
     {
         const WorkCounterScope jump;
         now += 3u * kHourMs;
-        Check(IsDeadlineAt(view.AdvanceAnimation(now), now + 5'000u), "after a three-hour jump the hide is still 5 s away");
+        static_cast<void>(view.AdvanceAnimation(now));
         Check(host.HasTooltip() && jump.Delta().frame.tooltipDeadlineTicks == 1u, "the show fires once, not lost, and the hide not with it");
     }
+    const uint64_t landed = landFade(now);
+    Check(IsDeadlineAt(view.GetAnimationRequest(), now + 5'000u), "after a three-hour jump the hide is still 5 s away");
+    now = landed;
     host.DebugSetTooltipHoverTimeForTest(std::nullopt);
     static_cast<void>(host.ClearTooltip());
+    now = landFade(now);
     // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): the focus below
     // asks for the caret's deadlines alone, from the instant of the focus, which this test times.
     DxUi::ThemePalette theme = host.GetTheme();

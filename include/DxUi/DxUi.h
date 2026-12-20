@@ -6405,6 +6405,7 @@ private:
 class TooltipLayer final : public Control
 {
 public:
+    TooltipLayer() = default;
     bool SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip);
     bool Inspect(std::wstring text, const D2D1_POINT_2F& originDip);
     [[nodiscard]] bool IsInspecting() const noexcept;
@@ -6443,12 +6444,45 @@ private:
     // deadline at a time: the show of a pending tooltip or the hide of a shown one. The host that owns the layer reads it
     // from here; it is never stored anywhere else, so a deadline whose waiting mode has ended no longer exists.
     friend class ControlHost;
+    friend class EmbeddedHost; // its paint pass draws the layer while its picture shows (HasPicture)
     struct PendingDeadline final
     {
         bool show          = false; // the show of a pending tooltip; false: the hide of a shown one
         uint64_t dueTickMs = 0u;
     };
     [[nodiscard]] std::optional<PendingDeadline> GetPendingDeadline() const noexcept;
+    // The picture's fade (W5.4; Specs/UI/UI_ControlsAndLayout.md, "The tooltip's fade"): the host's own layer alone fades what it
+    // draws in at a show and out at a hide, under curve.fade, while its state changes at once. A layer placed in a control tree
+    // has no owner and shows and hides at once. The block exists only while a fade moves: it holds the opacity and, for a fade
+    // out, the picture the hide took from the state (its text and its layout cache), released when the fade lands.
+    explicit TooltipLayer(ControlHost& owner) noexcept : _fadeOwner(&owner)
+    {
+    }
+    struct Fade;
+    struct FadeDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Fade* fade) const noexcept;
+    };
+    // Whether the fade animates now: the owner's motion policy allows it and the owner presents frames.
+    [[nodiscard]] bool FadeAnimates() const noexcept;
+    // A hide of the shown text: keeps the picture for the fade out when the fade animates; returns whether it did.
+    bool KeepLeavingPicture() noexcept;
+    // The picture follows the state (HasTooltip) from the opacity it shows: a start under curve.fade, or a landing.
+    void FollowPicture(bool land = false) noexcept;
+    // Lands a moving fade at its target and releases the block (a hidden or detached owner, a DPI change).
+    void LandFade() noexcept;
+    [[nodiscard]] bool IsFading() const noexcept;
+    // Whether anything is drawn: the state shows, or a fade out still draws the picture it kept.
+    [[nodiscard]] bool HasPicture() const noexcept;
+    // The drawn opacity at the host's clock (sampled for paint).
+    [[nodiscard]] float PictureOpacity(const ControlHost& host) const noexcept;
+    // A fade out's kept layout and the length of its text (retained-resource statistics); null otherwise.
+    [[nodiscard]] IDWriteTextLayout* LeavingLayout(size_t& textLength) const noexcept;
+    // The rectangle the picture draws in (DIPs of the view); empty when nothing is drawn.
+    [[nodiscard]] D2D1_RECT_F PictureBoundsDip(const ControlHost& host) const noexcept;
+    // One frame of a moving fade at `nowTickMs`, which lands it at its end: returns the rectangle the frame repaints (the
+    // picture's, the same before and after it), which the host adds to its paint region.
+    [[nodiscard]] D2D1_RECT_F AdvanceFade(ControlHost& host, uint64_t nowTickMs) noexcept;
     void InvalidateLayoutCache() noexcept;
     [[nodiscard]] bool EnsureLayoutCache(const ControlHost& host) const noexcept;
     [[nodiscard]] D2D1_RECT_F ComputeBoundsDip(const ControlHost& host) const noexcept;
@@ -6472,9 +6506,12 @@ private:
     mutable LayoutCache _layoutCache{};
     mutable float _scrollOffsetDip = 0.0f;
     Mode _mode                     = Mode::Hidden;
+    bool _pictureShown             = false; // the picture at rest: shown (opacity 1) or not; read while no fade moves
     UINT _dismissGestureUpMessage  = 0u;
     float _inspectionDragY         = 0.0f;
     uint64_t _deadlineTickMs       = 0u;
+    ControlHost* _fadeOwner        = nullptr;
+    std::unique_ptr<Fade, FadeDeleter> _fade;
 };
 #pragma warning(pop)
 
@@ -9910,7 +9947,7 @@ private:
     std::optional<PendingNativeTextInputPaintMetric> _pendingNativeTextInputPaintMetric;
 
     std::unique_ptr<Control> _root;
-    TooltipLayer _tooltipLayer;
+    TooltipLayer _tooltipLayer{*this};
     uint64_t _tooltipInspectionRevision                         = 0u;
     bool _releasingTooltipDismissCapture                        = false;
     mutable uint64_t _debugInvalidateCount                      = 0u;

@@ -15314,6 +15314,136 @@ bool ScrollPanel::Tick(ControlHost& host, uint64_t nowTickMs)
     return Panel::Tick(host, nowTickMs);
 }
 
+// The picture's fade (W5.4; Specs/UI/UI_ControlsAndLayout.md, "The tooltip's fade"): held only while it moves.
+struct TooltipLayer::Fade final
+{
+    Detail::MotionValue opacity{0.0f, Detail::MotionToken::CurveFade};
+    // A fade out: the picture the hide took from the state (its text, its layout and place, its inspection scroll), drawn until
+    // the fade lands and released then, as a hide released it before. Empty for a fade in.
+    std::wstring text;
+    LayoutCache picture{};
+    float scrollOffsetDip = 0.0f;
+    bool leaving          = false;
+};
+
+void TooltipLayer::FadeDeleter::operator()(Fade* fade) const noexcept
+{
+    delete fade;
+}
+
+bool TooltipLayer::FadeAnimates() const noexcept
+{
+    // A host that presents no frame (hidden, minimized, its presentation off, not attached) shows no fade: it lands.
+    return _fadeOwner && Detail::HostMotionPolicy(*_fadeOwner).ShouldAnimate() && ! HostPresentsNoFrame(*_fadeOwner);
+}
+
+bool TooltipLayer::KeepLeavingPicture() noexcept
+{
+    // An inspection's end (Escape, F1, a press outside it) is not faded: the dismissal shows what lies below at once.
+    if (! _fadeOwner || _text.empty() || ! IsVisible() || IsInspecting() || ! FadeAnimates())
+        return false;
+    static_cast<void>(EnsureLayoutCache(*_fadeOwner)); // the layout its last paint made (a tooltip never painted: made now)
+    if (Detail::EnsureMotionBlock(_fade))
+        _fade->opacity = Detail::MotionValue{_pictureShown ? 1.0f : 0.0f, Detail::MotionToken::CurveFade};
+    _fade->text = std::move(_text);
+    _text.clear();
+    _fade->picture         = std::move(_layoutCache);
+    _layoutCache           = {};
+    _fade->scrollOffsetDip = _scrollOffsetDip;
+    _fade->leaving         = true;
+    return true;
+}
+
+void TooltipLayer::FollowPicture(bool land) noexcept
+{
+    if (! _fadeOwner)
+        return;
+    const bool shown = HasTooltip();
+    if (shown && _fade && _fade->leaving)
+    {
+        // A show while a fade out draws: the new picture replaces the kept one at once, at the opacity shown (no cross-fade).
+        _fade->text    = {};
+        _fade->picture = {};
+        _fade->leaving = false;
+    }
+    const float target = shown ? 1.0f : 0.0f;
+    if (! _fade && _pictureShown == shown)
+        return; // at rest where the state is: a new text or place while shown is drawn at once
+    const bool animates = ! land && FadeAnimates();
+    if (_fade && _fade->opacity.Target() == target && animates)
+        return; // already moving there
+    const uint64_t nowUs = Detail::AnimationClockUs(_fadeOwner->GetAnimationTickMs());
+    _pictureShown        = shown;
+    if (! animates)
+    {
+        // Reduced motion, a host that presents no frame, an inspection's end: the picture shows or goes at once, as before.
+        LandFade();
+        Detail::NoteMotion(*this, nullptr, nullptr, Detail::MotionToken::CurveFade, nowUs, true, Detail::MotionFieldKind::Value);
+        return;
+    }
+    // From the opacity shown: a block made now starts where the picture rests.
+    if (Detail::EnsureMotionBlock(_fade))
+        _fade->opacity = Detail::MotionValue{shown ? 0.0f : 1.0f, Detail::MotionToken::CurveFade};
+    _fade->opacity.Retarget(target, nowUs, Detail::HostMotionPolicy(*_fadeOwner));
+    const bool atRest = _fade->opacity.IsAtRest();
+    Detail::NoteMotion(*this, &_fade->opacity, nullptr, Detail::MotionToken::CurveFade, nowUs, atRest, Detail::MotionFieldKind::Value);
+    if (atRest)
+        LandFade(); // a change undone at the instant it was made: nothing moves
+}
+
+void TooltipLayer::LandFade() noexcept
+{
+    if (! _fade)
+        return;
+    Detail::ForgetMotion(*this);
+    _fade.reset(); // a fade out's picture (its text and its layout) goes with the block
+    _pictureShown = HasTooltip();
+}
+
+bool TooltipLayer::IsFading() const noexcept
+{
+    return _fade != nullptr;
+}
+
+bool TooltipLayer::HasPicture() const noexcept
+{
+    return HasTooltip() || (_fade && _fade->leaving);
+}
+
+float TooltipLayer::PictureOpacity(const ControlHost& host) const noexcept
+{
+    if (! _fade)
+        return HasTooltip() ? 1.0f : 0.0f;
+    const float value = Detail::SampleMotionForPaint(_fade->opacity, Detail::AnimationClockUs(host.GetAnimationTickMs())).value;
+    return std::clamp(value, 0.0f, 1.0f);
+}
+
+IDWriteTextLayout* TooltipLayer::LeavingLayout(size_t& textLength) const noexcept
+{
+    textLength = _fade && _fade->leaving ? _fade->text.size() : 0u;
+    return _fade && _fade->leaving ? _fade->picture.layout.get() : nullptr;
+}
+
+D2D1_RECT_F TooltipLayer::PictureBoundsDip(const ControlHost& host) const noexcept
+{
+    if (_fade && _fade->leaving)
+        return _fade->picture.bounds;
+    if (HasTooltip())
+        return ComputeBoundsDip(host);
+    return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+D2D1_RECT_F TooltipLayer::AdvanceFade(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! _fade)
+        return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    // The rectangle drawn before and after this frame: the same one, as nothing but the opacity moves.
+    const D2D1_RECT_F bounds = PictureBoundsDip(host);
+    if (! _fade->opacity.Advance(Detail::AnimationClockUs(nowTickMs), Detail::HostMotionPolicy(host)))
+        LandFade();
+    return bounds;
+}
+
 bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
 {
     if (IsInspecting())
@@ -15334,6 +15464,8 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     const std::weak_ptr<int> life = GetLifetimeToken();
     if (drawnChanges && treeHost)
         PaintExtentAccess::AddToRegion(*treeHost, *this, false);
+    if (! nextVisible)
+        static_cast<void>(KeepLeavingPicture()); // the host's own layer: the hide fades the picture out
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
@@ -15342,6 +15474,7 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     InvalidateLayoutCache();
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(nextVisible);
+    FollowPicture();
     if (life.expired() || GetHost() != treeHost)
         return true;
     if (drawnChanges)
@@ -15537,6 +15670,7 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
         // The tooltip it showed goes now, before its text does: while it has text its reach is unbounded (see SetTooltip).
         if (treeHost)
             PaintExtentAccess::AddToRegion(*treeHost, *this, false);
+        static_cast<void>(KeepLeavingPicture()); // the host's own layer: the shown text fades out while the next one waits
         _text.clear();
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
@@ -15548,6 +15682,7 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
     {
         if (IsVisible())
             SetVisible(false);
+        FollowPicture();
         return true;
     }
     // In a tree the layer stays visible while its show waits, painting nothing, since the host holds a hidden control's request
@@ -15627,6 +15762,8 @@ bool TooltipLayer::Clear() noexcept
     const std::weak_ptr<int> life = GetLifetimeToken();
     if (! _text.empty() && treeHost)
         PaintExtentAccess::AddToRegion(*treeHost, *this, false); // the tooltip it showed; a pending one painted nothing
+    const bool inspectionEnds = IsInspecting();
+    static_cast<void>(KeepLeavingPicture()); // the host's own layer: a hide fades the picture out (an inspection's end does not)
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
@@ -15634,6 +15771,7 @@ bool TooltipLayer::Clear() noexcept
     _deadlineTickMs = 0u;
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(false);
+    FollowPicture(inspectionEnds);
     if (! life.expired() && treeHost && GetHost() == treeHost)
         RequestInvalidate();
     return true;
@@ -15705,6 +15843,7 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
         SetVisible(nextVisible);
+        FollowPicture(); // the host's own layer: the show fades the picture in
         if (lifetime.expired() || GetHost() != attachedHost)
             return false;
         if (changed)
@@ -15737,6 +15876,7 @@ void TooltipLayer::OnHostDpiChanged(ControlHost& host) noexcept
 {
     Control::OnHostDpiChanged(host);
     InvalidateLayoutCache();
+    LandFade(); // a fade out's picture was laid out for the old scale; the view repaints whole for the new one
 }
 
 void TooltipLayer::InvalidateLayoutCache() noexcept
@@ -15864,33 +16004,60 @@ bool TooltipLayer::DebugIsInspectionFinalGlyphVisible(const ControlHost& host) c
 
 void TooltipLayer::Paint(ControlHost& host) const
 {
-    if (_text.empty())
+    // A fade out draws the picture its hide kept; otherwise the state's text, as before.
+    const bool leaving = _text.empty();
+    if (leaving && ! (_fade && _fade->leaving))
+    {
+        return;
+    }
+    // W5.4: the picture's opacity (1 at rest), drawn as one group so the fill, border and text fade together. No layer object:
+    // the device context keeps its own, as the render effects' opacity does, so a frame of the fade allocates nothing.
+    const float opacity = PictureOpacity(host);
+    if (! (opacity > 0.0f))
     {
         return;
     }
 
-    const D2D1_RECT_F bounds       = ComputeBoundsDip(host);
+    const D2D1_RECT_F bounds       = leaving ? _fade->picture.bounds : ComputeBoundsDip(host);
     const TooltipVisualStyle style = ResolveTooltipVisualStyle(host.GetTheme());
+    auto* dc                       = host.GetDeviceContext();
+    std::optional<CountedPaintLayer> group;
+    if (opacity < 1.0f && dc)
+    {
+        group.emplace(host,
+                      *dc,
+                      D2D1::LayerParameters1(D2D1::RectF(bounds.left - 1.0f, bounds.top - 1.0f, bounds.right + 1.0f, bounds.bottom + 1.0f),
+                                             nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                             D2D1::IdentityMatrix(),
+                                             opacity,
+                                             nullptr,
+                                             D2D1_LAYER_OPTIONS1_NONE),
+                      nullptr);
+    }
     DrawRoundedRect(host, bounds, style.fill, style.border, kTooltipCornerRadiusDip);
 
     const float paddingX       = (std::min)(kTooltipPaddingXDip, (bounds.right - bounds.left) * 0.25f);
     const float paddingY       = (std::min)(kTooltipPaddingYDip, (bounds.bottom - bounds.top) * 0.25f);
     const D2D1_RECT_F textRect = D2D1::RectF(bounds.left + paddingX, bounds.top + paddingY, bounds.right - paddingX, bounds.bottom - paddingY);
-    auto* dc                   = host.GetDeviceContext();
     auto* brush                = host.GetSolidBrush(style.text);
     if (dc && brush)
     {
-        if (EnsureLayoutCache(host) && _layoutCache.layout)
+        IDWriteTextLayout* const layout = leaving ? _fade->picture.layout.get() : (EnsureLayoutCache(host) ? _layoutCache.layout.get() : nullptr);
+        if (layout)
         {
             dc->PushAxisAlignedClip(textRect, D2D1_ANTIALIAS_MODE_ALIASED);
             // Clip to the viewport rather than the layout's measurement height: inspection must reach every line.
-            dc->DrawTextLayout(
-                D2D1::Point2F(textRect.left, textRect.top - _scrollOffsetDip), _layoutCache.layout.get(), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            dc->DrawTextLayout(D2D1::Point2F(textRect.left, textRect.top - (leaving ? _fade->scrollOffsetDip : _scrollOffsetDip)),
+                               layout,
+                               brush,
+                               D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             dc->PopAxisAlignedClip();
             return;
         }
     }
 
-    DrawCenteredText(host, _text, textRect, FontRole::Small, style.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    DrawCenteredText(
+        host, leaving ? _fade->text : _text, textRect, FontRole::Small, style.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 }
 } // namespace DxUi

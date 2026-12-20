@@ -2136,6 +2136,7 @@ void ControlHost::Detach(bool processExit) noexcept
         _rootDetachedInFrame = std::move(_root);
     _root.reset();
     _tooltipLayer.Clear();
+    _tooltipLayer.LandFade(); // W5.4: a detached host draws nothing; a fade out's picture goes now
     DiscardSizeDependentResources(L"detach");
     DiscardDeviceResources();
     // W9.2: the last window of the thread holding a chain closes while another is unseen: that one's skipped trim is given now.
@@ -3008,6 +3009,9 @@ bool ControlHost::MarkTooltipTargetStale() noexcept
 
 void ControlHost::DropPendingTooltipShowWhileHidden() noexcept
 {
+    // W5.4: every way a host is seen hidden ends here; the tooltip picture's fade lands with it (no tick for a picture nobody
+    // sees; each caller reads its schedule after this), and the frame that shows the host again is whole.
+    _tooltipLayer.LandFade();
     const auto deadline = _tooltipLayer.GetPendingDeadline();
     if (! deadline || ! deadline->show)
         return;
@@ -3022,7 +3026,10 @@ ControlHost::FrameScheduleWake ControlHost::GetFrameScheduleWake() const noexcep
     using Kind = FrameScheduleWake::Kind;
     if (_tickTreeRequested)
         return {Kind::Continuous, 0u};
-    // The tooltip waits for one deadline and never for every frame.
+    // W5.4: the tooltip picture's fade takes every frame while it moves (a host that presents no frame has landed it).
+    if (_tooltipLayer.IsFading())
+        return {Kind::Continuous, 0u};
+    // The tooltip's state waits for one deadline and never for every frame.
     const std::optional<uint64_t> tooltipDue = GetTooltipWakeDueTickMs();
     bool hasDeadline                         = tooltipDue.has_value();
     uint64_t earliestDue                     = tooltipDue.value_or(0u);
@@ -4961,7 +4968,7 @@ ControlHost::DebugFrameScheduleWake ControlHost::DebugGetFrameScheduleWakeForTes
 
 size_t ControlHost::DebugGetTickRequestCountForTest() const noexcept
 {
-    return _tickRequests.size() + (_tickTreeRequested ? 1u : 0u) + (GetTooltipWakeDueTickMs().has_value() ? 1u : 0u);
+    return _tickRequests.size() + (_tickTreeRequested ? 1u : 0u) + (GetTooltipWakeDueTickMs().has_value() ? 1u : 0u) + (_tooltipLayer.IsFading() ? 1u : 0u);
 }
 
 bool ControlHost::DebugScheduleHoldsControlForTest(const void* controlAddress) const noexcept
@@ -10418,7 +10425,8 @@ try
             }
             if (! treeStillCurrent())
                 return false;
-            if (_tooltipLayer.HasTooltip())
+            // W5.4: while its picture shows: its state, or a fade out drawing the picture its hide kept.
+            if (_tooltipLayer.HasPicture())
             {
                 _tooltipLayer.Paint(*this);
             }
@@ -12767,6 +12775,26 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
         UpdateHover(_restingMousePointDip, _restingMouseModifiers);
         if (frame.abandoned)
             return false;
+    }
+
+    // W5.4: the tooltip picture's fade, before its deadline (a fade the deadline starts is first advanced by the next wake). One
+    // advance per wake while it moves, counted apart from the deadlines, and none once it has landed. Its frame repaints the
+    // picture's rectangle as a region, never the view: only the drawn opacity moved, which UI Automation does not read.
+    if (_tooltipLayer.IsFading())
+    {
+        ++Detail::Work().frame.tooltipFadeTicks;
+        const D2D1_RECT_F pictureDip = _tooltipLayer.AdvanceFade(*this, nowTickMs);
+        if (pictureDip.right > pictureDip.left && pictureDip.bottom > pictureDip.top)
+        {
+            const AttestedInvalidation drawnOnly(this);
+            if (Detail::PaintRegionsEnabled())
+                PaintExtentAccess::AddDip(*this, pictureDip);
+            else
+                PaintExtentAccess::MarkFull(*this);
+            RequestRegionFrame();
+            if (frame.abandoned)
+                return false;
+        }
     }
 
     // The tooltip's deadline, read now rather than at the start of the wake: a Tick above may have dismissed, replaced or

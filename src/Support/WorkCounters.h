@@ -82,6 +82,7 @@
     X(frame, tickLegacyTreeWalks)      /* Whole-tree ticks an anonymous RequestAnimation() asked for; the library's own controls never do. */                  \
     X(frame, tickRequesters)           /* Due requests the frame schedule found at its wakes or a frame caught up (W3.4), one per control. */                  \
     X(frame, tooltipDeadlineTicks)     /* Host tooltip-layer Ticks at a reached show or hide deadline; never between deadlines. */                             \
+    X(frame, tooltipFadeTicks)         /* Wakes that advanced the host tooltip picture's fade (W5.4): one per frame while it moves, none once it lands. */     \
     X(frame, tooltipShowsDropped)      /* Pending tooltip shows a host dropped because it was hidden before they came due. */                                  \
     X(frame, tooltipTargetMarks)       /* Changes that marked a pending or shown supplemental tooltip's target for re-resolution at the next wake. */          \
     X(frame, tooltipTargetValidations) /* Wakes that resolved the supplemental tooltip's target again: marked, or at the tooltip's own deadline. */            \

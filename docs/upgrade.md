@@ -347,7 +347,11 @@ and collapse slide its rows as one block on `spring.spatial` (about 300 ms at 60
 `Tree::DebugGetExpansionRecords` always returns an empty span, and before each `GetVisibleItem` call every field of the
 row record is back at its declared default: a model may set only the fields it uses, and must not rely on values from
 an earlier row. A `MenuBar` item highlight fades in and out and its pressed tint eases under `spring.micro` (about 220 ms)
-instead of changing at once; the highlighted item, its resting colours and the bar's callbacks are unchanged.
+instead of changing at once; the highlighted item, its resting colours and the bar's callbacks are unchanged. The
+host's tooltip fades in when it shows and out when it hides under `curve.fade` (140 ms) instead of appearing and
+vanishing at once: `HasTooltip`, `GetTooltipText`, its delays and its inspection change at once as before, and the host
+asks for a frame each while the picture moves (none under reduced motion). A `TooltipLayer` you place in a control tree
+does not fade.
 
 ### Tab reorder
 

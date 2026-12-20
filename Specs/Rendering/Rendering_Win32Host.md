@@ -146,7 +146,8 @@ settles. The schedule asks it whenever a `Tick` of it asks for more, at a wake a
 plain request: a tree installed with `SetRoot` holds its unseen motion from its first advance, and a held control stays
 held. Untagged, and ticked as before whether seen or not: application controls, `PageHost` slides (the
 slide's end destroys the outgoing page, application controls included), carets (their [clock](#caret-clock) is unchanged),
-the rich editor's middle-button scrolling (it moves content and calls back), the menu popup's slider and the tooltip layer.
+the rich editor's middle-button scrolling (it moves content and calls back), the menu popup's slider and the tooltip layer
+(its fade lands when the host is hidden, [tooltip deadlines](#tooltip-deadlines)).
 
 Seen: a control is seen unless it is known not to be: it and every ancestor are visible, and its own painted extent (bounds
 plus declared reach, [painted extent](../UI/UI_ControlsAndLayout.md#painted-extent)), mapped through its ancestors' scroll
@@ -496,9 +497,9 @@ a capture change, an inspection, detach. Every such change tells the dispatcher,
 wake reaching a time the layer no longer waits for does nothing. The layer's `Tick` returns false: nothing about a
 tooltip moves between its deadlines, and the layer is never ticked between them. A native host therefore wakes once to
 show a tooltip and once to hide it, and runs no periodic timer for it; an embedded host's request is that deadline while
-it is pending, as for any deadline, and `AdvanceAnimation` before it ticks nothing and walks nothing for the tooltip. A
-tooltip has no fade
-or motion of its own, so it never requests every frame. A Ctrl change over a rich title resolves the supplemental
+it is pending, as for any deadline, and `AdvanceAnimation` before it ticks nothing and walks nothing for the tooltip.
+Only the tooltip's picture fades (below): while it moves the schedule asks for every frame, and once it has landed it
+asks for nothing again. A Ctrl change over a rich title resolves the supplemental
 tooltip at the next wake. The layer is host-owned, not a request of the control schedule: within a wake its deadline is
 read after every control's `Tick`, so a `Tick` that dismisses, replaces or re-arms the tooltip is honoured in the same
 wake, and detach clears the layer after leaving the dispatcher, so nothing fires after detach. A `TooltipLayer` placed in
@@ -509,10 +510,27 @@ that paints nothing) and hides again when the show is withdrawn. Every one of it
 the tooltip it showed and the one it shows (while it has text its reach is unbounded, so these are whole frames), and a call
 that changes nothing it draws asks for no frame.
 
+The host's tooltip fades (W5.4, third slice): its picture fades in at a show and out at a hide under `curve.fade`
+(140 ms) through the motion core, on both hosts. The state does not wait for the picture: `HasTooltip`,
+`GetTooltipText`, the delays and deadlines, the inspection, hit testing, hover, focus and UI Automation change at once.
+A hide keeps the hidden tooltip's text, layout and rectangle in a block the layer holds only while a fade moves, and
+releases them when the fade lands. A show during a fade-out, or a hide during a fade-in, continues from the opacity
+shown; new text while the tooltip shows replaces it at once at the opacity shown (no cross-fade); a show of new text
+while the old one fades out drops the old picture and fades the new one in from the opacity shown. While the picture
+moves, the schedule asks for every frame (a native host's paced frames, an embedded host's every-frame request), and
+each such wake advances the fade (`frame.tooltipFadeTicks`, beside `tooltipDeadlineTicks`, which counts deadlines
+only) and repaints the tooltip's rectangle as a paint region, drawn at its opacity through a layer without a keyed
+brush, so a fade frame allocates nothing once warm; the show's and the hide's own frames repaint the view as before.
+Once it lands, the tooltip asks for no tick and no wake. Under reduced motion, on a host that presents no frame at
+the change, at the end of an inspection, at a DPI change, on a hidden host (every path that drops a pending show,
+below) and at detach the fade lands at once; a theme change does not land it (each frame draws the current theme's
+colours). It fades in High Contrast too, as the removed child's fade of the layout transition does. A `TooltipLayer`
+placed in a control tree does not fade: it shows and hides at once.
+
 A host that is hidden (`SetNativePresentationVisible(false)`, minimized, its window hidden as observed at a wake, or an
 embedded view's `SetVisible(false)`) drops a tooltip still waiting to show, since the pointer that asked for it is no
 longer known when the host returns; a shown tooltip's hide is held like any deadline and hides it at the first wake after
-the show (an embedded view's timeline does not count the hidden time).
+the show (an embedded view's timeline does not count the hidden time). The same paths land a fade in flight.
 
 A tooltip never outlives its target. While one is pending or shown under a hovered control or a supplemental target
 (a control's `SetTooltipText`, or a rich title, found by the host's hit test), every change that can retire or alter

@@ -1313,7 +1313,8 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 if (! treeStillCurrent())
                     return false;
             }
-            if (_host._tooltipLayer.HasTooltip())
+            // W5.4: while its picture shows: its state, or a fade out drawing the picture its hide kept.
+            if (_host._tooltipLayer.HasPicture())
             {
                 _host._tooltipLayer.Paint(_host);
                 if (! treeStillCurrent())
@@ -2773,6 +2774,10 @@ struct RetainedResourceAccess final
     static void AddTooltip(EmbeddedStatistics& stats, const TooltipLayer& tooltip) noexcept
     {
         AddLayout(stats, tooltip._layoutCache.layout.get(), tooltip._text.size());
+        // W5.4: a fade out's picture, held until the fade lands.
+        size_t leavingTextLength = 0u;
+        if (IDWriteTextLayout* const leaving = tooltip.LeavingLayout(leavingTextLength))
+            AddLayout(stats, leaving, leavingTextLength);
     }
 };
 uint64_t EmbeddedHost::PreparationCount() const noexcept

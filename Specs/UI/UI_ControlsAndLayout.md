@@ -437,7 +437,26 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
   progress moves; at rest the bar keeps the block's pointer and a record of the look the last change left (the item and
   whether it shows pressed), 16 bytes more than before.
-- The state changes given motion by the third slice of W5.4 (they snapped before), each a row of the catalog test:
+- The host's tooltip fade (W5.4, third slice): `curve.fade` (140 ms, cubic-bezier 0.55, 0.55, 0, 1), through the motion
+  core, on the window host and the embedded host. The tooltip the host draws (its own `TooltipLayer`) fades in at a show
+  (after the delay, a tracking `SetTooltip`, an inspection) and out at a hide (after the delay, `ClearTooltip`, a
+  dismissal); it appeared and vanished at once before. The state never waits for the picture: `HasTooltip`,
+  `GetTooltipText`, the delays and deadlines, the inspection, the dismiss gesture and capture, hit testing, hover, focus
+  and UI Automation change at the same instants as before. A hide keeps the hidden tooltip's text, layout and rectangle
+  until the fade lands (140 ms), then releases them as before. A show during a fade-out or a hide during a fade-in
+  continues from the opacity shown; new text while the tooltip shows replaces it at once at the opacity shown (no
+  cross-fade); a new show while the old picture fades out drops the old picture. A moved origin draws the tooltip at
+  once at its new place. The end of an inspection, a DPI change, a hidden, minimized or detached host, a host that
+  presents no frame at the change and reduced motion land the fade at once (one landing, no start, no tick); a theme
+  change does not (each frame draws the current theme). It fades in High Contrast too, as the removed child's fade of a
+  layout transition does. The opacity is drawn through a layer, as the render effects' opacity is: no keyed brush per
+  frame, so a fade frame allocates nothing once warm. Each frame of a fade repaints the tooltip's rectangle as a region;
+  the show's and the hide's own frames repaint the view as before. The host's schedule asks for every frame while the
+  picture moves and nothing once it has landed (`frame.tooltipFadeTicks` counts the fade's wakes; `tooltipDeadlineTicks`
+  still counts deadlines only). The layer holds the fade's block only while it moves; at rest it keeps the block's
+  pointer and its host's, 16 bytes more than before. A `TooltipLayer` placed in a control tree does not fade: it shows
+  and hides at once, as before (a limit). The host's layer is not a control of the tree, so the control motion catalog
+  cannot drive it; tests of the tooltip on both hosts prove the catalog's clauses instead.- The state changes given motion by the third slice of W5.4 (they snapped before), each a row of the catalog test:
   - `TextField` hover and focus: `spring.micro` ("TextField hover border and fill", "TextField focus border and accent
     bar"). One progress each in the field's motion block, which it holds only while one moves (the control grows by the
     block's pointer). The frame's border and fill are the resting looks of the two ends of each progress, mixed in the
