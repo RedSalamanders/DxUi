@@ -646,9 +646,10 @@ source file do not run at the same time.
         - [ ] Not done: the conductor's own runs on the merged tip (the round after the one running); the
           suites that hover a `Grid` row and were not run by name (`GridMultilineRendering`,
           `GridVirtualRows`, `ScrollFeel`); the frozen pictures in the gallery.
-      - [ ] The `Grid`'s selection highlight: NOT built, the worker's budget being spent after the hover.
-        A next worker takes it once the `Tree`'s selection compare over the rows in view is on this
-        branch, so that the two controls decide a change the same way and neither copies its selection.
+      - [ ] The `Grid`'s selection highlight: not built by the hover's worker, whose budget was spent. A
+        worker is on it since 20 December 2026, on the `Tree`'s selection compare over the rows in view,
+        so that the two controls decide a change the same way and neither copies its selection. It reports
+        what one selection change asks of the model (row ids and cells), before and after.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
