@@ -10428,7 +10428,8 @@ void TestTreeExpansionReachesAClientSubscribedToTheWindow()
 // The Expander (W5.15) on a window host: a section header that the user toggles with a click, Enter or Space; the Tab order
 // skips its content while it is collapsed; focus in the content moves to the header when it collapses. The header is a group
 // named from its title, with ExpandCollapse alone: a client sees the state change from its element, and the content as its
-// child only while expanded.
+// child only while expanded. The Expander sits in a StackPanel whose layout transition is on (the application lays nothing
+// out: the bounds are set by hand), so its collapse moves, as it does only in a parent that glides.
 struct ExpanderWindow
 {
     AttachedHostWindow window;
@@ -10439,8 +10440,11 @@ struct ExpanderWindow
 
     ExpanderWindow()
     {
-        auto root = std::make_unique<DxUi::Panel>();
-        expander  = root->AddChild<DxUi::Expander>(L"Advanced options");
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* const stack = root->AddChild<DxUi::StackPanel>();
+        stack->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 140.0f));
+        stack->SetLayoutTransitionEnabled(true);
+        expander = stack->AddChild<DxUi::Expander>(L"Advanced options");
         expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip));
         RequireSucceeded(expander->SetContentHeight(80.0f), "expander content height");
         auto* const content = expander->SetContent<DxUi::Panel>();
@@ -10518,7 +10522,9 @@ void TestExpanderPointerKeyboardAndFocus()
     // collapse moves, and after an expand, a collapse and a new arrangement.
     expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip + 80.0f));
     test.window.PumpMessages(50);
+    MarkPaintedForTest(*expander); // a state change moves only on a control painted on its host; the test does not wait for one
     expander->SetExpanded(false);
+    Require(expander->DebugIsRevealMoving(), "the collapse moves in a parent that glides");
     Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 60.0f)) != test.inside, "the collapsing content takes no input");
     expander->SetExpanded(true);
     test.window.PumpMessages(50);

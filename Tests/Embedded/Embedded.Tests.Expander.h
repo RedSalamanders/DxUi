@@ -1163,8 +1163,8 @@ inline void TestExpanderTitleAndSummaryShareTheRow(GraphicsFixture& gpu)
 
 // ---- 24. The header's motion repaints the header alone ------------------------------------------------------------------------
 // An expanded Expander (320 x 160 DIP at the view's top, region paints on) whose content (120 DIP below the header) fills its
-// bounds and counts its paints, a focusable control with no motion below it. A hover in and out by the pointer, a focus in and out by Tab: in every frame
-// the header's motion ticks, the region is the header (a hover) or the header with the focus ring's reach, 3 DIP (the ring's
+// bounds and counts its paints, a focusable control with no motion below it. A hover in and out by the pointer, a focus in and
+// out by Tab: in every frame the header's motion ticks, the region is the header (a hover) or the header with the focus ring's reach, 3 DIP (the ring's
 // outer stroke, PaintFocusRing), and the content is painted only where that reach meets it: never in a hover's frames. The
 // frame of the input itself is the host's (its hover and focus changes add the whole control) and is counted apart.
 #pragma warning(push)
@@ -1172,7 +1172,7 @@ inline void TestExpanderTitleAndSummaryShareTheRow(GraphicsFixture& gpu)
 class CountedFill final : public DxUi::Control
 {
 public:
-    CountedFill() noexcept
+    explicit CountedFill(uint32_t rgb = 0x30A040u) noexcept : _rgb(rgb)
     {
         DeclarePaintOverhang(); // its extent is its bounds: what it draws
     }
@@ -1180,10 +1180,13 @@ public:
     {
         if (auto* const dc = host.GetDeviceContext())
         {
-            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(0x30A040u)))
+            if (auto* const brush = host.GetSolidBrush(D2D1::ColorF(_rgb)))
                 dc->FillRectangle(GetBounds(), brush);
         }
     }
+
+private:
+    uint32_t _rgb = 0u;
 };
 #pragma warning(pop)
 
@@ -1245,6 +1248,118 @@ inline void TestExpanderHeaderMotionRepaintsTheHeaderAlone(GraphicsFixture& gpu)
     Check(held, "W5.15 test 24: a frame of the header's motion repaints the header (with the ring's reach for the ring), the content never in a hover");
 }
 
+// ---- 25. A collapse where the siblings do not glide ---------------------------------------------------------------------------
+// Three Expanders (content 80 DIP each) in a StackPanel and in a FlexPanel whose layout transition is off, laid out again by the
+// application from the changed callback; the first is expanded, its content magenta. The first collapses: the siblings below move
+// up at once, so the content's place now holds the second Expander. Over the frames that follow, no magenta pixel lies in the
+// second Expander's new bounds and nothing asks for a frame: the collapse lands at the toggle. The same first Expander then
+// expands, and moves (the place below the header is its own then). In a StackPanel that glides, a collapse moves until the
+// application turns the transition off; it lands then.
+inline void TestExpanderCollapseLandsWhereSiblingsDoNotGlide(GraphicsFixture& gpu)
+{
+    bool lands = true;
+    for (const bool flex : {false, true})
+    {
+        SimpleView view(gpu);
+        auto& host                 = view.view.Controls();
+        DxUi::Panel* parent        = nullptr;
+        DxUi::StackPanel* stack    = nullptr;
+        DxUi::FlexPanel* flexPanel = nullptr;
+        if (flex)
+        {
+            flexPanel = view.SetRoot(std::make_unique<DxUi::FlexPanel>());
+            Hr(flexPanel->SetOrientation(DxUi::StackOrientation::Vertical), "W5.15 test 25: flex orientation");
+            parent = flexPanel;
+        }
+        else
+        {
+            stack  = view.SetRoot(std::make_unique<DxUi::StackPanel>());
+            parent = stack;
+        }
+        parent->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 400.0f));
+        std::array<DxUi::Expander*, 3u> expanders{};
+        for (size_t index = 0u; index < expanders.size(); ++index)
+        {
+            auto* const expander = parent->AddChild<DxUi::Expander>(L"Section " + std::to_wstring(index + 1u));
+            Hr(expander->SetContentHeight(80.0f), "W5.15 test 25: content height");
+            static_cast<void>(expander->SetContent<CountedFill>(index == 0u ? 0xFF00FFu : 0x30A040u));
+            expanders[index] = expander;
+        }
+        expanders[0]->SetExpanded(true);
+        const auto layout = [&]
+        {
+            if (flexPanel)
+            {
+                Hr(flexPanel->ApplyLayout(host), "W5.15 test 25: flex layout");
+                return;
+            }
+            for (DxUi::Expander* const expander : expanders)
+                stack->SetChildExtent(expander, expander->GetLayoutHeight());
+            stack->ApplyLayout();
+        };
+        for (DxUi::Expander* const expander : expanders)
+            expander->SetOnExpandedChanged([&](bool) { layout(); });
+        layout();
+        Hr(view.Frame(), "W5.15 test 25: first frame");
+        view.Settle();
+        const bool transitionOff = flex ? ! flexPanel->IsLayoutTransitionEnabled() : ! stack->IsLayoutTransitionEnabled();
+        Check(expanders[0]->RequestExpanded(host, false), "W5.15 test 25: collapse");
+        const D2D1_RECT_F second = expanders[1]->GetBounds();
+        size_t magenta = 0u, frames = 0u, asked = 0u;
+        for (; frames < 120u; ++frames)
+        {
+            const bool tick = AnimationRequested(view.view.GetAnimationRequest());
+            asked += tick ? 1u : 0u;
+            if (tick)
+            {
+                view.clockMs += 16u;
+                static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            }
+            view.view.MarkDirty();
+            Hr(view.Frame(), "W5.15 test 25: a frame of the collapse");
+            DxUi::WindowHostBitmapCapture surface;
+            Hr(view.view.DebugReadSurfaceForTest(surface), "W5.15 test 25: surface read");
+            for (UINT y = static_cast<UINT>(second.top); y < static_cast<UINT>(second.bottom) && y < surface.heightPx; ++y)
+            {
+                for (UINT x = static_cast<UINT>(second.left); x < static_cast<UINT>(second.right) && x < surface.widthPx; ++x)
+                {
+                    const size_t at = (static_cast<size_t>(y) * surface.widthPx + x) * 4u; // BGRA
+                    const int blue = surface.bgraPixels[at], green = surface.bgraPixels[at + 1u], red = surface.bgraPixels[at + 2u];
+                    magenta += red > green + 40 && blue > green + 40 ? 1u : 0u;
+                }
+            }
+            if (! tick)
+                break;
+        }
+        const bool collapsedHidden = ! expanders[0]->GetContent()->IsVisible();
+        Check(expanders[0]->RequestExpanded(host, true), "W5.15 test 25: expand");
+        const bool expandMoves = expanders[0]->DebugIsRevealMoving();
+        std::cout << "W5.15 test 25: " << (flex ? "FlexPanel" : "StackPanel") << ", transition off " << transitionOff << ": the second Expander now at "
+                  << second.top << " to " << second.bottom << " DIP; " << magenta << " magenta pixels of the first content there over " << frames + 1u
+                  << " frame(s), " << asked << " frame(s) asked after the collapse; content hidden " << collapsedHidden << "; the expand moves " << expandMoves
+                  << "\n";
+        Check(transitionOff && second.top < 41.0f, "W5.15 test 25: the second Expander moves up into the first one's content place at once");
+        Check(expandMoves, "W5.15 test 25: an expand moves in any parent");
+        lands = lands && magenta == 0u && asked == 0u && collapsedHidden;
+        view.Settle();
+    }
+    Check(lands, "W5.15 test 25: a collapse where the siblings do not glide lands at the toggle");
+    // A parent whose transition turns off while a collapse moves: the collapse lands at the next tick, as the parent's glide.
+    ExpanderView glide(gpu, true, false, true);
+    glide.expander->SetExpanded(false);
+    glide.Frame();
+    glide.Advance(16u);
+    const bool moving = glide.expander->DebugIsRevealMoving();
+    glide.stack->SetLayoutTransitionEnabled(false);
+    glide.Advance(16u);
+    std::cout << "W5.15 test 25: the collapse moves in a gliding StackPanel " << moving << "; once its transition is off, moving "
+              << glide.expander->DebugIsRevealMoving() << ", content visible " << glide.content->IsVisible() << "\n";
+    Check(moving && ! glide.expander->DebugIsRevealMoving() && ! glide.content->IsVisible(),
+          "W5.15 test 25: a transition turned off while a collapse moves lands it");
+    glide.progress->SetIndeterminate(false);
+    glide.Settle();
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderToggleGateOnFx11", &TestExpanderToggleGateOnFx11},
     {L"TestExpanderCollapsedContentCostsNothing", &TestExpanderCollapsedContentCostsNothing},
@@ -1270,6 +1385,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderSummaryColourInHighContrast", &TestExpanderSummaryColourInHighContrast},
     {L"TestExpanderTitleAndSummaryShareTheRow", &TestExpanderTitleAndSummaryShareTheRow},
     {L"TestExpanderHeaderMotionRepaintsTheHeaderAlone", &TestExpanderHeaderMotionRepaintsTheHeaderAlone},
+    {L"TestExpanderCollapseLandsWhereSiblingsDoNotGlide", &TestExpanderCollapseLandsWhereSiblingsDoNotGlide},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

@@ -6209,7 +6209,10 @@ private:
     template <typename Function> void ReachUnwalkedChildren(size_t walked, Function&& function) noexcept;
     [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
-    void MoveMotion(MotionField field, bool on) noexcept;
+    // `landAtOnce`: the change lands with no motion whatever the host's policy (a collapse that does not move, CollapseMoves).
+    void MoveMotion(MotionField field, bool on, bool landAtOnce = false) noexcept;
+    // Whether a collapse moves: only in a direct parent whose layout transition is on.
+    [[nodiscard]] bool CollapseMoves() const noexcept;
     void LandMotion() noexcept;
     // Hides the content once its hide has landed, shows it while it is expanded or moving.
     void SyncContentVisibility() noexcept;

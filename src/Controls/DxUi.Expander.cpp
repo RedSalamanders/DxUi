@@ -283,7 +283,24 @@ float Expander::MotionProgress(const ControlHost& host, MotionField field) const
     return MotionRestProgress(field);
 }
 
-void Expander::MoveMotion(MotionField field, bool on) noexcept
+// The one rule of a collapse's motion: a collapse moves only in a direct parent whose layout transition is on (a StackPanel,
+// FlexPanel or FormPanel that glides the siblings below into the place the content leaves). In any other parent, and with
+// none, the siblings move up at once over that place, so the collapse lands at the toggle (the content is hidden then and no
+// frame is asked). An expand moves in every parent: the place below the header is the Expander's own by then. Only the
+// direct parent is read: a panel further up that moves what lies below it without a glide is not seen.
+bool Expander::CollapseMoves() const noexcept
+{
+    const Control* const parent = ControlModelQueryAccess::LogicalParent(*this);
+    if (const auto* const stack = dynamic_cast<const StackPanel*>(parent))
+        return stack->IsLayoutTransitionEnabled();
+    if (const auto* const flex = dynamic_cast<const FlexPanel*>(parent))
+        return flex->IsLayoutTransitionEnabled();
+    if (const auto* const form = dynamic_cast<const FormPanel*>(parent))
+        return form->IsLayoutTransitionEnabled();
+    return false;
+}
+
+void Expander::MoveMotion(MotionField field, bool on, bool landAtOnce) noexcept
 {
     const Detail::MotionToken token = field == MotionField::Reveal ? Detail::MotionToken::SpringSpatial : Detail::MotionToken::SpringMicro;
     const auto index                = static_cast<size_t>(field);
@@ -292,7 +309,7 @@ void Expander::MoveMotion(MotionField field, bool on) noexcept
     ControlHost* const host         = GetHost();
     // The focus ring lands in High Contrast, where it does not fade (Paint draws it at its target there). The reveal is a
     // spatial motion: it moves in High Contrast too.
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land = landAtOnce || Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
@@ -385,10 +402,11 @@ void Expander::SetExpanded(bool expanded) noexcept
     RouteAffects(Affects::Layout | Affects::Hit | Affects::Paint | Affects::SemanticState);
     if (! current())
         return;
-    MoveMotion(MotionField::Reveal, expanded);
+    MoveMotion(MotionField::Reveal, expanded, ! expanded && ! CollapseMoves());
     if (! current())
         return;
-    // A hide that landed at once (reduced motion, before the first paint, no host) hides the content now.
+    // A hide that landed at once (reduced motion, before the first paint, no host, a parent that does not glide) hides the
+    // content now.
     SyncContentVisibility();
     if (! current())
         return;
@@ -615,6 +633,18 @@ bool Expander::Tick(ControlHost& host, uint64_t nowTickMs)
     bool more                         = Panel::Tick(host, nowTickMs);
     if (lifetime.expired())
         return false;
+    if (_motion && ! _expanded && ! _motion->fields[static_cast<size_t>(MotionField::Reveal)].IsAtRest() && ! CollapseMoves())
+    {
+        // The parent stopped gliding (its transition turned off, or the Expander moved to another parent) while the collapse
+        // moves: the collapse lands, as the parent's glide does, and its place repaints.
+        Detail::LandAnimated(_motion->fields[static_cast<size_t>(MotionField::Reveal)]);
+        Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringSpatial);
+        AssignAccess::InvalidateFrame(*this);
+        if (Control* const content = GetContent(); content && ! lifetime.expired())
+            AssignAccess::InvalidateFrame(*content);
+        if (lifetime.expired())
+            return false;
+    }
     if (_motion)
     {
         // A frame of the reveal (its landing included) repaints the content's place too: a hide draws the content below the

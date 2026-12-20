@@ -810,10 +810,16 @@ constexpr std::array kRows{
     Row{"MenuBar open item", MotionToken::SpringMicro, MakeCatalogMenuBar, None, OpenMenuBarItem},
     // W5.15: the Expander's reveal under spring.spatial (one field: its chevron turns with it, and a content's clip and fade
     // follow it), and its header's hover under spring.micro. The row's Expander has no content (the catalog's bounds hold
-    // only its header), so the reveal draws the chevron alone.
+    // only its header), so the reveal draws the chevron alone. A collapse moves only in a parent whose layout transition is on:
+    // the reveal rows' Expander is in a StackPanel that glides.
     Row{"Expander reveal",
         MotionToken::SpringSpatial,
-        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Expander>(L"Section"); },
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const stack = parent.AddChild<DxUi::StackPanel>();
+    stack->SetLayoutTransitionEnabled(true);
+    return stack->AddChild<DxUi::Expander>(L"Section");
+},
         None,
         [](Scene& scene, bool on) { As<DxUi::Expander>(scene).SetExpanded(on); }},
     Row{"Expander hover",
@@ -826,7 +832,9 @@ constexpr std::array kRows{
         MotionToken::SpringSpatial,
         [](DxUi::Panel& parent) -> DxUi::Control*
 {
-    auto* const expander = parent.AddChild<DxUi::Expander>(L"Section");
+    auto* const stack = parent.AddChild<DxUi::StackPanel>();
+    stack->SetLayoutTransitionEnabled(true);
+    auto* const expander = stack->AddChild<DxUi::Expander>(L"Section");
     static_cast<void>(expander->SetContentHeight(40.0f));
     static_cast<void>(expander->SetContent<DxUi::Button>(L"Inside"));
     return expander;
