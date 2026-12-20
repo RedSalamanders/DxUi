@@ -434,6 +434,14 @@ inline void HoverTreeScrollbarThumb(Scene& scene, bool on)
     static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
 }
 
+// The Tree's row hover (W5.4, third slice): the pointer on the first row (under the scene's centre), then moved to the Tree's
+// top inset, over the Tree and over no row (the row's fill fades out), then back onto the row (it fades in).
+inline void HoverTreeRowAway(Scene& scene, bool on)
+{
+    const D2D1_POINT_2F at = on ? D2D1::Point2F(scene.centre.x, 11.0f) : scene.centre;
+    static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
+}
+
 // The Tree's expander chevron (W5.4, second slice): a folder with no children, so its expand turns its chevron alone (no row
 // glides); its delegate applies the toggle at once.
 class CatalogFolderTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
@@ -737,6 +745,10 @@ constexpr std::array kRows{
     // on the thumb warms the track and the thumb, two fields.
     Row{"Grid scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogWideGrid, FillScene, HoverGridScrollbarThumb, 2u, CatalogTheme::Light, 0u, true},
     Row{"Tree scrollbar hot colour", MotionToken::SpringMicro, MakeCatalogTree, None, HoverTreeScrollbarThumb, 2u},
+    // The Tree's row hover fill under spring.micro (it snapped before): the pointer onto a row fades its fill in (and, leaving
+    // the Tree, out); the pointer off the row onto no row of the Tree fades it out (and back on, in).
+    Row{"Tree row hover in", MotionToken::SpringMicro, MakeCatalogTree, None, Hover},
+    Row{"Tree row hover out", MotionToken::SpringMicro, MakeCatalogTree, [](Scene& scene) { Hover(scene, true); }, HoverTreeRowAway},
     // The Tree's expander chevron turns under spring.control (a 240 ms cubic-bezier(0.55, 0.55, 0, 1) of its own before).
     Row{"Tree expander chevron", MotionToken::SpringControl, MakeCatalogFolderTree, None, ExpandFolder},
     // The Grid's busy header spinner and its indeterminate marquee loop on curve.loop (2,000 ms; they ran on 120 ms glyph steps

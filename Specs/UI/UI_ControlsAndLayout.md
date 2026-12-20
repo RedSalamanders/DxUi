@@ -417,6 +417,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     loop shows its still picture, as the `ProgressBar`'s indeterminate segment rests: a spinner its first glyph and a
     marquee its band centred on its track (under reduced motion the band was not drawn before). The rows' allocation
     clause is checked in Release only, as the sort glyph's.
+  - `Tree` row hover fill: `spring.micro`, rows of the catalog ("Tree row hover in", "Tree row hover out"). The row
+    that gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the
+    `Tree`'s motion block with its item; it snapped before. The rules are in "Tree row hover".
 - The `MenuBar` item highlight (W5.4, third slice): `spring.micro`, rows of the catalog ("MenuBar item hover", "MenuBar
   item press", "MenuBar open item"). The highlighted item is the pressed one, else the selected one (the item whose menu
   is open, or the keyboard's item), else the hovered one, as before. Its look moves between its resting looks (none, the
@@ -1761,6 +1764,28 @@ hovered row is not part of the tree's record. A change that also moves the scrol
 comes during an expansion's glide (the rows are drawn away from their places) or comes while the host resets its
 interaction state repaints the whole tree. When the pointer enters or leaves the tree itself, the host's own hover change
 repaints the whole tree; the tree's leave adds only its hovered row to that.
+
+The hover fill moves (W5.4, `spring.micro`, about 220 ms): the row that gains the hover fades its fill in from none and
+the row that loses it fades it out, each a progress from 0 to 1 in one of four slots of the tree's motion block with its
+item, never its row. Four slots hold the row entered and about three rows still fading out when the pointer enters a new
+row every few frames; a change that finds them busy lands the fill nearest its landing, which repaints its row once, so
+the block never grows and a frame allocates nothing. A row the pointer returns to continues from the fill it shows, with
+its velocity. Only the fill moves: the text, icon, badge, expander and focus ring keep their resting colours, and the
+focus ring of a row that is not selected does not follow the hover. A selected row shows its selection: a fade under it
+goes on unseen, and a row unselected while its fill moves shows the fill of that instant and goes on. In rainbow mode,
+where the hovered row's text follows its fill, the hover lands at once; in High Contrast the fill fades as elsewhere, a
+hover look and not the focus ring or the focus tint ("In High Contrast the focus ring and the focus tint do not fade").
+The change lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, and
+while the host resets its interaction state; it makes one landing per row whose hover changed and reads no row. The row
+left is known by the item whose fill fades in, else by one read of its identity. A scroll keeps each fade with its item
+(the wheel does not move the hover); a change the model publishes (an expansion, a collapse, a reorder, any other) lands
+the fill fading in, since the hovered row keeps its index, and the fills fading out go on with their items on the rows
+the next paint finds them on; a fill whose item is gone from view lands at its time unseen; a new model lands them all.
+A fill asks for frames only while the last paint drew it, and each frame repaints the rows of the moving fills alone,
+as a hover change does, the landing frame included, then asks no tick; during an expansion's glide they repaint the
+whole tree. At rest the tree holds no byte more: the slots live in the motion block, which goes once every field rests.
+On a tree of 36 rows in view at 1280x720, a move from one row to another repaints 50,400 pixels on each of 16 frames
+over 250 ms (806,400 in all) where it repainted 50,400 once.
 
 ### Tree expansion and collapse motion
 

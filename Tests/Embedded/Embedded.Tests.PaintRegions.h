@@ -2619,22 +2619,43 @@ class CountingEveryCallTreeModel final : public DxUi::ITreeModel
 {
 public:
     mutable size_t calls = 0u;
+    // Rows inserted above the first (W5.4: a model change under a hover fade): every item moves down by that many rows. The
+    // inserted rows' ids are 10,000 and above.
+    size_t insertedAbove = 0u;
     [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
     {
         ++calls;
-        return 200u;
+        return 200u + insertedAbove;
     }
+    // Assigned in place, with no temporary record or string: the frames that read rows allocate nothing in any build.
     void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
     {
         ++calls;
-        item      = {};
-        item.id   = 1u + visibleIndex;
-        item.text = L"Row " + std::to_wstring(visibleIndex);
+        item.parentId.reset();
+        item.iconText.clear();
+        item.badgeText.clear();
+        item.tooltipText.clear();
+        item.depth          = 0u;
+        item.hasChildren    = false;
+        item.expanded       = false;
+        item.badgeTone      = DxUi::AdornmentTone::Accent;
+        item.badgeIsDot     = false;
+        const bool inserted = visibleIndex < insertedAbove;
+        const size_t number = inserted ? visibleIndex : visibleIndex - insertedAbove;
+        item.id             = inserted ? 10'000u + visibleIndex : 1u + number;
+        std::array<wchar_t, 16> text{};
+        if (inserted)
+            static_cast<void>(swprintf_s(text.data(), text.size(), L"New %zu", number));
+        else
+            static_cast<void>(swprintf_s(text.data(), text.size(), L"Row %zu", number));
+        item.text.assign(text.data());
     }
     [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
     {
         ++calls;
-        return itemId >= 1u && itemId <= 200u ? std::optional<size_t>(static_cast<size_t>(itemId - 1u)) : std::nullopt;
+        if (itemId >= 10'000u && itemId < 10'000u + insertedAbove)
+            return static_cast<size_t>(itemId - 10'000u);
+        return itemId >= 1u && itemId <= 200u ? std::optional<size_t>(static_cast<size_t>(itemId - 1u) + insertedAbove) : std::nullopt;
     }
     [[nodiscard]] std::shared_ptr<const DxUi::IPreparedTreeAccessibilityRows> CapturePreparedAccessibilityRows() const noexcept override
     {
@@ -2761,7 +2782,10 @@ struct TreeHoverView final
     {
         probe.width  = 1280u;
         probe.height = 720u;
-        probe.view.Controls().SetTheme(IncrementalParity::ParityTheme(dark));
+        // W5.4: motion on (the parity theme turns it off), so a hover change fades its rows' fills on the view's stopped clock.
+        DxUi::ThemePalette theme = IncrementalParity::ParityTheme(dark);
+        theme.reducedMotion      = false;
+        probe.view.Controls().SetTheme(theme);
         auto root = std::make_unique<DxUi::Panel>();
         tree      = root->AddChild<DxUi::Tree>();
         tree->SetRowHeightDip(20.0f);
@@ -2822,12 +2846,34 @@ struct TreeHoverView final
         DxUi::Detail::SetFreshPreparationForTest(false);
         return ReadSurface();
     }
+    // W5.4: whether the view asks the application's clock for anything (a hover fill that moves asks frames).
+    [[nodiscard]] bool Animating() const noexcept
+    {
+        return probe.view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::None;
+    }
+    // One frame 16 ms later on the application's clock: the view's tick, then its preparation (the frame's work).
+    DxUi::Detail::WorkCounters FadeFrame()
+    {
+        clockMs += 16u;
+        static_cast<void>(probe.view.AdvanceAnimation(clockMs));
+        return probe.Frame();
+    }
+    // Frames until nothing moves (at most 2 s): the hover fills land at rest.
+    void Settle()
+    {
+        for (size_t frame = 0u; frame < 125u && Animating(); ++frame)
+            static_cast<void>(FadeFrame());
+        Check(! Animating(), "the Tree's hover fills land");
+    }
+    uint64_t clockMs = 1'000u;
 };
 
 // A change of the Tree's hovered row alone repaints the row the pointer left and the row it entered, each clipped to the
 // viewport, and nothing else: after a move from one row to another, a leave, and a move onto a row scrolled half out of view,
 // the frame repaints no more pixels than those rows (snapped outward to device pixels), and its picture equals a whole fresh
-// paint of the same state pixel for pixel, in the light and the dark theme.
+// paint of the same state pixel for pixel, in the light and the dark theme. W5.4: so does every frame of the hover fill's fade
+// that follows, on the host's animation clock, until it lands (the rows that fade alone, also after the host's own whole
+// repaint when the pointer enters or leaves the Tree); nothing asks a frame after the landing.
 __declspec(noinline) inline void TestTreeHoverRepaintsItsRows(GraphicsFixture& gpu)
 {
     const RegionsSwitch regions(true);
@@ -2840,8 +2886,8 @@ __declspec(noinline) inline void TestTreeHoverRepaintsItsRows(GraphicsFixture& g
         TreeHoverView view(gpu, dark);
         const char* const themeName = dark ? "dark" : "light";
         // A bound of 0: the host's own hover change (the pointer enters or leaves the Tree) repaints the whole Tree; only the
-        // picture is checked, and the count is printed.
-        const auto step = [&](std::string_view what, uint64_t boundPixels, auto&& change)
+        // picture is checked, and the count is printed. `fadePixels`: the rows whose fill fades, the bound of each later frame.
+        const auto step = [&](std::string_view what, uint64_t boundPixels, uint64_t fadePixels, auto&& change)
         {
             change();
             const DxUi::Detail::WorkCounters work = view.probe.Frame();
@@ -2858,29 +2904,62 @@ __declspec(noinline) inline void TestTreeHoverRepaintsItsRows(GraphicsFixture& g
                                                boundPixels));
             if (frame != fresh)
                 failures.push_back(std::format("{}, {}: the frame differs from a whole fresh paint", themeName, what));
+            // The fade's frames until it lands.
+            size_t fadeFrames     = 0u;
+            uint64_t fadePixelSum = 0u, mostPixels = 0u;
+            while (view.Animating() && fadeFrames < 60u)
+            {
+                const DxUi::Detail::WorkCounters fade = view.FadeFrame();
+                ++fadeFrames;
+                fadePixelSum += fade.frame.pixelsPainted;
+                mostPixels = (std::max)(mostPixels, fade.frame.pixelsPainted);
+                if (fade.frame.paintRegionFull != 0u || fade.frame.pixelsPainted > fadePixels)
+                    failures.push_back(std::format("{}, {}, fade frame {}: {} pixels repainted, {} whole frames, bound {} pixels",
+                                                   themeName,
+                                                   what,
+                                                   fadeFrames,
+                                                   fade.frame.pixelsPainted,
+                                                   fade.frame.paintRegionFull,
+                                                   fadePixels));
+                const std::vector<uint8_t> fadeFrame = view.ReadSurface();
+                if (fadeFrame != view.FreshSurface())
+                    failures.push_back(std::format("{}, {}, fade frame {}: the frame differs from a whole fresh paint", themeName, what, fadeFrames));
+            }
+            std::cout << "    then " << fadeFrames << " fade frames on the host's clock, " << fadePixelSum << " pixels repainted (at most " << mostPixels
+                      << " in one, bound " << fadePixels << ")\n";
+            if (fadeFrames == 0u)
+                failures.push_back(std::format("{}, {}: the hover fill does not fade", themeName, what));
+            if (view.Animating())
+                failures.push_back(std::format("{}, {}: the Tree still asks frames after its fade", themeName, what));
         };
         size_t visibleRows = 0u;
         while (view.tree->GetVisibleItemHitRect(visibleRows))
             ++visibleRows;
         std::cout << "  Tree hover, " << themeName << ": " << visibleRows << " rows in view at 1280x720\n";
         Check(visibleRows >= 36u, "the Tree shows at least 36 rows");
-        step("the pointer enters the Tree onto row 10", 0u, [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u)); });
-        step("row 10 to row 11", view.RowPixels(10u) + view.RowPixels(11u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(11u)); });
-        step("row 11 to row 30", view.RowPixels(11u) + view.RowPixels(30u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(30u)); });
+        step("the pointer enters the Tree onto row 10", 0u, view.RowPixels(10u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u)); });
+        step("row 10 to row 11", view.RowPixels(10u) + view.RowPixels(11u), view.RowPixels(10u) + view.RowPixels(11u), [&] {
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(11u));
+        });
+        step("row 11 to row 30", view.RowPixels(11u) + view.RowPixels(30u), view.RowPixels(11u) + view.RowPixels(30u), [&] {
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(30u));
+        });
         // The pointer leaves row 30 for the Tree's top inset, over the Tree and over no row.
-        step("row 30 left for no row", view.RowPixels(30u), [&] { view.Pointer(DxUi::PointerAction::Move, D2D1::Point2F(40.0f, 1.0f)); });
-        step("no row to row 5", view.RowPixels(5u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(5u)); });
-        step("the pointer leaves the Tree from row 5", 0u, [&] { view.Pointer(DxUi::PointerAction::Leave, D2D1::Point2F(-1.0f, -1.0f)); });
-        step("the pointer enters the Tree onto row 3", 0u, [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(3u)); });
+        step("row 30 left for no row", view.RowPixels(30u), view.RowPixels(30u), [&] { view.Pointer(DxUi::PointerAction::Move, D2D1::Point2F(40.0f, 1.0f)); });
+        step("no row to row 5", view.RowPixels(5u), view.RowPixels(5u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(5u)); });
+        step("the pointer leaves the Tree from row 5", 0u, view.RowPixels(5u), [&] { view.Pointer(DxUi::PointerAction::Leave, D2D1::Point2F(-1.0f, -1.0f)); });
+        step("the pointer enters the Tree onto row 3", 0u, view.RowPixels(3u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(3u)); });
         // The first row scrolled half out of view: the hover onto it, and back off it, repaint inside the viewport only.
         view.tree->DebugSetVerticalScrollOffset(10.0);
         static_cast<void>(view.probe.Frame());
         static_cast<void>(view.FreshSurface());
-        step("row 3 to row 0, half out of view", view.RowPixels(3u) + view.RowPixels(0u), [&] {
+        step("row 3 to row 0, half out of view", view.RowPixels(3u) + view.RowPixels(0u), view.RowPixels(3u) + view.RowPixels(0u), [&] {
             view.Pointer(DxUi::PointerAction::Move, view.RowPoint(0u, 0.75f));
         });
-        step("row 0, half out of view, to row 1", view.RowPixels(0u) + view.RowPixels(1u), [&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(1u)); });
-        step("row 1 to row 0, half out of view", view.RowPixels(0u) + view.RowPixels(1u), [&] {
+        step("row 0, half out of view, to row 1", view.RowPixels(0u) + view.RowPixels(1u), view.RowPixels(0u) + view.RowPixels(1u), [&] {
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(1u));
+        });
+        step("row 1 to row 0, half out of view", view.RowPixels(0u) + view.RowPixels(1u), view.RowPixels(0u) + view.RowPixels(1u), [&] {
             view.Pointer(DxUi::PointerAction::Move, view.RowPoint(0u, 0.75f));
         });
     }
@@ -2888,7 +2967,175 @@ __declspec(noinline) inline void TestTreeHoverRepaintsItsRows(GraphicsFixture& g
         std::cerr << "  " << failure << '\n';
     Check(failures.empty(), "a change of the Tree's hovered row repaints its two rows alone, inside the viewport, as a fresh paint draws them");
     std::cout << "PASS a change of the Tree's hovered row repaints the row left and the row entered alone, clipped to the viewport, "
-                 "equal to a fresh paint (light, dark)\n";
+                 "equal to a fresh paint, on every frame of its fade (light, dark)\n";
+}
+
+// W5.4: the pointer crosses six rows in six frames (one row per frame at 60 Hz). Each change fades the fill of the row left out
+// and of the row entered in, each in a slot of the Tree's motion block: no more rows fade at once than its slots (four), the
+// frames and the moves allocate nothing once warm, every frame equals a fresh paint of its instant, and the crossing ends
+// with every row at its resting look and no tick.
+__declspec(noinline) inline void TestTreeHoverFadeCrossesRowsInSlots(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    constexpr size_t kSlots  = 4u;
+    TreeHoverView view(gpu, false);
+    size_t firstMoveAllocations = 0u; // the first move of a crossing's, apart
+    const auto cross            = [&](size_t from, bool count, size_t& most, size_t& moveAllocations, size_t& frameAllocations)
+    {
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(from));
+        view.Settle();
+        for (size_t row = from + 1u; row <= from + 6u; ++row)
+        {
+            allocations      = 0u;
+            countAllocations = count;
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(row));
+            countAllocations = false;
+            (row == from + 1u ? firstMoveAllocations : moveAllocations) += allocations;
+            allocations      = 0u;
+            countAllocations = count;
+            static_cast<void>(view.FadeFrame());
+            countAllocations = false;
+            frameAllocations += allocations;
+            most = (std::max)(most, view.tree->DebugGetFadingHoverRowCount());
+            Check(view.ReadSurface() == view.FreshSurface(), "W5.4: a frame of the crossing equals a fresh paint of its instant");
+        }
+    };
+    // Warm: one crossing and its landing (the motion block, the transition brushes, the text layouts of the rows).
+    size_t most = 0u, moveAllocations = 0u, frameAllocations = 0u;
+    cross(10u, false, most, moveAllocations, frameAllocations);
+    view.Settle();
+    most                 = 0u;
+    firstMoveAllocations = 0u;
+    cross(10u, true, most, moveAllocations, frameAllocations);
+    std::cout << "  Tree hover crossing six rows in six frames: at most " << most << " rows fading at once (" << kSlots << " slots), " << firstMoveAllocations
+              << " C++ allocations in the first move, " << moveAllocations << " in the five others, " << frameAllocations << " in the frames\n";
+    Check(most >= 2u, "W5.4: the crossing leaves rows fading");
+    Check(most <= kSlots, "W5.4: no more rows fade at once than the Tree's hover slots");
+    Check(frameAllocations == 0u, "W5.4: the crossing's frames allocate nothing once warm");
+#if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
+    // A move reads the rows it concerns into a record whose strings, in Debug and sanitizer builds, each allocate a
+    // checked-iterator proxy: the moves' clause holds where the library adds no proxies. The crossing starts from rest, whose
+    // motion block went at the landing: its first move allocates the block once, and no move after it allocates.
+    Check(firstMoveAllocations <= 1u && moveAllocations == 0u, "W5.4: the crossing's moves allocate only the motion block, once, when warm");
+#endif
+    view.Settle();
+    Check(view.tree->DebugGetFadingHoverRowCount() == 0u, "W5.4: once the crossing has landed no row fades");
+    Check(view.ReadSurface() == view.FreshSurface(), "W5.4: every row shows its resting look");
+    const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+    for (size_t frame = 0u; frame < 10u; ++frame)
+        static_cast<void>(view.FadeFrame());
+    Check(DxUi::Detail::Work().frame.tickCalls == ticks, "W5.4: nothing ticks once the crossing has landed");
+    std::cout << "PASS W5.4 a pointer crossing six rows in six frames fades at most four rows at once, allocates nothing in its frames (its motion block at "
+                 "its first move) and lands with no tick\n";
+}
+
+// W5.4: what a selection, a scroll and a model change do to a hover fill in flight. The fill under a selected row is not
+// drawn (the selection is) and keeps moving on the host's clock; the row unselected again shows the fill the fade has reached
+// then. A scroll moves the fading rows with their items and their fades go on, each frame repainting those rows at their new
+// places. A model change that moves the rows lands the fill fading in (the hovered row is kept by its index and may now show
+// another item) and the fills fading out go on with their items at their new rows. Every frame equals a fresh paint of its
+// instant, in the light and the dark theme.
+__declspec(noinline) inline void TestTreeHoverFadeUnderSelectionScrollAndModelChange(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    for (const bool dark : {false, true})
+    {
+        TreeHoverView view(gpu, dark);
+        const char* const themeName = dark ? "dark" : "light";
+        const auto parity           = [&](std::string_view what)
+        {
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, {}: the frame differs from a whole fresh paint", themeName, what));
+        };
+        const auto moving = [&](uint64_t itemId)
+        {
+            const std::optional<float> fill = view.tree->DebugGetHoverFillProgress(itemId);
+            return fill.has_value() && *fill > 0.0f && *fill < 1.0f;
+        };
+        const auto frames = [&](std::string_view what, size_t count, uint64_t boundPixels)
+        {
+            for (size_t frame = 0u; frame < count; ++frame)
+            {
+                const DxUi::Detail::WorkCounters work = view.FadeFrame();
+                if (boundPixels != 0u && (work.frame.paintRegionFull != 0u || work.frame.pixelsPainted > boundPixels))
+                    failures.push_back(std::format("{}, {}, frame {}: {} pixels repainted, {} whole frames, bound {} pixels",
+                                                   themeName,
+                                                   what,
+                                                   frame,
+                                                   work.frame.pixelsPainted,
+                                                   work.frame.paintRegionFull,
+                                                   boundPixels));
+                parity(what);
+            }
+        };
+        const auto settled = [&](std::string_view what)
+        {
+            view.Settle();
+            parity(what);
+            if (view.tree->DebugGetFadingHoverRowCount() != 0u || view.Animating())
+                failures.push_back(std::format("{}, {}: a fill still moves after the landing", themeName, what));
+        };
+
+        // Selection: row 11 (item 12) fades in, is selected mid-fade, then unselected mid-fade.
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u));
+        view.Settle();
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(11u));
+        frames("row 10 to row 11", 3u, 0u);
+        if (! moving(12u))
+            failures.push_back(std::format("{}: the hover fill of row 11 is in flight before the selection", themeName));
+        view.tree->SetSelectedItemId(12u);
+        frames("row 11 selected mid-fade", 2u, 0u);
+        view.tree->SetSelectedItemId(30u);
+        static_cast<void>(view.probe.Frame());
+        parity("row 11 unselected mid-fade");
+        if (! moving(12u))
+            failures.push_back(std::format("{}: row 11 unselected mid-fade shows its fill in flight", themeName));
+        settled("the selection's fade landed");
+        view.tree->SetSelectedItemId(std::nullopt);
+        static_cast<void>(view.probe.Frame());
+
+        // Scroll: row 11 to row 12, then the view scrolls two rows mid-fade; the fades go on with items 12 and 13.
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(12u));
+        frames("row 11 to row 12", 2u, view.RowPixels(11u) + view.RowPixels(12u));
+        view.tree->DebugSetVerticalScrollOffset(40.0);
+        static_cast<void>(view.probe.Frame());
+        parity("scrolled two rows mid-fade");
+        if (! moving(12u) || ! moving(13u))
+            failures.push_back(std::format("{}: a scroll keeps the fades of items 12 and 13 in flight", themeName));
+        frames("the fades after the scroll", 3u, view.RowPixels(11u) + view.RowPixels(12u));
+        settled("the scroll's fades landed");
+        view.tree->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
+
+        // Model change: row 12 to row 13 (item 13 fades out, item 14 in), then two rows inserted above every item mid-fade: item
+        // 13 goes on fading out at row 14, the hovered row 13 now shows item 12 at rest.
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(12u));
+        view.Settle();
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(13u));
+        frames("row 12 to row 13", 2u, view.RowPixels(12u) + view.RowPixels(13u));
+        view.model.insertedAbove = 2u;
+        view.tree->NotifyDataChanged();
+        static_cast<void>(view.probe.Frame());
+        parity("two rows inserted above mid-fade");
+        if (! moving(13u) || view.tree->DebugGetHoverFillProgress(14u).has_value())
+            failures.push_back(std::format("{}: a model change lands the fill fading in and keeps the fill fading out", themeName));
+        frames("the fade after the model change", 3u, view.RowPixels(14u));
+        settled("the model change's fade landed");
+        view.model.insertedAbove = 0u;
+        view.tree->NotifyDataChanged();
+        static_cast<void>(view.probe.Frame());
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "W5.4: a selection, a scroll and a model change under a Tree hover fade draw what a fresh paint draws");
+    std::cout << "PASS W5.4 a Tree hover fade under a selection, a scroll and a model change (light, dark)\n";
 }
 
 inline void Run(GraphicsFixture& gpu)
@@ -2899,6 +3146,8 @@ inline void Run(GraphicsFixture& gpu)
     TestGridHoverKeepsTheAnimatedCellsAnswer(gpu);
     TestInteractionResetAsksNoModel(gpu);
     TestTreeHoverRepaintsItsRows(gpu);
+    TestTreeHoverFadeCrossesRowsInSlots(gpu);
+    TestTreeHoverFadeUnderSelectionScrollAndModelChange(gpu);
 }
 } // namespace GridCutRegions
 

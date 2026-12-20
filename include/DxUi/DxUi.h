@@ -6616,6 +6616,9 @@ public:
     // clamped: a spring's overshoot reads 1).
     [[nodiscard]] float DebugGetExpansionProgress(uint64_t nowTickMs) const noexcept;
     [[nodiscard]] float DebugGetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
+    // W5.4: the rows whose hover fill moves, and an item's hover fill on the host's animation clock while it moves.
+    [[nodiscard]] size_t DebugGetFadingHoverRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetHoverFillProgress(uint64_t itemId) const noexcept;
     // The whole row records the running expansion or collapse keeps: always empty since W5.5, which copies no row record (a
     // collapse's removed rows are drawn from one picture made before the model changes). Kept for source compatibility.
     [[nodiscard]] std::span<const TreeItemData> DebugGetExpansionRecords() const noexcept;
@@ -6744,6 +6747,18 @@ private:
     // A change of the hovered row alone: a declared repaint of the row that lost the hover and of the row that gained it, each
     // as Paint clips it (a row out of view repaints nothing); the whole Tree during a glide.
     void InvalidateHoverRows(ControlHost& host, std::optional<size_t> previousRow, std::optional<size_t> row) const noexcept;
+    // W5.4: the hover fill of the row left fades out and of the row entered fades in (spring.micro), each in a slot of the motion
+    // block with its item (`previousItem`, `item`); a row whose item is unknown shows its state at once, and `land` lands them all.
+    [[nodiscard]] bool HoverFillLandsAtOnce(const ControlHost& host) const noexcept;
+    [[nodiscard]] std::optional<uint64_t> FadingInHoverItem() const noexcept;
+    void MoveHoverFill(ControlHost& host,
+                       std::optional<size_t> previousRow,
+                       std::optional<uint64_t> previousItem,
+                       std::optional<size_t> row,
+                       std::optional<uint64_t> item,
+                       bool land) noexcept;
+    // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
+    void LandHoverFills(ControlHost* host, bool fadingInOnly) noexcept;
     void InvalidateTreeTextMeasurementCaches() const noexcept;
     [[nodiscard]] float MeasureCachedBadgeTextWidthDip(const ControlHost& host, std::wstring_view badgeText) const noexcept;
     [[nodiscard]] std::wstring ResolveCachedTreeTooltipText(const ControlHost& host,
@@ -6967,9 +6982,9 @@ private:
         float thumb = 0.0f;
     };
     ScrollbarHotRest _verticalScrollbarHotRest{};
-    // Motion (W5.4): the scrollbar's hot strengths (spring.micro) and the turning expander chevrons (spring.control, a few
-    // slots), defined in src/Controls/DxUi.Tree.cpp. Allocated by the first change that moves on a host; released once every
-    // field rests.
+    // Motion (W5.4): the scrollbar's hot strengths (spring.micro), the turning expander chevrons (spring.control, a few
+    // slots) and the rows' moving hover fills (spring.micro, a few slots), defined in src/Controls/DxUi.Tree.cpp. Allocated by
+    // the first change that moves on a host; released once every field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {
