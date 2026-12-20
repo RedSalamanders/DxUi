@@ -336,7 +336,12 @@ source file do not run at the same time.
           caret. Not run yet with the correction.
         - [ ] Not done: the conductor's runs in Release; the suite `NativeTextInput`, which takes the
           focus (with the developer's agreement).
-      - [ ] The `ComboBox` field and the `TagPicker` frame: not started; a worker follows.
+      - [ ] The `ComboBox` field (hover, pressed or open, focus; each variant): a worker is on it since 20
+        December 2026. It lists first every test that focuses, hovers or opens a `ComboBox` and then asserts
+        on ticks, repaints or the schedule, and runs each by name: a suite that stops at an earlier failure
+        hides them (the `TextField`'s `TestTickDirtying`).
+      - [ ] The `TagPicker` frame, which must show its inner `ComboBox`'s in-between look: not started. Its
+        paint is in `src/Controls/DxUi.Controls.cpp`, which the tooltip fade and then the `ScrollPanel` hold.
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
