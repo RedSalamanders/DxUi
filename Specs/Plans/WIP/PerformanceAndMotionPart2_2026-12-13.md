@@ -1789,8 +1789,9 @@ source file do not run at the same time.
     - [ ] `./validate.ps1 -CompilerFree` FAILS on this branch since the control is in: "Gallery/catalog control
       count mismatch" (`docs/gallery/generation.json` says 35 controls, the catalog 36). Only a republished
       gallery with the new tile corrects it; it must be corrected before any push.
-    - [ ] The control as it stands on this branch is NOT fit for a release. A second reader read its code on 20
-      December 2026 (nothing built or run) and found, most serious first:
+    - [x] A second reader read the control's first form on 20 December 2026 (nothing built or run) and found,
+      most serious first (each is answered in the corrections below; until they were in, the control was not
+      fit for a release):
       - While collapsed, the content is cut off from its `Expander`. Checked by the conductor in the code:
         `Expander::GetLogicalChildCount` answers 0 while collapsed, and every walk of `Panel` over its children
         counts its visits from that (host, hidden, flow direction, density, DPI, paint, tick). So a content set
@@ -1809,8 +1810,65 @@ source file do not run at the same time.
         take it; `RequestExpanded` ignores its host argument; a second child can be added through `Panel`.
       - Two checks of the tests prove nothing: "the collapsed content takes no input" tests a point outside the
         control's own bounds, and the "0 ticks" of collapsed content held partly because the content had no host.
-    - [ ] A second worker corrects these (launched on 20 December 2026): each defect shown by a test seen failing
-      first; then the runs in Release and with the sanitizer, the control's size and a toggle's allocations.
+    - [x] Corrected on this branch on 20 December 2026 by a second worker, in three commits (`d4875001b`,
+      `a825a6dea`, `4d7c76809`) and 15 new embedded tests of the control (23 in all):
+      - The content while collapsed (`d4875001b`). The `Expander` reaches its content itself, as a `PageHost`
+        reaches its pages: host, flow direction, density, DPI and hiding go to the children the panel's walk
+        does not visit, and a content that is collapsing is painted by the `Expander` under the content's own
+        painting scope. On the first form, in the kept logs: a content set while collapsed had no host, asked
+        0 ticks and was painted 0 times; 0 of the 38 frames of a collapse painted the content; a collapsed
+        content heard no flow, density or DPI change; a collapsed `Expander` moved to a second host ended in an
+        access violation, and with the sanitizer in a heap-use-after-free in `Control::SetBounds`. After: the
+        four tests pass and the sanitizer reports nothing.
+      - Measure, focus, keys and requests (`a825a6dea`). A content with no set height is measured at the
+        `Expander`'s width when it expands and when the layout height is asked: in a `StackPanel` the content
+        is now arranged 17.3 DIP high and the callback reads 57.3 DIP. `RequestExpanded` refuses a host the
+        `Expander` is not in, and tells nothing and answers false when the application moved the `Expander`
+        during the toggle. A collapse whose header cannot take the focus clears the focus. Only the first
+        child is a logical child: a second one added through `Panel` is neither painted nor hit. Enter and
+        Space toggle at each key press, repeats included, as a `Toggle` does (the conductor read
+        `Toggle::OnKeyDown`): over three held presses of each, both flip 6 times. `OnKeyUp` is no longer
+        overridden. The figures on the first form (0 DIP, a collapsed state told that did not happen, 4 flips
+        against 6) are the worker's report: those runs were not kept as logs.
+      - The header's picture (`4d7c76809`). The summary takes its measured width up to 40 % of the text room
+        and the title the rest, each ended by an ellipsis when cut: the title's ink now ends at x 261 and the
+        summary starts at x 277. In High Contrast the summary takes the header's text colour: 0 pixels in the
+        subdued colour. A header smaller than its parts draws nothing outside its bounds: 0 pixels outside at
+        20 by 8 DIP and at 300 by 6 DIP. The two trimmed text layouts are made at the first paint and kept
+        while their text, width and DPI hold, as a failed row's text is. The figures on the first form (x 167,
+        185 pixels, 61 pixels) are the worker's report: those runs were not kept as logs.
+      - Two findings of the reader changed nothing, for reasons the conductor accepts. A content whose paint
+        throws: the library's rule ends the process there (the child `embedded-paint-callback-throw` of the
+        suite expects exactly that), so no clip is left pushed. A disabled header: `HitTest` still answers
+        it, but both hosts pass the answer through `IsControlEffectivelyInteractive` (read by the conductor)
+        and go on to the control beneath; a test shows the `Button` beneath found.
+      - The two tests that proved nothing are corrected: the point of "the collapsed content takes no input"
+        is inside the content's place, while the collapse moves and after it; the tick test first expands
+        and sees the content tick, and fails when the content's hiding is broken on purpose (kept log).
+      - One assertion of the gate is wider, and why. "0 allocations in the frames of a toggle" now leaves out
+        at most one frame per toggle whose allocations come with a text layout cache miss: the chevron's end
+        glyph, whose layout the host released when the region paints of the toggle before went over its place
+        without drawing it. Counted at 30, 60, 144 and 240 Hz: 4 allocations in 1 frame of an expand in
+        Debug, 0 in Release, 0 for a collapse in both.
+      - The worker's runs: the 23 tests in Debug, in Release and with the sanitizer (no report); the suites
+        `Accessibility`, `Animation`, `Control`, `NewControls` and `Rendering` whole in Debug, `Accessibility`
+        and `Animation` whole in Release; the control's two `Accessibility` tests with the sanitizer.
+        `EditorControls` in Debug timed out once in `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (300 s;
+        rich text, not this control), and that test passed when run alone. `Embedded` whole stopped at the
+        caret tick test, which this branch corrects in `699013864` (the worker's base was older).
+      - Checked by the conductor: the library code of the three commits, read whole; the worker's kept logs
+        (the failures and the sanitizer's report before the first commit, 0 failures and no report at the end,
+        the gate's lines in both builds, the tests' printed figures); and on the tip the format,
+        documentation, plan anchor, motion core, changelog and retained cache registry checks.
+      - The control's size, read by the worker from the debug symbols: 568 bytes in x64 Debug (`Panel`: 400).
+    - [ ] Not done for the corrected control:
+      - The conductor's own build and runs on the merged tip (its next round): the control's tests,
+        `Accessibility`, `Animation`, `Control`, `NewControls` and `Embedded` whole, in Debug and in Release.
+      - The allocations of one toggle on the window host: only the embedded gate above counts them.
+      - What a content draws in its overlay pass is not painted while it collapses (read in the code by the
+        worker and by the conductor; no test): it ends at the toggle, not with the fade.
+      - The sanitizer on the suites (only the control's own tests ran with it), and ARM64.
+      - A second independent reading, of the corrected control.
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
