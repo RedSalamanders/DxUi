@@ -1679,9 +1679,31 @@ source file do not run at the same time.
     - [ ] `./validate.ps1 -CompilerFree` FAILS on this branch since the control is in: "Gallery/catalog control
       count mismatch" (`docs/gallery/generation.json` says 35 controls, the catalog 36). Only a republished
       gallery with the new tile corrects it; it must be corrected before any push.
-    - [ ] A review of the control's code by a second reader is running (20 December 2026); a second worker
-      then builds the tile, makes the runs above and corrects what the review finds. The suite `Gallery` takes
-      the focus and is owed for the new tile (with the developer's agreement).
+    - [ ] The control as it stands on this branch is NOT fit for a release. A second reader read its code on 20
+      December 2026 (nothing built or run) and found, most serious first:
+      - While collapsed, the content is cut off from its `Expander`. Checked by the conductor in the code:
+        `Expander::GetLogicalChildCount` answers 0 while collapsed, and every walk of `Panel` over its children
+        counts its visits from that (host, hidden, flow direction, density, DPI, paint, tick). So a content set
+        on a collapsed `Expander` before it is attached, the usual order and the tests' own, never gets a host:
+        once expanded it cannot invalidate, asks no tick and lands every motion at once. A content that had a
+        host keeps it when the collapsed `Expander` leaves that host, and writes through it after the host is
+        gone. And a collapse paints nothing: the content vanishes at the toggle, where the specification says it
+        fades. `PageHost`, the other class with logical children of its own, overrides each of those walks.
+      - A content height that is measured (none set) is 0 at the first expand in a `StackPanel`, the use the
+        documentation gives: a `StackPanel` never measures its children.
+      - The clip around the content's paint is not popped if a content's paint throws.
+      - Smaller ones: the title is cut at 60 % of the width whenever a summary exists, without an ellipsis;
+        the summary's colour in High Contrast is a blend, not a system colour; bounds smaller than the header's
+        parts draw outside the control; a disabled header is still hit; a held Enter toggles at the repeat rate;
+        the callback can tell a state that did not happen; a collapse can lose the focus when the header cannot
+        take it; `RequestExpanded` ignores its host argument; a second child can be added through `Panel`.
+      - Two checks of the tests prove nothing: "the collapsed content takes no input" tests a point outside the
+        control's own bounds, and the "0 ticks" of collapsed content held partly because the content had no host.
+    - [ ] A second worker corrects these (launched on 20 December 2026): each defect shown by a test seen failing
+      first; then the runs in Release and with the sanitizer, the control's size and a toggle's allocations.
+    - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
+      count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
+      agreement).
 
 - [ ] **W10.4 DxUi-owned GPU backend (conditional).**
   - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes
