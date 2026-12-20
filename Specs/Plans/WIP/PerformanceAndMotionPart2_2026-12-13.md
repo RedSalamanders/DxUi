@@ -292,7 +292,12 @@ source file do not run at the same time.
         holds a text, so each frame of a fade would repaint the whole view. What a fade needs: the two hosts
         paint their layer while its picture shows and tick it while it moves
         (`src/Controls/DxUi.WindowHost.cpp`, `src/Rendering/Embedded.cpp`), and a layer in a tree repaints
-        its rectangle as a region. A next worker takes it with those files.
+        its rectangle as a region. A next worker takes it with those files, once the `TextField` work is on this
+        branch (both change the frame schedule's tests). The conductor's choices for it: the fade is for the
+        host's own layer, which draws every tooltip of the library; a layer an application places in a control
+        tree keeps showing and hiding at once, stated as a limit; a new text while one shows replaces it with no
+        cross-fade; the fade's ticks are counted apart from the deadline ticks; a gate that counts what a tooltip
+        costs is not changed by the worker.
       - [ ] The `MenuBar` item highlight is on this branch since 20 December 2026 (`9bd5b367c`). The
         highlighted item is the one it was (the pressed one, else the selected one, else the hovered one); its
         look fades in on the item it reaches and out of the item it leaves, and its tint moves between the
@@ -1517,6 +1522,14 @@ source file do not run at the same time.
     ticks, 0 paints and no nodes in the snapshot; reduced motion lands at once; harness gallery captures at frozen
     progress 0, 0.5 and 1 in Light, Dark and High Contrast.
   - **Needs**: `W5.1`, `W5.3`, `W5.5`, `W3.4`. **Size**: M.
+  - [ ] A worker is on it (launched on 20 December 2026, from `bb661ed44`). The conductor's choices, to confirm on
+    the built result: the control lives in source files of its own; the state changes at the toggle and only the
+    picture moves (content that hides is still painted, clipped and fading, but already out of navigation, input
+    and the UI Automation tree); the layout commits once and the reveal clips the content to the height shown;
+    siblings glide only in a panel that opted in to layout transitions ("Opt-in per panel"), elsewhere they move
+    at once; if adding the control to `FX11` would change a number an existing gate or receipt of that fixture
+    holds, the gate's scene is built as a step of its own instead. The suite `Gallery` takes the focus and is owed
+    for the new tile (with the developer's agreement).
 
 - [ ] **W10.4 DxUi-owned GPU backend (conditional).**
   - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes
