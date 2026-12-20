@@ -1,0 +1,1 @@
+- Prepare native manuscript headers, per-line leading, justified prose, linked scroll anchors, numbered figures and references, local SVG dimensions, section footnotes, and themed callouts.

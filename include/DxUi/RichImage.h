@@ -96,6 +96,10 @@ public:
                              std::span<const std::byte> encoded,
                              std::shared_ptr<const RichImage>& output,
                              const std::atomic_bool* cancellation = nullptr) noexcept;
+    // Use bounded intrinsic dimensions from the root SVG element.
+    static HRESULT DecodeSvg(std::span<const std::byte> encoded,
+                             std::shared_ptr<const RichImage>& output,
+                             const std::atomic_bool* cancellation = nullptr) noexcept;
     // Exact tightly packed, premultiplied BGRA, top row first. Invalid pixels,
     // capacity, cancellation or allocation failure leave output unchanged.
     static HRESULT CreatePbgra(unsigned width,
@@ -123,6 +127,12 @@ public:
     RichImage& operator=(const RichImage&) = delete;
 
 private:
+    static HRESULT CreateSvgImpl(unsigned width,
+                                 unsigned height,
+                                 bool intrinsic,
+                                 std::span<const std::byte> encoded,
+                                 std::shared_ptr<const RichImage>& output,
+                                 const std::atomic_bool* cancellation) noexcept;
     RichImage(unsigned width, unsigned height);
     RichImage(unsigned width, unsigned height, std::span<const std::byte> svg);
     unsigned _width, _height;

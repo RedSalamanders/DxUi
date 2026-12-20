@@ -5,6 +5,7 @@
 #include <DxUi/NativeDiagramExport.h>
 #include <DxUi/RichSemanticDocument.h>
 #include <DxUi/RichTextLayout.h>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -32,6 +33,12 @@ inline bool IsCodeBlock(const SemanticDocument& document, std::size_t index) noe
     return node < nodes.size() && (nodes[node].block.kind == MarkdownBlockKind::FencedCode || nodes[node].block.kind == MarkdownBlockKind::IndentedCode);
 }
 struct RichImageResourceSet;
+struct CalloutBrushes
+{
+    ID2D1Brush* fill{};
+    ID2D1Brush* edge{};
+};
+using CalloutPalette = std::array<CalloutBrushes, static_cast<std::size_t>(CalloutTone::Information)>;
 // The strips an SVG raster is drawn in, a few at each owner turn (W7.7). Each strip walks the whole document tree and draws
 // the pixels of its clip, so the count follows from an estimate of both: a strip holds at most what one turn's upload budget
 // holds (its bytes at four per pixel), less what walking the document's elements costs (taken as 64 pixels an element), and
@@ -248,7 +255,8 @@ public:
               ID2D1Brush* calloutAccent                = nullptr,
               ID2D1Brush* propertiesInk                = nullptr,
               bool diagramContentInk                   = false,
-              ID2D1Brush* diagramLabelFill             = nullptr) const;
+              ID2D1Brush* diagramLabelFill             = nullptr,
+              const CalloutPalette* callouts           = nullptr) const;
     [[nodiscard]] HRESULT TryDraw(ID2D1RenderTarget* target,
                                   ID2D1Brush* text,
                                   ID2D1Brush* decoration,
@@ -263,7 +271,8 @@ public:
                                   ID2D1Brush* calloutAccent                = nullptr,
                                   ID2D1Brush* propertiesInk                = nullptr,
                                   bool diagramContentInk                   = false,
-                                  ID2D1Brush* diagramLabelFill             = nullptr) const;
+                                  ID2D1Brush* diagramLabelFill             = nullptr,
+                                  const CalloutPalette* callouts           = nullptr) const;
 
 private:
     struct State;
@@ -293,7 +302,8 @@ private:
                                       ID2D1Brush* calloutAccent,
                                       ID2D1Brush* propertiesInk,
                                       bool diagramContentInk,
-                                      ID2D1Brush* diagramLabelFill) const;
+                                      ID2D1Brush* diagramLabelFill,
+                                      const CalloutPalette* callouts) const;
     static HRESULT TryRangeFromState(const State& state, std::size_t first, std::size_t last, std::vector<D2D1_RECT_F>& output);
 };
 } // namespace DxUi::RichText::Detail

@@ -17,6 +17,7 @@
 #define DXUI_HAS_CHECKED_CONTROL_ALLOCATION 1
 #define DXUI_HAS_FAILURE_POLICY 1
 #define DXUI_HAS_RICH_PAPER_LAYOUT 1
+#define DXUI_HAS_MANUSCRIPT_TYPESETTING 1
 
 #include <array>
 #include <atomic>
@@ -4736,6 +4737,15 @@ public:
     // syntax; scrolling preserves selection/history and never acquires focus.
     [[nodiscard]] std::optional<std::vector<std::pair<size_t, size_t>>> GetSourceVisualLineRanges(const ControlHost& host) const noexcept;
     bool ScrollSourceRangeIntoView(ControlHost& host, size_t sourceStart, size_t sourceEnd, bool alignToTop) noexcept;
+    // The leading visible source line and the viewport's fractional offset
+    // into it. Apply to a second projection of the same source revision.
+    struct ScrollAnchor
+    {
+        size_t source{};
+        float lineFraction{};
+    };
+    [[nodiscard]] std::optional<ScrollAnchor> TryGetScrollAnchor(const ControlHost& host) const noexcept;
+    bool TryApplyScrollAnchor(ControlHost& host, ScrollAnchor anchor) noexcept;
 
     void Paint(ControlHost& host) const override;
     bool Tick(ControlHost& host, uint64_t nowTickMs) override;

@@ -149,7 +149,7 @@ options. H1/H2 gain subtle separators, tables fit their contents with horizontal
 rules, standalone display equations/diagrams center, and quotes use a shaded
 surface. `Default` retains the ordinary presentation. This setting does not
 rewrite Markdown or affect Source-view styling, selection or undo history.
-Quotes and callouts leave six DIP of inner space on each side, including nested lists and tables. Narrow
+Quotes and ordinary callouts leave six DIP of inner space on each side, including nested lists and tables. Note, Information, Warning, and Stop panels use ten DIP per side, with a green palette for Information. Narrow
 containers reduce the inset to keep a positive text width; selection and source hit testing follow the same layout.
 Table columns measure both natural and minimum nonbreaking widths. A wrapping
 column yields space to an unbreakable word before emergency character breaks
@@ -1830,9 +1830,28 @@ The first definition wins; duplicate and missing labels retain ranged diagnostic
 
 References become atomic superscript numbers. Primary used definitions move to
 root footer bodies in reachable first-reference order, with a distinct generated
-backlink for every occurrence. Internal body lists/quotes retain their structure;
-the declaration's outside container cannot add another bullet or gutter. Unused
+backlink for every occurrence. A manuscript paper heading places each primary
+definition after the section containing its first reference. Internal body lists and quotes
+retain their structure. The declaration's outer container adds no bullet or gutter. Unused
 and duplicate definitions keep their exact literal fallback.
+
+### Paginated manuscript typography
+
+`PaperLayout` can justify wrapped column prose, reserve leading alignment for a
+reference section, and draw consecutive running page numbers. `PaperHeading`
+supplies the title, compact byline, author details, and optional running title.
+The native layout prepares the running header and proportional line geometry
+before drawing. A tall equation expands its line. Callers may synchronize two
+editor projections with `TryGetScrollAnchor` and `TryApplyScrollAnchor` using
+the same source revision.
+
+For local SVG bytes, `RichImage::DecodeSvg` obtains dimensions from the root size
+or viewBox and uses the same restricted parser as `CreateSvg`. The control still
+requires the caller to enable SVG images and supply the decoded resource.
+
+Use quote markers `[!NOTE]`, `[!INFO]`, `[!WARNING]` and `[!STOP]` for themed
+panels in rich text. `[!INFORMATION]` is an alias for `[!INFO]`. The panel keeps
+space around its text and its border fits inside the prepared column.
 
 `SemanticDocument::Navigation()` and `NavigationTarget(element)` separate action
 targets from display/source ownership. A reference targets the definition content;

@@ -146,6 +146,7 @@ struct SemanticElementData
     MarkdownTask task{};
     MarkdownAlignment alignment{};
     bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
+    CalloutTone calloutTone{};
     NameSource nameSource{};
     std::size_t rows{}, columns{};
     unsigned imageWidth{}, imageHeight{};
@@ -177,6 +178,7 @@ struct SemanticElementRecord
     MarkdownTask task{};
     MarkdownAlignment alignment{};
     bool tableHeader{}, nativeHtml{}, wiki{}, disclosureExpanded{};
+    CalloutTone calloutTone{};
     std::size_t rows{}, columns{};
     unsigned imageWidth{}, imageHeight{};
     SemanticTextRef name, destination, title;

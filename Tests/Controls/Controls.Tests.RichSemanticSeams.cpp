@@ -109,6 +109,7 @@ Revision5Shapes::Element Shape(const SemanticElement& element)
     copy.nativeHtml         = element.nativeHtml;
     copy.wiki               = element.wiki;
     copy.disclosureExpanded = element.disclosureExpanded;
+    copy.calloutTone        = element.calloutTone;
     copy.rows               = element.rows;
     copy.columns            = element.columns;
     copy.imageWidth         = element.imageWidth;

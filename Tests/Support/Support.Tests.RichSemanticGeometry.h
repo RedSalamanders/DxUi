@@ -710,9 +710,9 @@ __declspec(noinline) inline void HtmlBlockChecks::Disclosures(const LayoutOption
 
 __declspec(noinline) inline void HtmlBlockChecks::Callouts(const LayoutOptions& options) const
 {
-    for (const auto& sample : {std::pair{std::wstring_view(L"> [!NOTE]\n> text **bold**\n"), std::wstring_view(L"NOTE")},
+    for (const auto& sample : {std::pair{std::wstring_view(L"> [!NOTE]\n> text **bold**\n"), std::wstring_view(L"Note")},
                                std::pair{std::wstring_view(L"> [!tip]+ Custom title\n> text **bold**\n"), std::wstring_view(L"Custom title")},
-                               std::pair{std::wstring_view(L"> [!WARNING]\n>\n> separate body\n"), std::wstring_view(L"WARNING")}})
+                               std::pair{std::wstring_view(L"> [!WARNING]\n>\n> separate body\n"), std::wstring_view(L"Warning")}})
     {
         const auto calloutDoc = RichSemanticDocumentTests::Build(sample.first, MarkdownProfile::RichMarkdown);
         const auto callout    = std::ranges::find(calloutDoc->Elements(), SemanticRole::Callout, &SemanticElement::role);
@@ -720,7 +720,9 @@ __declspec(noinline) inline void HtmlBlockChecks::Callouts(const LayoutOptions& 
         Check(calloutDoc->HasCallouts() && callout != calloutDoc->Elements().end() && callout->name == sample.second &&
                   calloutDoc->Syntax()->Source() == sample.first && display.find(L"[!") == std::wstring::npos &&
                   (display.find(L"body") != std::wstring::npos || display.find(L"text bold") != std::wstring::npos),
-              "callout semantics project a source-owned title and retain the authored body/inline styles");
+              "callout semantics project the expected status or custom title and retain the authored body and inline styles");
+        if (sample.second == L"Custom title")
+            Check(display.find(L"\u25be Custom title") != std::wstring::npos, "ordinary callouts retain their disclosure marker without a status icon");
         PreparedSemanticGeometry calloutGeometry;
         calloutGeometry.Begin(factory, calloutDoc, options);
         Complete(calloutGeometry);
@@ -728,13 +730,16 @@ __declspec(noinline) inline void HtmlBlockChecks::Callouts(const LayoutOptions& 
         THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(1.f, 0.f, 0.f), accent.put()));
         target->BeginDraw();
         target->Clear(D2D1::ColorF(D2D1::ColorF::White));
-        calloutGeometry.Draw(target, ink, ink, {}, 0.f, 100.f, nullptr, 1.f, nullptr, nullptr, nullptr, accent.get());
+        DxUi::RichText::Detail::CalloutPalette palette{};
+        for (auto& style : palette)
+            style.edge = accent.get();
+        calloutGeometry.Draw(target, ink, ink, {}, 0.f, 100.f, nullptr, 1.f, nullptr, nullptr, nullptr, accent.get(), nullptr, false, nullptr, &palette);
         THROW_IF_FAILED(target->EndDraw());
         THROW_IF_FAILED(bitmap->CopyPixels(nullptr, 1600u, static_cast<UINT>(pixels.size()), pixels.data()));
         std::size_t accentPixels{};
         for (std::size_t byte = 0u; byte < pixels.size(); byte += 4u)
             accentPixels += pixels[byte] < 100u && pixels[byte + 1u] < 100u && pixels[byte + 2u] > 180u;
-        Check(accentPixels > 5u && accent->GetOpacity() == 1.f, "native callout paints a borrowed theme accent bar without mutating its brush");
+        Check(accentPixels > 5u && accent->GetOpacity() == 1.f, "native callout paints its panel outline or side stroke without mutating the borrowed brush");
     }
     {
         const std::wstring calloutSource = L"> [!tip]- Closed title\n> hidden **body**\n";

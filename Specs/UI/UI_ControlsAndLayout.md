@@ -2709,6 +2709,24 @@ source and undo history.
 Source presentation may disable wrapping and opt into physical line numbers and space, tab and line-ending guides. The line-number lane grows with source length and zoom, clamped to preserve at least half the available text viewport. The gutter and guide coordinates are staged cooperatively from the exact counted source and current geometry; they do not add source units, selection, or text-service content. CRLF is one physical ending, and the trailing empty line remains addressable. Published guides use the current viewport and font, support high contrast, and Paint reads cached layouts/coordinates. Horizontal extent and offset apply to unwrapped Source and opt-in overflowing Rich tables; scrolling changes neither source nor history, translates painting, hit testing, TSF and UIA geometry together, clamps to the available extent, and notifies the registered owner callback. Shift+wheel may scroll horizontally; edge input bubbles. Source right-to-left scrolling follows the opposite visual direction.
 An optional code tokenizer receives borrowed language and rendered code views on the owner preparation thread. Built-in JSON, C-like, PowerShell and diff tokenizers supply bounded comment, keyword and literal spans; a block with more than 4096 spans keeps its first 4096 in source order and leaves the rest of its code in ordinary ink. Application results must contain at most 4096 sorted, disjoint, nonempty UTF-16 ranges within the code body, without splitting surrogate pairs; a declined result or invalid returned ranges use ordinary ink. Unexpected exceptions escaping the tokenizer enter host fatal diagnostics. The editor stages all ranges until the current semantic publication is complete, validates owner, binding and source after every callback, and invokes at most one code tokenizer per preparation turn. Paint uses the cached ranges; selected text and high contrast take precedence. Changing the tokenizer requests a fresh owner preparation without editing source or history.
 
+Paginated manuscript presentation (`DXUI_HAS_MANUSCRIPT_TYPESETTING`) prepares title, byline,
+author details, columns, and running header from the caller's immutable appearance. Page numbers
+are consecutive from 1 when enabled. Header text and digit measurements are prepared resources.
+Draw and print replay use the same physical placement. The viewport scales the prepared page
+without changing line breaks. Proportional manuscript leading lets an inline object affect its own
+line. Justification applies to wrapped column prose when enabled. An explicit reference section
+range and generated bibliography paragraphs stay leading-aligned.
+
+The paper heading may supply a citation style and a key-sorted table of reference records.
+Successful citations and figure links own their authored source spans as single transformed display
+ranges. Figure labels number in source order. The caller supplies file and bibliography policy.
+The linked-scroll anchor is a source offset and fractional leading-line displacement computed
+from current geometry. Applying it MUST preserve selection, focus and undo, and use only already
+prepared geometry. Note, Information, Warning and Stop callouts use theme-specific panel brushes
+prepared outside Draw. Note uses blue, Information uses green, Warning uses amber, and Stop uses red. In high contrast all four use system colors.
+`INFO` and `INFORMATION` select the Information status. Panels keep their stroked edges inside the
+column clip, with space below the last body line and between the panel and following content.
+
 Paginated code preparation uses the physical page viewport and its overscan. It maps visible
 column slices to semantic flow coordinates and prepares each intersecting code block once per window.
 Image requests MUST execute in caller-owned scheduling, with callback-free
@@ -4401,9 +4419,12 @@ Reordered footer definitions require display-order caret-site ownership,
 complete visual-line indexing and source-exact selection/edit/UIA navigation
 before rendered footnote support can close.
 
-The semantic projection MUST append each reachable primary definition once as
-a document-root `Footnote` element, in ordinal order, with its original raw
-definition envelope and parsed body descendants. Unused/duplicate definitions
+The semantic projection MUST present each reachable primary definition once as
+a document-root `Footnote` element with its original raw definition envelope and
+parsed body descendants. The continuous flow appends these elements in ordinal
+order. A manuscript with a paper heading places each at the end of the top-level
+section of its first reference, preserving ordinal order within that section.
+Unused/duplicate definitions
 remain literal Code leaves in their source positions. Resolved references use
 superscript decimal numbers, atomically owning the complete raw marker; missing
 references remain literal. The first body descendant carries a generated note
@@ -4520,7 +4541,7 @@ The editor resolves neutral decoration from `borderDefault` and shades quotes wi
 an eight-percent blend of ordinary text ink over the document fill during preparation.
 This remains visible when input/card roles coincide. High contrast uses resolved text/surface
 colors. Caller-provided drawing brushes remain supported by prepared layouts.
-Quote and callout frames reserve six DIP of inner space on both horizontal sides in either presentation style.
+Quote and ordinary callout frames reserve six DIP of inner space on both horizontal sides in either presentation style. Themed panels reserve ten DIP per side.
 All descendants, including list markers, nested containers and tables, use that reduced content width before
 native layout. Each container's prepared frame encloses its children with the same inset; narrow viewports
 clamp the reservation to retain at least one DIP of text width. Drawing, source carets, selection and hit testing
