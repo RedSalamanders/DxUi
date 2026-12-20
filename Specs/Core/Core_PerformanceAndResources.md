@@ -2880,10 +2880,12 @@ No per-control worker or
 periodic timer follows from reference DLL recalculation code.
 
 The 1,024-line/512-edit source/history/geometry fixture is bounded by 8 MiB retained
-and 16 MiB replacement-peak C++ storage. The maximum-source newline and single-line
-geometry fixtures and the 32,768-unique-line fixture are each bounded by 24 MiB and
-128 layouts. All tracked deltas must release to zero. These
-limits exclude SDK-private heaps and do not establish whole-process acceptance.
+and 16 MiB replacement-peak C++ storage. The 65,536-unit newline and single-line
+fixtures, the 32,768-unique-line fixture, and the maximum-source single-line fixture
+are each bounded by 24 MiB. The maximum-source newline fixture is bounded by
+32 MiB. Each fixture is bounded by 128 layouts and must release its tracked storage
+to zero. These limits exclude SDK-private heaps and do not establish whole-process
+acceptance.
 One raster image decode holds no duplicate encoded buffer and at most the encoded
 plus decoded size of tracked C++ storage, plus one decoded-size buffer only for a
 transposing orientation of a non-square image and at most 2 KiB of bookkeeping
