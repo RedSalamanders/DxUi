@@ -688,6 +688,298 @@ inline void TestExpanderCollapsedContentHearsDpiFlowAndDensity(GraphicsFixture& 
     view.Settle();
 }
 
+// ---- Group: behaviour corrections -------------------------------------------------------------------------------------------
+// A small scene of its own: a Panel root on an embedded host (320 x 400 DIP), the Expander at its top.
+struct SimpleView
+{
+    DxUi::EmbeddedHost view;
+    DxUi::Panel* root = nullptr;
+    uint64_t clockMs  = 1'000'000u;
+
+    explicit SimpleView(GraphicsFixture& gpu)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.15 simple view: graphics");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.15 simple view: attach");
+    }
+    SimpleView(const SimpleView&)            = delete;
+    SimpleView& operator=(const SimpleView&) = delete;
+    SimpleView(SimpleView&&)                 = delete;
+    SimpleView& operator=(SimpleView&&)      = delete;
+    ~SimpleView()
+    {
+        view.Controls().SetRoot({});
+    }
+    template <typename TRoot = DxUi::Panel> TRoot* SetRoot(std::unique_ptr<TRoot> next)
+    {
+        TRoot* const raw = next.get();
+        root             = raw;
+        view.Controls().SetRoot(std::move(next));
+        return raw;
+    }
+    HRESULT Frame()
+    {
+        return view.Prepare(320u, 400u, 96.0f);
+    }
+    void Settle()
+    {
+        for (size_t frame = 0u; frame < 300u && AnimationRequested(view.GetAnimationRequest()); ++frame)
+        {
+            clockMs += 16u;
+            static_cast<void>(view.AdvanceAnimation(clockMs));
+            Hr(Frame(), "W5.15 simple view: frame");
+        }
+    }
+};
+
+// ---- 13. A measured content height ----------------------------------------------------------------------------------------
+// An Expander with no content height set, in a StackPanel (which measures no child), expanded by the user: its changed
+// callback reads the header plus the content's measured height, and the content is arranged that high.
+inline void TestExpanderMeasuredContentHeightInAStackPanel(GraphicsFixture& gpu)
+{
+    SimpleView view(gpu);
+    auto* const stack = view.SetRoot(std::make_unique<DxUi::StackPanel>());
+    stack->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 400.0f));
+    auto* const expander = stack->AddChild<DxUi::Expander>(L"Measured section");
+    auto* const content  = expander->SetContent<DxUi::Label>(L"A label whose height the Expander measures");
+    stack->SetChildExtent(expander, expander->GetLayoutHeight());
+    float heard = 0.0f;
+    expander->SetOnExpandedChanged([&](bool)
+    {
+        heard = expander->GetLayoutHeight();
+        stack->SetChildExtent(expander, heard);
+        stack->ApplyLayout();
+    });
+    stack->ApplyLayout();
+    Hr(view.Frame(), "W5.15 test 13: first frame");
+    Check(expander->RequestExpanded(view.view.Controls(), true), "W5.15 test 13: expand");
+    view.Settle();
+    DxUi::DesiredSize desired{};
+    Hr(content->Measure(DxUi::MeasureContext{view.view.Controls()}, DxUi::LayoutConstraints::AtMost(320.0f), desired), "W5.15 test 13: measure");
+    const D2D1_RECT_F place = content->GetBounds();
+    std::cout << "W5.15 test 13: measured content " << desired.sizeDip.height << " DIP, layout height in the callback " << heard << ", content arranged "
+              << (place.bottom - place.top) << " DIP high\n";
+    Check(desired.sizeDip.height > 0.0f && heard == DxUi::Expander::kHeaderHeightDip + desired.sizeDip.height,
+          "W5.15 test 13: the callback reads the header plus the content's measured height");
+    Check(place.bottom - place.top == desired.sizeDip.height, "W5.15 test 13: the content is arranged at its measured height");
+}
+
+// ---- 14. The changed callback tells the state the Expander has --------------------------------------------------------------
+// Focus in the content; a user collapse moves it to the header, and the content's focus loss takes the Expander out of its
+// host: the collapse does not happen, and the default mode calls back with no state that did not happen.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class FocusLossProbe final : public DxUi::Control
+{
+public:
+    std::function<void()> onBlur;
+    FocusLossProbe()
+    {
+        SetFocusable(true);
+    }
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void OnFocusChanged(DxUi::ControlHost& host, bool focused) override
+    {
+        DxUi::Control::OnFocusChanged(host, focused);
+        if (! focused && onBlur)
+            std::exchange(onBlur, nullptr)();
+    }
+};
+#pragma warning(pop)
+
+inline void TestExpanderCallbackTellsTheStateItHas(GraphicsFixture& gpu)
+{
+    SimpleView view(gpu);
+    auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+    auto* const expander = root->AddChild<DxUi::Expander>(L"Moving section");
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+    Hr(expander->SetContentHeight(120.0f), "W5.15 test 14: content height");
+    auto* const probe = expander->SetContent<FocusLossProbe>();
+    expander->SetExpanded(true);
+    Hr(view.Frame(), "W5.15 test 14: first frame");
+    view.view.Controls().SetFocusControl(probe, false);
+    std::unique_ptr<DxUi::Control> taken;
+    probe->onBlur = [&] { taken = root->TakeChild(0u); };
+    std::vector<std::pair<bool, bool>> heard; // (state told, state the Expander has)
+    expander->SetOnExpandedChanged([&](bool expanded) { heard.emplace_back(expanded, expander->IsExpanded()); });
+    const bool accepted = expander->RequestExpanded(view.view.Controls(), false);
+    std::cout << "W5.15 test 14: taken out " << (taken != nullptr) << ", expanded " << expander->IsExpanded() << ", accepted " << accepted << ", "
+              << heard.size() << " callback(s)";
+    for (const auto& [told, has] : heard)
+        std::cout << " (told " << told << ", has " << has << ")";
+    std::cout << "\n";
+    Check(taken != nullptr && expander->IsExpanded(), "W5.15 test 14: the focus move took the Expander out before the collapse");
+    Check(std::ranges::all_of(heard, [](const auto& entry) { return entry.first == entry.second; }) && ! accepted,
+          "W5.15 test 14: the callback tells only a state the Expander has; the request that did not happen is refused");
+}
+
+// ---- 15. A collapse whose header cannot take the focus ------------------------------------------------------------------
+// The application made the header not focusable; the focus is in the content when it collapses: the focus leaves the content
+// at the toggle (the host's rule for a focus whose control leaves the tree: no control keeps it), not at the next message.
+inline void TestExpanderCollapseClearsAFocusTheHeaderCannotTake(GraphicsFixture& gpu)
+{
+    ExpanderView view(gpu, true, false, true);
+    view.PlaceContentChildren();
+    view.expander->SetFocusable(false);
+    view.view.Controls().SetFocusControl(view.swatch, false);
+    const bool inContent = view.view.Controls().GetFocusControl() == view.swatch;
+    view.expander->SetExpanded(false);
+    const DxUi::Control* focused = view.view.Controls().GetFocusControl();
+    std::cout << "W5.15 test 15: focus in the content " << inContent << "; after the collapse on the swatch " << (focused == view.swatch) << ", none "
+              << (focused == nullptr) << "\n";
+    Check(inContent && focused == nullptr, "W5.15 test 15: a collapse clears a focus the header cannot take");
+    view.progress->SetIndeterminate(false);
+    view.Settle();
+}
+
+// ---- 16. A request through another host -----------------------------------------------------------------------------------
+// RequestExpanded takes the host the user's request came through: a request through a host the Expander is not in is refused.
+inline void TestExpanderRequestThroughAnotherHostIsRefused(GraphicsFixture& gpu)
+{
+    ExpanderView view(gpu);
+    SimpleView other(gpu);
+    const bool foreign = view.expander->RequestExpanded(other.view.Controls(), true);
+    const bool own     = view.expander->RequestExpanded(view.view.Controls(), true);
+    std::cout << "W5.15 test 16: through another host " << foreign << ", through its own " << own << ", expanded " << view.expander->IsExpanded() << "\n";
+    Check(! foreign && own && view.expander->IsExpanded(), "W5.15 test 16: a request through another host is refused");
+    view.progress->SetIndeterminate(false);
+    view.Settle();
+}
+
+// ---- 17. A second child added through the Panel base ------------------------------------------------------------------------
+// The content is the first child. Another child added through a Panel& is owned and follows the Expander's host, and is
+// otherwise inert: not painted and not hit, even while expanded.
+inline void TestExpanderSecondChildIsInert(GraphicsFixture& gpu)
+{
+    SimpleView view(gpu);
+    auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+    auto* const expander = root->AddChild<DxUi::Expander>(L"One content");
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 300.0f));
+    Hr(expander->SetContentHeight(120.0f), "W5.15 test 17: content height");
+    static_cast<void>(expander->SetContent<DxUi::Panel>());
+    DxUi::Panel& asPanel = *expander;
+    auto* const extra    = asPanel.AddChild<DxUi::ColorSwatch>(0xFFC03030u);
+    extra->SetBounds(D2D1::RectF(10.0f, 200.0f, 200.0f, 260.0f));
+    expander->SetExpanded(true);
+    ContentPaints paints{extra, 0u, nullptr, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&ContentPaints::Observe, &paints);
+    view.view.MarkDirty();
+    Hr(view.Frame(), "W5.15 test 17: frame");
+    view.Settle();
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    const DxUi::Control* hit             = view.view.Controls().DebugHitTestControl(D2D1::Point2F(50.0f, 230.0f));
+    std::unique_ptr<DxUi::Control> taken = root->TakeChild(0u);
+    const bool noHost                    = DxUi::AssignAccess::Host(*extra) == nullptr;
+    std::cout << "W5.15 test 17: second child painted " << paints.paints << " times, hit " << (hit == extra) << ", no host once taken out " << noHost << "\n";
+    Check(paints.paints == 0u && hit != extra, "W5.15 test 17: a second child is neither painted nor hit");
+    Check(noHost, "W5.15 test 17: a second child follows the Expander out of its host");
+}
+
+// ---- 18. Callbacks and states that end a toggle -------------------------------------------------------------------------------
+// A changed callback that destroys the Expander, one that replaces its content; a toggle of a hidden and of a disabled Expander
+// lands at once and asks for no tick.
+inline void TestExpanderCallbacksAndLandingStates(GraphicsFixture& gpu)
+{
+    {
+        SimpleView view(gpu);
+        auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+        auto* const expander = root->AddChild<DxUi::Expander>(L"Destroyed section");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+        static_cast<void>(expander->SetContent<DxUi::Panel>());
+        Hr(view.Frame(), "W5.15 test 18: frame");
+        expander->SetOnExpandedChanged([&](bool) { root->ClearChildren(); });
+        const bool accepted = expander->RequestExpanded(view.view.Controls(), true);
+        Hr(view.Frame(), "W5.15 test 18: the frame after the destroying callback");
+        Check(accepted && root->DebugChildCount() == 0u, "W5.15 test 18: a callback may destroy the Expander");
+    }
+    {
+        SimpleView view(gpu);
+        auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+        auto* const expander = root->AddChild<DxUi::Expander>(L"Replaced content");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+        Hr(expander->SetContentHeight(120.0f), "W5.15 test 18: content height");
+        static_cast<void>(expander->SetContent<DxUi::Panel>());
+        Hr(view.Frame(), "W5.15 test 18: frame");
+        DxUi::Panel* replaced = nullptr;
+        expander->SetOnExpandedChanged([&](bool) { replaced = expander->SetContent<DxUi::Panel>(); });
+        Check(expander->RequestExpanded(view.view.Controls(), true), "W5.15 test 18: expand");
+        view.Settle();
+        Check(replaced && replaced == expander->GetContent() && replaced->IsVisible() && DxUi::AssignAccess::Host(*replaced) == &view.view.Controls(),
+              "W5.15 test 18: a content replaced in the callback is shown and has the host");
+        Check(expander->RequestExpanded(view.view.Controls(), false), "W5.15 test 18: collapse");
+        view.Settle();
+        Check(! expander->GetContent()->IsVisible(), "W5.15 test 18: the replaced content hides when it collapses");
+    }
+    for (const bool hidden : {true, false})
+    {
+        SimpleView view(gpu);
+        auto* const root     = view.SetRoot(std::make_unique<DxUi::Panel>());
+        auto* const expander = root->AddChild<DxUi::Expander>(L"Resting section");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+        static_cast<void>(expander->SetContent<DxUi::Panel>());
+        Hr(view.Frame(), "W5.15 test 18: frame");
+        view.Settle();
+        if (hidden)
+            expander->SetVisible(false);
+        else
+            expander->SetEnabled(false);
+        expander->SetExpanded(true);
+        Hr(view.Frame(), "W5.15 test 18: the toggle's frame");
+        const bool moving = expander->DebugIsRevealMoving();
+        const bool asked  = AnimationRequested(view.view.GetAnimationRequest());
+        std::cout << "W5.15 test 18: " << (hidden ? "hidden" : "disabled") << " toggle: moving " << moving << ", tick asked " << asked << ", reveal "
+                  << expander->DebugGetRevealProgress(view.view.Controls()) << "\n";
+        Check(! moving && ! asked && expander->DebugGetRevealProgress(view.view.Controls()) == 1.0f,
+              "W5.15 test 18: a toggle of a hidden or disabled Expander lands at once");
+    }
+}
+
+// ---- 19. Held keys, as a Toggle -------------------------------------------------------------------------------------------
+// The Expander toggles as a Toggle (the control whose state flips) does: at each key press of Enter or Space, a repeat of a
+// held key included; the release toggles nothing. A disabled header is not hit, as a disabled Control: the point reaches the
+// control beneath it.
+inline void TestExpanderKeysAsAToggleAndDisabledHit(GraphicsFixture& gpu)
+{
+    SimpleView view(gpu);
+    auto* const root   = view.SetRoot(std::make_unique<DxUi::Panel>());
+    auto* const behind = root->AddChild<DxUi::Button>(L"Beneath");
+    behind->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 40.0f));
+    auto* const expander = root->AddChild<DxUi::Expander>(L"Keyed section");
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 160.0f));
+    auto* const toggle = root->AddChild<DxUi::Toggle>(L"Reference");
+    toggle->SetBounds(D2D1::RectF(0.0f, 200.0f, 200.0f, 240.0f));
+    Hr(view.Frame(), "W5.15 test 19: frame");
+    auto& host           = view.view.Controls();
+    size_t expanderFlips = 0u, toggleFlips = 0u;
+    const auto press = [&](DxUi::Control& control, UINT key, size_t repeats, size_t& flips, auto state)
+    {
+        host.SetFocusControl(&control, false);
+        for (size_t index = 0u; index < repeats; ++index)
+        {
+            const bool before = state();
+            static_cast<void>(control.OnKeyDown(host, key, 0u));
+            flips += state() != before ? 1u : 0u;
+        }
+        const bool before = state();
+        static_cast<void>(control.OnKeyUp(host, key, 0u));
+        flips += state() != before ? 1u : 0u;
+    };
+    for (const UINT key : {static_cast<UINT>(VK_RETURN), static_cast<UINT>(VK_SPACE)})
+    {
+        press(*expander, key, 3u, expanderFlips, [&] { return expander->IsExpanded(); });
+        press(*toggle, key, 3u, toggleFlips, [&] { return toggle->IsChecked(); });
+    }
+    expander->SetEnabled(false);
+    const DxUi::Control* hit = host.DebugHitTestControl(D2D1::Point2F(40.0f, 20.0f));
+    std::cout << "W5.15 test 19: flips over Enter and Space held for three presses: Expander " << expanderFlips << ", Toggle " << toggleFlips
+              << "; at a disabled header the host finds the Expander " << (hit == expander) << ", the control beneath " << (hit == behind) << "\n";
+    Check(expanderFlips == toggleFlips, "W5.15 test 19: held keys toggle the Expander as they toggle a Toggle");
+    Check(hit == behind, "W5.15 test 19: a disabled header is not hit; the point reaches the control beneath");
+    view.Settle();
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderToggleGateOnFx11", &TestExpanderToggleGateOnFx11},
     {L"TestExpanderCollapsedContentCostsNothing", &TestExpanderCollapsedContentCostsNothing},
@@ -701,6 +993,13 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderContentFollowsItsExpanderToASecondHost", &TestExpanderContentFollowsItsExpanderToASecondHost},
     {L"TestExpanderCollapsePaintsTheContentUntilItLands", &TestExpanderCollapsePaintsTheContentUntilItLands},
     {L"TestExpanderCollapsedContentHearsDpiFlowAndDensity", &TestExpanderCollapsedContentHearsDpiFlowAndDensity},
+    {L"TestExpanderMeasuredContentHeightInAStackPanel", &TestExpanderMeasuredContentHeightInAStackPanel},
+    {L"TestExpanderCallbackTellsTheStateItHas", &TestExpanderCallbackTellsTheStateItHas},
+    {L"TestExpanderCollapseClearsAFocusTheHeaderCannotTake", &TestExpanderCollapseClearsAFocusTheHeaderCannotTake},
+    {L"TestExpanderRequestThroughAnotherHostIsRefused", &TestExpanderRequestThroughAnotherHostIsRefused},
+    {L"TestExpanderSecondChildIsInert", &TestExpanderSecondChildIsInert},
+    {L"TestExpanderCallbacksAndLandingStates", &TestExpanderCallbacksAndLandingStates},
+    {L"TestExpanderKeysAsAToggleAndDisabledHit", &TestExpanderKeysAsAToggleAndDisabledHit},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

@@ -6087,8 +6087,9 @@ public:
     // Subdued text at the header's trailing side, before the chevron; empty for none.
     void SetSummary(std::wstring summary);
     [[nodiscard]] std::wstring_view GetSummary() const noexcept;
-    // The content's height. Without one (the default) the content is measured when the Expander is measured; a content that
-    // does not measure itself then takes 0. A finite height of 0 or more is kept; another value is refused (E_INVALIDARG).
+    // The content's height. Without one (the default) the content is measured at the Expander's width when it expands, when
+    // GetLayoutHeight is asked and when a parent measures the Expander; a content that does not measure itself then takes 0. A finite height of 0 or more is
+    // kept; another value is refused (E_INVALIDARG).
     [[nodiscard]] HRESULT SetContentHeight(std::optional<float> heightDip) noexcept;
     [[nodiscard]] std::optional<float> GetContentHeight() const noexcept;
     // The height of the final state: the header, plus the content's height when expanded (the measured height when no height
@@ -6105,8 +6106,9 @@ public:
     void SetCallerAcknowledged(bool acknowledged) noexcept;
     [[nodiscard]] bool IsCallerAcknowledged() const noexcept;
     void SetOnExpandedChanged(std::function<void(bool expanded)> onExpandedChanged);
-    // A toggle as the user asks it (a click, Enter, Space, UI Automation Expand or Collapse): refused (false) on a disabled or
-    // hidden Expander; a request for the current state does nothing and returns true.
+    // A toggle as the user asks it (a click, Enter, Space, UI Automation Expand or Collapse) through host, the host the user acts
+    // in: refused (false) on a disabled or hidden Expander, through a host it is not in, and when the application moved it out
+    // of its host during the toggle; a request for the current state does nothing and returns true.
     bool RequestExpanded(ControlHost& host, bool expanded);
 #if DXUI_ENABLE_DIAGNOSTICS
     // The reveal progress at the host's clock (0 collapsed, 1 expanded) and whether it moves.
@@ -6119,8 +6121,7 @@ public:
     bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
     bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
-    bool OnKeyUp(ControlHost& host, UINT virtualKey, UINT modifiers) override;
-    // The content while expanded; none while collapsed (it leaves navigation and UI Automation at the toggle).
+    // The content (the first child) while expanded; none while collapsed (it leaves navigation and UI Automation at the toggle).
     [[nodiscard]] size_t GetLogicalChildCount() const noexcept override;
     [[nodiscard]] Control* GetLogicalChild(size_t index) noexcept override;
     [[nodiscard]] const Control* GetLogicalChild(size_t index) const noexcept override;
@@ -6159,6 +6160,10 @@ private:
         void operator()(Motion* motion) const noexcept;
     };
     void AdoptContent() noexcept;
+    // Measures a content with no set height at the Expander's width while expanded (MeasureOverride measures it otherwise).
+    void MeasureContentHeight() const noexcept;
+    // Calls unction on every child from walked on: those the panel's walk of the logical children did not visit.
+    template <typename Function> void ReachUnwalkedChildren(size_t walked, Function&& function) noexcept;
     [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     void MoveMotion(MotionField field, bool on) noexcept;
@@ -6180,7 +6185,6 @@ private:
     bool _expanded                          = false;
     bool _callerAcknowledged                = false;
     bool _pressed                           = false;
-    bool _spacePressed                      = false;
     uint8_t _motionRest                     = 0u; // bit per MotionField, its target
 };
 #pragma warning(pop)

@@ -10488,18 +10488,43 @@ void TestExpanderPointerKeyboardAndFocus()
     test.Message(WM_KEYDOWN, VK_TAB, 0);
     Require(test.window.Host().GetFocusControl() == test.after, "Tab from the collapsed header skips its content");
     test.window.Host().SetFocusControl(expander, false);
-    // Keyboard: Enter toggles at once, Space at its release.
+    // Keyboard: Enter and Space toggle at the key press, as a Toggle does; a key held down toggles at each repeat, as a Toggle's.
     test.Message(WM_KEYDOWN, VK_RETURN, 0);
     Require(expander->IsExpanded() && test.changes.size() == 2u && test.changes.back(), "Enter expands the focused header");
     test.Message(WM_KEYDOWN, VK_SPACE, 0);
-    Require(expander->IsExpanded(), "Space toggles nothing while held");
+    Require(! expander->IsExpanded() && test.changes.size() == 3u && ! test.changes.back(), "Space toggles at the key press");
     test.Message(WM_KEYUP, VK_SPACE, 0);
-    Require(! expander->IsExpanded() && test.changes.size() == 3u && ! test.changes.back(), "Space toggles at its release");
-    // A disabled section takes no toggle.
+    Require(! expander->IsExpanded() && test.changes.size() == 3u, "the release of Space toggles nothing");
+    // Space pressed, then the focus leaves while it is held: the release toggles nothing.
+    test.Message(WM_KEYDOWN, VK_SPACE, 0);
+    test.window.Host().SetFocusControl(test.after, false);
+    test.Message(WM_KEYUP, VK_SPACE, 0);
+    Require(expander->IsExpanded() && test.changes.size() == 4u, "Space released after the focus left toggles nothing more");
+    test.window.Host().SetFocusControl(expander, false);
+    // The right button toggles nothing; a press whose capture is lost toggles nothing at the release.
+    test.Message(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_RBUTTONUP, 0, MAKELPARAM(10, 10));
+    Require(expander->IsExpanded() && test.changes.size() == 4u, "the right button toggles nothing");
+    test.Message(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_CAPTURECHANGED, 0, 0);
+    test.Message(WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+    Require(expander->IsExpanded() && test.changes.size() == 4u, "a press whose capture was lost toggles nothing");
+    // A disabled section takes no toggle and is not hit (no hover, tooltip or wheel reaches it).
     expander->SetEnabled(false);
-    Require(! expander->RequestExpanded(test.window.Host(), true) && ! expander->IsExpanded(), "a disabled section refuses a toggle");
+    Require(! expander->RequestExpanded(test.window.Host(), false) && expander->IsExpanded(), "a disabled section refuses a toggle");
+    Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 20.0f)) != expander, "a disabled header is not hit");
     expander->SetEnabled(true);
-    // The hit test finds the header, never the collapsed content.
+    // The hit test finds the header, never the collapsed content, whose place lies inside the Expander's bounds here: while the
+    // collapse moves, and after an expand, a collapse and a new arrangement.
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip + 80.0f));
+    test.window.PumpMessages(50);
+    expander->SetExpanded(false);
+    Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 60.0f)) != test.inside, "the collapsing content takes no input");
+    expander->SetExpanded(true);
+    test.window.PumpMessages(50);
+    expander->SetExpanded(false);
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip + 81.0f));
+    test.window.PumpMessages(50);
     Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 60.0f)) != test.inside, "the collapsed content takes no input");
     test.window.PumpMessages(50);
 }

@@ -26,27 +26,36 @@ constexpr float kHeaderCornerDip  = kButtonCornerRadiusDip;
 {
     return (std::max)(0.0f, rect.right - rect.left);
 }
-
-// The panel's walks (host, flow direction, density, hiding, DPI, paint) visit the logical children, and a collapsed Expander
-// has none: its content is reached here then, as a PageHost reaches its pages, so it keeps the Expander's host, flow direction,
-// density and DPI whatever the state. Taken before the panel's walk, reached after it while the content is still the one taken.
-struct UnwalkedContent final
-{
-    Control* content = nullptr;
-    std::weak_ptr<int> lifetime;
-
-    explicit UnwalkedContent(Expander& expander) noexcept : content(expander.IsExpanded() ? nullptr : expander.GetContent())
-    {
-        if (content)
-            lifetime = GetControlLifetimeToken(*content);
-    }
-    template <typename Function> void Reach(Expander& expander, const std::weak_ptr<int>& expanderLifetime, Function&& function) const noexcept
-    {
-        if (content && ! expanderLifetime.expired() && ! lifetime.expired() && expander.GetContent() == content)
-            function(*content);
-    }
-};
 } // namespace
+
+// The panel's walks (host, flow direction, density, hiding, DPI) visit the logical children: the content while expanded,
+// nothing while collapsed. Every child the walk did not visit (the collapsed content, a child added through the Panel base) is
+// reached here after it, as a PageHost reaches its pages, so each keeps the Expander's host, flow direction, density and DPI.
+template <typename Function> void Expander::ReachUnwalkedChildren(size_t walked, Function&& function) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    for (size_t index = walked; ! lifetime.expired() && index < AccessChildren().size(); ++index)
+    {
+        if (Control* const child = AccessChildren()[index].get())
+            function(*child);
+    }
+}
+
+void Expander::MeasureContentHeight() const noexcept
+{
+    // A content with no set height is measured at the Expander's width when it expands and when its layout height is asked: a
+    // StackPanel measures no child, so nothing else would measure it before the application reads GetLayoutHeight.
+    if (_contentHeightDip || ! _expanded)
+        return;
+    const Control* const content  = GetContent();
+    const ControlHost* const host = GetHost();
+    if (! content || ! host)
+        return;
+    const float width = RectWidth(GetBounds());
+    DesiredSize desired{};
+    if (SUCCEEDED(content->Measure(MeasureContext{*host}, LayoutConstraints::AtMost(width > 0.0f ? std::optional<float>(width) : std::nullopt), desired)))
+        _measuredContentHeightDip = desired.sizeDip.height;
+}
 
 // The Expander's motion: one animated scalar per Expander::MotionField (hover tint, focus ring, reveal progress).
 struct Expander::Motion final
@@ -154,6 +163,7 @@ float Expander::ContentHeight() const noexcept
 
 float Expander::GetLayoutHeight() const noexcept
 {
+    MeasureContentHeight();
     return kHeaderHeightDip + (_expanded ? ContentHeight() : 0.0f);
 }
 
@@ -316,10 +326,19 @@ void Expander::SetExpanded(bool expanded) noexcept
         NoteAccessibilityWholeChange(*host); // The focus move publishes before the content leaves: build it whole too.
         if (! FocusControlAndSurvive(*host, *this) || ! current())
             return;
+        // A header the application made not focusable cannot take it: the focus leaves the content now, as a host prunes a
+        // focus whose control left the tree (no control keeps it), rather than at the host's next message.
+        if (ContentHoldsFocus(*host))
+        {
+            host->SetFocusControl(nullptr, false);
+            if (! current())
+                return;
+        }
     }
     _expanded = expanded;
     if (expanded)
     {
+        MeasureContentHeight();
         ArrangeContent();
         SyncContentVisibility();
         if (! current())
@@ -349,7 +368,8 @@ void Expander::SetExpanded(bool expanded) noexcept
 
 bool Expander::RequestExpanded(ControlHost& host, bool expanded)
 {
-    if (! IsEnabled() || ! IsVisible())
+    // The request comes through the host the user acts in: one through a host the Expander is not in is stale.
+    if (! IsEnabled() || ! IsVisible() || GetHost() != &host)
         return false;
     if (expanded == _expanded)
         return true;
@@ -359,8 +379,11 @@ bool Expander::RequestExpanded(ControlHost& host, bool expanded)
         SetExpanded(expanded);
         if (lifetime.expired())
             return true;
+        // The application moved the Expander during the toggle (from the focus move of a collapse): the state did not change,
+        // and the callback tells only a state the Expander has.
+        if (_expanded != expanded)
+            return false;
     }
-    static_cast<void>(host);
     // The callback is application code: it may lay the tree out again, refuse the request or destroy this Expander.
     if (const auto callback = _onExpandedChanged)
         (*callback)(expanded);
@@ -551,19 +574,21 @@ const Control* Expander::HitTest(D2D1_POINT_2F point) const
     return const_cast<Expander*>(this)->HitTest(point);
 }
 
+// One logical child at most: the first child (the content) while expanded. Another child added through the Panel base is owned
+// and follows the Expander's host and inherited settings (ReachUnwalkedChildren), and is never painted, hit, ticked or focused.
 size_t Expander::GetLogicalChildCount() const noexcept
 {
-    return _expanded ? Panel::GetLogicalChildCount() : 0u;
+    return _expanded ? (std::min)(Panel::GetLogicalChildCount(), size_t{1u}) : 0u;
 }
 
 Control* Expander::GetLogicalChild(size_t index) noexcept
 {
-    return _expanded ? Panel::GetLogicalChild(index) : nullptr;
+    return _expanded && index == 0u ? Panel::GetLogicalChild(0u) : nullptr;
 }
 
 const Control* Expander::GetLogicalChild(size_t index) const noexcept
 {
-    return _expanded ? Panel::GetLogicalChild(index) : nullptr;
+    return _expanded && index == 0u ? Panel::GetLogicalChild(0u) : nullptr;
 }
 
 bool Expander::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
@@ -601,34 +626,19 @@ bool Expander::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
 {
     if (! IsEnabled() || ! HasFocus())
         return false;
-    if (virtualKey == VK_RETURN)
+    // Enter and Space toggle at the key press, a held key at each repeat, as a Toggle does (the library's control whose state
+    // flips; no control of the library filters a key's repeats).
+    if (virtualKey == VK_RETURN || virtualKey == VK_SPACE)
     {
         static_cast<void>(RequestExpanded(host, ! _expanded));
-        return true;
-    }
-    if (virtualKey == VK_SPACE)
-    {
-        // Space toggles at its release, as a button does: a held key repeats no toggle.
-        _spacePressed = true;
         return true;
     }
     return false;
 }
 
-bool Expander::OnKeyUp(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
-{
-    if (virtualKey != VK_SPACE || ! std::exchange(_spacePressed, false))
-        return false;
-    if (IsEnabled() && HasFocus())
-        static_cast<void>(RequestExpanded(host, ! _expanded));
-    return true;
-}
-
 void Expander::OnFocusChanged(ControlHost& host, bool focused)
 {
     Panel::OnFocusChanged(host, focused);
-    if (! focused)
-        _spacePressed = false;
     MoveMotion(MotionField::Focus, focused);
 }
 
@@ -650,9 +660,10 @@ void Expander::OnEnabledChanged(bool enabled) noexcept
 void Expander::OnHidden() noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const UnwalkedContent unwalked(*this);
+    const size_t walked               = GetLogicalChildCount();
     Panel::OnHidden();
-    unwalked.Reach(*this, lifetime, [](Control& content) noexcept { ControlModelQueryAccess::ChildOnHidden(content); });
+    if (! lifetime.expired())
+        ReachUnwalkedChildren(walked, [](Control& child) noexcept { ControlModelQueryAccess::ChildOnHidden(child); });
     if (! lifetime.expired())
         LandMotion();
 }
@@ -660,46 +671,48 @@ void Expander::OnHidden() noexcept
 void Expander::OnFlowDirectionChanged() noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const UnwalkedContent unwalked(*this);
+    const size_t walked               = GetLogicalChildCount();
     Panel::OnFlowDirectionChanged();
-    unwalked.Reach(*this, lifetime, [](Control& content) noexcept { ControlModelQueryAccess::ChildOnFlowDirectionChanged(content); });
+    if (! lifetime.expired())
+        ReachUnwalkedChildren(walked, [](Control& child) noexcept { ControlModelQueryAccess::ChildOnFlowDirectionChanged(child); });
 }
 
 void Expander::OnDensityChanged() noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const UnwalkedContent unwalked(*this);
+    const size_t walked               = GetLogicalChildCount();
     Panel::OnDensityChanged();
-    unwalked.Reach(*this,
-                   lifetime,
-                   [](Control& content) noexcept
-    {
-        if (! content.HasExplicitDensity())
-            ControlModelQueryAccess::ChildOnDensityChanged(content);
-    });
+    if (! lifetime.expired())
+        ReachUnwalkedChildren(walked,
+                              [](Control& child) noexcept
+        {
+            if (! child.HasExplicitDensity())
+                ControlModelQueryAccess::ChildOnDensityChanged(child);
+        });
 }
 
 void Expander::OnHostDpiChanged(ControlHost& host) noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const UnwalkedContent unwalked(*this);
+    const size_t walked               = GetLogicalChildCount();
     Panel::OnHostDpiChanged(host);
-    unwalked.Reach(*this, lifetime, [&host](Control& content) noexcept { ControlModelQueryAccess::ChildOnHostDpiChanged(content, host); });
+    if (! lifetime.expired())
+        ReachUnwalkedChildren(walked, [&host](Control& child) noexcept { ControlModelQueryAccess::ChildOnHostDpiChanged(child, host); });
 }
 
 void Expander::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool changed                = host != GetHost();
-    const UnwalkedContent unwalked(*this);
+    const size_t walked               = GetLogicalChildCount();
     Panel::PropagateHost(host);
     // A collapsed content leaves a host and joins the next one with its Expander: it never keeps a host it is not in.
-    unwalked.Reach(*this, lifetime, [host](Control& content) noexcept { ControlModelQueryAccess::ChildPropagateHost(content, host); });
+    if (! lifetime.expired())
+        ReachUnwalkedChildren(walked, [host](Control& child) noexcept { ControlModelQueryAccess::ChildPropagateHost(child, host); });
     if (lifetime.expired() || ! changed)
         return;
     // Leaving a host lands the motion; a content whose hide landed is hidden at once there, or at the new host's first tick.
-    _pressed      = false;
-    _spacePressed = false;
+    _pressed = false;
     LandMotion();
     if (! host && ! lifetime.expired())
         SyncContentVisibility();

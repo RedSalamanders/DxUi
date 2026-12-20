@@ -1072,7 +1072,9 @@ Expand and Collapse go through the same request path as a click: idempotent agai
 report the request and change nothing until the application sets the state. A state change raises the
 ExpandCollapseState property change. The library's tree is flat below the window: the content's elements follow the
 header's element while expanded and leave the tree at the toggle (a whole publication follows, as for a structure change);
-focus inside a content that collapses moves to the header first.
+focus inside a content that collapses moves to the header first, or, when the application made the header not focusable,
+leaves the content at the toggle (no element keeps it). Enter and Space toggle at the key press and at each repeat, as a
+`Toggle`.
 
 A RadioButton is a RadioButton element with SelectionItem, selected while it is checked, and no Invoke. Select chooses
 it as its mnemonic does, focus included. RemoveFromSelection of the chosen one, and AddToSelection while its group holds

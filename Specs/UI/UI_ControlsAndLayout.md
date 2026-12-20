@@ -1633,9 +1633,13 @@ focusable row of `kHeaderHeightDip` (40 DIP) with the title (leading), an option
 summary (at most 40 % of the width, trimmed) and the disclosure chevron (`DrawDisclosureChevron`, at the trailing end,
 mirrored in right-to-left flow), drawn with the subtle Button rules (hover, press, focus ring; High Contrast system
 colours). `SetContent<T>` replaces its one content child, which it owns like a Panel child and places below the header,
-the width of the Expander and `SetContentHeight` high (or its measured height when none is set). `GetLayoutHeight` is the
-header plus, while expanded, the content; a measured parent (FlexPanel, FormPanel) asks it, and an application that lays
-out a StackPanel gives the stack that height from the changed callback and lays it out again.
+the width of the Expander and `SetContentHeight` high. With no height set, the Expander measures the content at its own
+width when it expands and whenever `GetLayoutHeight` is asked (and a measured parent measures it with the Expander), so
+a StackPanel, which measures no child, gets the content's height too. `GetLayoutHeight` is the header plus, while
+expanded, the content; a measured parent (FlexPanel, FormPanel) asks it, and an application that lays out a StackPanel
+gives the stack that height from the changed callback and lays it out again. The content is the first child: a child
+added through the `Panel` base is owned and follows the Expander's host, flow direction, density and DPI, but is never
+painted, arranged, hit, ticked or focused (`SetContent` removes it).
 
 The state changes at the toggle and the layout commits once to it: `IsExpanded`, the measured height, the hit test, the
 logical children (the Tab order and native text input), the UI Automation state and tree. Only the picture moves: one
@@ -1652,10 +1656,14 @@ the host it joins or leaves (a content set on a collapsed Expander before the tr
 and passes on flow direction, density, DPI and hiding changes, as a `PageHost` does for its pages. The Expander paints a
 collapsing content itself, under the content's own painting scope.
 
-A click on the header (press and release in it), Enter (at the key press) and Space (at its release) toggle. Focus inside
-a content that collapses moves to the header first. `SetExpanded` changes the state and does not call back;
-`RequestExpanded` is the user's path (pointer, keys, UI Automation): a disabled or hidden Expander refuses it; in the
-default mode it toggles and then calls `SetOnExpandedChanged` with the new state; in the caller-acknowledged mode
+A click on the header (press and release in it with the left button), Enter and Space toggle, at the key press and at
+each repeat of a held key, as a `Toggle` does (no control of the library filters a key's repeats). Focus inside a content
+that collapses moves to the header first; when the header cannot take it (the application made it not focusable), the
+focus leaves the content at the toggle, as the host prunes a focus whose control left the tree. `SetExpanded` changes
+the state and does not call back; `RequestExpanded(host, expanded)` is the user's path (pointer, keys, UI Automation),
+through the host the user acts in: a disabled or hidden Expander, a request through a host the Expander is not in and a
+toggle the application undid by moving the Expander out of its host during the focus move refuse it; in the default mode
+it toggles and then calls `SetOnExpandedChanged` with the new state (only a state the Expander has); in the caller-acknowledged mode
 (`SetCallerAcknowledged(true)`, as the disclosure Button's contract) it calls back with the requested state and changes
 nothing until the application calls `SetExpanded`, so a refused toggle leaves no motion start. UI Automation exposes the
 header as a Group named from its title with ExpandCollapse only (no Invoke); see `UI_InputAndAccessibility.md`. A group
