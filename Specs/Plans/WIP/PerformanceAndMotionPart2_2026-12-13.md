@@ -567,7 +567,7 @@ source file do not run at the same time.
           selection after with a lookup for each id, without stopping at the fifth changed row: with
           100,000 rows selected, one Ctrl+click copies about 1.6 MB, where the toggle itself allocated
           nothing. The held arrow key test runs with single selection and counts the frames only. To do,
-          by a next worker: the change is compared over the rows in view, in a fixed record with no
+          by a worker launched the same day: the change is compared over the rows in view, with no
           allocation; the count of four is then of the rows in view (a click that replaces a selection
           lying out of view fades the clicked row in, where it lands today).
         - [ ] Not done: the conductor's own runs on the merged tip (its round is running); the suites whole
