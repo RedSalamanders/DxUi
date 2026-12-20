@@ -824,9 +824,10 @@ source file do not run at the same time.
       today's figures: it asserts the rigidity at 100% only, and adds about 25 s to the suite `Embedded`.
     - [x] Decided by the developer on 20 December 2026: "Yes, widen". A `ScrollPanel` draws its scrolled content
       under an offset rounded to whole device pixels, through the device-scale paint.
-    - [ ] Not built: a worker builds it after the tooltip fade, which edits the same source file
-      (`src/Controls/DxUi.Controls.cpp`). With it, from the measurement above: the overlay pass, hit testing and
-      the anchors of popups and of UI Automation on the same rounded offset; a nested `ScrollPanel`; the upgrade
+    - [ ] Not built: a worker is on it since 20 December 2026, launched once the tooltip fade, which edits the
+      same source file (`src/Controls/DxUi.Controls.cpp`), was on this branch. With it, from the measurement
+      above: the overlay pass, hit testing and the anchors of popups and of UI Automation on the same rounded
+      offset; a nested `ScrollPanel`; the upgrade
       guide's text for application paint code under a scrolled ancestor; the report-only test turned into an
       assertion at every scale, with its named rest; the gallery's changed pictures captured again. The
       prototype of the measurement is kept outside the repository as a starting point.
