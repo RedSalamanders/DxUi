@@ -137,6 +137,11 @@ inline void TestTreeIdIndexBytesPerVisibleRow()
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "id index graphics");
     Hr(view.Attach(graphics, StoppedTestClock()), "id index host");
+    // The key also moves the selection; under the stopped clock its fading look would keep the Tree's motion block, which
+    // is released at rest. Reduced motion lands that look at once, so the bytes counted are the index's alone.
+    auto theme          = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion = true;
+    view.Controls().SetTheme(theme);
     auto root        = std::make_unique<DxUi::Panel>();
     DxUi::Tree* tree = root->AddChild<DxUi::Tree>();
     tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 400.0f));
