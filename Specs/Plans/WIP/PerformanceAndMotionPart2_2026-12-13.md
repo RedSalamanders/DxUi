@@ -1868,8 +1868,48 @@ source file do not run at the same time.
       - What a content draws in its overlay pass is not painted while it collapses (read in the code by the
         worker and by the conductor; no test): it ends at the toggle, not with the fade.
       - The sanitizer on the suites (only the control's own tests ran with it), and ARM64.
-      - A second independent reading, of the corrected control: a reader is on it since 20 December 2026 (it
-        builds and runs nothing).
+    - [x] A second reader read the corrected control on 20 December 2026 (`a449445ef`; nothing built or run).
+      Its verdict: fit to ship after corrections. It found no memory or lifetime fault on the paths an
+      application drives, and every finding of the first reading corrected or rightly left. What it found,
+      each read by the conductor in the code afterwards:
+      - A collapse overlaps the siblings where they do not glide. The layout commits at the toggle, so in a
+        panel whose layout transition is off (the default) the siblings below jump up at once, while the
+        content keeps its expanded place and fades there for the length of the spring (about 0.6 s), painted
+        under them: a sibling with no fill of its own, the next `Expander`'s header for one, is drawn over
+        the fading content. Read in `ArrangeContent` and `Paint`; no picture taken yet.
+      - Every frame of the header's hover and focus motion repaints the whole `Expander`, its expanded
+        content included: `Expander::Tick` invalidates the control and the content for any field that
+        moved, not only for the reveal. Not measured.
+      - Enter and Space toggle whatever the modifiers. The window host gives a system key press to the
+        focused control with Alt set, and leaves the character that follows to the system: Alt+Space
+        toggles the section and opens the window menu. Read in the code, not run.
+      - Smaller ones. `SetExpanded` writes the state before calls that can re-enter, and a return there
+        leaves the reveal's rest on the old state (an expanded content that is not painted until the next
+        toggle). A second child added through `Panel` is still ticked by the host and counted in the painted
+        extent, against the specification. The summary's kept width ignores the text format (one paint with
+        the old font's width after a font change). A content set while a collapse moves is shown for the
+        frames that remain. The `Expander`'s own paint of a collapsing content does not pass through the
+        panel's diversions (a content on a composition layer of `W5.9`: suspected, not confirmed).
+      - Tests. The gate's wider assertion sets no bound on the allocations of the frame it leaves out; the
+        landing frame's invalidations are counted and never asserted; the UI Automation state event is
+        checked as "at least once", not "once"; the two catalog rows have no content, so the frame verifier
+        never sees a collapse; the disabled header's check passes through the parent's filter.
+      - Texts. The specification says a measured parent asks `GetLayoutHeight` (none calls it: they measure
+        the `Expander`) and that a collapsed content is not arranged (it keeps its expanded place); no text
+        says that what a content draws in its overlay pass ends at the collapse; the design system page
+        leaves out the focus rule for a header that cannot take the focus.
+    - [ ] A third worker corrects these (launched on 20 December 2026), each defect shown first by a test
+      that fails. The conductor's choices, the first to confirm by the developer:
+      - The overlap: a collapse moves only in a parent whose layout transition is on; elsewhere it lands at
+        once (the content is hidden at the toggle). An expand moves everywhere. One limit stays and is to be
+        written in the texts: when a panel further up does not glide either, what lies below that panel
+        still jumps.
+      - The keys: a press with Alt held is left to the system, as the `Grid`, the `Tree` and the password
+        reveal of a `TextField` already do. Ctrl and Shift change nothing.
+    - [ ] Found on the way, older than this plan and not corrected here: `Button`, `Toggle`, `Checkbox` and
+      `RadioButton` act on Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on
+      a focused one acts and also opens the window menu. Read in their `OnKeyDown` and in the window
+      host's key and system character handling; not run. Not assigned.
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
