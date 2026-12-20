@@ -1573,8 +1573,10 @@ void Tree::SetSelectedItemId(std::optional<uint64_t> itemId) noexcept
             return;
     }
     const SelectionBefore before = CaptureSelectionBefore();
-    _selectedItemId              = std::move(itemId);
-    _focusedItemId               = _selectedItemId;
+    if (! guard.IsCurrent())
+        return;
+    _selectedItemId = std::move(itemId);
+    _focusedItemId  = _selectedItemId;
     if (_multiSelect)
     {
         if (_selectedItemId)
@@ -1586,14 +1588,15 @@ void Tree::SetSelectedItemId(std::optional<uint64_t> itemId) noexcept
             _selection.Clear();
         }
     }
-    // W5.4: a selection the application sets moves as the user's does (the whole Tree repaints below).
-    MoveSelectionLooks(before);
     if (selectedIndex)
     {
         EnsureVisibleIndex(selectedIndex.value());
     }
     if (! guard.IsCurrent())
         return;
+    // W5.4: a selection the application sets moves as the user's does, compared in view at the scroll it made (the whole Tree
+    // repaints below).
+    MoveSelectionLooks(before);
     RefreshAccessibilitySnapshot();
     if (! lifetime.expired())
         RequestInvalidate();
@@ -1675,7 +1678,7 @@ try
     }
 
     GridSelectionModel nextSelection;
-    const SelectionBefore before = CaptureSelectionBefore();
+    const SelectionBefore before = CaptureSelectionBefore(visibleIds);
     if (_multiSelect)
     {
         if (last)
@@ -1688,9 +1691,8 @@ try
         }
         _selection = std::move(nextSelection);
     }
-    _selectedItemId = last;
-    _focusedItemId  = last;
-    MoveSelectionLooks(before); // W5.4 (the whole Tree repaints below)
+    _selectedItemId             = last;
+    _focusedItemId              = last;
     const auto selectedPosition = last ? std::find(visibleIds.begin(), visibleIds.end(), *last) : visibleIds.end();
     if (selectedPosition != visibleIds.end())
     {
@@ -1698,6 +1700,7 @@ try
     }
     if (! guard.IsCurrent())
         return;
+    MoveSelectionLooks(before); // W5.4, compared in view at the scroll the change made (the whole Tree repaints below)
     const auto lifetime = GetLifetimeToken();
     RefreshAccessibilitySnapshot();
     if (! lifetime.expired())
@@ -3674,31 +3677,68 @@ void Tree::LandHoverFills(ControlHost* host, bool fadingInOnly) noexcept
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
-Tree::SelectionBefore Tree::CaptureSelectionBefore() const noexcept
+// W5.4: the rows a selection change will compare. A single selection keeps its item alone. A multiple selection records the
+// rows around the view, those the paint visits and one more on each side (the row a one-row scroll brings in), each with its
+// item and whether it is selected, into the record on the caller's stack: no copy of the selection, no allocation. The ids
+// come from `visibleIds` (every visible row in order) where the change has collected them, else from the model through one
+// reused row record (a model that assigns into its strings allocates nothing). Rows around the view beyond the record, or a
+// model that changes under the reads, record nothing: the change then lands at once.
+Tree::SelectionBefore Tree::CaptureSelectionBefore(std::span<const uint64_t> visibleIds) const noexcept
 {
     SelectionBefore before;
     before.multiSelect = _multiSelect;
     before.primary     = _selectedItemId;
-    if (_multiSelect)
+    if (! _multiSelect)
+        return before;
+    const TreeModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const ITreeModel* const model = _model;
+    if (! model)
+        return before;
+    const size_t itemCount = model->GetVisibleItemCount();
+    if (! guard.IsCurrent() || (! visibleIds.empty() && visibleIds.size() != itemCount))
+        return before;
+    const D2D1_RECT_F contentRect = GetContentRect();
+    const VisibleSpan span =
+        TreeVisibleSpan(TreeRows(_rowHeightDip, static_cast<uint64_t>(itemCount)), _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+    const uint64_t first = span.beginIndex > 0u ? span.beginIndex - 1u : 0u;
+    const uint64_t end   = (std::min)(static_cast<uint64_t>(itemCount), span.endIndex + 1u);
+    if (end - first > SelectionBefore::kRows)
+        return before;
+    thread_local TreeItemData row;
+    for (uint64_t index = first; index < end; ++index)
     {
-        try
+        uint64_t itemId = 0u;
+        if (! visibleIds.empty())
         {
-            before.multi = _selection;
+            itemId = visibleIds[static_cast<size_t>(index)];
         }
-        catch (const std::bad_alloc&)
+        else
         {
-            Failure::FailAllocation();
+            if (! TryControlCallback([&] { ReadTreeItem(*model, static_cast<size_t>(index), row); }) || ! guard.IsCurrent())
+                return before;
+            itemId = row.id;
         }
+        const size_t at        = static_cast<size_t>(index - first);
+        before.itemIds[at]     = itemId;
+        before.wasSelected[at] = _selection.IsSelected(itemId);
     }
+    before.firstRow  = static_cast<size_t>(first);
+    before.rowCount  = static_cast<size_t>(end - first);
+    before.itemCount = itemCount;
+    before.recorded  = true;
     return before;
 }
 
 // W5.4: each row whose selection changed (selected now and not before, or the reverse) moves its look under spring.micro, from
 // the look it shows, in a slot of the motion block with its item: the item's own slot while it moves (a row selected again
-// continues from the look it shows, with its velocity), else a free one, else the slot nearest its landing, landed first. A
-// change of more rows than slots (a range, a select all, a new set) lands at once for every row, with the looks in flight, as
-// does a change on a Tree that moves nothing. The caller repaints the whole Tree, whose paint lays each look on its row and asks
-// for the frames of those it draws (W3.4); the frames after it repaint those rows alone.
+// continues from the look it shows, with its velocity), else a free one, else the slot nearest its landing, landed first. The
+// rows compared are the rows in view, never the whole selection: with a single selection the row that left and the row that
+// joined (two at most); with a multiple selection the rows `before` recorded that are in view after the change, at the scroll
+// it made, up to the fifth that changed. A row the scroll brought in from beyond the record, like a row out of view, takes its
+// look at once. A change of more rows in view than slots lands at once for every row, with the looks in flight, as does a
+// multiple selection's change whose rows around the view outnumbered the record, and a change on a Tree that moves nothing.
+// The caller repaints the whole Tree, whose paint lays each look on its row and asks for the frames of those it draws (W3.4);
+// the frames after it repaint those rows alone.
 void Tree::MoveSelectionLooks(const SelectionBefore& before) noexcept
 {
     if (before.multiSelect != _multiSelect)
@@ -3706,13 +3746,6 @@ void Tree::MoveSelectionLooks(const SelectionBefore& before) noexcept
         LandSelectionLooks();
         return;
     }
-    const auto wasSelected = [&](uint64_t itemId) noexcept
-    { return before.multiSelect ? before.multi.IsSelected(itemId) : before.primary.has_value() && *before.primary == itemId; };
-    const std::span<const uint64_t> previous = before.multiSelect
-                                                   ? before.multi.GetOrderedSelection()
-                                                   : (before.primary ? std::span<const uint64_t>(&*before.primary, 1u) : std::span<const uint64_t>{});
-    const std::span<const uint64_t> current =
-        _multiSelect ? _selection.GetOrderedSelection() : (_selectedItemId ? std::span<const uint64_t>(&*_selectedItemId, 1u) : std::span<const uint64_t>{});
     std::array<uint64_t, Motion::kSelectionSlots> changedItem{};
     std::array<float, Motion::kSelectionSlots> changedTarget{};
     size_t changed  = 0u;
@@ -3725,19 +3758,45 @@ void Tree::MoveSelectionLooks(const SelectionBefore& before) noexcept
         }
         ++changed;
     };
-    for (const uint64_t itemId : previous)
-        if (! IsItemSelected(itemId))
-            note(itemId, 0.0f);
-    for (const uint64_t itemId : current)
-        if (! wasSelected(itemId))
-            note(itemId, 1.0f);
-    if (changed == 0u)
+    bool landsAll = false;
+    if (! _multiSelect)
+    {
+        if (before.primary != _selectedItemId)
+        {
+            if (before.primary)
+                note(*before.primary, 0.0f);
+            if (_selectedItemId)
+                note(*_selectedItemId, 1.0f);
+        }
+    }
+    else if (! before.recorded)
+    {
+        landsAll = true;
+    }
+    else
+    {
+        const D2D1_RECT_F contentRect = GetContentRect();
+        const VisibleSpan span        = TreeVisibleSpan(
+            TreeRows(_rowHeightDip, static_cast<uint64_t>(before.itemCount)), _verticalScrollDip, (std::max)(1.0f, contentRect.bottom - contentRect.top));
+        const uint64_t recordEnd = static_cast<uint64_t>(before.firstRow) + before.rowCount;
+        const uint64_t from      = (std::max)(span.beginIndex, static_cast<uint64_t>(before.firstRow));
+        const uint64_t to        = (std::min)(span.endIndex, recordEnd);
+        for (uint64_t index = from; index < to && changed <= Motion::kSelectionSlots; ++index)
+        {
+            const size_t at       = static_cast<size_t>(index - before.firstRow);
+            const bool isSelected = _selection.IsSelected(before.itemIds[at]);
+            if (isSelected != before.wasSelected[at])
+                note(before.itemIds[at], isSelected ? 1.0f : 0.0f);
+        }
+    }
+    if (changed == 0u && ! landsAll)
         return;
     ControlHost* const host = GetHost();
-    if (! host || Detail::StateChangeLandsAtOnce(host, *this) || TreeSelectionLooksLand(host->GetTheme()) || changed > Motion::kSelectionSlots)
+    if (landsAll || ! host || Detail::StateChangeLandsAtOnce(host, *this) || TreeSelectionLooksLand(host->GetTheme()) || changed > Motion::kSelectionSlots)
     {
         LandSelectionLooks();
-        for (size_t row = 0u; row < changed; ++row)
+        const size_t landings = landsAll ? 1u : changed;
+        for (size_t row = 0u; row < landings; ++row)
             Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
         return;
     }
@@ -5105,7 +5164,9 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
     const std::optional<uint64_t> previousPrimary = _selectedItemId;
     const double previousScrollDip                = _verticalScrollDip;
     std::vector<uint64_t> previousSelection       = GetSelectedItemIds();
-    const SelectionBefore before                  = CaptureSelectionBefore();
+    const SelectionBefore before                  = CaptureSelectionBefore(visibleIds);
+    if (! guard.IsCurrent())
+        return false;
     if (_multiSelect)
     {
         switch (mode)
@@ -5161,11 +5222,12 @@ bool Tree::SelectVisibleIndex(size_t visibleIndex, SelectMode mode, bool notifyD
         }
     }
     _focusedItemId = item.id;
-    // W5.4: each row whose selection changed moves its look (the whole Tree repaints below).
-    MoveSelectionLooks(before);
     EnsureVisibleIndex(visibleIndex);
     if (! guard.IsCurrent())
         return false;
+    // W5.4: each row in view whose selection changed moves its look, compared at the scroll the change made (an arrow key at the
+    // last row in view reveals the next one); the whole Tree repaints below.
+    MoveSelectionLooks(before);
     // The selection, focus and scroll shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection
     // has no input handler that repaints after it, and under partial present nothing else would repaint them). A request that
     // changed none of them (the selected item selected again) asks for no frame.
@@ -5285,6 +5347,8 @@ bool Tree::CollapseSelectionToItem(uint64_t itemId)
     const std::span<const uint64_t> selection = _selection.GetOrderedSelection();
     const std::vector<uint64_t> previousSelection(selection.begin(), selection.end());
     const SelectionBefore before = CaptureSelectionBefore();
+    if (! guard.IsCurrent())
+        return false;
     _selection.SetSingle(itemId);
     _selectedItemId = itemId;
     // W5.4: the rows that leave the selection move their looks out; the input handler that releases the click repaints the Tree.
@@ -5404,6 +5468,8 @@ try
 
     const std::vector<uint64_t> previousSelection = GetSelectedItemIds();
     const SelectionBefore before                  = CaptureSelectionBefore();
+    if (! guard.IsCurrent())
+        return false;
     if (_multiSelect)
     {
         const auto previousAnchor = _selection.GetAnchor();
@@ -5471,10 +5537,14 @@ bool Tree::OnSelectAll(ControlHost& host)
     const std::vector<uint64_t> allItemIds      = CollectVisibleItemIds();
     if (! guard.IsCurrent() || allItemIds.size() != itemCount)
         return false;
-    const SelectionBefore before = CaptureSelectionBefore();
+    const uint64_t epochBefore = _selection.GetEpoch();
     _selection.SetRange(allItemIds, allItemIds.front(), allItemIds.back());
-    // W5.4: the rows that join the selection move their looks in, or all land at once when they outnumber the slots.
-    MoveSelectionLooks(before);
+    // W5.4: select all lands every look at once, whatever the rows in view (nothing is compared or recorded).
+    if (_selection.GetEpoch() != epochBefore)
+    {
+        LandSelectionLooks();
+        Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+    }
     // Keep the existing primary while it remains selected. If the old selection was empty, prefer the
     // focused row that Select All is about to include, and otherwise use the last row in visible order.
     if (! _selectedItemId || ! _selection.IsSelected(*_selectedItemId))

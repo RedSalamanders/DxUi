@@ -427,8 +427,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `Tree` row selection look: `spring.micro`, rows of the catalog ("Tree selection in", "Tree selection out"). Each row
     whose selection changes moves every colour the selection changes by one progress in one of four slots of the
     `Tree`'s motion block with its item; it snapped before. It lands at once in High Contrast (the catalog's High
-    Contrast run expects one landing and no start) and when more rows change than slots. The rules are in "Tree row
-    selection".
+    Contrast run expects one landing and no start) and when more rows in view change than slots. The rules are in
+    "Tree row selection".
 - The `MenuBar` item highlight (W5.4, third slice): `spring.micro`, rows of the catalog ("MenuBar item hover", "MenuBar
   item press", "MenuBar open item"). The highlighted item is the pressed one, else the selected one (the item whose menu
   is open, or the keyboard's item), else the hovered one, as before. Its look moves between its resting looks (none, the
@@ -1873,13 +1873,27 @@ focus ring's colour, and on a row not loaded the placeholder pill's colours or t
 the row's look with its hover fill where that fill stands, so a hovered row that is clicked moves from its hover fill to its
 selection while its hover fill may still move under it; at 0 and at 1 the row draws exactly its resting look. Four slots
 hold the rows of a held arrow key, which moves the selection one row about every 33 ms; a change that finds them busy lands
-the look nearest its landing, so the block never grows and a frame allocates nothing. A change of more rows than the slots
-(a range such as Shift+End, Ctrl+A, `SetSelectedItemIds` of a new set) lands at once for every row, with the looks in
-flight. A selection the application sets (`SetSelectedItemId`, `SetSelectedItemIds`) moves as the user's does. The change
+the look nearest its landing, so the block never grows and a frame allocates nothing. The rows a change counts are the
+rows in view, never the whole selection: with a single selection the change is the row that left and the row that joined
+(two at most, each moving, a look the paint does not draw asking no frames); with a multiple selection the change first
+records, on its own stack and never in the tree, the rows around the view (those the paint visits and one more on each
+side, at most 128), each with its item and whether it was selected, and then compares those of them that are in view
+after the change, stopping at the fifth that changed. Its work is bounded by the rows in view, never by the size of the
+selection, and it allocates nothing (the ids come from the ids the change already collected, or from the model through a
+reused row record). A change of more rows in view than the slots (a range such as Shift+End, `SetSelectedItemIds` of a
+new set) lands at once for every row, with the looks in flight; a row out of view takes no look, so a click that
+replaces a selection lying out of view moves the clicked row's look in. A change that scrolls (an arrow key at the last
+row in view reveals and selects the next one, `SetSelectedItemId` of a row out of view) compares the rows in view at the
+new scroll position: a row recorded before the change moves its look, and a row the scroll brings in from beyond the
+record takes its new look at once; the record's extra row on each side holds the row a one-row scroll brings in, so an
+arrow key at the edge moves both rows' looks. Select all (Ctrl+A) lands at once whatever the rows in view, and so does
+every change of a multiple selection in a view with more rows around it than the record holds (more than about 125 rows
+in view). A selection the application sets (`SetSelectedItemId`, `SetSelectedItemIds`) moves as the user's does. The change
 lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, in High Contrast
 (a selected row uses system colours, and a colour between two of them is none, as "In High Contrast the focus ring and the
 focus tint do not fade" states for focus) and in rainbow mode (the row's fill and text come from its own tint, as for its
-hover); it makes one landing per row whose selection changed. A look in flight when one of these arrives is drawn at its
+hover); it makes one landing per row in view whose selection changed (one for a select all or a view the record does not
+hold). A look in flight when one of these arrives is drawn at its
 target from the next frame. A scroll keeps each look with its item; a change the model publishes (an expansion, a
 collapse, a reorder, any other), a new model and a change of `SetMultiSelectEnabled` land every look (the tree repaints
 whole). The selection itself, the delegate's callbacks and the UI Automation events are those of the change, raised as

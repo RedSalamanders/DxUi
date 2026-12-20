@@ -3165,18 +3165,20 @@ public:
     }
 };
 
-// A flat Tree model of 200 rows, counting every ITreeModel call made of it.
+// A flat Tree model of 200 rows (or `rows`), counting every ITreeModel call made of it.
 class CountingEveryCallTreeModel final : public DxUi::ITreeModel
 {
 public:
     mutable size_t calls = 0u;
+    // The rows before any insertion; ids 1 to `rows` (W5.4: a selection of 100,000 rows needs more than 200).
+    size_t rows = 200u;
     // Rows inserted above the first (W5.4: a model change under a hover fade): every item moves down by that many rows. The
     // inserted rows' ids are 10,000 and above.
     size_t insertedAbove = 0u;
     [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
     {
         ++calls;
-        return 200u + insertedAbove;
+        return rows + insertedAbove;
     }
     // Assigned in place, with no temporary record or string: the frames that read rows allocate nothing in any build.
     void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
@@ -3206,7 +3208,7 @@ public:
         ++calls;
         if (itemId >= 10'000u && itemId < 10'000u + insertedAbove)
             return static_cast<size_t>(itemId - 10'000u);
-        return itemId >= 1u && itemId <= 200u ? std::optional<size_t>(static_cast<size_t>(itemId - 1u) + insertedAbove) : std::nullopt;
+        return itemId >= 1u && itemId <= rows ? std::optional<size_t>(static_cast<size_t>(itemId - 1u) + insertedAbove) : std::nullopt;
     }
     [[nodiscard]] std::shared_ptr<const DxUi::IPreparedTreeAccessibilityRows> CapturePreparedAccessibilityRows() const noexcept override
     {
@@ -3329,10 +3331,12 @@ struct TreeHoverView final
     CountingEveryCallTreeModel model; // outlives the view
     PaintRegionTests::SmallView probe;
     DxUi::Tree* tree = nullptr;
-    explicit TreeHoverView(GraphicsFixture& gpu, bool dark) : probe(gpu)
+    // W5.4: `rows` rows in the model, and a view of `width` by `height` (a tall view holds more rows than the selection's record).
+    explicit TreeHoverView(GraphicsFixture& gpu, bool dark, size_t rows = 200u, uint32_t width = 1280u, uint32_t height = 720u) : probe(gpu)
     {
-        probe.width  = 1280u;
-        probe.height = 720u;
+        model.rows   = rows;
+        probe.width  = width;
+        probe.height = height;
         // W5.4: motion on (the parity theme turns it off), so a hover change fades its rows' fills on the view's stopped clock.
         DxUi::ThemePalette theme = IncrementalParity::ParityTheme(dark);
         theme.reducedMotion      = false;
@@ -3340,9 +3344,9 @@ struct TreeHoverView final
         auto root = std::make_unique<DxUi::Panel>();
         tree      = root->AddChild<DxUi::Tree>();
         tree->SetRowHeightDip(20.0f);
-        tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 1280.0f, 720.0f));
+        tree->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)));
         tree->SetModel(&model);
-        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 1280.0f, 720.0f));
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)));
         probe.view.Controls().SetRoot(std::move(root));
         static_cast<void>(probe.Frame());
     }
@@ -3351,12 +3355,13 @@ struct TreeHoverView final
     TreeHoverView(TreeHoverView&&)                 = delete;
     TreeHoverView& operator=(TreeHoverView&&)      = delete;
     ~TreeHoverView()                               = default;
-    void Pointer(DxUi::PointerAction action, D2D1_POINT_2F dip)
+    void Pointer(DxUi::PointerAction action, D2D1_POINT_2F dip, UINT modifiers = 0u)
     {
         DxUi::PointerEvent event{};
-        event.xPixels = std::round(dip.x);
-        event.yPixels = std::round(dip.y);
-        event.action  = action;
+        event.xPixels   = std::round(dip.x);
+        event.yPixels   = std::round(dip.y);
+        event.action    = action;
+        event.modifiers = modifiers;
         static_cast<void>(probe.view.DispatchPointer(event));
     }
     // The visible part of a row's rectangle as the Tree paints it, in device pixels snapped outward, and its pixel count.
@@ -3909,6 +3914,10 @@ __declspec(noinline) inline void TestTreeSelectionFadeUnderHoverRangeScrollAndMo
         static_cast<void>(view.probe.Frame());
         if (view.tree->DebugGetFadingSelectionRowCount() != 0u)
             failures.push_back(std::format("{}: a set that unselects more rows than slots lands at once", themeName));
+        // The set above scrolled its last row to the top of the view; back to the top, so that the three rows the next set
+        // changes are in view (a row out of view takes no look).
+        view.tree->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
         const std::array<uint64_t, 2u> swap{11u, 13u};
         view.tree->SetSelectedItemIds(swap);
         if (view.tree->DebugGetFadingSelectionRowCount() != 3u)
@@ -3957,6 +3966,311 @@ __declspec(noinline) inline void TestTreeSelectionFadeUnderHoverRangeScrollAndMo
     std::cout << "PASS W5.4 a Tree selection look with a hover in flight, under a range, a scroll and a model change (light, dark)\n";
 }
 
+// W5.4: the C++ allocations one selection change makes, and those of them the selection fade makes: each block's call stack is
+// read when it is allocated (into storage made before, so the hook allocates nothing) and named after the change; a stack
+// through Tree::CaptureSelectionBefore or Tree::MoveSelectionLooks is the fade's. The selection's own work (the ids it
+// collects, the delegate's reports, the accessibility refresh) is counted beside it, not as the fade's.
+struct SelectionChangeStacks
+{
+    static constexpr size_t kStacks = 256u, kFrames = 24u;
+    std::array<std::array<void*, kFrames>, kStacks> frames{};
+    std::array<USHORT, kStacks> depth{};
+    size_t seen = 0u;
+};
+inline thread_local SelectionChangeStacks* g_selectionChangeStacks = nullptr;
+inline void CaptureSelectionChangeStack(size_t /*bytes*/)
+{
+    SelectionChangeStacks* const stacks = g_selectionChangeStacks;
+    if (! stacks)
+        return;
+    if (stacks->seen < SelectionChangeStacks::kStacks)
+        stacks->depth[stacks->seen] =
+            CaptureStackBackTrace(2u, static_cast<DWORD>(SelectionChangeStacks::kFrames), stacks->frames[stacks->seen].data(), nullptr);
+    ++stacks->seen;
+}
+struct SelectionChangeAllocations
+{
+    size_t count  = 0u; // every C++ allocation of the change
+    size_t bytes  = 0u; // the bytes they asked for
+    size_t fade   = 0u; // those whose stack goes through the selection fade's capture or comparison, the motion block aside
+    size_t block  = 0u; // the Tree's motion block, made by the first change that moves while nothing else moves (freed at rest)
+    size_t unread = 0u; // allocations past the stacks kept (not named)
+};
+template <typename Change> [[nodiscard]] SelectionChangeAllocations MeasureSelectionChange(Change&& change)
+{
+    const auto stacks = std::make_unique<SelectionChangeStacks>();
+    SelectionChangeAllocations made;
+    const auto wasObserver   = std::exchange(liveBlockObserver, &CaptureSelectionChangeStack);
+    const bool wasLive       = std::exchange(countLiveBytes, true);
+    g_selectionChangeStacks  = stacks.get();
+    const size_t countBefore = allocations;
+    const size_t bytesBefore = allocationBytes;
+    const bool wasCounting   = std::exchange(countAllocations, true);
+    change();
+    countAllocations              = wasCounting;
+    made.count                    = allocations - countBefore;
+    made.bytes                    = allocationBytes - bytesBefore;
+    g_selectionChangeStacks       = nullptr;
+    countLiveBytes                = wasLive;
+    liveBlockObserver             = wasObserver;
+    static const bool initialized = SymInitialize(GetCurrentProcess(), nullptr, TRUE) != FALSE;
+    static_cast<void>(initialized);
+    made.unread = stacks->seen > SelectionChangeStacks::kStacks ? stacks->seen - SelectionChangeStacks::kStacks : 0u;
+    for (size_t stack = 0u; stack < (std::min)(stacks->seen, SelectionChangeStacks::kStacks); ++stack)
+    {
+        bool fade = false, block = false;
+        for (USHORT index = 0u; index < stacks->depth[stack] && ! fade; ++index)
+        {
+            alignas(SYMBOL_INFO) std::array<char, sizeof(SYMBOL_INFO) + 256u> buffer{};
+            auto* symbol         = reinterpret_cast<SYMBOL_INFO*>(buffer.data());
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+            symbol->MaxNameLen   = 255u;
+            DWORD64 displacement = 0u;
+            if (SymFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(stacks->frames[stack][index]), &displacement, symbol))
+            {
+                const std::string_view name(symbol->Name);
+                block = block || name.find("EnsureMotion") != std::string_view::npos;
+                fade  = name.find("CaptureSelectionBefore") != std::string_view::npos || name.find("MoveSelectionLooks") != std::string_view::npos;
+            }
+        }
+        made.block += fade && block ? 1u : 0u;
+        made.fade += fade && ! block ? 1u : 0u;
+    }
+    return made;
+}
+
+// W5.4: a selection change compares the rows in view, never the whole selection. With a multiple selection of 100,000 rows
+// (the rows in view among them), Shift+Down that adds one row in view and a Ctrl+click that removes one each move exactly one
+// row's look, and the fade makes no C++ allocation at the change (the change's own allocations are printed beside it). A
+// selection of ten rows out of view replaced by a click on a row in view moves the clicked row's look in (the change counts
+// the rows in view: one). Select all lands at once, whatever the rows in view, with no allocation for the fade.
+__declspec(noinline) inline void TestTreeSelectionChangeComparesTheRowsInView(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    const auto moving = [](std::optional<float> progress) { return progress.has_value() && *progress > 0.0f && *progress < 1.0f; };
+    const auto print  = [](std::string_view what, const SelectionChangeAllocations& made)
+    {
+        std::cout << "  Tree selection, " << what << ": " << made.count << " C++ allocations of " << made.bytes << " bytes at the change, " << made.fade
+                  << " of them the fade's, " << made.block << " the motion block (" << made.unread << " not named)\n";
+    };
+    {
+        // 200,000 rows; rows 0 to 99,999 (ids 1 to 100,000) selected as one range from the anchor on row 0, then the view
+        // scrolled so that the range's last row stands in its middle.
+        TreeHoverView view(gpu, false, 200'000u);
+        view.tree->SetMultiSelectEnabled(true);
+        static_cast<void>(view.probe.Frame());
+        view.probe.view.Controls().SetFocusControl(view.tree, false);
+        view.tree->SetSelectedItemId(1u);
+        view.tree->SetFocusedItemId(99'999u);
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true, MK_SHIFT));
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false, MK_SHIFT));
+        Check(view.tree->GetSelectedItemIds().size() == 100'000u, "W5.4: the range selects 100,000 rows");
+        view.tree->DebugSetVerticalScrollOffset((99'999.0 - 15.0) * 20.0);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        // Warm (the transition brushes, the rows' text), the anchor kept on row 0: Shift+Down, then Shift+Up, each landed.
+        for (const UINT key : {static_cast<UINT>(VK_DOWN), static_cast<UINT>(VK_UP)})
+        {
+            static_cast<void>(view.probe.view.DispatchKey(key, true, MK_SHIFT));
+            static_cast<void>(view.probe.view.DispatchKey(key, false, MK_SHIFT));
+            static_cast<void>(view.probe.Frame());
+            view.Settle();
+        }
+        Check(view.tree->GetSelectedItemIds().size() == 100'000u && view.tree->GetFocusedItemId() == std::optional<uint64_t>(100'000u),
+              "W5.4: the warming keys leave the 100,000 rows selected and the range's last row focused");
+
+        // Shift+Down from the range's last row: one row in view joins. The pointer enters a row first: its hover fade holds the
+        // Tree's motion block, so what the change allocates is its own (as under a held key, where the block lives on).
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(99'992u));
+        const SelectionChangeAllocations extend = MeasureSelectionChange([&] { static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true, MK_SHIFT)); });
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false, MK_SHIFT));
+        print("Shift+Down adding one row in view to 100,000", extend);
+        if (view.tree->GetSelectedItemIds().size() != 100'001u || ! view.tree->IsItemSelected(100'001u))
+            failures.push_back("Shift+Down extends the range of 100,000 rows by the next row");
+        if (view.tree->DebugGetFadingSelectionRowCount() != 1u)
+            failures.push_back(std::format("Shift+Down on 100,000 rows: {} rows' looks move, not 1", view.tree->DebugGetFadingSelectionRowCount()));
+        if (extend.fade != 0u || extend.unread != 0u)
+            failures.push_back(std::format("Shift+Down on 100,000 rows: the fade makes {} allocations ({} not named)", extend.fade, extend.unread));
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FadeFrame());
+        static_cast<void>(view.FadeFrame());
+        if (! moving(view.tree->DebugGetSelectionProgress(100'001u)))
+            failures.push_back(std::format("Shift+Down on 100,000 rows: the joining row's look moves in (at {})",
+                                           view.tree->DebugGetSelectionProgress(100'001u).value_or(-1.0f)));
+        view.Settle();
+
+        // Ctrl+click on a selected row in view: it leaves the selection (the pointer's hover fade holds the motion block).
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(99'995u));
+        const SelectionChangeAllocations toggle = MeasureSelectionChange([&]
+        {
+            view.Pointer(DxUi::PointerAction::Down, view.RowPoint(99'995u), MK_CONTROL);
+            view.Pointer(DxUi::PointerAction::Up, view.RowPoint(99'995u), MK_CONTROL);
+        });
+        print("Ctrl+click removing one row in view from 100,001", toggle);
+        if (view.tree->IsItemSelected(99'996u) || view.tree->GetSelectedItemIds().size() != 100'000u)
+            failures.push_back("the Ctrl+click removes its row from the selection");
+        if (view.tree->DebugGetFadingSelectionRowCount() != 1u)
+            failures.push_back(std::format("Ctrl+click on 100,001 rows: {} rows' looks move, not 1", view.tree->DebugGetFadingSelectionRowCount()));
+        if (toggle.fade != 0u || toggle.unread != 0u)
+            failures.push_back(std::format("Ctrl+click on 100,001 rows: the fade makes {} allocations ({} not named)", toggle.fade, toggle.unread));
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FadeFrame());
+        static_cast<void>(view.FadeFrame());
+        if (! moving(view.tree->DebugGetSelectionProgress(99'996u)))
+            failures.push_back(
+                std::format("Ctrl+click on 100,001 rows: the row's look moves out (at {})", view.tree->DebugGetSelectionProgress(99'996u).value_or(-1.0f)));
+        view.Settle();
+        if (view.ReadSurface() != view.FreshSurface())
+            failures.push_back("100,000 rows: the landed looks differ from a whole fresh paint");
+    }
+    {
+        // Ten rows selected out of view, replaced by a click on row 10 in view.
+        TreeHoverView view(gpu, false);
+        view.tree->SetMultiSelectEnabled(true);
+        static_cast<void>(view.probe.Frame());
+        const std::array<uint64_t, 10u> outOfView{151u, 152u, 153u, 154u, 155u, 156u, 157u, 158u, 159u, 160u};
+        view.tree->SetSelectedItemIds(outOfView);
+        view.tree->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        view.Pointer(DxUi::PointerAction::Down, view.RowPoint(10u));
+        view.Pointer(DxUi::PointerAction::Up, view.RowPoint(10u));
+        const size_t fading = view.tree->DebugGetFadingSelectionRowCount();
+        std::cout << "  Tree selection, ten rows out of view replaced by a click on a row in view: " << fading << " rows' looks move\n";
+        if (view.tree->GetSelectedItemIds() != std::vector<uint64_t>{11u})
+            failures.push_back("the click selects row 10 alone");
+        if (fading != 1u)
+            failures.push_back(std::format("ten rows out of view replaced by a click: {} rows' looks move, not the clicked row's alone", fading));
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FadeFrame());
+        static_cast<void>(view.FadeFrame());
+        if (! moving(view.tree->DebugGetSelectionProgress(11u)))
+            failures.push_back("ten rows out of view replaced by a click: the clicked row's look moves in");
+        if (view.ReadSurface() != view.FreshSurface())
+            failures.push_back("ten rows out of view replaced by a click: a frame of the fade differs from a whole fresh paint");
+        view.Settle();
+
+        // Select all, the selection holding every row but two in view: lands at once.
+        std::vector<uint64_t> allButTwo;
+        for (uint64_t itemId = 1u; itemId <= 200u; ++itemId)
+            if (itemId != 12u && itemId != 13u)
+                allButTwo.push_back(itemId);
+        view.tree->SetSelectedItemIds(allButTwo);
+        view.tree->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        view.probe.view.Controls().SetFocusControl(view.tree, false);
+        static_cast<void>(view.probe.Frame());
+        const SelectionChangeAllocations all = MeasureSelectionChange([&] { static_cast<void>(view.probe.view.DispatchKey('A', true, MK_CONTROL)); });
+        static_cast<void>(view.probe.view.DispatchKey('A', false, MK_CONTROL));
+        print("select all, two rows in view joining", all);
+        if (view.tree->GetSelectedItemIds().size() != 200u)
+            failures.push_back("Ctrl+A selects every row");
+        if (view.tree->DebugGetFadingSelectionRowCount() != 0u)
+            failures.push_back(std::format("select all: {} rows' looks move; every look lands at once", view.tree->DebugGetFadingSelectionRowCount()));
+        if (all.fade != 0u || all.unread != 0u)
+            failures.push_back(std::format("select all: the fade makes {} allocations ({} not named)", all.fade, all.unread));
+        static_cast<void>(view.probe.Frame());
+        if (view.Animating())
+            failures.push_back("select all asks a frame after its own");
+        if (view.ReadSurface() != view.FreshSurface())
+            failures.push_back("select all: the frame differs from a whole fresh paint");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "W5.4: a Tree selection change compares the rows in view, without an allocation for the fade");
+    std::cout << "PASS W5.4 a Tree selection change compares the rows in view: one look for one row of 100,000, none allocated for the fade; "
+                 "a click among a selection out of view fades its row; select all lands at once\n";
+}
+
+// W5.4: an arrow key at the last row in view reveals and selects the next row (the view scrolls): the change compares the rows
+// in view after the scroll with those recorded before it (the rows around the view, one more on each side), so the row that
+// leaves the selection moves its look out and the row that joins moves its look in, with a single and with a multiple
+// selection, and every frame, the change's included, equals a fresh whole paint. A view taller than the record (more than
+// 128 rows around it) lands each change at once.
+__declspec(noinline) inline void TestTreeSelectionChangeThatScrolls(GraphicsFixture& gpu)
+{
+    const RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    const auto moving = [](std::optional<float> progress) { return progress.has_value() && *progress > 0.0f && *progress < 1.0f; };
+    for (const bool multi : {false, true})
+    {
+        const char* const mode = multi ? "multiple" : "single";
+        TreeHoverView view(gpu, false);
+        view.tree->SetMultiSelectEnabled(multi);
+        static_cast<void>(view.probe.Frame());
+        view.probe.view.Controls().SetFocusControl(view.tree, false);
+        // Row 34 (item 35) is the last row wholly in view; row 35 is cut by the viewport's bottom.
+        view.tree->SetSelectedItemId(35u);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        for (size_t press = 0u; press < 3u; ++press)
+        {
+            const double scrollBefore = view.tree->DebugGetVerticalScrollOffsetDip();
+            static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true));
+            static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false));
+            const uint64_t joined = 36u + press;
+            const size_t fading   = view.tree->DebugGetFadingSelectionRowCount();
+            std::cout << "  Tree selection, " << mode << ", Down at the last row in view (scroll " << scrollBefore << " to "
+                      << view.tree->DebugGetVerticalScrollOffsetDip() << " DIP): " << fading << " rows' looks move\n";
+            if (view.tree->GetSelectedItemId() != std::optional<uint64_t>(joined) || view.tree->DebugGetVerticalScrollOffsetDip() <= scrollBefore)
+                failures.push_back(std::format("{}, press {}: Down reveals and selects the next row", mode, press));
+            if (fading != 2u)
+                failures.push_back(std::format("{}, press {}: {} rows' looks move, not the two that changed", mode, press, fading));
+            static_cast<void>(view.probe.Frame());
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, press {}: the change's frame differs from a whole fresh paint", mode, press));
+            for (size_t frame = 0u; frame < 3u; ++frame)
+            {
+                static_cast<void>(view.FadeFrame());
+                if (view.ReadSurface() != view.FreshSurface())
+                    failures.push_back(std::format("{}, press {}, fade frame {}: the frame differs from a whole fresh paint", mode, press, frame + 1u));
+            }
+            if (! moving(view.tree->DebugGetSelectionProgress(joined)) || ! moving(view.tree->DebugGetSelectionProgress(joined - 1u)))
+                failures.push_back(std::format("{}, press {}: the joining and the leaving rows' looks both move", mode, press));
+            view.Settle();
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, press {}: the landed looks differ from a whole fresh paint", mode, press));
+        }
+    }
+    {
+        // A view of 140 rows: more rows around it than the record holds, so a change lands at once.
+        TreeHoverView view(gpu, false, 400u, 200u, 2800u);
+        view.tree->SetMultiSelectEnabled(true);
+        static_cast<void>(view.probe.Frame());
+        // Ctrl+Space toggles the focused row 5 (a key: no hover moves with it).
+        view.probe.view.Controls().SetFocusControl(view.tree, false);
+        view.tree->SetFocusedItemId(6u);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        static_cast<void>(view.probe.view.DispatchKey(VK_SPACE, true, MK_CONTROL));
+        static_cast<void>(view.probe.view.DispatchKey(VK_SPACE, false, MK_CONTROL));
+        const size_t fading = view.tree->DebugGetFadingSelectionRowCount();
+        std::cout << "  Tree selection, a view of 140 rows, Ctrl+Space: " << fading << " rows' looks move\n";
+        if (! view.tree->IsItemSelected(6u))
+            failures.push_back("a view of 140 rows: Ctrl+Space selects the focused row");
+        if (fading != 0u)
+            failures.push_back("a view of 140 rows: the change lands at once");
+        static_cast<void>(view.probe.Frame());
+        if (view.Animating())
+            failures.push_back("a view of 140 rows: the change asks a frame after its own");
+        if (view.ReadSurface() != view.FreshSurface())
+            failures.push_back("a view of 140 rows: the frame differs from a whole fresh paint");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "W5.4: a Tree selection change that scrolls moves the looks of the rows that changed, as a fresh paint draws them");
+    std::cout << "PASS W5.4 an arrow key at the last row in view moves the leaving and the joining rows' looks (single, multiple); a view "
+                 "taller than the record lands at once\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestCutGridBookkeeping(gpu);
@@ -3970,6 +4284,8 @@ inline void Run(GraphicsFixture& gpu)
     TestTreeSelectionFadeRepaintsItsRows(gpu);
     TestTreeSelectionFadeUnderHeldArrowKey(gpu);
     TestTreeSelectionFadeUnderHoverRangeScrollAndModelChange(gpu);
+    TestTreeSelectionChangeComparesTheRowsInView(gpu);
+    TestTreeSelectionChangeThatScrolls(gpu);
 }
 } // namespace GridCutRegions
 

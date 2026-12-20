@@ -6860,16 +6860,26 @@ private:
                        bool land) noexcept;
     // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
     void LandHoverFills(ControlHost* host, bool fadingInOnly) noexcept;
-    // W5.4: the selection before a change (the set of a multi-selection, else the selected item), which MoveSelectionLooks
-    // compares with the selection after it: each row whose selection changed fades its look in or out (spring.micro) in a slot
-    // of the motion block with its item, or every row lands at once (more rows than slots, or a change that moves nothing).
+    // W5.4: what a selection change is compared with, held on the change's own stack, never in the Tree: the selected item
+    // before it, and with a multiple selection the rows around the view before it (those the paint visits and one more on each
+    // side, at most kRows), each row's item and whether it was selected. MoveSelectionLooks compares the rows in view after the
+    // change: each row whose selection changed fades its look in or out (spring.micro) in a slot of the motion block with its
+    // item, or every row lands at once (more rows in view than slots, rows around the view beyond the record, or a change that
+    // moves nothing). Neither copies the selection: their work is bounded by the rows in view.
     struct SelectionBefore final
     {
-        GridSelectionModel multi;
+        static constexpr size_t kRows = 128u;
+        std::array<uint64_t, kRows> itemIds{};
+        std::array<bool, kRows> wasSelected{};
+        size_t firstRow  = 0u; // the visible index of the first row recorded
+        size_t rowCount  = 0u;
+        size_t itemCount = 0u; // the model's visible rows at the capture
         std::optional<uint64_t> primary;
         bool multiSelect = false;
+        bool recorded    = false; // a multiple selection's rows around the view are recorded (else its change lands at once)
     };
-    [[nodiscard]] SelectionBefore CaptureSelectionBefore() const noexcept;
+    // `visibleIds`: every visible row's item in order, where the change has collected them (no row is read again).
+    [[nodiscard]] SelectionBefore CaptureSelectionBefore(std::span<const uint64_t> visibleIds = {}) const noexcept;
     void MoveSelectionLooks(const SelectionBefore& before) noexcept;
     // Lands every moving selection look (the caller repaints the whole Tree).
     void LandSelectionLooks() noexcept;
