@@ -1860,6 +1860,18 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
     const auto validHeight  = [](float value) noexcept { return std::isfinite(value) && (value == 0.0f || (value >= 1.0f && value <= 4.0f)); };
     const auto validSpacing = [](const std::optional<float>& value, float maximum) noexcept
     { return ! value || (std::isfinite(value.value()) && value.value() >= 0.0f && value.value() <= maximum); };
+    // The heading is immutable: one that is already published, as every zoom step passes it, was checked when it arrived.
+    const auto validReferences = [&](const RichText::PaperHeading& heading) noexcept
+    {
+        if (appearance.paperHeading == _state->appearance.paperHeading || ! heading.references)
+            return true;
+        return std::ranges::all_of(*heading.references,
+                                   [](const RichText::PaperReference& reference) noexcept
+        {
+            return RichText::IsValidUtf16(reference.key) && RichText::IsValidUtf16(reference.author) && RichText::IsValidUtf16(reference.year) &&
+                   RichText::IsValidUtf16(reference.entry);
+        }) && std::ranges::is_sorted(*heading.references, {}, &RichText::PaperReference::key);
+    };
     if (! std::isfinite(appearance.diagramLabelWidthDip) || appearance.diagramLabelWidthDip < 0.f || appearance.diagramLabelWidthDip > 4096.f ||
         (appearance.diagramLabelWidthDip > 0.f && appearance.diagramLabelWidthDip < 1.f) || appearance.sourceTabSpaces > 16u ||
         ! std::isfinite(appearance.maximumTextWidthDip) || appearance.maximumTextWidthDip < 0.0f || appearance.maximumTextWidthDip > 1048576.0f ||
@@ -1877,7 +1889,12 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
           appearance.paperHeading->authorDetails.size() > 8192u || appearance.paperHeading->runningTitle.size() > 255u ||
           ! RichText::IsValidUtf16(appearance.paperHeading->title) || ! RichText::IsValidUtf16(appearance.paperHeading->authors) ||
           ! RichText::IsValidUtf16(appearance.paperHeading->authorDetails) || ! RichText::IsValidUtf16(appearance.paperHeading->runningTitle) ||
-          ! validFont(appearance.paperHeading->titleFontFamily) || ! validFont(appearance.paperHeading->runningFontFamily))) ||
+          ! validFont(appearance.paperHeading->titleFontFamily) || ! validFont(appearance.paperHeading->runningFontFamily) ||
+          (appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::None &&
+           appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::Apa &&
+           appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::Ieee &&
+           appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::Vancouver) ||
+          ! validReferences(*appearance.paperHeading))) ||
         (appearance.softBreakPolicy != RichText::SoftBreakPolicy::Space && appearance.softBreakPolicy != RichText::SoftBreakPolicy::LineBreak) ||
         (appearance.enterPolicy != RichText::MarkdownEnterPolicy::RawNewline && appearance.enterPolicy != RichText::MarkdownEnterPolicy::NewParagraph) ||
         (appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Default &&
@@ -1959,12 +1976,14 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
     value.headingFontFamily.swap(next.headingFontFamily);
     value.paper               = next.paper;
     const auto retiredHeading = std::exchange(value.paperHeading, std::move(next.paperHeading));
-    if (retiredHeading != value.paperHeading)
+    // The semantic builder drops its document when the heading object changes: the same condition resets what depends on it.
+    const bool paperHeadingChanged = retiredHeading != value.paperHeading;
+    if (paperHeadingChanged)
         _state->semantic.SetPaperHeading(value.paperHeading);
     const auto lifetime = GetLifetimeToken();
     if (enterPolicyChanged)
         _state->preparedCommand.reset();
-    if (semanticPolicyChanged)
+    if (semanticPolicyChanged || paperHeadingChanged)
     {
         if (_state->imageSource)
             _state->images.SuspendForEdit(Snapshot(), *_state->imageSource);

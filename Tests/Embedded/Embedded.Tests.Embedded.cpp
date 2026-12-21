@@ -2929,6 +2929,14 @@ __declspec(noinline) static int RunFunctionalTests()
                                                                 [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "shared embedded object contract"); });
             RichSemanticEditorTests::InlineBoundaryEraseContract(view.Controls(),
                                                                  [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded inline boundary"); });
+            RichSemanticEditorTests::PaperReferenceText(view.Controls(),
+                                                        [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
+            RichSemanticEditorTests::PaperCitationStyles(view.Controls(),
+                                                         [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
+            RichSemanticEditorTests::PaperReferenceOrder(view.Controls(),
+                                                         [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
+            RichSemanticEditorTests::PaperHeadingChangeRetriesSemantics(
+                view.Controls(), [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
             RichSemanticEditorTests::PendingSourceWindowTransport(view.Controls());
             RichSemanticEditorTests::PendingRichSourceWindowTransport(view.Controls());
             RichSemanticEditorTests::UrlOnSelectionPaste(view.Controls(), [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "URL paste"); });

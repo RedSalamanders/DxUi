@@ -1840,6 +1840,10 @@ and duplicate definitions keep their exact literal fallback.
 `PaperLayout` can justify wrapped column prose, reserve leading alignment for a
 reference section, and draw consecutive running page numbers. `PaperHeading`
 supplies the title, compact byline, author details, and optional running title.
+It may also supply a `citationStyle` and `references`, a table in ascending order of
+key. `TrySetAppearance` returns `InvalidSource` for an unknown style, another order,
+or a record with a string that is not valid UTF-16 or holds a NUL, so check text that
+your application shortens: a cut inside a surrogate pair is refused.
 The native layout prepares the running header and proportional line geometry
 before drawing. A tall equation expands its line. Callers may synchronize two
 editor projections with `TryGetScrollAnchor` and `TryApplyScrollAnchor` using

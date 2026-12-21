@@ -2066,6 +2066,41 @@ void TestRichSemanticNativeRenderingAdmissionFallback()
         });
     });
 }
+void TestRichSemanticNativePaperReferenceText()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&] {
+        RichSemanticEditorTests::PaperReferenceText(window.Host(),
+                                                    [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
+void TestRichSemanticNativePaperCitationStyles()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::PaperCitationStyles(window.Host(),
+                                                     [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
+void TestRichSemanticNativePaperReferenceOrder()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::PaperReferenceOrder(window.Host(),
+                                                     [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
+void TestRichSemanticNativePaperHeadingChangeRetriesSemantics()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::PaperHeadingChangeRetriesSemantics(
+            window.Host(), [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
 void TestRichSemanticScriptColorTargetCapability()
 {
     RichSemanticTests::Run([] { RichSemanticGeometryTests::ScriptColorTargetCapability(); });
@@ -2127,4 +2162,8 @@ void RunRichSemanticGeometryTests()
 #endif
     DXUI_RUN_TEST(TestRichSemanticNativeRetainedRendering);
     DXUI_RUN_TEST(TestRichSemanticNativeRenderingAdmissionFallback);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperReferenceText);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperCitationStyles);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperReferenceOrder);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperHeadingChangeRetriesSemantics);
 }

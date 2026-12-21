@@ -638,6 +638,28 @@ template <typename Prepare, typename Check> inline void Retained(DxUi::RichTextE
     editor.TakePendingImageRequests(requests);
     check(requests.empty() && editor.GetImageResourceStatistics().readySources == 2u && editor.GetAcknowledgedSemanticDocument(host),
           "new soft-break semantics rebind both images without duplicate requests");
+    const auto withoutPaper = appearance;
+    appearance.paper        = PaperLayout{.widthDip = 400.f, .heightDip = 500.f, .leftDip = 20.f, .topDip = 20.f, .rightDip = 20.f, .bottomDip = 20.f};
+    editor.SetAppearance(appearance);
+    prepare();
+    editor.ReloadImages();
+    prepare();
+    editor.TakePendingImageRequests(requests);
+    check(requests.size() == 2u, "paper heading fixture dispatches two image requests");
+    check(editor.CompleteImageRequest(requests[0], picture), "first image completes before the paper heading changes");
+    auto heading            = std::make_shared<PaperHeading>();
+    heading->title          = L"Title";
+    appearance.paperHeading = heading;
+    editor.SetAppearance(appearance);
+    check(! requests[1].Cancelled() && ! editor.GetSemanticDocument() && editor.CompleteImageRequest(requests[1], picture),
+          "paper heading change retains and accepts a pending image request");
+    check(editor.Revision() == labelRevision && editor.GetSelection() == sourceSelection && editor.GetText() == labelSource && ! editor.CanUndo(),
+          "paper heading change preserves source, selection and history");
+    prepare();
+    editor.TakePendingImageRequests(requests);
+    check(requests.empty() && editor.GetImageResourceStatistics().readySources == 2u && editor.GetAcknowledgedSemanticDocument(host),
+          "the semantics of the new paper heading rebind both images without duplicate requests");
+    appearance                 = withoutPaper;
     appearance.softBreakPolicy = SoftBreakPolicy::Space;
     editor.SetAppearance(appearance);
     editor.SetAccessibilityLabels(nullptr);

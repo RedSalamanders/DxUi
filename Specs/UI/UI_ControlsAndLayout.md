@@ -3191,6 +3191,13 @@ line. Justification applies to wrapped column prose when enabled. An explicit re
 range and generated bibliography paragraphs stay leading-aligned.
 
 The paper heading may supply a citation style and a key-sorted table of reference records.
+`TrySetAppearance` refuses with `InvalidSource`, and changes nothing, an unknown citation style, a table that is not
+in ascending order of exact key, and a record whose key, author, year or entry is not valid UTF-16 or holds a NUL.
+Equal keys are accepted and the first record is used. A direct user of `SemanticBuilder::SetPaperHeading` owes the
+same table as a precondition: a malformed string that the text cites is a contract failure when the block is prepared.
+Changing the heading object retires pending and published semantics and stale UIA children, keeps in-flight image
+requests, and tries again a manuscript that the previous heading carried over a semantic limit. It changes neither
+source nor history.
 Successful citations and figure links own their authored source spans as single transformed display
 ranges. Figure labels number in source order. The caller supplies file and bibliography policy.
 The linked-scroll anchor is a source offset and fractional leading-line displacement computed
