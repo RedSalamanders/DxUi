@@ -1851,7 +1851,9 @@ editor projections with `TryGetScrollAnchor` and `TryApplyScrollAnchor` using
 the same source revision.
 
 For local SVG bytes, `RichImage::DecodeSvg` obtains dimensions from the root size
-or viewBox and uses the same restricted parser as `CreateSvg`. The control still
+or viewBox and uses the same restricted parser as `CreateSvg`. Spaces around a
+root length are ignored. A length it cannot use, one too large for a float in pixels
+included, leaves the size to the viewBox. The control still
 requires the caller to enable SVG images and supply the decoded resource.
 
 Use quote markers `[!NOTE]`, `[!INFO]`, `[!WARNING]` and `[!STOP]` for themed

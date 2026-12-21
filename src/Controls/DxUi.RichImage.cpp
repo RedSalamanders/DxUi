@@ -385,9 +385,16 @@ public:
 } // namespace Detail
 namespace
 {
+// Returns zero for a length the root element's size cannot come from, which leaves the size to the viewBox. That
+// includes a length that is finite as written and no longer finite in pixels.
 float SvgLength(std::wstring_view value) noexcept
 {
-    if (value.empty() || value.size() >= 48u)
+    constexpr std::wstring_view xmlSpaces = L" \t\r\n";
+    const auto first                      = value.find_first_not_of(xmlSpaces);
+    if (first == std::wstring_view::npos)
+        return 0.f;
+    value = value.substr(first, value.find_last_not_of(xmlSpaces) - first + 1u);
+    if (value.size() >= 48u)
         return 0.f;
     std::array<char, 48u> ascii{};
     std::ranges::transform(value, ascii.begin(), [](wchar_t unit) { return static_cast<char>(unit); });
@@ -397,17 +404,19 @@ float SvgLength(std::wstring_view value) noexcept
     if (number.ec != std::errc{} || ! std::isfinite(length) || length <= 0.f)
         return 0.f;
     const std::string_view unit(number.ptr, end);
+    float scale{};
     if (unit.empty() || unit == "px")
-        return length;
-    if (unit == "pt")
-        return length * (96.f / 72.f);
-    if (unit == "in")
-        return length * 96.f;
-    if (unit == "mm")
-        return length * (96.f / 25.4f);
-    if (unit == "cm")
-        return length * (96.f / 2.54f);
-    return 0.f;
+        scale = 1.f;
+    else if (unit == "pt")
+        scale = 96.f / 72.f;
+    else if (unit == "in")
+        scale = 96.f;
+    else if (unit == "mm")
+        scale = 96.f / 25.4f;
+    else if (unit == "cm")
+        scale = 96.f / 2.54f;
+    const float pixels = length * scale;
+    return std::isfinite(pixels) ? pixels : 0.f;
 }
 
 std::array<float, 2u> SvgViewBoxSize(std::wstring_view value) noexcept
