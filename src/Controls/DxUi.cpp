@@ -5107,53 +5107,49 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
         _detachedFlowDirection.reset();
         _detachedDensity.reset();
     }
-    PropagateHost(parent ? parent->_host : nullptr);
-    if (lifetime.expired())
+    const bool followsParent = parent && parent->_host == host;
+    // After each step that runs application code: whether the control and its parent still exist. A parent taken out of its
+    // host there, or put in another, does not reach this control, which is not yet among its children: the control follows it.
+    // That walk runs application code too, hence the loop; it ends if an override keeps the control where it is.
+    const auto standsWithParent = [this, parent, followsParent, &lifetime, &parentLifetime]() noexcept
     {
-        return;
-    }
-    if (parent && parentLifetime.expired())
-    {
+        if (lifetime.expired())
+            return false;
+        if (! parent)
+            return true;
+        while (followsParent && ! parentLifetime.expired() && _host != parent->_host) [[unlikely]]
+        {
+            const ControlHost* const left = _host;
+            PropagateHost(parent->_host);
+            if (lifetime.expired())
+                return false;
+            if (_host == left)
+                break;
+        }
+        if (! parentLifetime.expired())
+            return true;
         _parent = nullptr;
+        return false;
+    };
+    PropagateHost(parent ? parent->_host : nullptr);
+    if (! standsWithParent())
         return;
-    }
-    if (host != _host)
+    if (! followsParent && host != _host)
     {
         PropagateHost(host);
-        if (lifetime.expired())
-        {
+        if (! standsWithParent())
             return;
-        }
-        if (parent && parentLifetime.expired())
-        {
-            _parent = nullptr;
-            return;
-        }
     }
     if (GetFlowDirection() != flowDirection)
     {
         OnFlowDirectionChanged();
-        if (lifetime.expired())
-        {
+        if (! standsWithParent())
             return;
-        }
-        if (parent && parentLifetime.expired())
-        {
-            _parent = nullptr;
-            return;
-        }
     }
     if (GetDensity() != density)
     {
         OnDensityChanged();
-        if (lifetime.expired())
-        {
-            return;
-        }
-        if (parent && parentLifetime.expired())
-        {
-            _parent = nullptr;
-        }
+        static_cast<void>(standsWithParent());
     }
 }
 

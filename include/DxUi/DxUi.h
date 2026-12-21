@@ -3164,6 +3164,7 @@ class RadioButtons final : public Panel
 public:
     RadioButtons() = default;
 
+    // Null when application code run by the call destroys the group or the item, as Panel::AddChild.
     RadioButton* AddItem(std::wstring text);
     void SetSelectedIndex(int index) noexcept;
     [[nodiscard]] int GetSelectedIndex() const noexcept;
@@ -3668,6 +3669,7 @@ class Toolbar final : public Panel
 public:
     Toolbar() = default;
 
+    // Null when application code run by the call destroys the toolbar or the button, as Panel::AddChild.
     Button* AddButton(std::wstring tooltip, std::wstring iconGlyph);
     Toggle* AddToggleButton(std::wstring tooltip, std::wstring iconGlyph);
     void AddSeparator();
@@ -6178,9 +6180,13 @@ public:
         if (lifetime.expired())
             return nullptr;
         TControl* const content = Panel::AddChild<TControl>(std::forward<TArgs>(args)...);
-        if (content && ! lifetime.expired())
+        if (! content)
+            return nullptr;
+        // Arranging the content runs its OnBoundsChanged, which may destroy it or the Expander.
+        const std::weak_ptr<int> contentLifetime = GetControlLifetimeToken(*content);
+        if (! lifetime.expired())
             AdoptContent();
-        return content;
+        return lifetime.expired() || contentLifetime.expired() ? nullptr : content;
     }
     [[nodiscard]] Control* GetContent() noexcept;
     [[nodiscard]] const Control* GetContent() const noexcept;

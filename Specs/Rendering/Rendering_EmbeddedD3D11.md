@@ -220,7 +220,10 @@ retirement is tolerated. Library continuations that may run after synchronous sc
 MUST keep a weak control lifetime and stop before later member access if it expired. A control being
 attached is not yet among its parent's children and outlives a parent retired there: destroying the parent ends the
 control's ancestor chain at once, and the call that was attaching the control destroys it (`Panel::AddChild` and the
-calls built on it return null). Host-specific continuation also
+calls built on it return null). A parent taken out of its host there and kept, or put in another host, takes the control
+with it: the attach ends with the control on the host its parent then stands on. A control that leaves (a page a
+`PageHost` lets go, a cleared panel's children) has no parent from before its first callback, which may destroy that
+parent. Host-specific continuation also
 revalidates current ownership. This contract does not promise safety when the callback destroys the owning host.
 
 Optional control visual preparation and cancellation are separate from content-geometry preparation. They may

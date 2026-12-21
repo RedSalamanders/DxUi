@@ -69,6 +69,10 @@ struct Scene
     bool dropped      = false;
     bool preparing    = false;
     bool asked        = false;
+    // Set: the branch is not destroyed but taken out of the view and kept here, or shown in `next`.
+    bool keep   = false;
+    Scene* next = nullptr;
+    std::unique_ptr<DxUi::Control> kept;
 
     explicit Scene(GraphicsFixture& gpu)
     {
@@ -115,8 +119,18 @@ struct Scene
     {
         if (! std::exchange(armed, false))
             return;
-        const std::unique_ptr<DxUi::Control> taken = root->TakeChild(0u);
-        dropped                                    = taken != nullptr;
+        std::unique_ptr<DxUi::Control> taken = root->TakeChild(0u);
+        dropped                              = taken != nullptr;
+        if (next)
+            next->Show(std::move(taken));
+        else if (keep)
+            kept = std::move(taken);
+    }
+    // The view shows `shown` instead of its root.
+    void Show(std::unique_ptr<DxUi::Control> shown) noexcept
+    {
+        root = nullptr;
+        view.Controls().SetRoot(std::move(shown));
     }
     static void Request(void* context) noexcept
     {
@@ -134,6 +148,11 @@ struct Scene
         --self.pass;
         self.Settle();
     }
+    void Finish()
+    {
+        static_cast<void>(root->CompactChildren());
+        Settle();
+    }
     // Runs `attach` with the application destroying the branch; returns whether it did. The view then goes on.
     bool Run(const std::function<bool()>& attach, bool& returnedNull)
     {
@@ -141,8 +160,7 @@ struct Scene
         armed        = true;
         returnedNull = attach();
         armed        = false;
-        static_cast<void>(root->CompactChildren());
-        Settle();
+        Finish();
         return dropped;
     }
 };
@@ -265,10 +283,345 @@ inline void TestOtherAttachesLetTheApplicationDestroyTheParent(GraphicsFixture& 
     });
 }
 
+// ---- 4. The parent taken out of its host, and kept --------------------------------------------------------------------------
+// The control being attached is not yet among its parent's children, so the walk that takes the parent out of the host does not
+// reach it. It has to end on the host its parent stands on: the host the parent left can be destroyed at any time.
+struct Seen final : public DxUi::Panel
+{
+    Seen()
+    {
+        AddChild<DxUi::Button>(L"One");
+        AddChild<DxUi::Label>(L"Two");
+    }
+    Seen(const Seen&)            = delete;
+    Seen& operator=(const Seen&) = delete;
+    Seen(Seen&&)                 = delete;
+    Seen& operator=(Seen&&)      = delete;
+    [[nodiscard]] const DxUi::ControlHost* Host() const noexcept
+    {
+        return GetHost();
+    }
+};
+
+// Each request of `attach` in turn takes the branch out of its view, which is then destroyed; the branch goes on in another
+// view: `other` during the request, or a later one. `attach` returns the attached control.
+template <typename TParent> void TryTakenOut(GraphicsFixture& gpu, const char* what, bool toOther, const std::function<Seen*(TParent&)>& attach)
+{
+    std::string failures;
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        std::cout << "attach, parent taken out (" << what << ", request " << request + 1u << "): " << std::flush;
+        Scene other(gpu);
+        auto scene     = std::make_unique<Scene>(gpu);
+        scene->pass    = request;
+        scene->keep    = true;
+        scene->next    = toOther ? &other : nullptr;
+        auto& parent   = *scene->Branch<TParent>();
+        Seen* attached = nullptr;
+        bool present   = false;
+        const bool out = scene->Run(
+            [&]
+        {
+            attached = attach(parent);
+            return attached != nullptr;
+        },
+            present);
+        const DxUi::ControlHost* const expected = ! out ? &scene->view.Controls() : toOther ? &other.view.Controls() : nullptr;
+        const bool follows                      = present && attached->Host() == expected;
+        std::cout << "taken out " << out << ", attached " << present << ", on its parent's host " << follows << std::endl;
+        if (! follows)
+            failures += std::string("\n  ") + what + ", request " + std::to_string(request + 1u);
+        if (! out)
+            break;
+        std::unique_ptr<DxUi::Control> kept = std::move(scene->kept);
+        scene.reset(); // the host the parent left
+        if (kept)
+            other.Show(std::move(kept));
+        other.Settle();
+        if (present && attached->Host() != &other.view.Controls())
+            failures += std::string("\n  ") + what + ", request " + std::to_string(request + 1u) + ": not on the later host";
+    }
+    Check(request != 0u && request != 16u, "the attach makes requests, and an end of them");
+    Check(failures.empty(), ("a control attached to a parent taken out of its host stands on its parent's host" + failures).c_str());
+}
+
+[[nodiscard]] inline Seen* AttachPage(DxUi::PageHost& pages)
+{
+    pages.SetPage(std::make_unique<Seen>());
+    return static_cast<Seen*>(pages.GetPage());
+}
+
+inline void TestAttachFollowsAParentTakenOutOfItsHost(GraphicsFixture& gpu)
+{
+    TryTakenOut<DxUi::Panel>(gpu, "a Panel", false, [](DxUi::Panel& parent) { return parent.AddChild<Seen>(); });
+    TryTakenOut<DxUi::FlexPanel>(gpu, "a FlexPanel", false, [](DxUi::FlexPanel& parent) { return parent.AddChild<Seen>(); });
+}
+inline void TestPageAttachFollowsAPageHostTakenOutOfItsHost(GraphicsFixture& gpu)
+{
+    TryTakenOut<DxUi::PageHost>(gpu, "a PageHost", false, &AttachPage);
+}
+inline void TestAttachFollowsAParentToAnotherHost(GraphicsFixture& gpu)
+{
+    TryTakenOut<DxUi::Panel>(gpu, "a Panel, to another view", true, [](DxUi::Panel& parent) { return parent.AddChild<Seen>(); });
+    TryTakenOut<DxUi::PageHost>(gpu, "a PageHost, to another view", true, &AttachPage);
+}
+
+// Application code when it leaves a host.
+struct LeaveHook final : public DxUi::Control
+{
+    explicit LeaveHook(std::function<void()> action) : onLeave(std::move(action))
+    {
+    }
+    LeaveHook(const LeaveHook&)            = delete;
+    LeaveHook& operator=(const LeaveHook&) = delete;
+    LeaveHook(LeaveHook&&)                 = delete;
+    LeaveHook& operator=(LeaveHook&&)      = delete;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        const bool leaves = GetHost() && ! host; // a control attached to a parent without a host leaves none
+        DxUi::Control::PropagateHost(host);
+        if (leaves && onLeave)
+            std::exchange(onLeave, {})();
+    }
+    std::function<void()> onLeave;
+};
+// A panel whose first child is a LeaveHook; the walk goes on to the second.
+struct LeavingFamily final : public DxUi::Panel
+{
+    explicit LeavingFamily(std::function<void()> action)
+    {
+        AddChild<LeaveHook>(std::move(action));
+        AddChild<DxUi::Label>(L"After the hook");
+    }
+    LeavingFamily(const LeavingFamily&)            = delete;
+    LeavingFamily& operator=(const LeavingFamily&) = delete;
+    LeavingFamily(LeavingFamily&&)                 = delete;
+    LeavingFamily& operator=(LeavingFamily&&)      = delete;
+};
+
+// The walk that takes the control off the host its parent left runs application code too, which destroys the kept parent.
+inline void TestFollowingAParentLetsTheApplicationDestroyIt(GraphicsFixture& gpu)
+{
+    Scene scene(gpu);
+    scene.keep           = true;
+    auto* const parent   = scene.Branch<DxUi::FlexPanel>();
+    bool returnedNull    = false;
+    const bool destroyed = scene.Run([&] { return parent->AddChild<LeavingFamily>([&scene] { scene.kept.reset(); }) == nullptr; }, returnedNull);
+    std::cout << "attach, parent taken out then destroyed: taken out " << destroyed << ", destroyed " << (scene.kept == nullptr) << ", returned null "
+              << returnedNull << '\n';
+    Check(destroyed && ! scene.kept && returnedNull, "AddChild returns null when leaving its parent's former host destroys the parent");
+}
+
+// ---- 5. The calls that go on with AddChild's result --------------------------------------------------------------------------
+// Each request of the call in turn destroys the control. `call` returns whether it returned null.
+template <typename TParent> void TryCall(GraphicsFixture& gpu, const char* what, const std::function<bool(TParent&)>& call)
+{
+    std::string failures;
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        std::cout << "attach, parent destroyed (" << what << ", request " << request + 1u << "): " << std::flush;
+        Scene scene(gpu);
+        scene.pass           = request;
+        auto& parent         = *scene.Branch<TParent>();
+        bool returnedNull    = false;
+        const bool destroyed = scene.Run([&] { return call(parent); }, returnedNull);
+        std::cout << "destroyed " << destroyed << ", returned null " << returnedNull << std::endl;
+        if (destroyed != returnedNull)
+            failures += "\n  request " + std::to_string(request + 1u);
+        if (! destroyed)
+            break;
+    }
+    Check(request != 0u && request != 16u, "the call makes requests, and an end of them");
+    Check(failures.empty(), (std::string(what) + " returns null, and only then, when one of its requests destroys the control" + failures).c_str());
+}
+
+inline void TestRadioButtonsAddItemReturnsNull(GraphicsFixture& gpu)
+{
+    TryCall<DxUi::RadioButtons>(gpu, "RadioButtons::AddItem", [](DxUi::RadioButtons& group) { return group.AddItem(L"Item") == nullptr; });
+}
+inline void TestToolbarAddButtonReturnsNull(GraphicsFixture& gpu)
+{
+    TryCall<DxUi::Toolbar>(gpu, "Toolbar::AddButton", [](DxUi::Toolbar& bar) { return bar.AddButton(L"Tip", L"\xE710") == nullptr; });
+}
+inline void TestToolbarAddToggleButtonReturnsNull(GraphicsFixture& gpu)
+{
+    TryCall<DxUi::Toolbar>(gpu, "Toolbar::AddToggleButton", [](DxUi::Toolbar& bar) { return bar.AddToggleButton(L"Tip", L"\xE710") == nullptr; });
+}
+// It returns nothing: only its return is proven.
+inline void TestToolbarAddSeparatorReturns(GraphicsFixture& gpu)
+{
+    Scene scene(gpu);
+    auto* const bar      = scene.Branch<DxUi::Toolbar>();
+    bool returned        = false;
+    const bool destroyed = scene.Run(
+        [bar]
+    {
+        bar->AddSeparator();
+        return true;
+    },
+        returned);
+    Check(destroyed && returned, "Toolbar::AddSeparator returns when its request destroys the toolbar");
+}
+
+// The Expander arranges the content it was given; the content's OnBoundsChanged is application code.
+struct BoundsHook final : public DxUi::Panel
+{
+    explicit BoundsHook(Scene& owner) : scene(owner)
+    {
+    }
+    BoundsHook(const BoundsHook&)            = delete;
+    BoundsHook& operator=(const BoundsHook&) = delete;
+    BoundsHook(BoundsHook&&)                 = delete;
+    BoundsHook& operator=(BoundsHook&&)      = delete;
+    void OnBoundsChanged() noexcept override
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        scene.Drop();
+        if (! lifetime.expired())
+            DxUi::Panel::OnBoundsChanged();
+    }
+    Scene& scene;
+};
+inline void TestExpanderContentDestroyedByItsArrange(GraphicsFixture& gpu)
+{
+    Scene scene(gpu);
+    auto* const expander = scene.Branch<DxUi::Expander>();
+    scene.pass           = 100u; // the content destroys the Expander, no request does
+    bool returnedNull    = false;
+    const bool destroyed = scene.Run([&] { return expander->SetContent<BoundsHook>(scene) == nullptr; }, returnedNull);
+    std::cout << "an Expander's content destroys it when arranged: destroyed " << destroyed << ", returned null " << returnedNull << '\n';
+    Check(destroyed && returnedNull, "SetContent returns null when arranging the content destroys the Expander");
+}
+
+// ---- 6. A page that leaves destroys its PageHost ------------------------------------------------------------------------------
+// The page that leaves is no longer among the PageHost's own and outlives it; its walk goes on to the hook's sibling. What is
+// proven is seen under the sanitizer.
+inline void AdvanceView(Scene& scene, uint64_t& now, uint64_t byMs)
+{
+    scene.preparing = true; // a request made by the advance is not answered inside it
+    static_cast<void>(scene.view.AdvanceAnimation(now += byMs));
+    scene.Settle();
+}
+inline void TestLandedPageDestroysThePageHost(GraphicsFixture& gpu)
+{
+    Scene scene(gpu);
+    auto* const pages = scene.Branch<DxUi::PageHost>();
+    pages->SetPage(std::make_unique<LeavingFamily>([&scene] { scene.Drop(); }));
+    scene.Settle();
+    pages->SetPage(std::make_unique<Family>());
+    scene.Settle();
+    Check(pages->HasActiveTransition(), "the page change is a transition");
+    scene.pass   = 100u; // the page that leaves destroys the PageHost, no request does
+    scene.armed  = true;
+    uint64_t now = 1'000u;
+    for (int turn = 0; turn < 8 && ! scene.dropped; ++turn)
+        AdvanceView(scene, now, turn == 0 ? 0u : 2'000u);
+    Check(scene.dropped, "the page that left destroyed the PageHost when the transition landed");
+    scene.Finish();
+}
+inline void TestRetiredPageDestroysThePageHost(GraphicsFixture& gpu)
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    // Pages over the snapshot budget: the page that leaves is drawn live, and a second page change keeps it for its composite.
+    DxUi::Detail::SetPageSnapshotBudgetForTest(320ull * 200ull);
+    const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    Scene scene(gpu);
+    auto* const pages = scene.Branch<DxUi::PageHost>();
+    pages->SetPage(std::make_unique<LeavingFamily>([&scene] { scene.Drop(); }));
+    scene.Settle();
+    uint64_t now = 1'000u;
+    pages->SetPage(std::make_unique<Family>());
+    scene.Settle();
+    AdvanceView(scene, now, 0u);
+    AdvanceView(scene, now, 16u);
+    scene.pass  = 100u;
+    scene.armed = true;
+    pages->SetPage(std::make_unique<Family>());
+    Check(! scene.dropped && pages->HasActiveTransition(), "the interrupted transition keeps the page that left");
+    scene.Settle();
+    AdvanceView(scene, now, 16u);
+    Check(scene.dropped, "the page that was kept destroyed the PageHost at the frame after its composite");
+    scene.Finish();
+#else
+    static_cast<void>(gpu);
+#endif
+}
+
+// ---- 7. A panel that is being cleared -----------------------------------------------------------------------------------------
+// ClearChildren holds the children while they leave. The first one's leaving adds a subtree to the second; a callback in that
+// subtree destroys the cleared panel, and the subtree's walk goes on to its next child.
+struct JoinHook final : public DxUi::Control
+{
+    explicit JoinHook(Scene& owner) : scene(owner)
+    {
+    }
+    JoinHook(const JoinHook&)            = delete;
+    JoinHook& operator=(const JoinHook&) = delete;
+    JoinHook(JoinHook&&)                 = delete;
+    JoinHook& operator=(JoinHook&&)      = delete;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        DxUi::Control::PropagateHost(host);
+        if (host)
+            scene.Drop();
+    }
+    Scene& scene;
+};
+struct JoiningFamily final : public DxUi::Panel
+{
+    explicit JoiningFamily(Scene& owner)
+    {
+        AddChild<JoinHook>(owner);
+        AddChild<DxUi::Label>(L"After the hook");
+    }
+    JoiningFamily(const JoiningFamily&)            = delete;
+    JoiningFamily& operator=(const JoiningFamily&) = delete;
+    JoiningFamily(JoiningFamily&&)                 = delete;
+    JoiningFamily& operator=(JoiningFamily&&)      = delete;
+};
+inline void TestClearedPanelDestroyedBelowASibling(GraphicsFixture& gpu)
+{
+    Scene scene(gpu);
+    auto* const cleared  = scene.Branch<DxUi::Panel>();
+    DxUi::Panel* sibling = nullptr;
+    static_cast<void>(cleared->AddChild<LeaveHook>([&] { static_cast<void>(sibling->AddChild<JoiningFamily>(scene)); }));
+    sibling              = cleared->AddChild<DxUi::Panel>();
+    scene.pass           = 100u;
+    bool returned        = false;
+    const bool destroyed = scene.Run(
+        [cleared]
+    {
+        cleared->ClearChildren();
+        return true;
+    },
+        returned);
+    Check(destroyed && returned, "ClearChildren returns when a callback below one of its children destroys the panel");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
     {L"TestOtherAttachesLetTheApplicationDestroyTheParent", &TestOtherAttachesLetTheApplicationDestroyTheParent},
+    {L"TestAttachFollowsAParentTakenOutOfItsHost", &TestAttachFollowsAParentTakenOutOfItsHost},
+    {L"TestPageAttachFollowsAPageHostTakenOutOfItsHost", &TestPageAttachFollowsAPageHostTakenOutOfItsHost},
+    {L"TestAttachFollowsAParentToAnotherHost", &TestAttachFollowsAParentToAnotherHost},
+    {L"TestFollowingAParentLetsTheApplicationDestroyIt", &TestFollowingAParentLetsTheApplicationDestroyIt},
+    {L"TestRadioButtonsAddItemReturnsNull", &TestRadioButtonsAddItemReturnsNull},
+    {L"TestToolbarAddButtonReturnsNull", &TestToolbarAddButtonReturnsNull},
+    {L"TestToolbarAddToggleButtonReturnsNull", &TestToolbarAddToggleButtonReturnsNull},
+    {L"TestToolbarAddSeparatorReturns", &TestToolbarAddSeparatorReturns},
+    {L"TestExpanderContentDestroyedByItsArrange", &TestExpanderContentDestroyedByItsArrange},
+    {L"TestLandedPageDestroysThePageHost", &TestLandedPageDestroysThePageHost},
+    {L"TestRetiredPageDestroysThePageHost", &TestRetiredPageDestroysThePageHost},
+    {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

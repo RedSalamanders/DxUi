@@ -1804,12 +1804,17 @@ void Panel::ClearChildren() noexcept
     // Dispatch against the entry snapshot. Reentrant additions stay in the live panel while the original owners are
     // detached from it, so recursive ClearChildren calls cannot invalidate this pass.
     auto children = std::exchange(_children, std::vector<std::unique_ptr<Control>>{});
+    // Every child leaves the panel before the first callback, which may destroy it: the children outlive it here.
+    for (const auto& child : children)
+    {
+        if (child)
+            child->_parent = nullptr;
+    }
     InvalidateMeasure();
     for (auto& child : children)
     {
         if (child)
         {
-            child->_parent                         = nullptr;
             const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
             child->PropagateHost(nullptr);
             if (childLifetime.expired())
@@ -3602,6 +3607,11 @@ bool PageHost::FinishTransition() noexcept
     ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     auto outgoing = std::move(_outgoingPage);
     auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite
+    // Both pages outlive a PageHost their leaving destroys (application code): neither reads its ancestors through it.
+    if (outgoing)
+        outgoing->_parent = nullptr;
+    if (retired)
+        retired->_parent = nullptr;
     if (outgoing)
     {
         outgoing->PropagateHost(nullptr);
@@ -6048,7 +6058,8 @@ void RadioButton::SelectSelf(ControlHost& host)
 RadioButton* RadioButtons::AddItem(std::wstring text)
 {
     auto* item = AddChild<RadioButton>(std::move(text));
-    item->SetGroup(this);
+    if (item)
+        item->SetGroup(this);
     return item;
 }
 
@@ -9804,23 +9815,33 @@ void TagPicker::PruneSelectedValues()
 Button* Toolbar::AddButton(std::wstring tooltip, std::wstring iconGlyph)
 {
     auto* btn = AddChild<Button>(std::move(iconGlyph));
+    if (! btn)
+        return nullptr;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*btn);
     btn->SetVariant(ButtonVariant::IconOnly);
+    if (lifetime.expired())
+        return nullptr;
     btn->SetTooltipText(std::move(tooltip));
-    return btn;
+    return lifetime.expired() ? nullptr : btn;
 }
 
 Toggle* Toolbar::AddToggleButton(std::wstring tooltip, std::wstring iconGlyph)
 {
     auto* toggle = AddChild<Toggle>(std::move(iconGlyph));
+    if (! toggle)
+        return nullptr;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*toggle);
     toggle->SetVariant(ButtonVariant::IconOnly);
+    if (lifetime.expired())
+        return nullptr;
     toggle->SetTooltipText(std::move(tooltip));
-    return toggle;
+    return lifetime.expired() ? nullptr : toggle;
 }
 
 void Toolbar::AddSeparator()
 {
-    auto* separator          = AddChild<Separator>();
-    separator->_toolbarStyle = true;
+    if (auto* const separator = AddChild<Separator>())
+        separator->_toolbarStyle = true;
 }
 
 void Toolbar::Paint(ControlHost& host) const

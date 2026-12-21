@@ -1273,7 +1273,10 @@ bool PageHost::ReleaseRetiredPage() noexcept
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     auto retired                           = std::move(_retiredPage);
     if (retired)
+    {
+        retired->_parent = nullptr; // the page outlives a PageHost its leaving destroys
         retired->PropagateHost(nullptr);
+    }
     return ! ownerLifetime.expired();
 }
 
