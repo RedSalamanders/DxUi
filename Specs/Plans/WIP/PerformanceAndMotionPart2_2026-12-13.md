@@ -1008,6 +1008,23 @@ source file do not run at the same time.
           `PageHost`'s picture is kept in the same way. A change in a hidden window makes no picture.
           To correct for both in the host's release while unseen (`W10.1`), which no control hears of
           today.
+          - Read in the code by the conductor (21 December 2026): four motions hold a bitmap of the one
+            snapshot mechanism until they land: the `PageHost` transition, this page fade, a panel's
+            layout glide (the removed children) and the `Tree`'s collapse ghost. A hidden embedded
+            view tells its controls (`EmbeddedHost::SetVisible` calls `OnHidden` on the root), and
+            each of the four lands there. A native window hidden or minimized tells no control.
+          - [ ] A worker has it since 21 December 2026, on the conductor's choice: the native host,
+            at its release while unseen and when the application declares it not visible, lands
+            only the motions that hold a picture, through each control's own landing; no new
+            public member; nothing is paid at the show. Tests seen failing first, on a hidden and on
+            a minimized window.
+          - [ ] To put to the developer: the wider way, not taken: the native host calling `OnHidden`
+            on its root, as the embedded host does. It would also free, while the window is hidden
+            or minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s
+            measures, and a restore would then pay to build them again (a large rich document is
+            laid out again at each restore). It also calls an application's own `OnHidden` override
+            at a time it is not called today. Memory while hidden against the time of a restore:
+            to measure before the question is put.
         - [ ] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity
           during the fade.
         - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
