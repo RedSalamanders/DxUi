@@ -1008,21 +1008,46 @@ source file do not run at the same time.
           during the fade. The worker read the Debug figures as "no more than before" (3,648 against
           3,840): in Debug every frame is checked against a whole reference paint, which asks the
           cells too; the base was not run in Release.
-        - [ ] Open: a picture made for a fade is kept while the window is hidden, until the window
-          paints again and the first tick lands the fade (a hide within the 250 ms of a fade). The
-          `PageHost`'s picture is kept in the same way. A change in a hidden window makes no picture.
-          To correct for both in the host's release while unseen (`W10.1`), which no control hears of
-          today.
+        - [x] A picture made for a fade was kept while the window was hidden, until the window
+          painted again and the first tick landed the fade (a hide within the 250 ms of a fade). The
+          `PageHost`'s picture was kept in the same way. A change in a hidden window makes no picture.
+          Corrected for the four holders below in the host's release while unseen (`W10.1`), on this
+          branch since 21 December 2026 (`31ea16301`, and `73a0d0a11` by the conductor).
           - Read in the code by the conductor (21 December 2026): four motions hold a bitmap of the one
             snapshot mechanism until they land: the `PageHost` transition, this page fade, a panel's
             layout glide (the removed children) and the `Tree`'s collapse ghost. A hidden embedded
             view tells its controls (`EmbeddedHost::SetVisible` calls `OnHidden` on the root), and
             each of the four lands there. A native window hidden or minimized tells no control.
-          - [ ] A worker has it since 21 December 2026, on the conductor's choice: the native host,
-            at its release while unseen and when the application declares it not visible, lands
-            only the motions that hold a picture, through each control's own landing; no new
-            public member; nothing is paid at the show. Tests seen failing first, on a hidden and on
-            a minimized window.
+          - [x] Built by a worker on 21 December 2026, on the conductor's choice: the native host, at
+            its release while unseen (`ControlHost::ReleaseUnseenVideoMemoryNow`, before the trim)
+            and when the application declares it not visible (`SetNativePresentationVisible`), lands
+            only the motions that hold a picture, through each control's own landing
+            (`PageTransitionAccess::LandUnseenPictures`). One walk finds the holders and calls
+            nothing; each is landed only while it lives and is still on that host, since a
+            `PageHost` landing detaches the page that left (application code). No new public member
+            (two friend lines in the public header); nothing is paid at the show.
+            - Measured by the worker (WARP, a 480 x 320 window, its logs read by the conductor), the
+              same for a hide, a minimize and the presentation turned off: held after the release
+              before the change 748,800 bytes (`TabControl` page change), 864,000 (`PageHost`
+              transition), 78,496 (`StackPanel` glide) and 447,552 (`Tree` collapse); 0 after it.
+              Over 600 ms unseen: no render, present, tick or timer. Shown again, the first frame
+              is the frame at rest (before the change it was not, for the `PageHost` and the glide).
+            - Tests (`Tests/Controls/Controls.Tests.VideoMemory.cpp`, in the `WindowHost` suite):
+              the twelve picture cases and four cases where the landing's application code takes
+              the root away or destroys another holder. All sixteen failed with the landing switched
+              off in the same build (not on a build of the base) and pass with it, in Debug, in
+              Release and under the sanitizer. Two guards for a hidden embedded view pass.
+            - The worker's suites: `WindowHost`, `NewControls`, `Control`, `Animation` and `Tree` in
+              Debug, `WindowHost` in Release; the page transition and motion catalog groups in both.
+            - [x] Found by the conductor in the code: the walk's list allocates inside functions
+              that do not throw, with no fatal path at the site. Corrected by the conductor the
+              same day, as the window host does elsewhere (`Failure::FailAllocation`). Not built
+              yet.
+            - [ ] Not done: the conductor's own build and runs (the next round); a hardware adapter
+              and the composition swap chain for the new tests; the whole suites under the
+              sanitizer.
+            - [ ] Open: a window hidden only through an ancestor gets no message and keeps its
+              pictures until it is shown.
           - [ ] To put to the developer: the wider way, not taken: the native host calling `OnHidden`
             on its root, as the embedded host does. It would also free, while the window is hidden
             or minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s
