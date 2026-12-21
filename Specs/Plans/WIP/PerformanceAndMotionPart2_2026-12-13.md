@@ -1169,13 +1169,25 @@ source file do not run at the same time.
           gained the state "rows glide in flight": 0 model calls at the four resets. The worker's
           suites: `Grid`, `Accessibility`, `Animation`, `Rendering` and `Embedded` in Debug; `Grid`,
           `Animation` and `Embedded` in Release.
-        - [ ] Found by the conductor in the code: the glide's repaints are not declared to UI Automation
-          (`Grid::AdvanceRowGlide`, `Grid::LandRowGlide` and the setter repaint the body with no
-          attestation). With a UI Automation client, each of the 39 frames then makes the next
-          accessibility publication a whole one, although nothing changes for it during the glide. The
-          hover fade's frames are declared (`Grid::InvalidateHoverRows`). Sent back to the worker on
-          21 December 2026, with a test that must fail first; it also looks at releasing the block
-          while the `Grid` is hidden.
+        - [x] Found by the conductor in the code: the glide's repaints were not declared to UI Automation
+          (`Grid::AdvanceRowGlide`, `Grid::LandRowGlide` and the setter repainted the body with no
+          attestation). With a UI Automation client, each of the 39 frames then made the next
+          accessibility publication a whole one, although nothing changes for it during the glide.
+          Corrected by the worker on 21 December 2026, on this branch the same day (`597139c7a`): each
+          of the three repaints is declared, for an exact `Grid` only.
+          - Its test (test 11 of the glide's file: a client listens over 39 glide frames, the setter
+            turned off in flight and a reset in flight), in the worker's Debug logs: 44 undeclared
+            invalidations and 43 whole publications before; 0 and 0 after, with 39 incremental
+            publications. Left out of the counts, and printed: the first publication after each data
+            change (whole, since the data changed) and the reset step (2 undeclared invalidations,
+            taken by the worker to be the hover exit's; not shown without a glide).
+          - With it: the repaint now comes last in a glide frame and in a landing, since on an embedded
+            host it can run application code; the conductor added the check that the `Grid` is still
+            current after it (`7ccf9d07f`, not built yet). A hidden `Grid` now releases the glide's
+            block (0 bytes held after a hide, asserted; the next whole paint makes it again).
+          - The conductor was wrong on one point when it sent this back: the hover fade's frames are
+            NOT declared for a `Grid` (the entry "`Grid::InvalidateHoverRows` gives the same
+            declaration" under `W10.3`, with what this adds to it).
         - [ ] Not done: the conductor's own build and runs (the next round); "nothing changes with the
           setter off" against a build of the base (shown inside one build and by reading); a `Grid` with
           groups; a scroll by the user (the same path as a scroll by the application, by reading); the
@@ -1736,6 +1748,12 @@ source file do not run at the same time.
         whole builds at each of the two steps, in both controls.
       - [ ] `Grid::InvalidateHoverRows` gives the same declaration (`ReportsOwnAccessibilityChanges(*this)`) for
         a hover move over rows. Read, not tested, not changed. To show with a test of the same kind, then decide.
+        - Since `W5.4` it carries more (read on 21 December 2026): every frame of the `Grid`'s row hover fade
+          and of its selection fade repaints through it (`Grid::Tick`), so with a client listening each of
+          those frames is an undeclared repaint. What that costs was measured on the rows' glide before its
+          correction: 43 whole publications for 44 undeclared repaints (the pulse steps, above, had shown no
+          whole build). To do: the same test over a hover fade and a selection fade, then the same
+          declaration for an exact `Grid`; the same question for the `Tree`'s fades.
       - [x] The specification still said that the `Tree` has no asynchronous rows: corrected.
   - **Gate**: as in part 1: `FX9` with a model delaying every range: 0 owner-thread waits; at most 1 re-request per
     arrival; harness gallery capture of the placeholder state in light, dark and High Contrast.
