@@ -836,6 +836,14 @@ source file do not run at the same time.
         marked as a reorder, the item's new row, and one row moved across many (a band closing where it
         left and one opening where it lands), which the rows' glide of `W5.5` cannot express: its bands
         shift whole ranges below a key. It goes with `W5.5`.
+        - [ ] A worker has it since 21 December 2026, on the conductor's choices, to confirm with the
+          developer when it comes back: no public addition, and a glide only for the data change that
+          answers a drop of the `Tree`'s own reorder drag (the `Tree` marks the drop before it calls
+          the delegate; any other data change paints at once, as today). The way of the `Grid`'s rows:
+          the rows in view are recorded at the drop (stable id and drawn top, at most 128), and after
+          the change each row drawn elsewhere glides from its old place on one progress under
+          `spring.spatial`; drawn live, no bitmap; the state at rest from the change on; the block
+          held from the drop to the landing only.
       - [x] The `Grid`'s row hover fades in and out under `spring.micro` on this branch since 20 December
         2026 (`bc44a8f91`), built by a worker on the `Tree`'s model: four slots in the motion block, each
         with the row's stable id, released at rest (no byte more at rest). Only the fill moves, with the
@@ -1841,8 +1849,9 @@ source file do not run at the same time.
   cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
   corrected here: put to the developer as a task of its own. The conductor's run of every tooling test on
   `b9db5bf5d` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
-  two that fail. On `88c1a6a2f`, on `a1ac0a2ae` and on `dc56501d4` (21 December 2026) the whole list ran to
-  its last script and this check is the only one that fails (the setter check passes, 13 of 13).
+  two that fail. On `88c1a6a2f`, on `a1ac0a2ae`, on `dc56501d4` and on `0109a42d8` (21 December 2026) the
+  whole list ran to its last script and this check is the only one that fails (the setter check passes, 13
+  of 13).
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
