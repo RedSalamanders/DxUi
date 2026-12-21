@@ -864,7 +864,7 @@ source file do not run at the same time.
           held arrow key at most four looks move and the frames allocate nothing in Release.
         - [ ] Not done: the frozen pictures in the gallery.
       - [ ] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`f7a59c29d`), built
-        by a worker; two faults found in it are with a second worker (below). Before it a reorder showed
+        by a worker; two faults found in it are corrected (`8bf3a044a`, below). Before it a reorder showed
         a marker and the row never followed the pointer; the drop calls the delegate, and the
         application's model then publishes a change that the `Tree` could not tell from any other. It
         goes with `W5.5`.
@@ -902,8 +902,20 @@ source file do not run at the same time.
           Automation; and in the frame and landing functions the repaint comes before the block is
           read again, where on an embedded host a repaint request can run the application's code (the
           `Tree`'s tick checks its lifetime only after the function returns).
-          - [ ] A second worker has both since the same day: the `Grid`'s test with a client listening
-            first, then the declaration and the repaint last.
+          - [x] Corrected by a second worker the same day (`8bf3a044a`; its change and logs read by the
+            conductor). A tenth test, with a client listening: over 38 glide frames and two landings in
+            flight 40 undeclared repaints and 42 whole publications before, 0 and 0 after (40 incremental
+            publications), the same in Debug, in Release and under the sanitizer. Both repaints are
+            declared, and each is made last, after the block is written or released. Its runs: the
+            suites `Tree` and `Accessibility` in Debug; the glide's tests in the three configurations.
+          - [ ] Open, read and not tested: six callers of the landing (`SetModel`, `OnEnabledChanged`,
+            `NotifyDataChanged`, the expand or collapse, `OnMouseLeave`, `OnCaptureLost`) go on using the
+            `Tree` after the landing's repaint request. The embedded host's callback says that "direct
+            setters may notify immediately" and that it "may retire or replace retained controls"
+            (`include/DxUi/Embedded.h`). Whether a control can be destroyed inside its own setter that
+            way is not established; the `Grid`'s landings have the same shape. No test runs the
+            application's code inside a glide's repaint request (the worker found no seam for it). An
+            independent review of both glides has the question since 21 December 2026.
         - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
           (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
           glide (not tested); a look on screen at rows that cross.
