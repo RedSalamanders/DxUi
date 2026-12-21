@@ -5291,6 +5291,10 @@ public:
     [[nodiscard]] bool IsPopupOpen() const noexcept;
     [[nodiscard]] bool DebugIsPopupOpen() const noexcept;
     [[nodiscard]] std::optional<size_t> DebugGetHoveredPopupIndex() const noexcept;
+    // W5.4: the popup's rows whose item highlight fades, and an item's highlight (0 none, 1 the highlight) on the host's
+    // animation clock while it fades.
+    [[nodiscard]] size_t DebugGetFadingPopupHighlightCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetPopupHighlightProgress(size_t itemIndex) const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetPopupBounds() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetPopupItemRect(size_t popupListIndex, const ControlHost* host = nullptr) const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetPopupItemTextRect(size_t popupListIndex, const ControlHost* host = nullptr) const noexcept;
@@ -5423,9 +5427,10 @@ private:
     [[nodiscard]] D2D1_RECT_F GetDropButtonRect() const noexcept;
     void DragPopupScrollbarThumb(D2D1_POINT_2F point) noexcept;
 
-    // Motion (W5.4): the field's hover, open and focus progress, one spring.micro field each, defined in
-    // src/Controls/DxUi.ComboBox.cpp. Allocated by the first state change that moves on a host and released by the Tick that
-    // lands its last field; _motionRest always holds each field's target (bit per MotionField).
+    // Motion (W5.4): the field's hover, open and focus progress, one spring.micro field each, and the open popup's fading item
+    // highlights (spring.micro, a few slots), defined in src/Controls/DxUi.ComboBox.cpp. Allocated by the first state change
+    // that moves on a host and released by the Tick that lands its last field; _motionRest always holds each field's target
+    // (bit per MotionField).
     enum class MotionField : uint8_t
     {
         Hover,
@@ -5454,6 +5459,21 @@ private:
     [[nodiscard]] ComboBoxVisualStyle ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept;
     // A frame of that motion repaints the field alone (its bounds and reach), the popup open or not.
     void InvalidateFieldFrame(ControlHost& host) const noexcept;
+    // A rectangle of the box or of its open popup (the box's parent's DIPs) repainted alone: declared, as a look that is drawn and
+    // never published.
+    void InvalidateOverlayRect(ControlHost& host, D2D1_RECT_F rect) const noexcept;
+    // W5.4: the popup's item highlight fades out of the item it leaves and into the item it reaches (spring.micro), each a
+    // progress in a slot of the motion block with its item, from `before` (the highlighted item before the change) to the item
+    // highlighted now; their rows repaint alone. At once when the change lands (HighlightLandsAtOnce).
+    void MoveHighlight(ControlHost& host, std::optional<size_t> before) noexcept;
+    [[nodiscard]] bool HighlightLandsAtOnce(const ControlHost& host) const noexcept;
+    // Lands every fading highlight (the popup closes or opens, its rows change); the caller repaints the popup.
+    void LandHighlights() noexcept;
+    // Repaints the row an item shows on, or a row of the list, as far as the open popup shows it.
+    void InvalidatePopupItemRow(ControlHost& host, size_t itemIndex) const noexcept;
+    void InvalidatePopupRow(ControlHost& host, size_t popupListIndex) const noexcept;
+    // Asks the frames of the highlights the last paint drew fading.
+    void RequestHighlightFrames(ControlHost& host) const noexcept;
 
     std::vector<Item> _items;
     friend struct SharedTextInputAccess;
@@ -5526,12 +5546,14 @@ private:
     bool _dragSelecting      = false;
     bool _chromeVisible      = true;
     SingleLineSelectionClickSequence _selectionClickSequence;
-    float _popupScrollbarDragOffsetDip             = 0.0f;
-    ComboBoxVariant _variant                       = ComboBoxVariant::Modern;
-    bool _editable                                 = false;
-    bool _autoOpenOnTextInput                      = false;
-    bool _open                                     = false;
-    uint8_t _motionRest                            = 0u; // W5.4: bit per MotionField, its target
+    float _popupScrollbarDragOffsetDip = 0.0f;
+    ComboBoxVariant _variant           = ComboBoxVariant::Modern;
+    bool _editable                     = false;
+    bool _autoOpenOnTextInput          = false;
+    bool _open                         = false;
+    uint8_t _motionRest                = 0u; // W5.4: bit per MotionField, its target
+    // W5.4: the open popup has been painted since it opened (a highlight change before lands at once).
+    mutable bool _popupPainted                     = false;
     wchar_t _pendingLeadSurrogate                  = 0;
     size_t _maxVisibleItemsOverride                = 0u;
     float _minimumPopupItemHeightDip               = 0.0f;

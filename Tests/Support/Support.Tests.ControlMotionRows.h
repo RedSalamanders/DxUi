@@ -600,6 +600,36 @@ inline void TogglePopupByKey(Scene& scene, bool on)
     static_cast<void>(scene.port->DispatchKey(VK_F4, false));
 }
 
+// The popup item highlight's rows (W5.4): the pointer on the open popup's first row (`on`), else on the popup's top padding,
+// over the popup and over no row (the highlight then shows on the selected item).
+inline void PointComboBoxPopupFirstRow(Scene& scene, bool on)
+{
+    auto& comboBox          = As<DxUi::ComboBox>(scene);
+    const D2D1_RECT_F row   = comboBox.DebugGetPopupItemRect(0u, &scene.port->Controls());
+    const D2D1_RECT_F popup = comboBox.DebugGetPopupBounds();
+    const D2D1_POINT_2F at  = D2D1::Point2F((row.left + row.right) * 0.5f, on ? (row.top + row.bottom) * 0.5f : (popup.top + row.top) * 0.5f);
+    static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
+}
+
+// The box at the scene's top with its second item selected, focused, its popup opened by F4 (one row shows in the scene) and
+// scrolled back to its first item, the pointer on that row (`onRow`) or on the popup's top padding.
+inline void OpenComboBoxPopupOnItsFirstRow(Scene& scene, bool onRow)
+{
+    auto& comboBox = As<DxUi::ComboBox>(scene);
+    comboBox.SetBounds(D2D1::RectF(10.0f, 2.0f, 170.0f, 14.0f));
+    comboBox.SetSelectedIndex(1u);
+    Focus(scene, true);
+    TogglePopupByKey(scene, true);
+    scene.clockMs += 16u;
+    scene.port->Frame(scene.clockMs, "W5.4 catalog popup first frame");
+    const D2D1_RECT_F popup = comboBox.DebugGetPopupBounds();
+    static_cast<void>(
+        comboBox.OnMouseWheel(scene.port->Controls(), D2D1::Point2F((popup.left + popup.right) * 0.5f, (popup.top + popup.bottom) * 0.5f), 120.0f, 0u));
+    scene.clockMs += 16u;
+    scene.port->Frame(scene.clockMs, "W5.4 catalog popup scrolled frame");
+    PointComboBoxPopupFirstRow(scene, onRow);
+}
+
 // W5.4 review L2: the Selector and Hyperlink variants move as the other variants do.
 constexpr std::array kVariantRows{
     Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
@@ -969,6 +999,34 @@ constexpr std::array kRows{
         true,
         kComboBoxPopupArea},
     Row{"ComboBox Modern focus accent", MotionToken::SpringMicro, MakeCatalogComboBox<DxUi::ComboBoxVariant::Modern>, KeyboardModality, Focus},
+    // The open popup's item highlight fades out of the item it leaves and into the item it reaches under spring.micro (it snapped
+    // before): two starts. The catalog's 60 DIP scene shows one row of the list: the box at the scene's top, its second item
+    // selected (the highlight's resting item, scrolled out of view) and the list scrolled back to its first item, with the
+    // pointer on the popup's top padding. The pointer onto that row highlights it (it fades in, the hidden item fades out); back
+    // onto the padding, the highlight returns to the selected item. The second row starts from the pointer on the row. The rows
+    // run in Dark; in High Contrast the highlight is two system colours (the fill and the text it turns) and lands at once (no
+    // start); Light runs in TestFrameScheduleEmbeddedComboBoxPopupHighlightFadesFromRowToRow.
+    Row{"ComboBox popup item highlight in",
+        MotionToken::SpringMicro,
+        MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>,
+        [](Scene& scene) { OpenComboBoxPopupOnItsFirstRow(scene, false); },
+        PointComboBoxPopupFirstRow,
+        2u,
+        CatalogTheme::Dark},
+    Row{"ComboBox popup item highlight out",
+        MotionToken::SpringMicro,
+        MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>,
+        [](Scene& scene) { OpenComboBoxPopupOnItsFirstRow(scene, true); },
+        [](Scene& scene, bool on) { PointComboBoxPopupFirstRow(scene, ! on); },
+        2u,
+        CatalogTheme::Dark},
+    Row{"ComboBox popup item highlight in High Contrast (no fade)",
+        MotionToken::SpringMicro,
+        MakeCatalogComboBox<DxUi::ComboBoxVariant::Window>,
+        [](Scene& scene) { OpenComboBoxPopupOnItsFirstRow(scene, false); },
+        PointComboBoxPopupFirstRow,
+        0u,
+        CatalogTheme::HighContrast},
 };
 
 constexpr uint32_t kWidth  = 200u;

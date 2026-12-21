@@ -2299,6 +2299,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands);
     DXUI_RUN_TEST(TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide);
     DXUI_RUN_TEST(TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable);
+    DXUI_RUN_TEST(TestFrameScheduleEmbeddedComboBoxPopupHighlightFadesFromRowToRow);
+    DXUI_RUN_TEST(TestFrameScheduleEmbeddedComboBoxPopupHighlightLandings);
     DXUI_RUN_TEST(TestFrameScheduleRequestsBeforeAttachArmTheDispatcher);
     DXUI_RUN_TEST(TestFrameScheduleWakeHonoursCancelsAndTicksOnce);
     DXUI_RUN_TEST(TestFrameScheduleRefusesForeignThreadRequests);

@@ -15,6 +15,8 @@ void TestFrameScheduleEmbeddedEmptiedScheduleRebases();
 void TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands();
 void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide();
 void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable();
+void TestFrameScheduleEmbeddedComboBoxPopupHighlightFadesFromRowToRow();
+void TestFrameScheduleEmbeddedComboBoxPopupHighlightLandings();
 void TestFrameScheduleRequestsBeforeAttachArmTheDispatcher();
 void TestFrameScheduleWakeHonoursCancelsAndTicksOnce();
 void TestFrameScheduleRefusesForeignThreadRequests();

@@ -503,6 +503,24 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     hidden or leaving its host in flight lands. The box's shown field look is read through `ComboBoxMotionAccess` by a frame
     drawn around it; the `TagPicker`'s frame does not read it yet and still snaps (its inner box hides its chrome, so no
     in-between frame of its own shows).
+  - `ComboBox` popup item highlight: `spring.micro` ("ComboBox popup item highlight in", "ComboBox popup item highlight
+    out"). The row that gains the highlight (pointer or keys) fades its fill and text in and the row that loses it fades
+    them out, each in one of four slots of the box's motion block with its item, chosen as the `Tree`'s and the `Grid`'s
+    row hover choose theirs: a returning item continues from what it shows, and a change that finds the slots busy lands
+    the one nearest its landing. A row in between mixes its look without the highlight (the selected fill, or none) and
+    the highlight's fill and text. A frame repaints the rows of the moving highlights; their rectangles meet the Solid
+    popup's shadow, which depends on the clip (W4.9), so a frame repaints at most the popup with its shadow reach, never
+    the whole view: in a 640 by 480 view, a 212 by 248 DIP popup, one row to the next takes 15 frames of at most 77,559
+    pixels where the change repainted the whole view's 307,200 once before. A scroll keeps a fade on its item; an item
+    scrolled out of the list holds and asks no frame until it shows again. The highlight lands at once (one landing)
+    under reduced motion, before the first paint, without a host, disabled or hidden (one landing per row the change
+    moves), and, as one landing for the change, on a closed popup or one not painted since it opened, in High Contrast
+    (the fill and its text are two system colours with no colour between them; the `Tree`'s and the `Grid`'s row hover
+    fade there), in rainbow mode, and under a blurred popup material (Mica, MicaAlt or Acrylic with a backdrop, as the
+    popup's paint resolves it), where a row's repaint grows to what the pane's backdrop reads, up to the whole view; a
+    change that lands repaints the box as before (with the popup open, the whole view) and asks no frame. The
+    popup opening, closing, its items or filter changing, its placement reset and a scrollbar drag land every highlight.
+    No Direct2D resource is made by a fade after the first.
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached
