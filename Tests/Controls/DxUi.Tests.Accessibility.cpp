@@ -13481,6 +13481,116 @@ void TestAccessibilityGridPulseStepIsADeclaredRepaint()
     }
 }
 
+// Every frame of a Grid's row hover fade or selection fade repaints the rows that fade. A hover is no property UI Automation
+// reads and the selection change itself is published when it happens, so each frame is a declared repaint: over the frames of
+// the fade there is no undeclared invalidation and no whole publication.
+void RunGridFadeFramesAreDeclaredRepaints(bool selection)
+{
+    const char* const kind       = selection ? "selection" : "hover";
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model, true);
+    auto& host = fixture.window.Host();
+    ShowWindow(fixture.window.Hwnd(), SW_SHOWNOACTIVATE);
+    host.SetFocusControl(fixture.grid, false);
+    fixture.Attach();
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+    const auto releaseClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto paint        = [&]
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture), "the Grid paints");
+    };
+    uint64_t clockMs = 1'000u;
+    host.DebugSetAnimationClockForTest(clockMs);
+    paint();
+    const auto publish = [&]
+    {
+        paint();
+        fixture.window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+    };
+    const auto moveTo = [&](size_t row)
+    {
+        if (selection)
+        {
+            Require(fixture.grid->RequestSelectRow(row, 0u), "the row is selected");
+            return;
+        }
+        const std::optional<D2D1_RECT_F> rect = fixture.grid->GetVisibleCellRect(row, 0u);
+        Require(rect.has_value(), "the row is in view");
+        static_cast<void>(fixture.grid->OnMouseMove(host, D2D1::Point2F(rect->left + 20.0f, (rect->top + rect->bottom) * 0.5f), 0u));
+    };
+    const auto fadeProgress = [&](size_t row)
+    { return selection ? fixture.grid->DebugGetSelectionProgress(1000u + row) : fixture.grid->DebugGetHoverFillProgress(1000u + row); };
+    const auto fadeFrames = [&]
+    {
+        size_t frames = 0u;
+        bool waiting  = true;
+        while (waiting && frames < 200u)
+        {
+            clockMs += 16u;
+            host.DebugSetAnimationClockForTest(clockMs);
+            waiting = host.DebugAnimationTickForTest(clockMs);
+            publish();
+            ++frames;
+        }
+        return frames;
+    };
+    // A first change and its fade, so that the second one measured fades one row out and another in.
+    moveTo(1u);
+    publish();
+    static_cast<void>(fadeFrames());
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        moveTo(3u);
+        const std::optional<float> entering = fadeProgress(3u);
+        publish();
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        Require(entering.has_value() && *entering < 1.0f, std::format("the {} change starts a fade", kind).c_str());
+        std::cout << std::format("    [W5.4] Grid {} change: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                                 kind,
+                                 delta.recordsMarked,
+                                 built,
+                                 delta.incrementalPublications,
+                                 delta.undeclaredInvalidations);
+    }
+    const DxUi::Detail::WorkCounterScope work;
+    const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+    const size_t frames   = fadeFrames();
+    const auto delta      = work.Delta().accessibility;
+    const uint64_t built  = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+    std::cout << std::format("    [W5.4] Grid {} fade over {} frames: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                             kind,
+                             frames,
+                             delta.recordsMarked,
+                             built,
+                             delta.incrementalPublications,
+                             delta.undeclaredInvalidations);
+    Require(frames > 1u, std::format("the {} fade has frames of its own ({})", kind, frames).c_str());
+    Require(delta.undeclaredInvalidations == 0u && built == 0u,
+            std::format("a {} fade frame is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
+                        kind,
+                        delta.undeclaredInvalidations,
+                        built)
+                .c_str());
+}
+
+void TestAccessibilityGridHoverFadeFramesAreDeclaredRepaints()
+{
+    RunGridFadeFramesAreDeclaredRepaints(false);
+}
+
+void TestAccessibilityGridSelectionFadeFramesAreDeclaredRepaints()
+{
+    RunGridFadeFramesAreDeclaredRepaints(true);
+}
+
 // The same for the Tree.
 void TestAccessibilityTreePulseStepIsADeclaredRepaint()
 {
@@ -13584,6 +13694,8 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
     DXUI_RUN_TEST(TestAccessibilityGridPulseStepIsADeclaredRepaint);
+    DXUI_RUN_TEST(TestAccessibilityGridHoverFadeFramesAreDeclaredRepaints);
+    DXUI_RUN_TEST(TestAccessibilityGridSelectionFadeFramesAreDeclaredRepaints);
     DXUI_RUN_TEST(TestAccessibilityTreePulseStepIsADeclaredRepaint);
     DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
     DXUI_RUN_TEST(TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction);

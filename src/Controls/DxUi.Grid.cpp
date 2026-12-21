@@ -7911,10 +7911,14 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
         return;
     // Each row as Paint clips it to the body: its fill, separator, checkbox cells and focus ring all lie inside that rectangle
     // (the fill snapped to device pixels, which the region snaps outward to). A row out of view repaints nothing.
-    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+    // W5.4: every repaint here is drawn only (a hover fill, a fade frame, a landing; a selection change was published when it
+    // happened), so it is declared for an exact Grid, one attestation to each invalidation; a derived class may draw what UI
+    // Automation reads in its own paint (ReportsOwnAccessibilityChanges does not list the Grid).
+    const bool declaresRepaint = typeid(*this) == typeid(Grid) || ReportsOwnAccessibilityChanges(*this);
     // W5.5: while rows glide a row is drawn away from its place: the body repaints (each glide frame repaints it anyway).
     if (_rowGlide && _rowGlide->IsGliding())
     {
+        const AttestedInvalidation reported(&host, declaresRepaint);
         PaintExtentAccess::InvalidateInk(host, *this, bodyRect);
         return;
     }
@@ -7927,7 +7931,10 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
             return true;
         const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
         if (IsNonEmptyRect(visibleItemRect))
+        {
+            const AttestedInvalidation reported(&host, declaresRepaint);
             PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
+        }
         return true;
     });
 }
