@@ -191,6 +191,9 @@ struct CompositionLayer final
     // A paint of the layer failed in this frame: the frame keeps the decision it began with (a Promoted layer stays out of the main
     // surface, so a region frame never paints part of it), and the frame's end demotes it through the protocol.
     bool retiring = false;
+    // Round 3: sent back by a refusal whose picture the layer cannot show (a page transition, an open Direct2D layer, a popup
+    // material or a backdrop pane): its visual keeps the picture it showed until it goes, never painted again (no mirror).
+    bool keepsPicture = false;
     // Round 2a (review finding 5): Promoting, committed, its commit not yet confirmed; when the last commit returned; the frames
     // asked for its confirmation; the presented frames counted when it was first committed, and from there to the take-out frame.
     bool committed           = false; // a commit has shown its visual with painted content (review finding 8)
@@ -582,6 +585,22 @@ catch (...)
     return false;
 }
 
+// Round 3 (review M4): the owner's own render effects as drawn now (a scale, rotation, render offset, opacity below 1 or clip).
+// They are pushed inside the layer's paint (PaintingScope), after the world the other refusals read; carrying them on the
+// visual is slice 2.
+[[nodiscard]] bool HasOwnRenderEffects(const Control& owner) noexcept
+{
+    if (! RenderEffectsAccess::Has(owner))
+        return false;
+    const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(owner);
+    return sample.transformed || sample.opacity < 1.0f || sample.clip;
+}
+
+// Review L2, read on 21 December 2026: a layer's owner never glides. Its parent is a PopupLayer (InLayerPlace), which is final
+// and has no layout transition; only StackPanel, FlexPanel and FormPanel begin a W5.5 glide, of their own children. A gliding
+// ancestor of the PopupLayer pushes its glide on the context before the owner is reached, so Divert reads it in the world as any
+// ancestor's translation (refused as AncestorTransform, or under W5.13's device-scale state, when it is more than that).
+
 // What the tree does with the layer's owner (review H1, M5), read from the tree at the end of every frame, never from whether
 // Divert was reached (a region frame that misses the layer, or a hidden ancestor, never reaches it). Gone: not visible through
 // every ancestor up to this host's current root, or its extent misses the view (nothing shows it, the layer goes at once).
@@ -656,7 +675,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         host._d2dContext->GetTransform(&world);
         return world._12 != 0.0f || world._21 != 0.0f || world._11 != 1.0f || world._22 != 1.0f;
     };
-    const Detail::LayerRefusalForTest refusal = InPageTransition(child) ? Detail::LayerRefusalForTest::PageTransition
+    const Detail::LayerRefusalForTest refusal = InPageTransition(child)      ? Detail::LayerRefusalForTest::PageTransition
+                                                : HasOwnRenderEffects(child) ? Detail::LayerRefusalForTest::OwnerEffects
                                                 : host._deviceScaleContext != nullptr && host._deviceScaleContext == host._d2dContext.get()
                                                     ? Detail::LayerRefusalForTest::DeviceScale
                                                 : host._paintLayersOpen != 0u       ? Detail::LayerRefusalForTest::OpenPaintLayer
@@ -667,6 +687,12 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     {
         layer.refusedFrame = layers.frame;
         layers.lastRefusal = refusal;
+        // Round 3 (review M3): never mirrored where the picture is known to be wrong. Under a page transition the layer keeps the
+        // page at rest, which the transition shows until the layer is gone (PageTransitionAccess::HoldForLayers); an open Direct2D
+        // layer's opacity is not on the layers' context. A plain world change (an ancestor's transform, the device-scale state of
+        // a translation, the owner's own effects, which the layer paint pushes) is mirrored.
+        if (refusal == Detail::LayerRefusalForTest::PageTransition || refusal == Detail::LayerRefusalForTest::OpenPaintLayer)
+            layer.keepsPicture = true;
     }
     const bool holdable = inPlace && ! refused;
     // Whether the main pass paints the subtree's whole extent: its paint area is unbounded or holds the extent (round 2a).
@@ -714,7 +740,9 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2e: a layer whose committed visual still shows while the main surface paints the subtree (Demoting, or sent back by a
     // refusal in this pass) is painted too, once per frame and best effort (under the refused world, with a popup material or a
     // backdrop pane's Solid fill): until the visual goes the two hold the same picture, never the stale one above the new one.
-    const bool mirror = (layer.state == LayerState::Demoting || ! holdable) && layer.committed && layer.visualAdded && layer.paintedFrame != layers.frame;
+    // Round 3: not a layer that keeps its picture (keepsPicture).
+    const bool mirror = (layer.state == LayerState::Demoting || ! holdable) && layer.committed && layer.visualAdded && layer.paintedFrame != layers.frame &&
+                        ! layer.keepsPicture;
     if (! mirror && (layer.state == LayerState::Demoting || ! holdable || layer.paintedFrame == layers.frame))
         return leaveToLayer(layer);
     // Round 2a: in a frame that repaints only what the layers asked for, a committed promotion awaiting its confirmation, or the
@@ -950,14 +978,15 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2c: the subtree holds a blurred or acrylic pane, which the layer showed as its Solid fill: its surface is never
     // published (it stays undrawn, as after a failed paint), and the layer leaves through the protocol (a Promoting one at once).
     // Round 2d: a popup material surface is refused the same way (the backdrop pane, when both are met, is the one named).
-    // Round 2e: a layer whose committed visual shows publishes this paint all the same (best effort, as a demoting layer's): until
-    // the visual goes it shows the subtree as it is now within the material's small error, not the picture it last committed.
+    // Round 3 (review L1): a layer whose committed visual shows does not publish it either (round 2e did, best effort, and showed the
+    // Solid fill above the material for 2 or more presented frames): its visual keeps the picture it showed until it goes. A shown
+    // surface this paint drew stays undrawn, so no commit of this host publishes it before the visual's removal (EndFrame).
     if (layers.backdropPanes != panesBefore || layers.popupSurfaces != popupsBefore)
     {
         painted->refusedFrame = layers.frame;
+        painted->keepsPicture = true;
         layers.lastRefusal    = layers.backdropPanes != panesBefore ? Detail::LayerRefusalForTest::BackdropPane : Detail::LayerRefusalForTest::PopupMaterial;
-        if (! painted->committed || ! painted->visualAdded)
-            return demote();
+        return demote();
     }
     if (t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);
@@ -1065,7 +1094,10 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         const bool inTransition = shows == TreeShows::Elsewhere && InPageTransition(*layer.owner);
         const bool refused      = layer.refusedFrame == layers.frame || inTransition;
         if (inTransition)
+        {
             layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+            layer.keepsPicture = true; // round 3: the transition shows its start until the layer is gone (HoldsPagePromoted)
+        }
         if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere || refused) && layer.state != LayerState::Demoting)
         {
             if (! layer.committed)
@@ -1275,6 +1307,12 @@ try
         layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
         return false;
     }
+    // Round 3 (review M4): refused while the control has render effects of its own (a promoted one leaves, Divert).
+    if (HasOwnRenderEffects(control))
+    {
+        layers.lastRefusal = Detail::LayerRefusalForTest::OwnerEffects;
+        return false;
+    }
     if (CompositionLayer* const existing = FindLayer(layers, control))
     {
         // Round 2a (review finding 7): a promotion during a demotion returns the layer to Promoting: its visual stays, it is painted
@@ -1286,6 +1324,7 @@ try
             existing->confirmPending = false;
             existing->removalPending = false;
             existing->retiring       = false;
+            existing->keepsPicture   = false;
             existing->paintedFrame   = 0u; // frames count from 1: the next frame that meets it paints it
             PaintExtentAccess::Invalidate(host, control);
         }
@@ -1333,6 +1372,22 @@ bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) 
         host.Invalidate();
     }
     return true;
+}
+
+bool CompositionLayersAccess::HoldsPagePromoted(const ControlHost& host, const Control& pages) noexcept
+{
+    // Round 3 (review M3): any layer whose owner is under `pages`, whatever its state: a committed one shows the page at rest until
+    // its visual goes (it never mirrors a transition, keepsPicture), and one no commit has shown goes at the end of this frame.
+    for (const auto& layer : host._compositionLayers->layers)
+    {
+        if (layer->ownerLifetime.expired())
+            continue;
+        for (const Control* control = ControlModelQueryAccess::LogicalParent(*layer->owner); control != nullptr;
+             control                = ControlModelQueryAccess::LogicalParent(*control))
+            if (control == &pages)
+                return true;
+    }
+    return false;
 }
 
 Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const ControlHost& host)

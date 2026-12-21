@@ -2439,6 +2439,14 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         return keepTicking;
     }
 
+    // W5.9: held at its start while a compositor layer is left under the pages; repainted the tick the last one goes.
+    switch (PageTransitionAccess::HoldForLayers(*this, host, Detail::AnimationClockUs(nowTickMs)))
+    {
+        case PageTransitionAccess::LayerHold::Held: Invalidate(host); return true;
+        case PageTransitionAccess::LayerHold::Released: Invalidate(host); break;
+        case PageTransitionAccess::LayerHold::None: break;
+    }
+
 #if DXUI_ENABLE_DIAGNOSTICS
     // The diagnostics seam's frozen progress: the frame stays where the seam put it (DebugFreezeTransitionProgress).
     if (PageTransitionAccess::ProgressFrozen(*this))

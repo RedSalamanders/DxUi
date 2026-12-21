@@ -1,6 +1,7 @@
 #include "DxUi.PageTransition.h"
 
 #include "DxUi.AnimatedAssignment.h"
+#include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
 #include "DxUi.LayoutTransition.h"
 #include "DxUi.ScrollMotion.h"
@@ -83,7 +84,11 @@ struct PageTransitionState
     bool debugFrozen          = false;
     float debugFrozenProgress = 1.0f;
     uint64_t lastTickUs       = 0u; // the instant of the transition's last tick (its start before any): what the debug state reads
-    float snapshotDpi         = 0.0f;
+    // W5.9 (round 3, review M3): the time the transition was held at its start while a compositor layer was left under its pages
+    // (PageTransitionAccess::HoldForLayers), taken off the animation clock from then on; whether its last tick held it.
+    uint64_t heldUs   = 0u;
+    bool held         = false;
+    float snapshotDpi = 0.0f;
     D2D1_SIZE_F snapshotBoundsSize{};
     // The context snapshots are rendered on: made at a transition's first painted frame from the frame's device, released with
     // the snapshots when the transition ends (F2), on detach, or when the host's device changes.
@@ -424,8 +429,18 @@ struct PageTransitionAccess::Impl final
 
     // The instant a transition's frame is drawn at: the host's animation clock, or the frozen progress of the diagnostics seam
     // as a fraction of the transition's whole duration (its start to the instant its last motion lands).
+    // The animation clock less the time the transition was held at its start (PageTransitionAccess::HoldForLayers).
+    [[nodiscard]] static uint64_t TransitionClockUs(const PageTransitionState& state, uint64_t clockUs) noexcept
+    {
+        return clockUs > state.heldUs ? clockUs - state.heldUs : 0u;
+    }
+
     [[nodiscard]] static uint64_t NowUs(const PageHost& owner, const ControlHost& host) noexcept
     {
+        // W5.9 (round 3): held at its start while a compositor layer is left under the pages, whatever the diagnostics seam asks.
+        const PageTransitionState* const transition = owner._transitionState.get();
+        if (transition && CompositionLayersAccess::HoldsPage(host, owner)) [[unlikely]]
+            return transition->current.startUs;
 #if DXUI_ENABLE_DIAGNOSTICS
         if (const PageTransitionState* const state = owner._transitionState.get(); state && state->debugFrozen)
         {
@@ -434,10 +449,9 @@ struct PageTransitionAccess::Impl final
             const double progress            = static_cast<double>((std::clamp)(state->debugFrozenProgress, 0.0f, 1.0f));
             return frame.startUs + static_cast<uint64_t>(std::llround(span * progress));
         }
-#else
-        static_cast<void>(owner);
 #endif
-        return Detail::AnimationClockUs(host.GetAnimationTickMs());
+        const uint64_t clockUs = Detail::AnimationClockUs(host.GetAnimationTickMs());
+        return transition ? TransitionClockUs(*transition, clockUs) : clockUs;
     }
 
     // A page painted live under the PageHost's bounds: under PushLayer(parameters, nullptr) while it fades (Direct2D's own pooled
@@ -1130,6 +1144,22 @@ bool PageTransitionAccess::ProgressFrozen(const PageHost& pageHost) noexcept
     return pageHost._transitionState && pageHost._transitionState->active && pageHost._transitionState->debugFrozen;
 }
 
+PageTransitionAccess::LayerHold PageTransitionAccess::HoldForLayers(PageHost& pageHost, const ControlHost& host, uint64_t clockUs) noexcept
+{
+    PageTransitionState* const state = pageHost._transitionState.get();
+    if (! state || ! state->active)
+        return LayerHold::None;
+    const bool hold = CompositionLayersAccess::HoldsPage(host, pageHost);
+    if (! hold && ! state->held)
+        return LayerHold::None;
+    // Held, or released at this tick: the transition's clock is its start now, and moves on from here.
+    const uint64_t startUs = state->current.startUs;
+    state->heldUs          = clockUs > startUs ? clockUs - startUs : 0u;
+    state->lastTickUs      = startUs;
+    state->held            = hold;
+    return hold ? LayerHold::Held : LayerHold::Released;
+}
+
 namespace
 {
 enum class UnseenPictureHolder : uint8_t
@@ -1251,6 +1281,8 @@ void PageHost::StartTransitionMotion(ControlHost& host, const Control* source, c
     state.active               = true;
     state.debugFrozen          = false;
     state.debugFrozenProgress  = 1.0f;
+    state.heldUs               = 0u; // W5.9 (round 3): a new start, on the animation clock as it is
+    state.held                 = false;
     const uint64_t nowUs       = Detail::AnimationClockUs(host.GetAnimationTickMs());
     const MotionPolicy policy{false};
     PageTransitionFrame next{};
@@ -1405,7 +1437,7 @@ bool PageHost::AdvanceTransitionMotion(ControlHost& host, uint64_t nowTickMs) no
     if (! state || state->landRequested || Detail::ResolvePageTransitionMode(host) == PageTransitionMode::Remove)
         return false;
     const PageTransitionFrame& frame = state->current;
-    const uint64_t nowUs             = Detail::AnimationClockUs(nowTickMs);
+    const uint64_t nowUs             = Impl::TransitionClockUs(*state, Detail::AnimationClockUs(nowTickMs));
     state->lastTickUs                = nowUs;
     return nowUs < frame.endUs;
 }

@@ -33,6 +33,9 @@ enum class LayerRefusalForTest : uint8_t
     // borders and shadow, drawn on the layer's transparent surface and then composed, lands up to 2 levels from the same stack
     // drawn over the main surface (8-bit premultiplied rounding at each step), beyond K1.
     PopupMaterial,
+    // The owner's own render effects (a scale, rotation, opacity below 1, clip or render offset of its own): pushed inside the
+    // layer's paint, after the world the other refusals read; carrying them on the visual is slice 2.
+    OwnerEffects,
 };
 struct CompositionLayerForTest final
 {
@@ -161,6 +164,13 @@ struct CompositionLayersAccess final
         if (host._compositionLayers != nullptr)
             NotePopupMaterialPromoted(host);
     }
+    // Round 3 (review M3): a PageHost's transition, at its ticks and paints: true while a layer is left under `pages` (its visual
+    // shows the page at rest), the transition then held at its start (PageTransitionAccess::HoldForLayers). One null test
+    // without a layers object.
+    [[nodiscard]] static bool HoldsPage(const ControlHost& host, const Control& pages) noexcept
+    {
+        return host._compositionLayers != nullptr && HoldsPagePromoted(host, pages);
+    }
     // The test hooks' bodies (Detail::DebugPromoteForTest and the others below).
     [[nodiscard]] static bool Promote(ControlHost& host, const Control& control) noexcept;
     static bool Demote(ControlHost& host, const Control& control) noexcept;
@@ -181,6 +191,7 @@ private:
     static void DemoteAllPromoted(ControlHost& host) noexcept;
     static void NoteBackdropPanePromoted(const ControlHost& host) noexcept;
     static void NotePopupMaterialPromoted(const ControlHost& host) noexcept;
+    [[nodiscard]] static bool HoldsPagePromoted(const ControlHost& host, const Control& pages) noexcept;
 };
 
 namespace Detail

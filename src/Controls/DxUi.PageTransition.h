@@ -77,6 +77,17 @@ struct PageTransitionAccess final
     // Whether the running transition is held at the diagnostics seam's frozen progress (PageHost::DebugFreezeTransitionProgress):
     // it then neither advances nor asks for frames.
     [[nodiscard]] static bool ProgressFrozen(const PageHost& pageHost) noexcept;
+    // W5.9 (round 3, review M3), at each tick of a running transition: while a compositor layer is left under the pages (its visual
+    // shows the outgoing page at rest) the transition is held at its start, where its picture is that one, so no frame shows the
+    // card twice; the time held is taken off its clock (`clockUs`, the tick's animation clock). Held: the PageHost repaints and
+    // asks the next tick; Released: the tick the last layer went, the transition moves on from its start; None otherwise.
+    enum class LayerHold : uint8_t
+    {
+        None,
+        Held,
+        Released,
+    };
+    [[nodiscard]] static LayerHold HoldForLayers(PageHost& pageHost, const ControlHost& host, uint64_t clockUs) noexcept;
     // The one snapshot mechanism (W5.6; W5.5 shares it): renders `paint` into a new bitmap that covers `rectDip` (the owner's
     // coordinates under `world`, which must be a translation) at `dc`'s device scale and sub-pixel phase, on `context` (made
     // from `dc`'s device when absent or of another device), premultiplied over transparent, with `dc`'s render modes (ClearType

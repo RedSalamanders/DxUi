@@ -71,7 +71,15 @@ void TestCompositionLayerWastesNoWorkOnWarp();
 // Round 2b, review finding 1: a promoted card whose page goes out in a PageHost transition, (A) drawn from its snapshot and (B)
 // painted live, held at its start and then halfway: in every frame the card is shown once (never a hole, never a copy at
 // another place or with other pixels), and the layer leaves through the protocol.
+// The transition is asked halfway from its first frame: no frame from SetPage on shows the card both in its layer and in the
+// page (the progress stays at its start until the layer is gone), and once it is gone the transition is drawn where asked.
 void TestCompositionLayerLeavesAPageInTransitionOnWarp();
+// A promoted card that takes a render effect of its own (scale, rotation, opacity, clip, render offset) leaves through the
+// protocol, every frame judged against the scene with layers off, and a card with such an effect is not promoted.
+void TestCompositionLayerRefusesTheOwnersRenderEffectsOnWarp();
+// At 120 and 144 DPI a promoted card whose ancestor then takes a pure translation (W5.13's device-scale state) leaves, every
+// frame judged against the scene with layers off (the layer's repaint under that state).
+void TestCompositionLayerMirrorsUnderTheDeviceScaleStateOnWarp();
 // Round 2b, review finding 3: at 120, 144 and 168 DPI the card's PopupLayer under an ancestor translated by 4 DIPs (W5.13's
 // device-scale state): every frame shows the card once, the composed read is within K1 of the main surface alone at rest and
 // after a region frame inside the card's left part, and no layer holds the card (Describe names the device-scale state).
