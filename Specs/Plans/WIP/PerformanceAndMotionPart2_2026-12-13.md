@@ -2012,7 +2012,10 @@ source file do not run at the same time.
 - [ ] `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (suite `EditorControls`, Debug) ran into the 300 s
   watchdog once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
   `TestRichTextNativeFileDropInsertion` failed once there too (its child process outlived its wait) and passed
-  alone. Neither is in code that worker changed. To run again on a quiet machine in the proof round.
+  alone. Neither is in code that worker changed. To run again on a quiet machine in the proof round. The first
+  ran into the watchdog three more times in two other workers' runs that night, once started ALONE while other
+  workers were building, and took 246 s in a run that passed: it sits too close to its limit on a loaded
+  machine. If it takes more than about 100 s on a quiet one, the test is to make lighter, not the limit longer.
 - [ ] Three more tests failed once each in workers' runs of 21 December 2026 under the same load, then passed
   alone and in a second whole run: `TestFramePacingIdleArmsNothing` (suite `WindowHost`, Debug: 1 pacer wake with
   nothing armed, the gate is 0), `TestVideoMemoryRestorePresentsAWholeFrame` (suite `WindowHost`, Release: "the
