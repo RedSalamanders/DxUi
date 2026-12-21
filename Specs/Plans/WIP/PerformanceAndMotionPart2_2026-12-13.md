@@ -1933,7 +1933,13 @@ source file do not run at the same time.
   deferred", with 0 deferred. The test depends on real time (two moves with a message pump between them must
   fall within 100 ms) and three other folders were building; the count is taken before the test reaches the
   code that commit changed. The suite stops at its first failure, so the rest of it did not run in Debug on
-  that commit. To run again in the next round; if it fails again, to look at.
+  that commit. To run again in the next round; if it fails again, to look at. The suite passed in Release in
+  the same round.
+- [ ] The tooling test "public v2 boundary runner binds and canonicalizes Default"
+  (`Tools/tests/Test-PerformanceProfiling.ps1`, a fixture with a stand-in runner) failed once, in the tooling
+  run of the same round (167 of 168), while two workers were building. It passed in the four rounds before on
+  the same day, and no script under `Tools` changed between them. The round keeps only the result lines, so
+  its message is not known. To run again with the next round's tooling; if it fails again, to look at.
 - [x] The focus-taking suites `Menu`, `NativeTextInput`, `MenuResources` and `MenuResourceScaling`, run on a desktop
   on 14 December 2026 on the changes of part 1: all four pass, `Menu` whole (142 tests, the two `W5.7` menu tests
   among them). The first runs of `Menu` found the popup window fault recorded below and an out-of-date picture
