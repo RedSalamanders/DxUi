@@ -1097,7 +1097,7 @@ into the main surface; the compositor then draws that layer above the main surfa
 with offset 0 and opacity 1, and the whole layer is painted again in every frame whose paint area meets it. A subtree a
 layer cannot show as the main surface would stays in, or goes back to, the main surface: under a `PageHost` transition,
 under the device-scale paint of a translated subtree ([render effects](../UI/UI_ControlsAndLayout.md#render-effects)),
-with a blurred backdrop pane or a popup material surface inside it, under an ancestor transform other than a
+which includes the content of a `ScrollPanel` scrolled away from 0 at 125, 150 and 175%, with a blurred backdrop pane or a popup material surface inside it, under an ancestor transform other than a
 translation at unit scale, or under an open Direct2D layer. An embedded host and a host in `HwndSwapChain` mode never
 create the layers' state, and without it a panel's paint pays one null test. Promotion by the controls themselves,
 moving and fading a layer in the compositor, and its use by motion are planned work, not built.

@@ -637,6 +637,11 @@ void TestNativeIncrementalParityRenderEffectsScaledScroll()
 {
     RunParityScript(RenderEffectsScript::ScaledScrollScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
+// W5.13: a ScrollPanel scrolling between device pixels at 100, 125, 150 and 175%, a region frame against a whole one.
+void TestNativeIncrementalParityScrollDevicePixels()
+{
+    RunParityScript(RenderEffectsScript::ScrollDevicePixelsScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
 void TestNativeIncrementalParityRenderEffectsSlideIn()
 {
     RunParityScript(RenderEffectsScript::SlideInScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
@@ -1357,6 +1362,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityUnseenMotion);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffects);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsScaledScroll);
+    DXUI_RUN_TEST(TestNativeIncrementalParityScrollDevicePixels);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsSlideIn);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedChildFirst);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedParentFirst);

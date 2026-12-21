@@ -285,9 +285,13 @@ struct ScrollFeelAccess final
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const Tree& tree) noexcept;
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const ScrollPanel& panel) noexcept;
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const RichTextEditor& editor) noexcept;
-    // Where the panel's content is drawn: the offset the rubber band moves past the range. Geometry (painting, hit testing,
-    // popup placement, accessibility bounds) reads this; ScrollPanel::GetScrollOffset reports the offset inside the range.
+    // Where the panel's content is drawn: the offset the rubber band moves past the range, rounded to whole device pixels of
+    // the panel's host (W5.13: ControlHost::GetPaintScale; unrounded without a host, where nothing is drawn). Geometry
+    // (painting, the overlay pass, hit testing, popup placement, accessibility bounds, paint regions) reads this and nothing
+    // else; ScrollPanel::GetScrollOffset and the scroll callback report the logical offset inside the range, unrounded.
     [[nodiscard]] static float DrawnScrollOffset(const ScrollPanel& panel) noexcept;
+    // The drawn offset of a logical offset of the panel (the rounding above): what a previous offset was drawn at.
+    [[nodiscard]] static float DrawnScrollOffsetAt(const ScrollPanel& panel, float offsetDip) noexcept;
     // W5.7 re-review M-a: a scroller that leaves its host, is hidden or is disabled (itself or through an ancestor) ends its
     // pan, pending or started, at once and without animation, and lands an overscroll (a pan's, a bounce's) inside its range:
     // the capture that carried the pan is dropped later without telling it. EndGesture handles `control` alone (a subtree

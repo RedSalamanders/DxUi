@@ -303,6 +303,14 @@ of 1.5: up to 1,490 pixels by up to 169 levels a channel, no shape moved by a pi
 Under a translation of whole DIPs the pixels are the same as before (colour emoji can differ by a few levels);
 elsewhere text is drawn on its row and so differs. A pixel comparison of such a screen needs a new baseline.
 
+The same now applies inside a `ScrollPanel`: its content is drawn under its offset rounded to whole device pixels, and at
+125, 150 and 175% every control in a `ScrollPanel` scrolled away from 0 is painted at device scale, also at rest after a
+wheel notch. The three cases above go wrong there: for example a control that sizes a checker bitmap from the context's
+DPI draws it at 96 DPI and blurs it over its whole box (measured: about 7,000 to 13,700 pixels of an 80 x 56 DIP control).
+A control that takes its scale from `GetPaintScale()` and draws into the world it finds draws the same pixels as before.
+`GetScrollOffset()` and the scroll callback still report the offset you set; the content may be drawn up to half a device
+pixel from it (at 100% too), and clicks, popups and UI Automation follow the drawn content. At offset 0 nothing changes.
+
 ### Hairlines and popup shadows
 
 Behaviour change (no code change needed). Control outlines, separators and the other 1 DIP borders are now drawn on

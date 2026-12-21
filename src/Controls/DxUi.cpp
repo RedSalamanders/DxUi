@@ -3376,7 +3376,8 @@ void PaintExtentAccess::ScrollMoved(const ScrollPanel& panel, float previousOffs
     }
     if (! overlay)
         return;
-    for (const float offset : {previousOffset, Detail::ScrollFeelAccess::DrawnScrollOffset(panel)})
+    // Where the overlay content was drawn and is drawn: the drawn offsets (W5.13: whole device pixels), not the logical ones.
+    for (const float offset : {Detail::ScrollFeelAccess::DrawnScrollOffsetAt(panel, previousOffset), Detail::ScrollFeelAccess::DrawnScrollOffset(panel)})
     {
         D2D1_RECT_F rect = D2D1::RectF(content.left, content.top - offset, content.right, content.bottom - offset);
         if (! MapToView(*host, panel._parent, true, rect))

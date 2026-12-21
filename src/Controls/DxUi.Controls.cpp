@@ -14254,8 +14254,27 @@ bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip, bool reportChange
 
 D2D1_POINT_2F ScrollPanel::ToContentSpace(D2D1_POINT_2F viewportPoint) const noexcept
 {
-    return D2D1::Point2F(viewportPoint.x, viewportPoint.y + _scrollOffsetDip);
+    // W5.13: where the content is drawn (whole device pixels), so a point on a child's drawn pixel finds that child.
+    return D2D1::Point2F(viewportPoint.x, viewportPoint.y + Detail::ScrollFeelAccess::DrawnScrollOffset(*this));
 }
+
+namespace
+{
+// W5.13: the content (or, `overlay`, its overlay content) is drawn under the drawn offset (whole device pixels) as a pure
+// translation through the render effects' push, which paints it at device scale at 125, 150 and 175% (text keeps its row
+// against its box) and nests inside a translated or scrolled ancestor already in that state. At offset 0 nothing is pushed:
+// the content is drawn as it was. Pop after painting.
+void PushScrollOffset(ControlHost& host, const ScrollPanel& panel, bool overlay, RenderEffectsAccess::Pushed& pushed) noexcept
+{
+    const float drawn = Detail::ScrollFeelAccess::DrawnScrollOffset(panel);
+    if (drawn == 0.0f)
+        return;
+    RenderEffectsAccess::Sample sample;
+    sample.matrix      = D2D1::Matrix3x2F::Translation(0.0f, -drawn);
+    sample.transformed = true;
+    RenderEffectsAccess::PushSample(host, panel, sample, overlay, pushed);
+}
+} // namespace
 
 Control* ScrollPanel::FindChildAtContent(D2D1_POINT_2F contentPoint)
 {
@@ -14349,10 +14368,6 @@ void ScrollPanel::Paint(ControlHost& host) const
         ++Detail::Work().frame.clipPushesSkipped;
     PaintExtentAccess::IntersectClip(host, oldTransform, viewport);
 
-    // Apply scroll transform
-    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
-    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
-    dc->SetTransform(scrollTransform);
     auto restoreDrawingState = wil::scope_exit([dc, oldTransform, pushClip]
     {
         dc->SetTransform(oldTransform);
@@ -14360,10 +14375,17 @@ void ScrollPanel::Paint(ControlHost& host) const
             dc->PopAxisAlignedClip();
     });
 
+    // The scroll translation, in the panel's own space (W5.3: under a scale or rotation of its render effects the offset is
+    // scaled and rotated with it), by the drawn offset (W5.13, PushScrollOffset).
+    RenderEffectsAccess::Pushed scrolled;
+    PushScrollOffset(host, *this, false, scrolled);
+    auto popScroll = wil::scope_exit([&host, &scrolled] { RenderEffectsAccess::Pop(host, scrolled); });
+
     // Paint children in content space
     Panel::Paint(host);
 
     // Restore
+    popScroll.reset();
     restoreDrawingState.reset();
     if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host))
         return;
@@ -14391,12 +14413,11 @@ void ScrollPanel::PaintOverlay(ControlHost& host) const
         return;
     }
 
-    D2D1_MATRIX_3X2_F oldTransform;
-    dc->GetTransform(&oldTransform);
-    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
-    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
-    dc->SetTransform(scrollTransform);
-    const auto restoreDrawingState = wil::scope_exit([dc, oldTransform] { dc->SetTransform(oldTransform); });
+    // In the panel's own space (W5.3), by the drawn offset as the content is (W5.13): overlay content of a child lands on the
+    // child's drawn pixels.
+    RenderEffectsAccess::Pushed scrolled;
+    PushScrollOffset(host, *this, true, scrolled);
+    const auto popScroll = wil::scope_exit([&host, &scrolled] { RenderEffectsAccess::Pop(host, scrolled); });
 
     Panel::PaintOverlay(host);
 }

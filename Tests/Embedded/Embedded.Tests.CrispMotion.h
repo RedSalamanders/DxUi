@@ -40,9 +40,9 @@ namespace CrispMotion
 {
 using namespace IncrementalParity;
 
-// The scrolled card's text at 125, 150 and 175% (RunScrolledCardKeepsTextOnItsBorder): OPEN, true once a ScrollPanel's offset
-// moves its text by whole device pixels at every scale.
-inline constexpr bool kEnforceScrolledTextRowsAtFractionalScales = false;
+// The scrolled card's text at 125, 150 and 175% (RunScrolledCardKeepsTextOnItsBorder): enforced since a ScrollPanel draws its
+// content under its offset rounded to whole device pixels, at device scale (W5.13, decided 20 December 2026).
+inline constexpr bool kEnforceScrolledTextRowsAtFractionalScales = true;
 
 // W5.13 round 3c, point 1: the world and DPI a child of the moved Panel paints under (it draws nothing).
 class RigidWorldProbe final : public DxUi::Control
@@ -195,11 +195,11 @@ enum class SlidingCardPlace : uint8_t
 };
 
 // The rows the text of a card in a ScrollPanel scrolled by three device pixels moves against its border on the frame its render
-// transform switches the paint at device scale on (measured, W5.13 round 3b-1: one row down at 125%, none at 100 and 150%, one
-// row up at 175%; UI_ControlsAndLayout.md, the W5.13 paragraph).
-[[nodiscard]] constexpr int ScrolledSwitchOnJumpRows(UINT dpi) noexcept
+// transform switches on: none at any scale, since the scrolled content is already painted at device scale (W5.13, decided 20
+// December 2026). Before that, measured in round 3b-1: one row down at 125%, none at 100 and 150%, one row up at 175%.
+[[nodiscard]] constexpr int ScrolledSwitchOnJumpRows(UINT /*dpi*/) noexcept
 {
-    return dpi == 120u ? 1 : (dpi == 168u ? -1 : 0);
+    return 0;
 }
 
 // The gate on one host (M1): 41 frames, 0.37 DIP a frame, down and then down and right, at every scale. `labelTopDip` is the
@@ -337,10 +337,9 @@ void RunSlidingCardKeepsTextOnItsBorder(MakeScene make, std::string_view host, S
 // W5.13 round 3, point 1b (a probe of what is true today, older than W5.13): a ScrollPanel draws its content under a translation
 // of its scroll offset (ScrollPanel::Paint). A bordered CardPanel holding a Label inside it, scrolled by k = 1 to 8 whole device
 // pixels (k / pixelsPerDip DIPs) at 100, 125, 150 and 175%: the border's first row is k rows above its row at rest, a whole row
-// of its colour, and the text's first ink row is k rows above its row at rest. The border is enforced; the text at 100% only, and
-// counted and printed as OPEN at the other scales (kEnforceScrolledTextRowsAtFractionalScales): a scroll offset is a translation
-// of the ScrollPanel's world transform in DIPs, which the render effects' paint at device scale does not reach (seen before
-// round 3 and after it: 6 of 8 offsets at 125%, 3 of 8 at 150%, none at 175%).
+// of its colour, and the text's first ink row is k rows above its row at rest. The border is enforced, and the text at every
+// scale since the scroll offset is drawn through the paint at device scale (kEnforceScrolledTextRowsAtFractionalScales, W5.13
+// decided 20 December 2026; before, the text moved against its border at 6 of 8 offsets at 125% and 3 of 8 at 150%).
 template <typename Scene, typename MakeScene> void RunScrolledCardKeepsTextOnItsBorder(MakeScene make, std::string_view host)
 {
     constexpr int kSteps = 8;
@@ -418,7 +417,7 @@ template <typename Scene, typename MakeScene> void RunScrolledCardKeepsTextOnIts
         Fail(std::format("W5.13: a scrolled card's border is not a whole row k rows up, or its text moved against it, in {} offset(s) on the {} host",
                          failures.size(),
                          host));
-    std::cout << "PASS W5.13 " << host << " a card scrolled by whole device pixels keeps a whole border row at every scale, and its text's rows at 100%\n";
+    std::cout << "PASS W5.13 " << host << " a card scrolled by whole device pixels keeps a whole border row and its text's rows at every scale\n";
 }
 // W5.13 round 3b-1, point 1 (review M2): does the same scene draw the same pixels on the new path (a translated subtree painted
 // at 96 DPI with the pixel scale in its world transform, RenderEffectsAccess::Push) and on the old one

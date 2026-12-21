@@ -257,7 +257,8 @@ immediate.
 
 What your code sees: `ScrollPanel::GetScrollOffset`, its callback and `GridVisibleWorkMetrics` move over those frames
 and stay inside the range while the rubber band shows, so code that reads an offset right after a wheel event reads
-where the content was. If you derive from `ScrollPanel` and override `Tick`, call the base class's `Tick`
+where the content was. A `ScrollPanel` draws its content on whole device pixels: under the offset rounded to the
+nearest device pixel (up to half a pixel from `GetScrollOffset`), which clicks, popups and UI Automation also use. If you derive from `ScrollPanel` and override `Tick`, call the base class's `Tick`
 (`ScrollPanel::Tick` or `Panel::Tick`): the motion advances there, and without it a notch, a fling or a bounce never
 moves the content. `Grid` and `Tree` keep their offsets in `double` (`GridVisibleWorkMetrics::verticalScrollOffsetDip`)
 and fade content scrolled past their top and bottom edges over `ThemePalette::scrollEdgeFadeDip` (16 DIP; 0 turns the

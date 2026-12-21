@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cmath>
+#include <format>
 #include <memory>
 
 namespace RenderEffectsScript
@@ -352,6 +353,75 @@ template <typename Scene> void StepEdgeOfViewport(Scene& scene, Rng&, size_t ste
 template <typename Scene> [[nodiscard]] ParityScript<Scene> EdgeOfViewportScript()
 {
     return {"render-effects-edge-of-viewport", kFocusedSeeds, 6u, &BuildEdgeOfViewport<Scene>, &StepEdgeOfViewport<Scene>};
+}
+
+// W5.13: a ScrollPanel draws its content under its offset rounded to whole device pixels (ScrollFeelAccess::DrawnScrollOffset).
+// A region frame equals a whole frame while it scrolls between device pixels at 100, 125, 150 and 175%: its content, a nested
+// ScrollPanel's, and overlay content (a PopupLayer's Button, drawn below the viewport by the overlay pass, repainted where the
+// offset moves it: PaintExtentAccess::ScrollMoved). Steps 2 and 3 change the offset without changing the drawn offset.
+inline constexpr std::array<UINT, 4u> kScrollDevicePixelDpis{96u, 120u, 144u, 168u};
+template <typename Scene> void BuildScrollDevicePixels(Scene& scene)
+{
+    std::unique_ptr<DxUi::Panel> root = BeginFocusedScene(scene);
+    auto* scroll                      = root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(40.0f, 40.0f, 360.0f, 300.0f));
+    auto* button = scroll->AddChild<DxUi::Button>(L"Scrolled button");
+    button->SetBounds(D2D1::RectF(60.0f, 80.0f, 220.0f, 112.0f));
+    scroll->AddChild<DxUi::Label>(L"Scrolled label gyp")->SetBounds(D2D1::RectF(60.0f, 130.0f, 300.0f, 154.0f));
+    auto* inner = scroll->AddChild<DxUi::ScrollPanel>();
+    inner->SetBounds(D2D1::RectF(60.0f, 170.0f, 300.0f, 250.0f));
+    inner->AddChild<DxUi::Label>(L"Inner label")->SetBounds(D2D1::RectF(70.0f, 190.0f, 280.0f, 214.0f));
+    inner->AddChild<DxUi::Button>(L"Inner button")->SetBounds(D2D1::RectF(70.0f, 222.0f, 200.0f, 252.0f));
+    inner->SetContentHeight(400.0f);
+    auto* layer = scroll->AddChild<DxUi::PopupLayer>();
+    layer->SetBounds(D2D1::RectF(200.0f, 280.0f, 340.0f, 330.0f));
+    auto* overlay = layer->AddChild<DxUi::Button>(L"Overlay below");
+    overlay->SetBounds(D2D1::RectF(200.0f, 280.0f, 340.0f, 330.0f));
+    scroll->SetContentHeight(900.0f);
+    scene.slots[kFirst]      = scroll;
+    scene.slots[kSecond]     = button;
+    scene.slots[kThird]      = inner;
+    scene.slots[kThird + 1u] = overlay;
+    scene.SetRoot(std::move(root));
+}
+template <typename Scene> void StepScrollDevicePixels(Scene& scene, Rng&, size_t step)
+{
+    auto* scroll  = static_cast<DxUi::ScrollPanel*>(scene.slots[kFirst]);
+    auto* button  = static_cast<DxUi::Button*>(scene.slots[kSecond]);
+    auto* inner   = static_cast<DxUi::ScrollPanel*>(scene.slots[kThird]);
+    auto* overlay = static_cast<DxUi::Button*>(scene.slots[kThird + 1u]);
+    // Four steps a scale: 1, 5, 9 and 13 set it.
+    const UINT dpi    = kScrollDevicePixelDpis[((step - 1u) / 4u) % kScrollDevicePixelDpis.size()];
+    const float scale = static_cast<float>(dpi) / 96.0f;
+    switch ((step - 1u) % 4u)
+    {
+        case 0u:
+            NoteStep("the scale, then a scroll of 10.6 device pixels");
+            scene.SetDpi(dpi);
+            scroll->SetScrollOffset(10.6f / scale);
+            return;
+        case 1u:
+            NoteStep("10.8 and 11.4 device pixels: the drawn offset stays 11");
+            scroll->SetScrollOffset(10.8f / scale);
+            scene.Advance(16u);
+            scroll->SetScrollOffset(11.4f / scale);
+            return;
+        case 2u:
+            NoteStep("the inner panel by 5.5 device pixels, the outer by 37.3, the overlay changes");
+            inner->SetScrollOffset(5.5f / scale);
+            scroll->SetScrollOffset(37.3f / scale);
+            overlay->SetText(std::format(L"Overlay {}", step));
+            return;
+        default:
+            NoteStep("the content changes while scrolled, then a scroll of 61.5 device pixels");
+            button->SetText(std::format(L"Changed {}", step));
+            scroll->SetScrollOffset(61.5f / scale);
+            return;
+    }
+}
+template <typename Scene> [[nodiscard]] ParityScript<Scene> ScrollDevicePixelsScript()
+{
+    return {"render-effects-scroll-device-pixels", kFocusedSeeds, 16u, &BuildScrollDevicePixels<Scene>, &StepScrollDevicePixels<Scene>};
 }
 
 // Review M3: a stated control (a Button) sliding in from off the view, and one whose clip opens from empty. Held while unseen,

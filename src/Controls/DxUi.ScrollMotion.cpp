@@ -607,7 +607,21 @@ ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const ScrollPan
 
 float ScrollFeelAccess::DrawnScrollOffset(const ScrollPanel& panel) noexcept
 {
-    return panel._scrollOffsetDip;
+    return DrawnScrollOffsetAt(panel, panel._scrollOffsetDip);
+}
+
+float ScrollFeelAccess::DrawnScrollOffsetAt(const ScrollPanel& panel, float offsetDip) noexcept
+{
+    // W5.13: the content moves by whole device pixels, so it is drawn under a pure translation of whole pixels (at 125, 150 and
+    // 175% through the paint at device scale, RenderEffectsAccess::PushSample) and every pixel of it moves rigidly. The host's
+    // scale, not the world's: hit testing and anchors have no world, and every reader must find the same offset.
+    const ControlHost* const host = panel.GetHost();
+    if (! host || ! std::isfinite(offsetDip))
+        return offsetDip;
+    const float scale = host->GetPaintScale();
+    if (! (scale > 0.0f) || ! std::isfinite(scale))
+        return offsetDip;
+    return std::round(offsetDip * scale) / scale;
 }
 namespace
 {

@@ -596,10 +596,21 @@ form-presentation pointer, which now lives beside it).
   at positions that are whole pixels only up to float rounding (a few pixels by up to 24 levels in Direct2D alone; in the
   library's controls up to 10 pixels by 1 or 2 levels on a `Checkbox` indicator and 5 by 16 on a `TextField` border), and
   on the window host at 175% with ClearType the colour fringes of text whose device start lies on a quarter pixel, which
-  change at one position in seven of a horizontal move (inherent to Direct2D's ClearType glyph placement). A `ScrollPanel`'s offset is not a render transform:
-  content scrolled by an offset that is not whole DIPs can still draw its text one device pixel off its box at 125 and
-  150% (open), and a translated control there moves its text against its box on the frame it takes a transform (one
-  row down at 125%, one up at 175%, none at 150%, by three device pixels of scroll).
+  change at one position in seven of a horizontal move (inherent to Direct2D's ClearType glyph placement). A `ScrollPanel`
+  draws its content the same way (W5.13, decided 20 December 2026): under its drawn offset, the logical offset rounded to
+  whole device pixels with the host's `GetPaintScale` (at 100% too), pushed as a pure translation, so content scrolled
+  away from 0 is painted at device scale at 125, 150 and 175% and keeps its text's row against its box; at offset 0
+  nothing is pushed and the content is drawn as before, and at 100% and 200% the state is not entered. The drawn offset
+  is the one place that turns the logical offset into a position: the paint, the overlay pass (a `ComboBox` popup, a
+  `PopupLayer`'s content), hit testing and pointer positions, the anchors of popups, context menus and tooltips, the
+  caret and IME rectangles, UI Automation rectangles on both hosts and the paint regions all read it, so content is found
+  where it is drawn. `GetScrollOffset`, `SetOnScrollChanged` and the scroll bar's thumb keep the logical, unrounded offset;
+  a logical change that leaves the drawn offset where it was draws the same content. A nested `ScrollPanel` composes its
+  own drawn offset into the same world, both on whole device pixels; under a scaled or rotated ancestor (or render
+  effect of the panel itself) the state is not entered and the content is drawn under the rounded offset as before.
+  A child of scrolled content follows the rule above for a translated subtree in its own `Paint` and `PaintOverlay`.
+  Measured (WARP, the rigid-move scene scrolled by every whole device pixel from 0 to 130): the content is its unscrolled
+  picture moved, except colour emoji and the rest `kScrollRigidRest` names (Embedded.Tests.CrispGeometry.h).
 - The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is
