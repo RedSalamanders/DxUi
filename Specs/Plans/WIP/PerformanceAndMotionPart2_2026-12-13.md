@@ -2744,6 +2744,53 @@ source file do not run at the same time.
     hosts, what `Reduce` shows for each motion, how the gate is counted, the High Contrast differences laid out
     for the developer, and slices that do not collide. The `PageHost` already has a `Reduce` cross-fade, reached
     only through a test seam. No code until the two rows glides' corrections are on the branch (the same files).
+  - [x] The design (21 December 2026, read only; its main claims checked by the conductor in the code; kept with
+    the conductor's working files):
+    - The 70 lines by what they decide: 4 are the policy itself, 29 a spatial motion (17 in the `Tree`, 5 in the
+      `Grid`), 16 a state fade, 9 a loop, 12 no motion decision (declarations, comments, a debug copy, a test
+      seam, the write from the system setting, the change detection in `SetTheme`). The embedded host reads it
+      nowhere. About 100 more places read it through `HostMotionPolicy`, `MotionLandsAtOnce`,
+      `StateChangeLandsAtOnce` and `ResolvePageTransitionMode`.
+    - The type: public `MotionMode` (`Full`, `Reduce`, `Remove`) and `MotionClass` (`Fade`, `Spatial`, `Loop`);
+      `MotionPolicy` keeps `reducedMotion` first and gains the form reduced motion takes, `Mode()` and
+      `Allows(MotionClass)`. `ShouldAnimate()` answers false under `Reduce`, so a caller not yet moved lands as
+      under `Remove`. Every existing `MotionPolicy{b}` compiles unchanged. A motion's class comes from its token:
+      `spring.micro` and `curve.fade` fade; `spring.spatial`, `curve.page` and `spring.control` are spatial;
+      `curve.loop` and `curve.blink` loop.
+    - What `Reduce` shows: every state fade kept on its own token; the `PageHost` and the `TabControl` page
+      change as a cross-fade (both pictures exist already); everything else spatial lands at once (knobs, thumbs
+      and chevrons, the selected dot and tab, the panels' and the `Expander`'s glides, the two rows glides, the
+      `Tree`'s expand and collapse, smooth scroll); loops rest (sweep, spinner, marquee, placeholder pulse, caret).
+    - The gate: `FX11` gains a `reduce` and a `remove` form. `Remove`: 0 ticks in every window. `Reduce`: a new
+      diagnostics counter of paints that draw at a motion offset or transform reads 0, the motion probe records
+      0 spatial or loop starts, and the ticks are bounded by the longest kept fade plus one. The scan for direct
+      reads extends the motion core's tooling test; at the end two writes stay allowed (the system setting, a
+      test seam). A `Reduce` `PageHost` tile at 0.5 joins the gallery.
+    - Slices: (1) the type, changing no behaviour; (2) the scan, with today's reads allowed as "later"; (3) the
+      reads outside the `Grid` and the `Tree` routed through the policy; (4) pages under `Reduce` and the tile;
+      (5) fades kept under `Reduce`; (6) the `Grid` and the `Tree`; (7) the counter and the gate; (8) the
+      normative texts, the tokens and the guideline.
+    - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
+      - [ ] An application selects `Reduce` through a new field of `ThemePalette` beside `reducedMotion`, not a
+        host setter: seven readers have a theme and no host, four of them public. Example: one line where the
+        application builds its palette; the system's "show animations" still turns reduction on and off.
+      - [ ] `spring.control` lands under `Reduce` (a `Toggle` knob, a `Slider` thumb): it moves across pixels, and
+        the gate's "ticks only for the fade duration" stays literal.
+      - [ ] The `Reduce` page cross-fade lasts `curve.fade`'s 140 ms, as the item says, not `curve.page`'s 250 ms
+        that the test seam uses today.
+      - [ ] A spatial motion with no picture lands at once under `Reduce` (a `Tree` collapse, a `Grid` row move):
+        a cross-fade would need a picture of the view (691,200 bytes for a 480 x 360 view, 4.3 MB for 800 x 600
+        at 150%).
+    - [ ] High Contrast, laid out and NOT decided; nothing of it changes in this item until the developer
+      chooses. Today the focus ring and tint land, the popup and menu row highlights and the `Grid` and `Tree`
+      selection looks land, while the `Grid` and `Tree` row hover, the `MenuBar` item, the buttons' hover and
+      press, the `ComboBox` hover and open, the `TagPicker` frame and the scrollbars' hot colour fade. Two
+      coherent rules: every colour fade lands there (the reason written in the `Grid` and the `Tree`: no colour
+      between two system colours), or only focus lands (the design system's sentence as written), which makes
+      the selection and popup highlights fade there.
+    - The design did not read: the compositor layers files, where the `TabControl` reorder glide and the
+      overscroll are painted (the counter's places there are suspected), the tokens file, and whether an
+      application outside this repository builds `ThemePalette` or `MotionPolicy` with designated initialisers.
 
 - [ ] **W5.15 `Expander` control.**
   - **Moved whole from part 1.**
