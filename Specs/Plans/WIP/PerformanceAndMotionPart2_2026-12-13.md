@@ -398,10 +398,14 @@ source file do not run at the same time.
           (76,800 pixels), the cost listed above.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement); the frozen pictures in the gallery.
-      - [ ] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
-        row to row under `spring.micro`, as the `Tree`'s row hover: not started by the worker of the open
-        look, whose budget was spent. A second worker is on it since 21 December 2026. The popup opening
-        and closing with motion is not in it: it needs the host files.
+      - [x] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
+        row to row under `spring.micro`, as the `Tree`'s row hover, on this branch since 21 December
+        2026 (`afb06c685`), on the default material only. Not started by the worker of the open look,
+        whose budget was spent; built by a second worker. Up to four rows fade at once, in the box's
+        motion block; beyond four, the fade nearest its landing lands. The highlight lands at once under
+        reduced motion, in High Contrast, in rainbow mode, under Mica, MicaAlt and Acrylic, on a list not
+        painted yet since it opened, and when the list closes, is scrolled by a drag or changes its
+        items. The popup opening and closing with motion is not in it: it needs the host files.
         - The worker stopped, as asked, with the fade written and its tests passing in Debug, on this
           cost (its figures, not the conductor's: a 640x480 view, a list of 24 items, Debug). Today a
           highlight change from one row to the next repaints the whole view once (307,200 pixels). With
@@ -414,6 +418,37 @@ source file do not run at the same time.
           frames bounded by the popup and its shadow's reach (asserted); under Mica and Acrylic the
           highlight lands at once, as today, under one named condition; no host file is touched. The
           worker finishes on these choices.
+        - [x] Built on these choices (the worker's Debug runs on the embedded host; its kept logs read
+          by the conductor). From one row to the next the change repaints 77,559 pixels, then 15
+          frames at 60 Hz repaint at most 77,559 each, asserted against the popup with its shadow's
+          reach (77,810), 1,163,385 in all and no whole frame. The first fade creates one Direct2D
+          brush, the in-between colour's; a second fade creates none (asserted). Under Mica, MicaAlt
+          and Acrylic a change fades no row, asks no frame and repaints the whole view once, as before
+          this work. The condition reads the material the theme names (High Contrast and a theme with
+          no backdrop are Solid); a paint whose blur cannot be made shows the Solid look for that
+          paint, and the highlight still lands then. A Down key held over 20 rows, one key every other
+          frame: at most four rows fade, 52 frames, 20 of them whole (a selection change repaints the
+          box, as before). `sizeof(ComboBox)` is 1,168 bytes before and after. No host file; the only
+          public additions are two diagnostics accessors for the tests
+          (`DebugGetFadingPopupHighlightCount`, `DebugGetPopupHighlightProgress`).
+        - [x] The worker's runs, in Debug only: the catalog (77 rows on its base, 223 runs, none
+          failed; three new rows: in, out, and High Contrast with no fade); the suites `ComboBox` and
+          `Animation` whole on the final code; `NewControls`, `Rendering`, `Accessibility` and
+          `Embedded` whole one build before its last two corrections; the tests that assert a
+          highlight at once, by name. Checked by the conductor: the library change, read; the figures
+          in the kept logs (for Mica and MicaAlt the worker's report gave an earlier build's); the
+          quick checks on the merged tip.
+        - [ ] Not done: Release and the sanitizer, which the worker did not run (its budget); the
+          conductor's own build and runs (the next round); the frozen pictures in the gallery.
+        - [ ] Open: a change that lands (reduced motion, High Contrast, a blurred material) repaints
+          the whole view, as before this work, where a change that fades repaints the popup alone. The
+          worker's narrower repaint for a landing made
+          `TestAttachedComboBoxPopupMouseLeaveRestoresKeyboardHighlightedItem` fail (a popup never
+          painted; the cause was not found) and was taken back.
+        - Landings: one for each row moved under the motion core's rule (reduced motion, hidden,
+          disabled, before the first paint), one for the change under the popup's own rule (High
+          Contrast, rainbow mode, a blurred material, a list not painted yet), as the catalog asks of
+          a row that never starts.
         - [ ] To put to the developer: the highlight not fading under Mica and Acrylic (the other way
           is the fade everywhere, at the cost above).
         - [ ] Open, not assigned: frames of the size of the two rows (about 11,500 pixels against
