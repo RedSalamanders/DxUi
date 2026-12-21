@@ -13498,7 +13498,13 @@ void RunGridFadeFramesAreDeclaredRepaints(bool selection)
     host.SetFocusControl(fixture.grid, false);
     fixture.Attach();
     static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
-    const auto releaseClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    // The test clock owns the wakes: a wake at the dispatcher's real time while a publication is pumped would land the fade at once.
+    host.DebugSetAnimationClockOwnsWakesForTest(true);
+    const auto releaseClock = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetAnimationClockOwnsWakesForTest(false);
+    });
     const auto paint        = [&]
     {
         DxUi::WindowHostBitmapCapture capture;
@@ -13572,7 +13578,8 @@ void RunGridFadeFramesAreDeclaredRepaints(bool selection)
                              built,
                              delta.incrementalPublications,
                              delta.undeclaredInvalidations);
-    Require(frames > 1u, std::format("the {} fade has frames of its own ({})", kind, frames).c_str());
+    // A spring.micro fade at 16 ms steps takes 14 frames; fewer than 10 means it landed early and was not measured whole.
+    Require(frames >= 10u && frames < 200u, std::format("the {} fade is measured whole ({} frames)", kind, frames).c_str());
     Require(delta.undeclaredInvalidations == 0u && built == 0u,
             std::format("a {} fade frame is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
                         kind,
