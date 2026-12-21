@@ -358,18 +358,34 @@ source file do not run at the same time.
         - Checked by the conductor: the library change, read whole; the worker's kept logs (the three
           catalog logs, the 24 failures and the failing new test on its base); format, documentation, plan
           anchors, motion core, changelog and retained cache registry on the merged tip.
-        - [ ] A cost to correct: while the popup is open, each frame of the open look repaints the WHOLE
-          view (76,800 pixels of the test's 320 by 240 view, about 10 frames per opening), because an open
-          popup makes the box's painted reach unbounded (`W4.10`) and the motion invalidates the box as a
-          whole. A hover or a focus frame repaints the box alone (7,828 pixels), but not while the popup is
-          open. Before this change an opening repainted once. To correct with the popup work, which holds
-          the same file: the motion's frames invalidate the field's rectangle only. A worker is on it
-          since 20 December 2026, with the narrowing below and the Alt gap of the `ComboBox`.
-        - [ ] Two widenings of the catalog for the open rows, accepted for now: the first frame after the
+        - [x] A cost, corrected on this branch on 21 December 2026 (`88c1a6a2f`, built by a worker on 20
+          December): while the popup is open, each frame of the open look repainted the WHOLE view
+          (76,800 pixels of the test's 320 by 240 view, about 10 frames per opening), because an open
+          popup makes the box's painted reach unbounded (`W4.10`) and the motion invalidated the box as a
+          whole. A frame of the motion now invalidates the field's rectangle, the popup open or not: one
+          rectangle of 33,558 pixels with the popup open, never the whole view (asserted, with a bound of
+          37,696); 7,828 pixels for a hover or a focus frame, as before.
+          - Not "the field alone" with the popup open: the popup's blurred pane reads the pixels under
+            it, the field's lower edge among them, so the region grows to cover the popup. Written in the
+            test's bound and in the specification.
+          - The test of the frame schedule that held the old figure was seen failing first on the
+            worker's base (its kept log).
+          - The worker's runs: the suites `ComboBox`, `NewControls`, `Animation`, `Accessibility` and
+            `Embedded` whole in Debug, `Rendering` whole in Debug at its second run, and `ComboBox`,
+            `Animation` and `Rendering` whole in Release; the catalog in Debug and in Release. Not run by
+            it, a reboot having stopped it: `Embedded` in Release and the sanitizer.
+          - `TestAttachedComboBoxPopupHoverDoesNotRepaintWhenHoveredItemStaysTheSame` (suite
+            `Rendering`) failed once in the worker's first Debug run, while its Release and sanitizer
+            builds ran, then passed alone and in the suite run again. Read as the load, not shown.
+          - Checked by the conductor: the library change, read whole; the worker's kept logs; the quick
+            checks on the merged tip. Not built by the conductor yet: its round is running.
+        - [x] Two widenings of the catalog for the open rows. The first stays: the first frame after the
           change is left out of the allocation clause (it is the popup's own first paint, which builds its
-          surface), and the frozen ends may differ from the pictures by up to 4,022 pixels (the popup's;
-          the logs show 4,016 differing, all inside the popup). The second is a count, not a place: to
-          narrow to the popup's rectangle with the popup work.
+          surface). The second was a count (the frozen ends could differ from the pictures by up to 4,022
+          pixels anywhere) and is now a place (`88c1a6a2f`): the frozen ends may differ inside the popup's
+          rectangle alone, and nowhere else by one pixel. Shown by the worker with a field border made
+          wrong on purpose at the frozen end: 334 pixels that the count accepted, and that the rectangle
+          refuses in every theme (its two kept logs).
         - [x] The conductor's own build and runs (`b9db5bf5d`, 20 December 2026): the suites `ComboBox`,
           `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release, `NewControls` in
           Debug. A later frame of the hover or of the focus motion repaints 7,828 pixels in one
@@ -378,10 +394,10 @@ source file do not run at the same time.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement); the frozen pictures in the gallery.
       - [ ] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
-        row to row under `spring.micro`, as the `Tree`'s row hover: the same worker, as a second commit if
-        its budget allows. It stops and reports if a fading row needs the popup's whole surface made again
-        at each frame. The popup opening and closing with motion is not in it: it needs the host files,
-        which other workers hold.
+        row to row under `spring.micro`, as the `Tree`'s row hover: NOT started, the worker's budget being
+        spent after the open look. A next worker takes it, and stops and reports if a fading row needs
+        the popup's whole surface made again at each frame. The popup opening and closing with motion is
+        not in it: it needs the host files, which other workers hold.
       - [ ] The `TagPicker` frame: not started. It still snaps and shows no wrong in-between picture, since
         its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
         about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
@@ -2223,10 +2239,21 @@ source file do not run at the same time.
         `NewControls`, `Control`, `Accessibility` and `Animation` pass whole in Debug and in Release, and
         `WindowHost` whole in Release. In both builds the test reports no key handled with Alt held for each
         of the five controls, no callback, and the `Checkbox` still indeterminate.
-      - [ ] The same gap read at one place each: a non-editable `ComboBox` opens its list at Space and Enter
-        with no look at Alt (given on 20 December 2026 to the worker that corrects the `ComboBox`'s open
-        look), and the `MenuBar` activates at Space and Enter (its keys belong to the menu suites, which
-        take the focus: not assigned).
+      - [x] The same gap in a non-editable `ComboBox`, which opened its list at Space and Enter with no look
+        at Alt: corrected with the open look (`88c1a6a2f`). Its test was seen failing first on the
+        worker's base (Alt+Space and Alt+Enter each opened the list) and passes; the rule and the changelog
+        fragment name the `ComboBox`.
+      - [ ] The same gap in the `MenuBar`, which activates at Space and Enter (its keys belong to the menu
+        suites, which take the focus: not assigned).
+      - [ ] Found by the conductor on 21 December 2026, read in the code and not run: Alt+F4 does not reach
+        the system while a `ComboBox` with items or a `Button` with a drop-down has the focus. Both open
+        their list at F4 whatever the modifiers (`ComboBox::OnKeyDown`, `Button::OnKeyDown`), the window
+        host sends a system key press to the focused control first, and a handled press is not passed on:
+        the list opens and the window stays. The correction of the Alt keys above kept "F4" as a drop-down
+        key without asking for Alt up: the conductor's oversight. To correct: F4 opens the list only while
+        Alt is not held (Alt+Down and Alt+Up stay), with a test through the window host that fails first,
+        and the sentence of the rule corrected. Waits for `src/Controls/DxUi.Controls.cpp`, which the
+        `ScrollPanel`'s worker holds.
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
