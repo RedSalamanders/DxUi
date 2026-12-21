@@ -924,21 +924,43 @@ source file do not run at the same time.
         - [x] Independent review of both rows glides (21 December 2026, read only, on `8bf3a044a`; its main
           findings checked by the conductor in the code). Its verdict: neither glide is safe to ship as
           it is. For the `Tree`:
-          - [ ] The question above is a real fault. On an embedded host a repaint request calls the
+          - [x] The question above is a real fault. On an embedded host a repaint request calls the
             application at once (`EmbeddedHost::RequestPreparation`), held back only while the view is
             hidden, empty, detaching, preparing, already asked or inside an input call: not inside
             `AdvanceAnimation`, `SetVisible`, `SetEnabled`, `SetModel`, `NotifyDataChanged` or
             `ResetInteractionState`. The six callers named above then read the `Tree` with no lifetime
             check, where the rest of the library takes a lifetime token and checks it. The way out:
             each of them is followed by a whole repaint anyway, so the landing asks for none there.
-          - [ ] The drop's mark works only inside the delegate's call: the drop's own repaint paints
+          - [x] The drop's mark works only inside the delegate's call: the drop's own repaint paints
             before a change published later, and that paint drops the mark; a delegate that publishes
             its change as two notifications glides nothing (the second lands the first); another
             change published in the call before the drop's own takes the mark. The specification's
             "in the callback or later" says more than the code does.
-          - [ ] Suspected: a second drop starts from a stale record when the glide's frames are region
+          - [x] Suspected: a second drop starts from a stale record when the glide's frames are region
             paints (only whole paints of a drag record), as the `Grid`'s does (below).
-          - [ ] A worker has these three since the same day, each with its test first.
+          - [x] Corrected by a worker on 21 December 2026, on this branch the same day (`45f6e81e3`), each with
+            its test first; the conductor read the change and the logs:
+            - The landing asks for a repaint only where its caller asks for it: the expand or collapse, which
+              checks the `Tree`'s lifetime right after. The five others are followed by a whole repaint under
+              their own check. A test has the application destroy the `Tree` inside the repaint request for
+              eight causes. Before, under the sanitizer: use after free for six of them (the hide and the
+              glide's own frame were already safe); after: 0 reports.
+            - A further notification before the `Tree`'s next paint joins the pending change: a delegate that
+              publishes its move as two notifications glides (6 rows glide where 0 did). A change published
+              after the drop's paint is drawn at once, as before: the texts now say "inside the delegate's
+              call, before the `Tree`'s next paint".
+            - The suspicion is a real fault: a drag's frames become region paints once the press's selection
+              look has settled, and record nothing. Before: 5 of 8 rows jumped at a second drop, by up to 5
+              DIP; after: 0. The record now holds the rows at rest, and the drop adds the offset each row is
+              drawn at. No model call added; 38 glide frames still allocate nothing in Release.
+            - One more fault, found by the worker: a second drag pressed, moved and released between two
+              frames during a glide used the FIRST drag's record (3 rows drawn off their places). A record
+              now serves its own drag alone: such a drop is drawn at once.
+            - The worker's runs, in its logs: the thirteen tests in Debug, in Release and under the sanitizer;
+              the suites `Tree` and `Accessibility` in Debug. The conductor's quick checks pass.
+            - [ ] Not done: the conductor's own build and runs (the next round). Not tested: another change
+              that takes the mark inside the call before the drop's own (by reading, the drop now joins it
+              and glides); the paint that starts a glide dropping a remaining mark (by reading).
         - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
           (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
           glide (not tested); a look on screen at rows that cross.
@@ -1315,20 +1337,20 @@ source file do not run at the same time.
         - [x] Independent review of both rows glides (21 December 2026, read only, on `8bf3a044a`; its main
           findings checked by the conductor in the code; the report is kept with the conductor's
           working files). Its verdict: neither glide is safe to ship as it is. For the `Grid`:
-          - [ ] The callers of a landing (`OnHidden`, `NotifyDataChanged`, `SetModel`,
+          - [x] The callers of a landing (`OnHidden`, `NotifyDataChanged`, `SetModel`,
             `OnEnabledChanged`, `OnCaptureLost`, `OnMouseLeave`, a group toggle) go on using the `Grid`
             after the landing's repaint request, which on an embedded host calls the application at
             once; the application may drop the `Grid` there (`grid->SetVisible(false)` during a glide:
             the block is reset after the request). The frame and landing functions themselves and the
             tick are right. The way out: these callers are followed by a whole repaint anyway, so the
             landing asks for none there, and a hidden `Grid` only releases the block.
-          - [ ] A second change starts from a stale "before" when the glide's frames are region paints
+          - [x] A second change starts from a stale "before" when the glide's frames are region paints
             (a `Grid` with a header that fills less than half of its window): only whole paints record,
             and the paint that starts a glide records each row at its place before the change. At the
             next change every row jumps back to its place before the first one and glides from there.
             The tests run a `Grid` whose frames are whole paints, so they pass. The specification's
             "a second change under a glide starts every row from where it is drawn" is false there.
-          - [ ] A class derived from `Grid` makes an undeclared invalidation at each glide frame (by
+          - [x] A class derived from `Grid` makes an undeclared invalidation at each glide frame (by
             design: its paint may draw what UI Automation reads); the documentation does not say what
             that costs with a client listening.
           - Suspected, no trigger found: a glide that lands inside a region paint asks for no repaint.
@@ -1336,7 +1358,28 @@ source file do not run at the same time.
             (they record, start and land nothing), no allocation in a frame (read), the block released
             when hidden, at a host change and at rest, the setter switched during a glide. Its tests
             do not depend on real time.
-          - [ ] A worker has the first three since the same day, each with its test first.
+          - [x] Corrected by a worker on 21 December 2026, on this branch the same day (`4aed6303a`), each with
+            its test first; the conductor read the change and the logs:
+            - A landing asks for no repaint at all: every caller is followed by a whole repaint (the table of
+              callers is in the worker's report), and a hidden `Grid` only releases the block. A test has the
+              application destroy the `Grid` inside the repaint request for nine causes. Before, under the
+              sanitizer: use after free at the first cause (the hide), where the run stops, so the eight
+              others are faults on the base by reading only; after: 0 reports in the nine. A second pass of
+              the test checks that the whole `Grid` is repainted at the next frame for eight causes.
+            - The record holds the rows at rest, and the paint that starts a glide adds the offsets of the
+              glide in flight before it lands. On a `Grid` 220 DIP tall in a 640 x 480 view, whose glide
+              frames are region paints (asserted): 5 of 7 rows jumped at a second change before, during the
+              first glide and after it landed; 0 after. No model call added; 39 glide frames still allocate
+              nothing in Release, 100 cells and 25 ids a frame as before.
+            - The specification, the controls guide and the fragment say what a class derived from `Grid`
+              costs with a client listening.
+            - The landing inside a region paint: read again, no trigger found (a glide lands in a region
+              paint when its geometry differs, and the geometry's own change repaints the whole control; the
+              worker did not trace every scroll and column setter).
+            - The worker's runs, in its logs: the thirteen tests in Debug, in Release and under the sanitizer;
+              the suites `Grid` and `Accessibility` in Debug. The conductor's quick checks pass.
+            - [ ] Not done: the conductor's own build and runs (the next round). Not tested: the early returns
+              of a group toggle after the landing (read as repainted by whatever changed the `Grid`).
           - [ ] The same shape in part 1's code, on `main` too: the panels' `LandLayoutGlide` asks for its
             frame and then writes the glide and may release it (`src/Controls/DxUi.PanelLayoutGlide.cpp`
             near line 514), and its callers go on. Not assigned yet; after the two workers.
