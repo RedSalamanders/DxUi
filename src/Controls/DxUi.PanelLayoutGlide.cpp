@@ -1,9 +1,11 @@
 #include "DxUi.PanelLayoutGlide.h"
 
 #include "DxUi.AnimatedAssignment.h"
+#include "Support/Diagnostics.h"
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <new>
 
@@ -196,6 +198,18 @@ void AddPicturePlaces(ControlHost& host, const Panel& panel, const D2D1_RECT_F& 
             PaintExtentAccess::AddDip(host, rect);
     }
 }
+
+// Whether `panel` is one that glides and its setter is off: it stores its value before it lands the glide.
+[[nodiscard]] bool TransitionTurnedOff(const Panel& panel) noexcept
+{
+    if (const auto* const stack = dynamic_cast<const StackPanel*>(&panel))
+        return ! stack->IsLayoutTransitionEnabled();
+    if (const auto* const flex = dynamic_cast<const FlexPanel*>(&panel))
+        return ! flex->IsLayoutTransitionEnabled();
+    if (const auto* const form = dynamic_cast<const FormPanel*>(&panel))
+        return ! form->IsLayoutTransitionEnabled();
+    return false;
+}
 } // namespace
 
 bool PaintExtentAccess::LayoutGlideShows(const Panel& panel, const Control& child) noexcept
@@ -251,6 +265,10 @@ void PaintExtentAccess::CaptureRemovedChild(Panel& panel, const Control& child) 
     if (! entry || ! dc || ! Extent(*host, child, covered) || ! (covered.right > covered.left && covered.bottom > covered.top))
         return;
     const uint64_t sourceId = entry->id;
+    // The pictures share one context, which this picture remakes when the device is another one (lost, recreated or replaced): the
+    // pictures of the device before cannot be drawn on it, and go first.
+    if (! SameDevice(*dc, glide->pictureContext))
+        static_cast<void>(DropPictures(*glide, [](const LayoutGlide::Picture&) noexcept { return true; }));
     // As it is drawn on screen now: its glide sample at the frame on screen.
     RenderEffectsAccess::Sample drawn{};
     const bool glides = PaintedLayoutGlide(*host, panel) && glide->Visual(*host, child, glide->shownUs, drawn);
@@ -300,8 +318,11 @@ void PaintExtentAccess::CaptureRemovedChild(Panel& panel, const Control& child) 
     }
     catch (const std::bad_alloc&)
     {
-        if (glide->pictures.empty())
-            glide->pictureContext.reset(); // no picture: the child disappears at once
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
     }
 }
 
@@ -490,9 +511,13 @@ void PaintExtentAccess::CommitLayoutGlide(Panel& panel, bool completed) noexcept
         return;
     AddDrawnPlaces(*host, panel, *glide, glide->shownUs, [&panel](const LayoutGlide::Entry& entry) noexcept { return LayoutGlideShows(panel, *entry.child); });
     AddPicturePlaces(*host, panel, panel._bounds, *glide, glide->shownUs);
-    host->RequestRegionFrame();
-    // Last: the request can run the application's code (an embedded host's invalidation callback).
     const uint64_t settleTickMs = (glide->recorder.SettleUs() + 999u) / 1'000u;
+    // Last: each request can run the application's code (an embedded host's invalidation callback), which may destroy the panel
+    // or move it to another host.
+    const std::weak_ptr<int> lifetime = panel._lifetimeToken;
+    host->RequestRegionFrame();
+    if (lifetime.expired() || panel._host != host)
+        return;
     MotionScheduleAccess::Request(*host, panel, (std::max)(settleTickMs, host->GetAnimationTickMs()));
 }
 
@@ -501,9 +526,11 @@ void PaintExtentAccess::LandLayoutGlide(Panel& panel, bool release) noexcept
     LayoutGlide* const glide = panel._sideState ? panel._sideState->layoutGlide.get() : nullptr;
     if (! glide)
         return;
-    if (! glide->recorder.IsAtRest())
+    ControlHost* const host = panel._host;
+    const bool moving       = ! glide->recorder.IsAtRest();
+    if (moving)
     {
-        if (ControlHost* const host = panel._host)
+        if (host)
         {
             AddDrawnPlaces(
                 *host, panel, *glide, glide->shownUs, [&panel](const LayoutGlide::Entry& entry) noexcept { return LayoutGlideShows(panel, *entry.child); });
@@ -511,7 +538,6 @@ void PaintExtentAccess::LandLayoutGlide(Panel& panel, bool release) noexcept
             glide->recorder.Land();
             AddDrawnPlaces(
                 *host, panel, *glide, glide->shownUs, [&panel](const LayoutGlide::Entry& entry) noexcept { return LayoutGlideShows(panel, *entry.child); });
-            host->RequestRegionFrame();
         }
         glide->recorder.Land();
         ExtentChanged(panel);
@@ -520,6 +546,11 @@ void PaintExtentAccess::LandLayoutGlide(Panel& panel, bool release) noexcept
     static_cast<void>(DropPictures(*glide, [](const LayoutGlide::Picture&) noexcept { return true; }));
     if (release)
         panel._sideState->layoutGlide.reset();
+    // The callers go on with the panel, and a request can run the application's code, which may destroy it: the landing asks for
+    // no frame where its cause asks for one itself afterwards (hidden, resized, another host, another DPI). The setter turned
+    // off is the cause that repaints nothing: its request is the last thing done here, and Assign checks the panel after it.
+    if (moving && host && TransitionTurnedOff(panel))
+        host->RequestRegionFrame();
 }
 
 void PaintExtentAccess::LandLayoutGlideIfResized(Panel& panel) noexcept
@@ -559,7 +590,7 @@ bool PaintExtentAccess::TickLayoutGlide(Panel& panel, ControlHost& host, uint64_
     AddPicturePlaces(host, panel, panel._bounds, *glide, glide->shownUs);
     if (! glide->pictures.empty())
         if (ID2D1DeviceContext* const dc = host.GetDeviceContext(); ! dc || ! SameDevice(*dc, glide->pictureContext))
-            static_cast<void>(DropPictures(*glide, [](const LayoutGlide::Picture& picture) noexcept { return ! picture.pending; }));
+            static_cast<void>(DropPictures(*glide, [](const LayoutGlide::Picture&) noexcept { return true; })); // one not yet recorded too
     bool again     = glide->recorder.Advance(nowUs, GlidePolicy(host));
     glide->shownUs = nowUs;
     // Lands once every child is drawn at its layout and none moves fast enough to leave it within a frame (as the Tree lands

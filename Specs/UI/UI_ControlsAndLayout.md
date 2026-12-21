@@ -1041,7 +1041,10 @@ its layout at once, once no child is drawn away from its layout by a device pixe
 Nothing glides at the first layout, when the panel's own size, the DPI, the flow direction or the density changed since
 the last pass, under reduced motion, while the panel is hidden, or outside a host; a glide in flight lands at a
 layout change that does not animate, when the panel is hidden, leaves or changes its host, at a DPI change, when its own
-size changes, under reduced motion and when the setter turns it off (which also frees the block). A child that a
+size changes, under reduced motion and when the setter turns it off (which also frees the block). A landing adds the
+drawn places to the repaint and asks for no frame, since its cause asks for one after it; only the setter, whose change
+repaints nothing, asks for the frame, last. So an application that destroys the panel inside the glide's own request (an
+embedded host's `requestPreparation`), at a landing or at the pass that starts a glide, leaves nothing of it in use. A child that a
 compositor layer draws is drawn by its layer at its layout. The block holds a fixed part and two entry buffers of 40
 bytes per child, and the recorder its items' buffers: 1,752 bytes for 3 children, 4,552 for 10 and 40,456 for 100. A
 change of the same size allocates nothing and no frame allocates. A panel adopts it by calling `BeginLayoutGlide` before its pass and `CommitLayoutGlide` after it.
@@ -1069,7 +1072,8 @@ not under a translation, or when the picture would take the panel's pictures pas
 per panel, `kPageSnapshotBudgetBytes`; a picture's bytes are its device pixels times 4). A pass made for another size,
 DPI, flow direction or density drops the pictures (the change lands). A picture is released when its fade ends, when
 the glide lands for any cause above (hidden, another host, a DPI change, its own size, reduced motion, the setter
-turned off) and at the next frame after the host's device changes; the context goes with the last picture. A removal
+turned off) and at the next frame after the host's device changes, or at a removal before it: a picture of one device
+is never held beside one of another. The context goes with the last picture. A removal
 allocates the picture's bitmap, the context when none is held, and the picture list's growth past its capacity;
 no frame of the fade allocates and no frame is asked after it. `ClearChildren` is not a removal of this kind: its
 children go at once.

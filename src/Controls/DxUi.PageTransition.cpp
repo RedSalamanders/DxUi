@@ -1199,6 +1199,10 @@ void FindUnseenPictures(Control& control, std::vector<UnseenPicture>& found)
     for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
         if (Control* const child = control.GetLogicalChild(index))
             FindUnseenPictures(*child, found);
+    // The content of a collapsed Expander is no logical child, and it is painted until the collapse lands.
+    if (auto* const expander = dynamic_cast<Expander*>(&control); expander && ! expander->IsExpanded())
+        if (Control* const content = expander->GetContent(); content && content->IsVisible())
+            FindUnseenPictures(*content, found);
 }
 } // namespace
 

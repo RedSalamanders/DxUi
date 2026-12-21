@@ -53,13 +53,16 @@ struct StackView
         bool horizontal = false;
     };
 
-    explicit StackView(GraphicsFixture& device, bool glide, float viewDpi = 96.0f, bool reducedMotion = false, Scene scene = {}) : gpu(device), dpi(viewDpi)
+    explicit StackView(
+        GraphicsFixture& device, bool glide, float viewDpi = 96.0f, bool reducedMotion = false, Scene scene = {}, DxUi::EmbeddedCallbacks callbacks = {})
+        : gpu(device),
+          dpi(viewDpi)
     {
         width  = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
         height = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.5 B1 graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.5 B1 attach");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "W5.5 B1 attach");
         SetReducedMotion(reducedMotion);
         auto root = std::make_unique<DxUi::Panel>();
         if (scene.backdrop)
@@ -1015,13 +1018,13 @@ struct Rig
     UINT height      = 0u;
     std::vector<DxUi::Control*> children;
 
-    explicit Rig(GraphicsFixture& device, float viewDpi, bool reducedMotion) : gpu(device), dpi(viewDpi)
+    explicit Rig(GraphicsFixture& device, float viewDpi, bool reducedMotion, DxUi::EmbeddedCallbacks callbacks = {}) : gpu(device), dpi(viewDpi)
     {
         width  = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
         height = static_cast<UINT>(std::lround(320.0f * dpi / 96.0f));
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.5 B2 graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.5 B2 attach");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "W5.5 B2 attach");
         SetReducedMotion(reducedMotion);
     }
     Rig(const Rig&)            = delete;
@@ -1114,8 +1117,14 @@ struct FlexRig : Rig
 {
     DxUi::FlexPanel* flex = nullptr;
 
-    FlexRig(GraphicsFixture& device, bool glide, float panelRightDip = 220.0f, float viewDpi = 96.0f, bool reducedMotion = false, bool wrap = false)
-        : Rig(device, viewDpi, reducedMotion)
+    FlexRig(GraphicsFixture& device,
+            bool glide,
+            float panelRightDip               = 220.0f,
+            float viewDpi                     = 96.0f,
+            bool reducedMotion                = false,
+            bool wrap                         = false,
+            DxUi::EmbeddedCallbacks callbacks = {})
+        : Rig(device, viewDpi, reducedMotion, callbacks)
     {
         auto root = std::make_unique<DxUi::Panel>();
         flex      = root->AddChild<DxUi::FlexPanel>();
@@ -1334,8 +1343,14 @@ struct FormRig : Rig
 {
     DxUi::FormPanel* form = nullptr;
 
-    FormRig(GraphicsFixture& device, bool glide, size_t columns = 1u, size_t fieldCount = 3u, float viewDpi = 96.0f, bool reducedMotion = false)
-        : Rig(device, viewDpi, reducedMotion)
+    FormRig(GraphicsFixture& device,
+            bool glide,
+            size_t columns                    = 1u,
+            size_t fieldCount                 = 3u,
+            float viewDpi                     = 96.0f,
+            bool reducedMotion                = false,
+            DxUi::EmbeddedCallbacks callbacks = {})
+        : Rig(device, viewDpi, reducedMotion, callbacks)
     {
         auto root = std::make_unique<DxUi::Panel>();
         form      = root->AddChild<DxUi::FormPanel>();
@@ -2034,6 +2049,275 @@ inline void TestStackRemovedChildPaintTakingFocusIsKept(GraphicsFixture& gpu)
     host.SetFocusControl(nullptr); // before `taken` goes, so that the focus never names a destroyed control when the guard is missing
 }
 
+// ---- 32. Two removals around a device change --------------------------------------------------------------------------------
+// The panel's pictures share one device context. The red child is removed, the view's device is replaced (the pictures of the old
+// device cannot be drawn on the new one), and the green child is removed before the red one's picture was dropped: with no tick
+// between, or with a tick while the red picture waits for its layout pass. Every frame succeeds, and only the green picture is held.
+inline void TestStackRemovedChildrenAcrossADeviceChange(GraphicsFixture& gpu)
+{
+    enum class Order : uint8_t
+    {
+        Recorded,          // the red picture fades when the device is replaced
+        Waiting,           // it was made, and no layout pass recorded it yet
+        WaitingWithAGlide, // the same while the other children glide, and a tick comes after the device change
+    };
+    std::vector<std::string> failures;
+    uint64_t green = 0u; // the green picture alone
+    {
+        StackView view(gpu, true);
+        TakeOut(*view.stack, view.children[1]).reset();
+        green = PictureBytes(*view.stack);
+    }
+    for (const Order order : {Order::Recorded, Order::Waiting, Order::WaitingWithAGlide})
+    {
+        const char* const what = order == Order::Recorded ? "recorded" : order == Order::Waiting ? "waiting" : "waiting, a tick between";
+        StackView view(gpu, true);
+        if (order == Order::WaitingWithAGlide)
+        {
+            view.Grow(60.0f);
+            view.Frame();
+            view.Advance(16u);
+        }
+        TakeOut(*view.stack, view.children[0]).reset();
+        const uint64_t red = PictureBytes(*view.stack);
+        if (order == Order::Recorded)
+        {
+            view.stack->ApplyLayout();
+            view.Frame();
+            view.Advance(16u);
+        }
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(view.gpu.device.get(), graphics), "W5.5 test 32 graphics");
+        Hr(view.view.ReplaceDevice(std::move(graphics)), "W5.5 test 32 replace device");
+        const auto prepare = [&view]() { return view.view.Prepare(view.width, view.height, view.dpi); };
+        size_t frames      = 1u;
+        size_t failed      = 0u;
+        HRESULT first      = S_OK;
+        const auto note    = [&](HRESULT hr)
+        {
+            ++frames;
+            if (hr == S_OK)
+                return;
+            ++failed;
+            if (first == S_OK)
+                first = hr;
+        };
+        uint64_t afterTick = red;
+        if (order == Order::WaitingWithAGlide)
+        {
+            view.clockMs += 16u;
+            static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            afterTick = PictureBytes(*view.stack);
+        }
+        note(prepare());
+        TakeOut(*view.stack, view.children[1]).reset();
+        const uint64_t both = PictureBytes(*view.stack);
+        view.stack->ApplyLayout();
+        note(prepare());
+        const uint64_t held = PictureBytes(*view.stack);
+        for (int step = 0; step < 60 && (view.TickRequested() || PictureBytes(*view.stack) != 0u); ++step)
+        {
+            view.clockMs += 16u;
+            if (view.TickRequested())
+                static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            note(prepare());
+        }
+        const uint64_t rest = PictureBytes(*view.stack);
+        std::cout << "W5.5 test 32 (" << what << "): the red picture " << red << " bytes, " << afterTick
+                  << " before the frame on the new device; the green child "
+                  << "removed: " << both << " bytes held, " << held << " after its frame, " << rest << " at rest; " << failed << " of " << frames
+                  << " frames failed, the first with " << std::format("{:#x}", static_cast<unsigned long>(first)) << "\n";
+        if (red == 0u || green == 0u || failed != 0u || both != green || held != green || rest != 0u)
+            failures.push_back(std::format("{}: the pictures of two devices are held together, or a frame failed", what));
+        if (order == Order::WaitingWithAGlide && afterTick != 0u)
+            failures.push_back(std::format("{}: the tick keeps the old device's picture", what));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 test 32: " << failure << '\n';
+    Check(failures.empty(), "W5.5 test 32: a picture of the device before is dropped before one of the new device is made");
+}
+
+// ---- 33. The application retires the panel inside a repaint request of its glide -----------------------------------------------
+// An embedded host calls the application's requestPreparation at once from a direct call, and the application may destroy the
+// panel there. Each cause that lands a glide (and the pass that starts one, and a glide frame) runs with such an application,
+// for every panel that glides; the view then goes on. What it proves is seen under the sanitizer: no use after free.
+struct PanelDropper
+{
+    DxUi::Panel* parent = nullptr;
+    size_t slot         = 0u;
+    bool armed          = false;
+    bool called         = false;
+    bool dropped        = false;
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<PanelDropper*>(context);
+        if (! self.armed || ! self.parent)
+            return;
+        self.armed   = false;
+        self.called  = true;
+        self.dropped = self.parent->TakeChild(self.slot) != nullptr;
+    }
+};
+
+[[nodiscard]] inline bool AnyChildGlides(const DxUi::Panel& panel)
+{
+    for (const auto& child : panel.GetChildren())
+    {
+        DxUi::RenderEffectsAccess::Sample sample{};
+        if (child && DxUi::PaintExtentAccess::LayoutGlideSample(*child, sample))
+            return true;
+    }
+    return false;
+}
+
+// One cause of a landing (or of a glide's own request), on a view whose panel glides.
+struct GlideCause
+{
+    const char* what = "";
+    std::function<void(DxUi::EmbeddedHost&, DxUi::Panel&, uint64_t&)> run;
+    bool lands = true;
+};
+
+template <typename PanelType> [[nodiscard]] std::vector<GlideCause> GlideCauses()
+{
+    return {
+        {"hidden", [](DxUi::EmbeddedHost&, DxUi::Panel& panel, uint64_t&) { panel.SetVisible(false); }},
+        {"an ancestor hidden", [](DxUi::EmbeddedHost& view, DxUi::Panel&, uint64_t&) { view.Controls().GetRoot()->SetVisible(false); }},
+        {"own size changed", [](DxUi::EmbeddedHost&, DxUi::Panel& panel, uint64_t&) { panel.SetBounds(D2D1::RectF(20.0f, 20.0f, 280.0f, 290.0f)); }},
+        {"setter off", [](DxUi::EmbeddedHost&, DxUi::Panel& panel, uint64_t&) { static_cast<PanelType&>(panel).SetLayoutTransitionEnabled(false); }},
+        {"the root replaced", [](DxUi::EmbeddedHost& view, DxUi::Panel&, uint64_t&) { view.Controls().SetRoot(std::make_unique<DxUi::Panel>()); }},
+        {"a glide frame",
+         [](DxUi::EmbeddedHost& view, DxUi::Panel&, uint64_t& clockMs)
+    {
+        clockMs += 16u;
+        static_cast<void>(view.AdvanceAnimation(clockMs));
+    },
+         false},
+    };
+}
+
+template <typename Make, typename Start>
+void RetirePanelAt(const char* kind, const GlideCause& cause, Make make, Start start, std::vector<std::string>& failures)
+{
+    PanelDropper dropper;
+    DxUi::EmbeddedCallbacks callbacks{};
+    callbacks.requestPreparation           = &PanelDropper::Request;
+    callbacks.context                      = &dropper;
+    auto view                              = make(callbacks);
+    auto* const root                       = static_cast<DxUi::Panel*>(view->view.Controls().GetRoot());
+    auto* const panel                      = static_cast<DxUi::Panel*>(root->GetChildren()[0].get());
+    const std::weak_ptr<int> panelLifetime = DxUi::GetControlLifetimeToken(*panel);
+    const std::weak_ptr<int> rootLifetime  = DxUi::GetControlLifetimeToken(*root);
+    start(*view);
+    view->Frame(); // the request asked before is served: the next one is the cause's
+    const bool gliding = AnyChildGlides(*panel);
+    dropper.parent     = root;
+    dropper.armed      = true;
+    cause.run(view->view, *panel, view->clockMs);
+    dropper.armed   = false;
+    const bool gone = panelLifetime.expired();
+    if (! rootLifetime.expired())
+    {
+        static_cast<void>(root->CompactChildren());
+        root->SetVisible(true);
+    }
+    view->Frame();
+    const size_t frames = view->Settle();
+    std::cout << "W5.5 test 33 (" << kind << ", " << cause.what << "): gliding at the cause " << gliding << ", the application asked " << dropper.called
+              << ", the panel destroyed there " << dropper.dropped << ", settled after " << frames << " frames\n";
+    if (! gliding || ! dropper.dropped || ! gone)
+        failures.push_back(std::format("{}, {}: the application did not retire the gliding panel", kind, cause.what));
+}
+
+inline void TestPanelGlideLandingsLetTheApplicationRetireThePanel(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto stack = [&gpu](DxUi::EmbeddedCallbacks callbacks)
+    { return std::make_unique<StackView>(gpu, true, 96.0f, false, StackView::Scene{}, callbacks); };
+    const auto flex = [&gpu](DxUi::EmbeddedCallbacks callbacks) { return std::make_unique<FlexRig>(gpu, true, 220.0f, 96.0f, false, false, callbacks); };
+    const auto form = [&gpu](DxUi::EmbeddedCallbacks callbacks) { return std::make_unique<FormRig>(gpu, true, 1u, 3u, 96.0f, false, callbacks); };
+    // A glide with a removed child's picture in it, two frames in.
+    const auto stackStart = [](StackView& view)
+    {
+        view.Grow();
+        TakeOut(*view.stack, view.children[2]).reset();
+        view.stack->ApplyLayout();
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+    };
+    const auto flexStart = [](FlexRig& rig)
+    {
+        rig.Widen(80.0f);
+        rig.Frame();
+        rig.Advance(16u);
+        rig.Advance(16u);
+    };
+    const auto formStart = [](FormRig& rig)
+    {
+        rig.Grow();
+        rig.Frame();
+        rig.Advance(16u);
+        rig.Advance(16u);
+    };
+    for (const GlideCause& cause : GlideCauses<DxUi::StackPanel>())
+        RetirePanelAt("StackPanel", cause, stack, stackStart, failures);
+    // Not here: a FlexPanel below an ancestor hidden asks for its layout before its glide lands, whether it glides or not.
+    for (const GlideCause& cause : GlideCauses<DxUi::FlexPanel>())
+        if (std::string_view(cause.what) != "an ancestor hidden")
+            RetirePanelAt("FlexPanel", cause, flex, flexStart, failures);
+    for (const GlideCause& cause : GlideCauses<DxUi::FormPanel>())
+        RetirePanelAt("FormPanel", cause, form, formStart, failures);
+    // A pass made during the glide asks for its next frame itself when it moves no child (a child's new bounds ask first).
+    const auto stackPass = [](DxUi::EmbeddedHost&, DxUi::Panel& panel, uint64_t&) { static_cast<DxUi::StackPanel&>(panel).ApplyLayout(); };
+    const auto flexPass  = [](DxUi::EmbeddedHost& view, DxUi::Panel& panel, uint64_t&)
+    { static_cast<void>(static_cast<DxUi::FlexPanel&>(panel).ApplyLayout(view.Controls())); };
+    const auto formPass = [](DxUi::EmbeddedHost& view, DxUi::Panel& panel, uint64_t&)
+    { static_cast<void>(static_cast<DxUi::FormPanel&>(panel).ApplyLayout(view.Controls())); };
+    RetirePanelAt("StackPanel", GlideCause{"a pass during the glide", stackPass, false}, stack, stackStart, failures);
+    RetirePanelAt("FlexPanel", GlideCause{"a pass during the glide", flexPass, false}, flex, flexStart, failures);
+    RetirePanelAt("FormPanel", GlideCause{"a pass during the glide", formPass, false}, form, formStart, failures);
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 test 33: " << failure << '\n';
+    Check(failures.empty(), "W5.5 test 33: the application retires the panel inside any request of its glide and the view goes on");
+}
+
+// ---- 34. The same causes with an application that keeps the panel ----------------------------------------------------------------
+// Each landing is followed by a frame that was asked, and that frame draws every pixel a whole frame draws: the places the
+// children and the pictures left are repainted.
+inline void TestPanelGlideLandingsRepaintTheirPlaces(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const GlideCause& cause : GlideCauses<DxUi::StackPanel>())
+    {
+        if (! cause.lands)
+            continue;
+        StackView view(gpu, true);
+        view.Grow();
+        TakeOut(*view.stack, view.children[2]).reset();
+        view.stack->ApplyLayout();
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+        view.Frame();
+        const bool gliding = AnyChildGlides(*view.stack) && PictureBytes(*view.stack) != 0u;
+        cause.run(view.view, *view.stack, view.clockMs);
+        const bool asked = view.view.NeedsPreparation();
+        view.Frame();
+        const std::vector<uint8_t> next = view.Pixels();
+        view.view.MarkDirty();
+        view.Frame();
+        const bool same = next == view.Pixels();
+        std::cout << "W5.5 test 34 (" << cause.what << "): gliding at the cause " << gliding << ", a frame asked " << asked << ", it "
+                  << (same ? "is" : "is NOT") << " the whole frame\n";
+        if (! gliding || ! asked || ! same)
+            failures.push_back(std::format("{}: the landing leaves stale pixels or asks no frame", cause.what));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 test 34: " << failure << '\n';
+    Check(failures.empty(), "W5.5 test 34: a landing's next frame is asked and repaints every place the glide drew");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -2066,6 +2350,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackRemovedChildRegionFramesMatchWholeFrames", &TestStackRemovedChildRegionFramesMatchWholeFrames},
     {L"TestStackGlideFrozenSeam", &TestStackGlideFrozenSeam},
     {L"TestStackRemovedChildPaintTakingFocusIsKept", &TestStackRemovedChildPaintTakingFocusIsKept},
+    {L"TestStackRemovedChildrenAcrossADeviceChange", &TestStackRemovedChildrenAcrossADeviceChange},
+    {L"TestPanelGlideLandingsLetTheApplicationRetireThePanel", &TestPanelGlideLandingsLetTheApplicationRetireThePanel},
+    {L"TestPanelGlideLandingsRepaintTheirPlaces", &TestPanelGlideLandingsRepaintTheirPlaces},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

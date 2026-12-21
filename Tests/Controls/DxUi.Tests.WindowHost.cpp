@@ -8419,6 +8419,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses);
     DXUI_RUN_TEST(TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware);
     DXUI_RUN_TEST(TestVideoMemoryUnseenWindowLandsTransitionPictures);
+    DXUI_RUN_TEST(TestVideoMemoryUnseenWindowLandsPicturesInACollapsingExpander);
     DXUI_RUN_TEST(TestVideoMemoryUnseenLandingSurvivesApplicationCode);
     DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnHardware);
     DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnWarp);

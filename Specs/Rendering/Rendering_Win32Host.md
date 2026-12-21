@@ -953,7 +953,8 @@ text layout, cell layout or measure for this. So the flush and trim of steps 3 a
 as the first tick after the show would have landed them. The host finds the holders first, by one walk of its tree that
 calls nothing; a landing can then run application code (a `PageHost` detaches the page that left), so each holder is
 landed only while it lives and is still in this host, none once the host has lost its root, and a host destroyed or
-detached meanwhile does nothing more of the release. `SetNativePresentationVisible(false)` lands them the same way, at the
+detached meanwhile does nothing more of the release. The walk enters the content of an `Expander` whose collapse is in
+flight, which is no logical child any more and is still painted. `SetNativePresentationVisible(false)` lands them the same way, at the
 call. The landing asks for no frame or wake while the window is unseen. A window with no such motion pays the walk alone.
 Not covered: a window whose release does not run (hidden only through an ancestor, a redraw block, a host already released
 in this unseen spell, the test switch that keeps memory) keeps a picture until its show, as before; a motion started while

@@ -3173,6 +3173,66 @@ void TestVideoMemoryUnseenWindowLandsTransitionPictures()
     Require(failures == 0, "a window hidden, minimized or with its presentation off lands its motions' pictures and holds none while unseen");
 }
 
+// A picture held below an Expander whose collapse is in flight when the window goes unseen: the content left the logical tree at the
+// toggle and is still painted, so its picture is on the window's account until the release lands it.
+void TestVideoMemoryUnseenWindowLandsPicturesInACollapsingExpander()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const char* const way : {"hide", "minimize"})
+        OnCleanThread([&]
+        {
+            AttachedHostWindow window(Mode::HwndSwapChain, true);
+            auto theme          = window.Host().GetTheme();
+            theme.reducedMotion = false;
+            window.Host().SetTheme(theme);
+            auto root         = std::make_unique<DxUi::Panel>();
+            auto* const outer = root->AddChild<DxUi::StackPanel>();
+            outer->SetBounds(D2D1::RectF(10.0f, 10.0f, 410.0f, 300.0f));
+            outer->SetLayoutTransitionEnabled(true); // the collapse moves only in a panel that glides
+            auto* const expander = outer->AddChild<DxUi::Expander>(L"Section");
+            Require(SUCCEEDED(expander->SetContentHeight(180.0f)), "the section's content height");
+            auto* const stack = expander->SetContent<DxUi::StackPanel>();
+            stack->SetGap(6);
+            stack->SetLayoutTransitionEnabled(true);
+            for (int index = 0; index < 4; ++index)
+                stack->SetChildExtent(stack->AddChild<DxUi::Button>(std::format(L"Item {}", index + 1)), 22);
+            outer->SetChildExtent(expander, 240);
+            expander->SetExpanded(true);
+            window.Host().SetRoot(std::move(root));
+            outer->ApplyLayout();
+            stack->ApplyLayout();
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{480, 320}), "the scene is shown off-screen without activation");
+            window.PumpMessages();
+            PumpFor(window, 1'500u); // the expansion settles
+            stack->ApplyLayout();
+            window.Host().Invalidate();
+            window.PumpMessages();
+            const auto unfreeze = wil::scope_exit([]() noexcept { DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt); });
+            DxUi::Detail::SetLayoutGlideFrozenForTest(0.5f);
+            stack->TakeChild(0u).reset();
+            static_cast<void>(stack->CompactChildren());
+            stack->ApplyLayout();
+            const uint64_t before = DxUi::PaintExtentAccess::LayoutGlidePictureBytes(*stack);
+            expander->SetExpanded(false);
+            const bool collapsing = ! expander->IsExpanded() && expander->DebugIsRevealMoving() && stack->IsVisible();
+            ShowWindow(window.Hwnd(), std::string_view(way) == "hide" ? SW_HIDE : SW_SHOWMINNOACTIVE);
+            window.PumpMessages();
+            PumpFor(window, 100u);
+            const uint64_t after = DxUi::PaintExtentAccess::LayoutGlidePictureBytes(*stack);
+            const bool ok        = before > 0u && collapsing && after == 0u;
+            std::cout << std::format("  [COLLAPSING] {:<8}: picture {} B before, collapse in flight {}, {} B held while unseen{}\n",
+                                     way,
+                                     before,
+                                     collapsing,
+                                     after,
+                                     ok ? "" : "  FAIL");
+            failures += ok ? 0 : 1;
+        });
+    Require(failures == 0, "an unseen window holds no picture below an Expander whose collapse was in flight");
+}
+
 // The landing at the release can run application code: the PageHost's page that leaves is detached, and its detach takes the
 // host's root away, or destroys another holder found by the same walk. Nothing of a destroyed control is used (Debug heap checks,
 // the sanitizer), and the window is shown again normally.
