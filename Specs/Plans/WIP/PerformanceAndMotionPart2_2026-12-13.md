@@ -1107,7 +1107,9 @@ source file do not run at the same time.
           a change of the shared row runner); the size constant of the memory test is raised by 8.
           Checked by the conductor: the library change, read whole; the figures in the kept logs; the
           quick checks on the merged tip.
-        - [ ] To put to the developer: the page that arrives is painted live at each frame of the fade,
+        - [x] Decided by the developer on 21 December 2026 ("Yes, paint live"): the page that arrives stays
+          painted live at each frame of the fade, as built and as the `PageHost` does; no second picture.
+          What was put to the developer: the page that arrives is painted live at each frame of the fade,
           so a page holding a `Grid` is asked its cells again at each one: in Release 1,536 cells over
           one change (16 paints of 96 cells: 4 columns, 1280 x 720) where one paint asks 96. The
           `PageHost` does the same since part 1. The other way is a second picture for the page that
