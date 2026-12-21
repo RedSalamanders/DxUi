@@ -465,10 +465,38 @@ source file do not run at the same time.
         change of the inner box alone is noticed at the picker's next paint, one frame late), and the
         focus read from the inner box's own field. Its catalog rows pass in Debug; nothing else was run,
         no test of its own was written, nothing was measured, and it names one wrong landing (a reset
-        of the interaction state while the inner box is the hovered control). A second worker reviews
-        that design, proves it and finishes it since the same day; its questions from the conductor: a
-        way to hear of the inner box's hover at the change, and what a paint outside a frame (a page
-        picture, a removed child's picture) does with the state the picker's paint now changes.
+        of the interaction state while the inner box is the hovered control). A second worker reviewed
+        that design the same day and also stopped at its budget, with one more commit on its own
+        branch, a test file of its own (rest, half way, tag to box, frames, landings, allocations) and
+        these results, in Debug only, by its report (not checked yet):
+        - The picker cannot hear of its inner box's hover at the change: the host tells the hovered
+          control alone and offers a parent nothing. The design stays; the limit is measured: with the
+          pointer brought straight onto the box, the frame's motion starts 1 frame after the box's.
+        - FAULT of the first commit, corrected by the second: a paint whose requests the host drops (the
+          frame verifier's reference paint, a picture of a picker that is no longer on its host) set the
+          picker's "to decide at the next tick" mark with no tick coming, and the hover then never
+          resolved. The paint now asks only on its own host and outside the verifier. A hidden picker
+          kept both marks; a hover leaving a picker that lands waited for a tick a hidden picker never
+          gets. Both corrected.
+        - Found and corrected by the second worker: with the inner box's list open, each frame of the
+          frame's hover repainted the whole view (115,200 pixels on a 480 x 240 view), the frame's
+          region meeting the open list. The hover now lands at once while the list is open.
+        - Figures, list closed: from a tag to the box and back, 0 starts; a frame of the hover is one
+          rectangle of 22,820 pixels for a picker of 320 x 64 (15 frames at 60 Hz), then nothing.
+        - [ ] Not corrected: at a reset of the interaction state with the inner box hovered or focused,
+          the box's own fields move (the `ComboBox` has no landing for a reset) and the frame follows.
+          No model and no callback is involved. To decide with the `ComboBox`: land or leave.
+        - [ ] Its landings test FAILS at one case, in the frame verifier: a picker removed from a
+          `StackPanel` whose layout transition is on leaves one row of the removed child on screen, at 8%
+          opacity, in a frame whose region does not cover it (472 pixels, row 67). The conductor's
+          reading: the panel's picture of a removed child, not the picker (the region is the place the
+          next child glides into, which is shorter). If so, every panel with the transition has it
+          since part 1, where the removed child is taller than what takes its place. A third worker
+          looks for the cause and corrects it since the same day. The cases written after that one (a
+          `TabControl` page that leaves, the reset) never ran.
+        - [ ] A fourth worker (runs and figures only, no library change) takes what is missing: the
+          pixels at rest against the commit before the motion (36 pictures), the sizes, the editable
+          box's allocations, the format, every test in Debug and Release, the tooling checks.
         - Found by the first worker, read in the code by the conductor: the frame has no open look (the
           fill and border of the Edit variant do not depend on the open state), so nothing moves at an
           open or a close.
