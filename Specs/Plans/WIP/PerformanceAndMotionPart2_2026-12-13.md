@@ -1595,8 +1595,8 @@ source file do not run at the same time.
   cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
   corrected here: put to the developer as a task of its own. The conductor's run of every tooling test on
   `b9db5bf5d` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
-  two that fail. On `88c1a6a2f` (21 December 2026) the whole list ran to its last script and this check is
-  the only one that fails (the setter check passes, 13 of 13).
+  two that fail. On `88c1a6a2f` and on `a1ac0a2ae` (21 December 2026) the whole list ran to its last script
+  and this check is the only one that fails (the setter check passes, 13 of 13).
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
