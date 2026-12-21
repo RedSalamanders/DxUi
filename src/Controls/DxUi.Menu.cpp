@@ -390,6 +390,53 @@ struct MenuBackdropSnapshot
     return parsed;
 }
 
+// W5.4: a row's label as the popup's paint draws it (ParseMenuLabel's display text) with no heap work: the label itself when it
+// has no mnemonic marker, else its display text in a buffer of the paint's stack; only a marked label longer than the buffer
+// takes ParseMenuLabel's string. A fade frame repaints its rows each frame and must allocate nothing (a std::wstring holds a
+// label past its small buffer on the heap, and a checked-iterator build gives every one a proxy).
+class MenuPaintLabel final
+{
+public:
+    explicit MenuPaintLabel(std::wstring_view text) noexcept
+    {
+        if (text.find(L'&') == std::wstring_view::npos)
+        {
+            _text = text;
+            return;
+        }
+        if (text.size() > _buffer.size())
+        {
+            _long.emplace(ParseMenuLabel(text).displayText);
+            _text = *_long;
+            return;
+        }
+        // ParseMenuLabel's rule: "&&" draws one '&', "&x" draws 'x', a last '&' draws itself.
+        size_t length = 0u;
+        for (size_t index = 0u; index < text.size(); ++index)
+        {
+            if (text[index] == L'&' && (index + 1u) < text.size())
+                ++index;
+            _buffer[length++] = text[index];
+        }
+        _text = std::wstring_view(_buffer.data(), length);
+    }
+    MenuPaintLabel(const MenuPaintLabel&)            = delete;
+    MenuPaintLabel& operator=(const MenuPaintLabel&) = delete;
+    MenuPaintLabel(MenuPaintLabel&&)                 = delete;
+    MenuPaintLabel& operator=(MenuPaintLabel&&)      = delete;
+    ~MenuPaintLabel()                                = default;
+
+    [[nodiscard]] std::wstring_view Text() const noexcept
+    {
+        return _text;
+    }
+
+private:
+    std::array<wchar_t, 256u> _buffer;
+    std::optional<std::wstring> _long;
+    std::wstring_view _text;
+};
+
 [[nodiscard]] wchar_t ResolveMenuLabelMnemonic(const ParsedMenuLabel& label) noexcept
 {
     if (label.mnemonic != L'\0')
@@ -995,6 +1042,7 @@ struct MenuPopup
     MenuPopup() : ownedItems(0u), descriptionLayouts(0u)
     {
     }
+    ~MenuPopup();
     MenuPopup(const MenuPopup&)            = delete;
     MenuPopup& operator=(const MenuPopup&) = delete;
     MenuPopup(MenuPopup&&)                 = delete;
@@ -1096,9 +1144,12 @@ struct MenuPopup
         static_assert(kSlots == 4u, "Apply passes four slots");
     };
     std::unique_ptr<RowHighlightMotion> rowHighlight;
-    Control* content = nullptr; // the control the popup's paint runs in (the host's root in a popup window)
+    // The control the popup's paint runs in (the host's root in a popup window). Its destructor clears this and the block (a
+    // host's Detach destroys its root while the popup lives on); the popup's destructor clears the control's link to it.
+    Control* content = nullptr;
     // The rows the highlight was last shown on (the pointer's row, the keys' row; SIZE_MAX none) and the offset they were shown
-    // at: written by each change (SyncMenuRowHighlight) and by each paint, so a change fades from the look on screen.
+    // at: written by each change (SyncMenuRowHighlight, which every change of them reaches through InvalidatePopup) and when the
+    // popup is laid out (NoteMenuRowHighlightShown), so a change fades from the look on screen. A paint writes nothing.
     size_t highlightRestHovered  = SIZE_MAX;
     size_t highlightRestKeyboard = SIZE_MAX;
     float highlightRestScrollDip = 0.0f;
@@ -1710,6 +1761,15 @@ void InvalidateMenuHighlightRows(const MenuPopup& popup, ControlHost& host, std:
 // commands, UI Automation) changed before this, at once; only the picture moves. Lands at once under the motion core's rule
 // (reduced motion, a content not painted yet since the popup opened, no host, hidden or disabled), the popup's rule
 // (MenuHighlightLandsByRule) and a scroll since the rows were last shown. The caller repaints the popup as it did before.
+// W5.4: the rows the highlight shows when the popup is laid out (opened, or reflowed at a DPI change) are its look, from which
+// the next change fades; nothing moves for them (the popup's first paint, or the reflow's whole repaint, draws them at once).
+void NoteMenuRowHighlightShown(MenuPopup& popup) noexcept
+{
+    popup.highlightRestHovered   = MenuHighlightRow(popup, popup.hoveredIndex);
+    popup.highlightRestKeyboard  = MenuHighlightRow(popup, popup.keyboardIndex);
+    popup.highlightRestScrollDip = popup.scrollOffsetDip;
+}
+
 void SyncMenuRowHighlight(MenuPopup& popup) noexcept
 {
     constexpr size_t kNone = SIZE_MAX;
@@ -3393,15 +3453,63 @@ struct MenuDescriptionPreparation
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
-class MenuContentControl : public Panel
+class MenuContentControl final : public Panel
 {
 public:
     // A library control outside the public header: it overrides no hit testing (rows are its own sub-hit).
     MenuContentControl() noexcept
     {
         DeclareHitTestReported();
+        // W5.4: its Paint draws the popup's surface (GetPaintOverhang) and changes its pixels only through the popup's own
+        // invalidations, so a region frame (the highlight's fade) clips and culls it: the rows that miss the region are skipped.
+        DeclarePaintOverhang();
+    }
+
+    // The popup's surface beyond the bounds: none in a popup window, whose content spans the window and holds the surface at its
+    // shadow margins (all 0).
+    [[nodiscard]] PaintOverhang GetPaintOverhang(const ControlHost&) const noexcept override
+    {
+        if (! popup)
+            return {};
+        const D2D1_RECT_F bounds  = GetBounds();
+        const D2D1_RECT_F surface = popup->GetSurfaceRect();
+        return {(std::max)(0.0f, bounds.left - surface.left),
+                (std::max)(0.0f, bounds.top - surface.top),
+                (std::max)(0.0f, surface.right - bounds.right),
+                (std::max)(0.0f, surface.bottom - bounds.bottom)};
+    }
+    // W5.4: a popup that outlives its content (a host's Detach destroys its root) keeps no link to it and no highlight block.
+    ~MenuContentControl() override
+    {
+        if (popup && popup->content == this)
+        {
+            popup->content = nullptr;
+            Detail::ForgetMotion(*this);
+            popup->rowHighlight.reset();
+        }
     }
     MenuPopup* popup = nullptr;
+
+    // W5.4: nothing keeps moving in a disabled content: the highlight's rows land and repaint; its next tick frees the block.
+    void OnEnabledChanged(bool enabled) noexcept override
+    {
+        Panel::OnEnabledChanged(enabled);
+        if (enabled || ! popup || ! popup->rowHighlight)
+            return;
+        MenuPopup::RowHighlightMotion& motion = *popup->rowHighlight;
+        std::array<size_t, MenuPopup::RowHighlightMotion::kSlots> rows{};
+        size_t rowCount = 0u;
+        for (size_t slot = 0u; slot < motion.highlight.size(); ++slot)
+        {
+            if (motion.highlight[slot].IsAtRest())
+                continue;
+            rows[rowCount++] = motion.item[slot];
+            motion.highlight[slot].Land();
+        }
+        if (ControlHost* const host = AssignAccess::Host(*this); host && rowCount > 0u)
+            InvalidateMenuHighlightRows(*popup, *host, std::span<const size_t>(rows.data(), rowCount));
+        Detail::ReleaseMotionAtNextTick(*this, popup->rowHighlight);
+    }
 
     bool Tick(ControlHost& host, uint64_t nowTickMs) override
     {
@@ -3456,14 +3564,15 @@ public:
         const D2D1_RECT_F viewportRect = popup->GetViewportRect();
         dc->PushAxisAlignedClip(viewportRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        // W5.4: the rows the highlight is drawn on now are its look on screen, from which the next change fades. A highlight in
-        // flight mixes its row's colours through the paint's transition brushes.
-        popup->highlightRestHovered   = MenuHighlightRow(*popup, popup->hoveredIndex);
-        popup->highlightRestKeyboard  = MenuHighlightRow(*popup, popup->keyboardIndex);
-        popup->highlightRestScrollDip = popup->scrollOffsetDip;
+        // W5.4: a highlight in flight mixes its row's colours through the paint's transition brushes.
         const bool highlightsMove =
             popup->rowHighlight && popup->rowHighlight->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); });
         const TransitionBrushScope highlightTransition(host, highlightsMove, TransitionBrushScope::NotedColors{});
+
+        // W5.4: a row that misses the paint's clip (a region frame of the highlight's fade repaints its moving rows alone) is not
+        // decoded, styled or drawn; a whole frame's clip is the surface, so it draws every row in view as before.
+        D2D1_MATRIX_3X2_F paintTransform = D2D1::Matrix3x2F::Identity();
+        dc->GetTransform(&paintTransform);
 
         // Items
         const size_t firstVisibleItem = popup->FindFirstPaintedItem();
@@ -3485,6 +3594,10 @@ public:
                 break;
             }
             if (visibleItemRect.bottom <= viewportRect.top)
+            {
+                continue;
+            }
+            if (PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
                 continue;
             }
@@ -3511,9 +3624,9 @@ public:
             {
                 // Header text (Caption font, subdued)
                 const MenuItemLayoutRects layout = GetMenuItemLayoutRects(*popup, i);
-                const ParsedMenuLabel label      = ParseMenuLabel(DecodeMenuItemText(item).labelText);
+                const MenuPaintLabel label(DecodeMenuItemText(item).labelText);
                 DrawCenteredText(host,
-                                 label.displayText,
+                                 label.Text(),
                                  layout.textRectDip,
                                  FontRole::Small,
                                  style.headerText,
@@ -3526,14 +3639,14 @@ public:
 
             if (item.kind == MenuItemKind::Slider)
             {
-                const MenuItemLayoutRects layout           = GetMenuItemLayoutRects(*popup, i);
-                const bool isHovered                       = (popup->hoveredIndex.has_value() && popup->hoveredIndex.value() == i) ||
-                                                             (popup->keyboardIndex.has_value() && popup->keyboardIndex.value() == i);
-                const bool isDisabled                      = ! item.enabled;
-                const DecodedMenuItemText decoded          = DecodeMenuItemText(item);
-                const ParsedMenuLabel label                = ParseMenuLabel(decoded.labelText);
-                const MenuResolvedItemPaintStyle itemPaint = ResolveMenuItemPaintStyleAt(
-                    theme, style, item, label.displayText, isHovered, ShownMenuRowHighlight(*popup, host, theme, i, isHovered)); // W5.4
+                const MenuItemLayoutRects layout  = GetMenuItemLayoutRects(*popup, i);
+                const bool isHovered              = (popup->hoveredIndex.has_value() && popup->hoveredIndex.value() == i) ||
+                                                    (popup->keyboardIndex.has_value() && popup->keyboardIndex.value() == i);
+                const bool isDisabled             = ! item.enabled;
+                const DecodedMenuItemText decoded = DecodeMenuItemText(item);
+                const MenuPaintLabel label(decoded.labelText);
+                const MenuResolvedItemPaintStyle itemPaint =
+                    ResolveMenuItemPaintStyleAt(theme, style, item, label.Text(), isHovered, ShownMenuRowHighlight(*popup, host, theme, i, isHovered)); // W5.4
                 const D2D1_COLOR_F textColor  = isDisabled ? ResolveDisabledMenuColor(theme, itemPaint.text) : itemPaint.text;
                 const D2D1_COLOR_F accelColor = isDisabled ? ResolveDisabledMenuColor(theme, itemPaint.accelText) : itemPaint.accelText;
 
@@ -3546,7 +3659,7 @@ public:
                 }
 
                 DrawCenteredText(host,
-                                 label.displayText,
+                                 label.Text(),
                                  layout.textRectDip,
                                  FontRole::Body,
                                  textColor,
@@ -3637,13 +3750,13 @@ public:
             {
                 const MenuItemLayoutRects layout  = GetMenuItemLayoutRects(*popup, i);
                 const DecodedMenuItemText decoded = DecodeMenuItemText(item);
-                const ParsedMenuLabel label       = ParseMenuLabel(decoded.labelText);
+                const MenuPaintLabel label(decoded.labelText);
                 const D2D1_COLOR_F infoLabelColor = decoded.acceleratorText.empty() ? style.text : style.accelText;
                 // A described Info row was measured with its description; draw it rather than leave the row's space empty.
                 if (! DrawMenuDescription(host, *dc, *popup, i, layout, infoLabelColor, style.accelText))
                 {
                     DrawCenteredText(host,
-                                     label.displayText,
+                                     label.Text(),
                                      layout.textRectDip,
                                      FontRole::Body,
                                      infoLabelColor,
@@ -3675,9 +3788,9 @@ public:
                                                 (popup->keyboardIndex.has_value() && popup->keyboardIndex.value() == i);
             const bool isDisabled             = ! item.enabled;
             const DecodedMenuItemText decoded = DecodeMenuItemText(item);
-            const ParsedMenuLabel label       = ParseMenuLabel(decoded.labelText);
+            const MenuPaintLabel label(decoded.labelText);
             const MenuResolvedItemPaintStyle itemPaint =
-                ResolveMenuItemPaintStyleAt(theme, style, item, label.displayText, isHovered, ShownMenuRowHighlight(*popup, host, theme, i, isHovered)); // W5.4
+                ResolveMenuItemPaintStyleAt(theme, style, item, label.Text(), isHovered, ShownMenuRowHighlight(*popup, host, theme, i, isHovered)); // W5.4
             const D2D1_COLOR_F textColor  = isDisabled ? ResolveDisabledMenuColor(theme, itemPaint.text) : itemPaint.text;
             const D2D1_COLOR_F accelColor = isDisabled ? ResolveDisabledMenuColor(theme, itemPaint.accelText) : itemPaint.accelText;
 
@@ -3733,7 +3846,7 @@ public:
             if (! DrawMenuDescription(host, *dc, *popup, i, layout, textColor, accelColor))
             {
                 DrawCenteredText(host,
-                                 label.displayText,
+                                 label.Text(),
                                  layout.textRectDip,
                                  FontRole::Body,
                                  textColor,
@@ -3793,6 +3906,14 @@ public:
 };
 #pragma warning(pop)
 
+// W5.4: the popup's host (declared first) is destroyed last, with its root: the content then finds no popup to reach into.
+MenuPopup::~MenuPopup()
+{
+    if (content)
+        static_cast<MenuContentControl&>(*content).popup = nullptr;
+    content = nullptr;
+}
+
 // ---------------------------------------------------------------------------
 // Every menu row is a UI Automation element, with the row's retained identity and geometry.
 // ---------------------------------------------------------------------------
@@ -3831,6 +3952,7 @@ protected:
             _popup.EnsureItemVisible(_index);
             if (changed)
             {
+                SyncMenuRowHighlight(_popup); // W5.4: the fade starts with the change; the posted request repaints the popup
                 const HRESULT result = PostMenuAccessibilityRequest(_popup.hwnd, WndMsg::MenuPopupAccessibleFocus(), _index);
                 if (FAILED(result))
                     Debug::Error(L"Menu accessibility focus post failed: 0x{:08X}", static_cast<unsigned long>(result));
@@ -4152,6 +4274,7 @@ void RelayoutMenuPopupForDpi(MenuPopup& popup, UINT dpi, const RECT* suggestedWi
 
     if (popup.keyboardIndex)
         popup.EnsureItemVisible(*popup.keyboardIndex);
+    NoteMenuRowHighlightShown(popup); // W5.4: the reflow's whole repaint shows the highlight where it is
 
     SetWindowPos(popup.hwnd, HWND_TOP, windowRect.left, windowRect.top, windowWidthPx, windowHeightPx, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     if (Control* const root = popup.host.GetRoot())
@@ -4367,6 +4490,7 @@ bool CreateMenuPopupWindow(MenuController& controller,
             }
         }
     }
+    NoteMenuRowHighlightShown(*registeredPopup); // W5.4: the first frame shows the opening highlight at once
     [[maybe_unused]] const bool initialFrameReady =
         forceInitialRender ? registeredPopup->host.RenderInitialFrameForShow() : registeredPopup->host.PrimeForShow();
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -6893,15 +7017,17 @@ D2D1_RECT_F MenuPopupSliderForTest::TrackRectDip(size_t itemIndex) const noexcep
 
 namespace
 {
-// The row highlight's test content (W5.4): the popup's content control, owning its popup and a closed session.
+// The row highlight's test frame (W5.4): a panel that owns a popup and a closed session and holds the popup's own content
+// control as its one child, painted at the child's bounds (the seams below take that child, the control the motion runs on).
 // Existing identity traits intentionally delete these implicit operations. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
-class MenuPopupContentForTest final : public MenuContentControl
+class MenuPopupFrameForTest final : public Panel
 {
 public:
-    MenuPopupContentForTest(std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip)
+    MenuPopupFrameForTest(std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip)
     {
+        DeclarePaintOverhang(); // it draws nothing of its own: the content below it is clipped and culled as in a popup window
         _controller.theme = theme;
         _controller.style = ResolveMenuVisualStyle(theme);
         _controller.phase = MenuController::SessionPhase::ModalDismissed;
@@ -6919,28 +7045,36 @@ public:
         _popup.windowWidthDip   = menuWidthDip;
         _popup.windowHeightDip  = _popup.contentHeightDip;
         _popup.ClampScrollOffset();
-        popup          = &_popup;
-        _popup.content = this;
+        MenuContentControl* const content = AddChild<MenuContentControl>();
+        content->popup                    = &_popup;
+        _popup.content                    = content;
     }
-    ~MenuPopupContentForTest() override = default;
+    ~MenuPopupFrameForTest() override = default;
 
     void Paint(ControlHost& host) const override
     {
-        // The popup's surface at the content's bounds' origin (its shadow margins), as a popup window places it at its own.
-        const D2D1_RECT_F bounds     = GetBounds();
-        _popup.shadowMargins.leftDip = bounds.left;
-        _popup.shadowMargins.topDip  = bounds.top;
+        // The popup's surface at its content's bounds' origin (its shadow margins), as a popup window places it at its own, and
+        // the session's theme and style follow the host's (a popup's session sets them when it opens). Test state only.
+        if (const MenuContentControl* const content = Content())
+        {
+            const D2D1_RECT_F bounds     = content->GetBounds();
+            _popup.shadowMargins.leftDip = bounds.left;
+            _popup.shadowMargins.topDip  = bounds.top;
+        }
         FollowTheme(host.GetTheme());
-        MenuContentControl::Paint(host);
+        Panel::Paint(host);
     }
 
-    // The session's theme and style follow the host's (a popup's session sets them when it opens).
     void FollowTheme(const ThemePalette& theme) const noexcept
     {
         _controller.theme = theme;
         _controller.style = ResolveMenuVisualStyle(theme);
     }
 
+    [[nodiscard]] const MenuContentControl* Content() const noexcept
+    {
+        return static_cast<const MenuContentControl*>(_popup.content);
+    }
     [[nodiscard]] MenuPopup& Popup() noexcept
     {
         return _popup;
@@ -6956,35 +7090,48 @@ private:
 };
 #pragma warning(pop)
 
-[[nodiscard]] MenuPopupContentForTest& MenuTestContent(Control& content) noexcept
+// The popup of a content control the seams were given.
+[[nodiscard]] MenuPopup& MenuTestPopup(Control& content) noexcept
 {
-    return static_cast<MenuPopupContentForTest&>(content);
+    return *static_cast<MenuContentControl&>(content).popup;
 }
-[[nodiscard]] const MenuPopupContentForTest& MenuTestContent(const Control& content) noexcept
+[[nodiscard]] const MenuPopup& MenuTestPopup(const Control& content) noexcept
 {
-    return static_cast<const MenuPopupContentForTest&>(content);
+    return *static_cast<const MenuContentControl&>(content).popup;
 }
 } // namespace
 
 Control* AddMenuPopupContentForTest(Panel& parent, std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip)
 {
-    return parent.AddChild<MenuPopupContentForTest>(items, theme, menuWidthDip);
+    MenuPopupFrameForTest* const frame = parent.AddChild<MenuPopupFrameForTest>(items, theme, menuWidthDip);
+    return frame->Popup().content;
 }
 
-void SetMenuPopupHighlightForTest(Control& content, std::optional<size_t> hoveredIndex, std::optional<size_t> keyboardIndex) noexcept
+void SetMenuPopupHighlightForTest(Control& content,
+                                  std::optional<size_t> hoveredIndex,
+                                  std::optional<size_t> keyboardIndex,
+                                  std::optional<float> scrollOffsetDip) noexcept
 {
-    MenuPopup& popup    = MenuTestContent(content).Popup();
+    MenuPopup& popup    = MenuTestPopup(content);
     popup.hoveredIndex  = hoveredIndex;
     popup.keyboardIndex = keyboardIndex;
+    if (scrollOffsetDip) // the keys reveal their row before the one change, as the key handler's EnsureItemVisible does
+    {
+        popup.scrollOffsetDip = *scrollOffsetDip;
+        popup.ClampScrollOffset();
+    }
     if (const ControlHost* const host = AssignAccess::Host(content))
-        MenuTestContent(content).FollowTheme(host->GetTheme());
+    {
+        popup.controller->theme = host->GetTheme(); // the session follows its host's theme, as the frame's paint does
+        popup.controller->style = ResolveMenuVisualStyle(host->GetTheme());
+    }
     SyncMenuRowHighlight(popup);
     AssignAccess::InvalidateFrame(content); // the change's own repaint, as InvalidatePopup's
 }
 
 void SetMenuPopupScrollForTest(Control& content, float offsetDip) noexcept
 {
-    MenuPopup& popup      = MenuTestContent(content).Popup();
+    MenuPopup& popup      = MenuTestPopup(content);
     popup.scrollOffsetDip = offsetDip;
     popup.ClampScrollOffset();
     SyncMenuRowHighlight(popup);
@@ -6993,7 +7140,7 @@ void SetMenuPopupScrollForTest(Control& content, float offsetDip) noexcept
 
 void SetMenuPopupHeightForTest(Control& content, float menuHeightDip) noexcept
 {
-    MenuPopup& popup      = MenuTestContent(content).Popup();
+    MenuPopup& popup      = MenuTestPopup(content);
     popup.menuHeightDip   = menuHeightDip;
     popup.windowHeightDip = menuHeightDip;
     popup.ClampScrollOffset();
@@ -7002,13 +7149,13 @@ void SetMenuPopupHeightForTest(Control& content, float menuHeightDip) noexcept
 
 void RebuildMenuPopupRowsForTest(Control& content) noexcept
 {
-    MenuTestContent(content).Popup().RebuildRows();
+    MenuTestPopup(content).RebuildRows();
     AssignAccess::InvalidateFrame(content);
 }
 
 MenuPopupHighlightStateForTest GetMenuPopupHighlightStateForTest(const Control& content) noexcept
 {
-    const MenuPopup& popup = MenuTestContent(content).Popup();
+    const MenuPopup& popup = MenuTestPopup(content);
     MenuPopupHighlightStateForTest state{};
     state.blockHeld     = popup.rowHighlight != nullptr;
     state.blockBytes    = sizeof(MenuPopup::RowHighlightMotion);
@@ -7023,7 +7170,7 @@ MenuPopupHighlightStateForTest GetMenuPopupHighlightStateForTest(const Control& 
 
 D2D1_RECT_F MenuPopupRowRectForTest(const Control& content, size_t itemIndex) noexcept
 {
-    return GetVisibleItemRect(MenuTestContent(content).Popup(), itemIndex); // at the content's bounds' origin once painted
+    return GetVisibleItemRect(MenuTestPopup(content), itemIndex); // at the content's bounds' origin once painted
 }
 
 D2D1_RECT_F MenuPopupSliderForTest::ThumbRectDip(size_t itemIndex) const noexcept

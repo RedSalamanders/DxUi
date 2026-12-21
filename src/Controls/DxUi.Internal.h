@@ -2768,7 +2768,7 @@ private:
 // margin, its own popup and a closed menu session; it paints the popup at its bounds' origin. SetMenuPopupHighlightForTest sets
 // the pointer's and the keys' rows as the popup's handlers set them, then runs the change as InvalidatePopup does (the fade's
 // start). SetMenuPopupScrollForTest scrolls as the wheel does; RebuildMenuPopupRowsForTest builds the rows again as a DPI
-// relayout does.
+// relayout does. A scroll given to SetMenuPopupHighlightForTest is set before the change, as the key handler reveals its row.
 struct MenuPopupHighlightStateForTest final
 {
     bool blockHeld     = false; // the highlight's motion block
@@ -2779,7 +2779,10 @@ struct MenuPopupHighlightStateForTest final
     std::optional<size_t> keyboardIndex;
 };
 [[nodiscard]] Control* AddMenuPopupContentForTest(Panel& parent, std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip);
-void SetMenuPopupHighlightForTest(Control& content, std::optional<size_t> hoveredIndex, std::optional<size_t> keyboardIndex) noexcept;
+void SetMenuPopupHighlightForTest(Control& content,
+                                  std::optional<size_t> hoveredIndex,
+                                  std::optional<size_t> keyboardIndex,
+                                  std::optional<float> scrollOffsetDip = std::nullopt) noexcept;
 void SetMenuPopupScrollForTest(Control& content, float offsetDip) noexcept;
 void SetMenuPopupHeightForTest(Control& content, float menuHeightDip) noexcept;
 void RebuildMenuPopupRowsForTest(Control& content) noexcept;

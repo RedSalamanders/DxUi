@@ -2643,6 +2643,14 @@ __declspec(noinline) static int RunFunctionalTests()
         SelectionMotionTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.4 alone: the menu popup's row highlight tests and their figures (a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-menu-popup-highlight")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "menu popup highlight WARP device");
+        MenuPopupHighlightTests::RunAll(gpu);
+        return 0;
+    }
     // Plan W5.4: the catalog's pictures frozen at progress 0, 0.5 and 1, written as PNG files plus tiles.tsv under the directory
     // (--capture-control-motion=<directory>; WARP, no window).
     constexpr std::wstring_view kCaptureControlMotion = L"--capture-control-motion=";

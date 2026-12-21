@@ -467,15 +467,22 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   transition brushes (no text layout is made and nothing is kept per row). The state does not wait: the highlighted
   item, the submenu that opens or closes on it, the keys, the command and UI Automation change at the moment they did;
   a row that keeps its highlight (its submenu open) moves nothing. The change repaints the popup as before; each frame of
-  the fade then repaints the moving rows alone, cut to the popup's viewport, never another popup of the chain. A popup
+  the fade then repaints the moving rows alone, cut to the popup's viewport, never another popup of the chain: the
+  popup's content declares its painted extent (the popup's surface), so a region frame clips and culls it, and its paint
+  skips every row that misses the frame's clip before decoding, styling or drawing it. The paint makes no heap
+  allocation (a row's label is drawn from the item's text, or from a stack buffer once its mnemonic markers are removed),
+  so a fade frame allocates nothing, nor does a whole repaint (it made one to three per row in view before). A popup
   window draws its shadow from a bitmap over its cleared composition surface, so a row's region does not grow to the
-  shadow there. The highlight lands at once (one landing per row under the motion core's rule, one for the change
+  shadow there. On a ten-row popup a row-to-row change repaints the popup once (100,800 pixels at 100%, 226,800 at
+  150% on the test view), then about 14 frames at 60 Hz of at most two rows (11,880 and 26,820 pixels). The highlight lands at once (one landing per row under the motion core's rule, one for the change
   otherwise) under reduced motion, before the content's first paint since the popup opened, without a host, in High
   Contrast (the fill and the text it turns are two system colours with nothing between them; the `MenuBar`'s highlight
   moves there because its text does not change), in rainbow mode (the text follows its fill), on a scroll of the popup
-  and when its rows are built again (an item list, a DPI change, a measured description); a closed popup frees its
-  block with it. The popup holds 40 bytes more at rest: the block's pointer, its content control and the record of the
-  look the last change or paint showed (the pointer's row, the keys' row, the scroll offset).
+  and when its rows are built again (an item list, a DPI change, a measured description), and in a disabled content; a
+  closed popup frees its block with it, and a content destroyed first (a host's detach) clears the popup's link and
+  block. The popup holds 40 bytes more at rest: the block's pointer, its content control and the record of the look the
+  last change showed (the pointer's row, the keys' row, the scroll offset), written by the changes and when the popup
+  is laid out, never by a paint.
 - The host's tooltip fade (W5.4, third slice): `curve.fade` (140 ms, cubic-bezier 0.55, 0.55, 0, 1), through the motion
   core, on the window host and the embedded host. The tooltip the host draws (its own `TooltipLayer`) fades in at a show
   (after the delay, a tracking `SetTooltip`, an inspection) and out at a hide (after the delay, `ClearTooltip`, a
