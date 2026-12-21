@@ -1182,9 +1182,11 @@ source file do not run at the same time.
         the crisp geometry group and the native parity test with the sanitizer.
       - Checked by the conductor: the library change, read whole; the changed assertions; the worker's kept
         logs; the quick checks on the merged tip.
-      - [ ] Not done: the conductor's own build and runs (the next round); the cost of a scroll frame with
-        the change (the prototype's receipt alone: no cost seen); the hardware adapter (the tests run on
-        WARP).
+      - [x] The conductor's own build and runs (`a1ac0a2ae`, 21 December 2026, the RTX 5080): the suites
+        `Embedded`, `Rendering`, `Animation`, `Control`, `NewControls`, `Grid`, `Tree`, `ComboBox`,
+        `Accessibility`, `Tooltip` and `WindowHost` pass whole in Debug and in Release.
+      - [ ] Not done: the cost of a scroll frame with the change (the prototype's receipt alone: no cost
+        seen); the hardware adapter (the tests of the change run on WARP); the sanitizer.
       - [x] The gallery's pictures before and after the change (a worker, 21 December 2026; the receipt
         `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel-gallery-tiles/`): the 94 tiles
         in five themes at 100, 125, 150 and 175% on WARP in Release, each commit captured twice with the
@@ -2498,8 +2500,12 @@ source file do not run at the same time.
           drop-down, and opens and closes a `ComboBox`'s list (editable or not), only while Alt is not
           held; Alt+Down and Alt+Up stay. Two tests, each also through the window host as its own
           system key message; the rule's sentence and the changelog fragment corrected.
-        - [ ] Not built and not run yet: the two tests wait, with the commit that holds them alone on the
-          code before the correction (the local branch `pm2/alt-f4-tests-only`), for the next round.
+        - [x] Built and run by the conductor on 21 December 2026. On the code before the correction
+          (`a789997b3`, the two tests alone on it) the suites `ComboBox` and `NewControls` fail at the
+          two tests: the `ComboBox` handled 12 of 12 presses of F4 with Alt held and toggled its list
+          12 times (2 of 2 through the window host); the drop-down `Button` handled 3 of 3 and opened
+          3 times (and once through the host). On `a1ac0a2ae` neither handles any, and both suites
+          pass whole in Debug and in Release. Not run: the sanitizer.
     - [x] The gallery tile and its captures at frozen progress 0, 0.5 and 1 in three themes: built by a
       worker and on this branch since 21 December 2026 (`bdbe167be`).
       - Three tiles at the end of the sheet (`Expander / Collapsed`, `Half revealed`, `Expanded`), each an
@@ -2518,10 +2524,12 @@ source file do not run at the same time.
         0.5 is half its contrast at 1; the chevron is turned 45 degrees.
       - Checked by the conductor: the seam and the tile, read whole; four of the nine kept pictures opened
         (half revealed in dark and light, expanded in light, collapsed in high contrast); the quick checks.
+      - [x] The conductor's own build and runs (`a1ac0a2ae`, 21 December 2026, the RTX 5080): the seam and the
+        tiles build in Debug and in Release; the suites `Animation`, `NewControls`, `Control`,
+        `Accessibility` and `Embedded` pass whole in both.
       - [ ] Not done: the pictures at 125, 150 and 175% opened by nobody (hashes and the two-run comparison
-        only); the worker's suites in Debug only (`Animation`, `NewControls`, the `Expander` tests and the
-        motion catalog), the conductor's build in the next round; the focus mark in High Contrast, which
-        no tile shows.
+        only); the suite `Gallery`, which takes the focus (with the developer's agreement); the focus
+        mark in High Contrast, which no tile shows.
       - [ ] Seen in the pictures, not new: in the light theme a standard `Button` at rest has no fill or
         border that the eye tells from the card under it (the tile `Button / Standard` shows the same), so
         the cut through the content's button at 0.5 shows in dark and in High Contrast only. A matter of
