@@ -151,9 +151,9 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 
 // After the Tree data path tests, whose allocation stacks it uses.
 #include "Embedded.Tests.Expander.h"
-#include "Embedded.Tests.TagPickerFrame.h"
 #include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.TabReorderGlide.h"
+#include "Embedded.Tests.TagPickerFrame.h"
 
 #if defined(DXUI_HAS_INTRINSIC_LAYOUT)
 #include "Embedded.Tests.FormLayoutBenchmark.h"

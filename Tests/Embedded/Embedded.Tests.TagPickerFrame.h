@@ -155,7 +155,7 @@ struct PickerView
 struct ProbeScope
 {
     DxUi::Detail::MotionProbe probe;
-    DxUi::Detail::MotionProbe* previous = DxUi::Detail::InstallMotionProbe(&probe);
+    DxUi::Detail::MotionProbe* previous      = DxUi::Detail::InstallMotionProbe(&probe);
     ProbeScope()                             = default;
     ProbeScope(const ProbeScope&)            = delete;
     ProbeScope& operator=(const ProbeScope&) = delete;
@@ -237,7 +237,7 @@ inline void TestFrameHalfWay(GraphicsFixture& gpu)
                 for (uint32_t x = 6u; x <= 12u; ++x)
                 {
                     const uint32_t a = scene.Pixel(before, x, 40u), b = scene.Pixel(after, x, 40u);
-                    int difference   = 0;
+                    int difference = 0;
                     for (uint32_t shift = 0u; shift < 24u; shift += 8u)
                         difference += std::abs(int((a >> shift) & 0xFFu) - int((b >> shift) & 0xFFu));
                     if (difference > widest)
@@ -249,9 +249,9 @@ inline void TestFrameHalfWay(GraphicsFixture& gpu)
                 const uint32_t borderBefore = scene.Pixel(before, borderX, 40u), borderHalf = scene.Pixel(half, borderX, 40u),
                                borderAfter = scene.Pixel(after, borderX, 40u);
                 const uint32_t fillBefore = scene.Pixel(before, uint32_t(kPadding.x), 14u), fillHalf = scene.Pixel(half, uint32_t(kPadding.x), 14u),
-                               fillAfter = scene.Pixel(after, uint32_t(kPadding.x), 14u);
-                const bool borderMoves = borderBefore != borderAfter && borderHalf != borderBefore && borderHalf != borderAfter;
-                const bool fillMoves   = fillBefore == fillAfter || (fillHalf != fillBefore && fillHalf != fillAfter);
+                               fillAfter   = scene.Pixel(after, uint32_t(kPadding.x), 14u);
+                const bool borderMoves     = borderBefore != borderAfter && borderHalf != borderBefore && borderHalf != borderAfter;
+                const bool fillMoves       = fillBefore == fillAfter || (fillHalf != fillBefore && fillHalf != fillAfter);
                 const DxUi::Control& mover = focus ? static_cast<const DxUi::Control&>(*scene.box) : *scene.picker;
                 const size_t starts        = probe.probe.CountFor(mover);
                 std::cout << "  [W5.4 half] " << ThemeName(theme) << ' ' << (focus ? "focus" : "hover") << (on ? " in" : " out") << ": border x " << borderX
@@ -309,8 +309,9 @@ inline void TestTagToBoxStartsNothing(GraphicsFixture& gpu)
 
 // Each frame of the frame's hover motion repaints the picker's extent in one rectangle, never the view; with the inner box's
 // list open the hover lands at once (a frame of its motion would repaint the whole view) and nothing is repainted after; every
-// region frame equals a whole paint of the same instant (the frame verifier); once it lands, 0 ticks and the block released. Then the pointer from outside straight onto the inner box: the frames each repaints, and the frame at which the
-// frame's own motion starts (its inner box's hover reaches it at the paint the host gives the change).
+// region frame equals a whole paint of the same instant (the frame verifier); once it lands, 0 ticks and the block released. Then the pointer from outside
+// straight onto the inner box: the frames each repaints, and the frame at which the frame's own motion starts (its inner box's hover reaches it at the paint
+// the host gives the change).
 inline void TestFrameMotionRepaints(GraphicsFixture& gpu)
 {
     const FrameVerifier::Totals verifiedBefore = FrameVerifier::Read();
@@ -340,8 +341,8 @@ inline void TestFrameMotionRepaints(GraphicsFixture& gpu)
             const DxUi::Detail::WorkCounterScope first;
             scene.Frame();
             const auto delta = first.Delta().frame;
-            std::cout << "  [W5.4 frames] hover, list " << (open ? "open" : "closed") << ", the change's frame: " << delta.paintRegionRects
-                      << " rectangle(s), " << delta.pixelsPainted << " pixels, whole " << delta.paintRegionFull << '\n';
+            std::cout << "  [W5.4 frames] hover, list " << (open ? "open" : "closed") << ", the change's frame: " << delta.paintRegionRects << " rectangle(s), "
+                      << delta.pixelsPainted << " pixels, whole " << delta.paintRegionFull << '\n';
         }
         if (open)
         {
@@ -505,37 +506,6 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
         }
     }
     {
-        // Removed from a StackPanel whose layout transition is on: the panel paints the removed child's picture outside the
-        // picker's host (PaintExtentAccess::CaptureRemovedChild).
-        PickerView scene(gpu, CatalogTheme::Light, false);
-        scene.view.Controls().SetRoot({});
-        auto stack   = std::make_unique<DxUi::StackPanel>();
-        auto* panel  = stack.get();
-        scene.picker = panel->AddChild<DxUi::TagPicker>();
-        scene.picker->SetOptions(L"All", {L"One", L"Two"});
-        scene.box = scene.picker->DebugGetEmbeddedCombo();
-        static_cast<void>(panel->AddChild<DxUi::ColorSwatch>(0xFF30C040u));
-        panel->SetBounds(D2D1::RectF(8.0f, 8.0f, 328.0f, 232.0f));
-        panel->SetChildExtent(scene.picker, 64.0f);
-        panel->SetLayoutTransitionEnabled(true);
-        scene.view.Controls().SetRoot(std::move(stack));
-        panel->ApplyLayout();
-        scene.Frame();
-        scene.Settle();
-        scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect())); // the box alone: the picker takes it up at its paint
-        scene.Frame();
-        scene.PointAt(kPadding);
-        std::unique_ptr<DxUi::Control> taken = panel->TakeChild(0u);
-        panel->ApplyLayout();
-        auto* removed = static_cast<DxUi::TagPicker*>(taken.get());
-        scene.picker  = removed;
-        RequireQuietAfter(scene, 2u, "removed from a StackPanel with its layout transition on");
-        Check(! scene.Holds(removed), "W5.4: the removed picker is not scheduled");
-        taken.reset();
-        scene.picker = nullptr;
-        scene.box    = nullptr;
-    }
-    {
         // On a TabControl page that leaves while its frame moves and a hover check is asked: the leaving page's picture is
         // painted (TabControl::PreparePageChange); nothing stays asked; back on the page, at most one tick.
         PickerView scene(gpu, CatalogTheme::Light, false);
@@ -590,6 +560,38 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
         if (hovered == 0)
             Check(probe.probe.CountFor(*scene.picker) == 0u, "W5.4: the picker hovered at a reset: its frame's hover lands");
         RequireQuietAfter(scene, 2u, name);
+    }
+    // Last: it fails today on a stale row of the removed child's picture, corrected apart from this file; the cases above do not depend on it.
+    {
+        // Removed from a StackPanel whose layout transition is on: the panel paints the removed child's picture outside the
+        // picker's host (PaintExtentAccess::CaptureRemovedChild).
+        PickerView scene(gpu, CatalogTheme::Light, false);
+        scene.view.Controls().SetRoot({});
+        auto stack   = std::make_unique<DxUi::StackPanel>();
+        auto* panel  = stack.get();
+        scene.picker = panel->AddChild<DxUi::TagPicker>();
+        scene.picker->SetOptions(L"All", {L"One", L"Two"});
+        scene.box = scene.picker->DebugGetEmbeddedCombo();
+        static_cast<void>(panel->AddChild<DxUi::ColorSwatch>(0xFF30C040u));
+        panel->SetBounds(D2D1::RectF(8.0f, 8.0f, 328.0f, 232.0f));
+        panel->SetChildExtent(scene.picker, 64.0f);
+        panel->SetLayoutTransitionEnabled(true);
+        scene.view.Controls().SetRoot(std::move(stack));
+        panel->ApplyLayout();
+        scene.Frame();
+        scene.Settle();
+        scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect())); // the box alone: the picker takes it up at its paint
+        scene.Frame();
+        scene.PointAt(kPadding);
+        std::unique_ptr<DxUi::Control> taken = panel->TakeChild(0u);
+        panel->ApplyLayout();
+        auto* removed = static_cast<DxUi::TagPicker*>(taken.get());
+        scene.picker  = removed;
+        RequireQuietAfter(scene, 2u, "removed from a StackPanel with its layout transition on");
+        Check(! scene.Holds(removed), "W5.4: the removed picker is not scheduled");
+        taken.reset();
+        scene.picker = nullptr;
+        scene.box    = nullptr;
     }
     std::cout << "PASS the TagPicker frame's landings\n";
 }

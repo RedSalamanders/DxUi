@@ -9373,8 +9373,8 @@ void TagPicker::MoveFrameHover(bool hovered) noexcept
     // As the ComboBox field's: at once with no motion without a host, before the first paint on it, hidden, disabled or under
     // reduced motion, and while the host resets its interaction state. Also with the inner box's list open: the frame's region
     // meets the open list, so each frame of a motion would repaint the whole view (measured on a 480 x 240 view).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host) ||
-                      (_combo && _combo->IsPopupOpen());
+    const bool land =
+        Detail::StateChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host) || (_combo && _combo->IsPopupOpen());
     if (! _motion)
     {
         if (was == hovered)
