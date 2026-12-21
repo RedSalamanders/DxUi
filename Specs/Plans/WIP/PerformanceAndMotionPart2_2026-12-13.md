@@ -494,9 +494,28 @@ source file do not run at the same time.
           since part 1, where the removed child is taller than what takes its place. A third worker
           looks for the cause and corrects it since the same day. The cases written after that one (a
           `TabControl` page that leaves, the reset) never ran.
-        - [ ] A fourth worker (runs and figures only, no library change) takes what is missing: the
-          pixels at rest against the commit before the motion (36 pictures), the sizes, the editable
-          box's allocations, the format, every test in Debug and Release, the tooling checks.
+        - [x] A fourth worker (runs and figures only, no library change) took what was missing, the same
+          day, as one more commit on its own branch (its logs read by the conductor for the failing
+          line; the rest by its report): the code is formatted; the pixels at rest are equal to the
+          commit before the motion in all 36 pictures (three themes, with and without tags, enabled
+          and disabled, at rest, hovered and focused), in Debug and in Release; on that commit the half
+          way test fails as it must (the frame is already at its end colour at the frozen half);
+          `sizeof(TagPicker)` goes from 632 to 640 in Debug (544 in Release after; Release before not
+          run), `sizeof(ComboBox)` stays 1,168; the tests rest, half way, tag to box and frames pass in
+          Debug and Release; the catalog passes in both (84 rows, 240 runs, 0 failed); the tooling
+          checks pass.
+          - The editable inner box's allocations: 2 per repaint in Debug, before the motion as after,
+            both the iterator proxy of a `std::vector<D2D_RECT_F>` built in
+            `BuildNativeCompositionUnderlineRects` from `ComboBox::Paint`; 0 in Release. So nothing
+            to correct in the library; the catalog rows of the picker may be marked as the `Grid`'s are
+            (a paint that builds a standard container) and use the editable box an application has.
+        - [ ] Its run of the landings test, with the `StackPanel` case moved last, FAILS earlier: "on a
+          TabControl page that leaves: 39 ticks, scheduled 1" against at most 2 ticks and nothing
+          scheduled. The conductor's reading: the test counts every tick of the view, the
+          `TabControl`'s own page fade included, and the picker's request asked just before its page
+          was hidden is held by the host as for any hidden control; so the case's expectation, not
+          the picker. Not proven. A fifth worker measures whose ticks they are, corrects the case or
+          the picker, and then takes the cases that never ran (the page shown again, the reset).
         - Found by the first worker, read in the code by the conductor: the frame has no open look (the
           fill and border of the Edit variant do not depend on the open state), so nothing moves at an
           open or a close.
