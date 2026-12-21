@@ -378,7 +378,12 @@ source file do not run at the same time.
             `Rendering`) failed once in the worker's first Debug run, while its Release and sanitizer
             builds ran, then passed alone and in the suite run again. Read as the load, not shown.
           - Checked by the conductor: the library change, read whole; the worker's kept logs; the quick
-            checks on the merged tip. Not built by the conductor yet: its round is running.
+            checks on the merged tip.
+          - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites
+            `ComboBox`, `Animation`, `Rendering`, `NewControls`, `Accessibility` and `Embedded` pass whole
+            in Debug and in Release (the test that failed once under load for the worker passes in both);
+            a later frame of the open motion repaints 33,558 pixels in one rectangle (bound 37,696), of
+            the hover and focus motions 7,828. Not run by the conductor: the sanitizer.
         - [x] Two widenings of the catalog for the open rows. The first stays: the first frame after the
           change is left out of the allocation clause (it is the popup's own first paint, which builds its
           surface). The second was a count (the frozen ends could differ from the pictures by up to 4,022
@@ -645,7 +650,8 @@ source file do not run at the same time.
             the setter of one item, a removal through UI Automation) reads the rows around the view from
             the model once more, before the repaint reads them. Bounded by the view; a model that does not
             assign into its strings in place allocates during those reads. Not measured on a real model.
-          - [ ] Not done: the conductor's own build and runs of this correction (the next round).
+          - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites `Tree`,
+            `Animation`, `Rendering`, `Accessibility` and `Embedded` pass whole in Debug and in Release.
         - [x] The conductor's own build and runs of the fade as first built (`b9db5bf5d`, 20 December
           2026): the suites `Tree`, `Animation`, `Rendering` and `Embedded` pass whole in Debug and in
           Release; the catalog counts 71 rows in three themes there (211 runs, none failed); under a
@@ -694,9 +700,17 @@ source file do not run at the same time.
           a hover that stays instant, and a fade that keeps what the row drew. The conductor's reading,
           to tell the developer: the same holds for the fade of the `Grid`'s selection highlight, whose
           frames repaint their rows in the same way.
-        - [ ] Not done: the conductor's own runs on the merged tip (the round after the one running); the
-          suites that hover a `Grid` row and were not run by name (`GridMultilineRendering`,
-          `GridVirtualRows`, `ScrollFeel`); the frozen pictures in the gallery.
+        - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites `Grid`,
+          `Tree`, `ComboBox`, `Accessibility`, `Animation`, `Control`, `NewControls`, `Rendering`, `Tooltip`
+          and `Embedded` pass whole in Debug and in Release; the catalog counts 74 rows in three themes
+          there (220 runs, none failed, no frozen picture failed). The conductor's logs repeat the worker's
+          figures: a hover change from one row to the next asks 1 cell, its frame repaints 50,720 pixels
+          and asks 8 cells, then 15 fade frames repaint 760,800 pixels and ask 120 cells (at most 8 in
+          one); in Release a crossing of six rows allocates once, in the first move, and nothing in its
+          frames. The embedded tooltip mark test passes with the wait kept at the merge.
+        - [ ] Not done: the suites that hover a `Grid` row and were not run by name
+          (`GridMultilineRendering`, `GridVirtualRows`, `ScrollFeel`); the sanitizer on the merged tip; the
+          frozen pictures in the gallery.
       - [ ] The `Grid`'s selection highlight: not built by the hover's worker, whose budget was spent. A
         second worker wrote it on 20 December 2026, on the `Tree`'s selection compare over the rows in
         view, so that the two controls decide a change the same way and neither copies its selection; a
@@ -1435,7 +1449,8 @@ source file do not run at the same time.
   cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
   corrected here: put to the developer as a task of its own. The conductor's run of every tooling test on
   `b9db5bf5d` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
-  two that fail.
+  two that fail. On `88c1a6a2f` (21 December 2026) the whole list ran to its last script and this check is
+  the only one that fails (the setter check passes, 13 of 13).
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
@@ -2289,7 +2304,13 @@ source file do not run at the same time.
       - Checked by the conductor: the library change, read whole; each kept log of a test failing first;
         format, documentation, plan anchors, motion core, changelog, retained cache registry and the
         setter check on the merged tip (76 `Row` lines in the catalog).
-      - [ ] Not done: the conductor's own build and runs on the merged tip (the next round); the
+      - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites
+        `Accessibility`, `Animation`, `Control`, `NewControls` and `Embedded` pass whole in Debug and in
+        Release; the conductor's logs repeat the worker's figures for the tests 24 to 28 (a hover's 15
+        frames at most 12,800 pixels each and no content paint; a focus change's at most 13,760; no
+        pixel of the collapsed content where the next sibling moved to; no tick asked by hidden
+        children); the setter check passes (13 of 13).
+      - [ ] Not done: the sanitizer on the merged tip; the
         allocations of one hover on the header (no test counts them); the input's own frame, which the
         host still repaints wider than the header (52,160 pixels for a hover, the whole view for a focus
         change: the host's whole-control hover change and focus change, listed with W5.4).
