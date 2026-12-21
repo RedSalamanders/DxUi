@@ -1787,8 +1787,9 @@ source file do not run at the same time.
           correction: 43 whole publications for 44 undeclared repaints (the pulse steps, above, had shown no
           whole build). To do: the same test over a hover fade and a selection fade, then the same
           declaration for an exact `Grid`; the same question for the `Tree`'s fades.
-          - [ ] A worker measured it and wrote the declaration on 21 December 2026, on its own branch
-            and NOT on this one yet. Its Debug figures with a client listening (its logs read by the
+          - [x] A worker measured it and wrote the declaration on 21 December 2026; on this branch since
+            the same day (`660569bca`, `82dd4a320`). Its first Debug figures with a client listening
+            (its logs read by the
             conductor): over the frames of a hover fade 6 undeclared repaints before and 0 after; over
             those of a selection fade 4 before and 0 after; no whole build in either (as the pulse
             steps, unlike the glide). The hover move's own step: 2 undeclared before, 0 after. The
@@ -1802,6 +1803,13 @@ source file do not run at the same time.
             between two runs, and under load a test can fail with one frame. The figures above stand
             for the frames that ran. Sent back to the worker the same day: the test clock owns the
             wakes, the same count three times, the fade measured whole.
+          - [x] Corrected by the worker (its log read by the conductor): with the test clock owning the
+            wakes each fade has 14 frames, the same in three Debug runs of each test, with 0 undeclared
+            repaints and 0 whole builds over them; a test now requires at least 10 frames. The count
+            before the declaration was not measured over a whole fade. The worker's suites:
+            `Accessibility` and `Grid` in Debug, `Accessibility` in Release before the tests' correction.
+          - [ ] Not done: the conductor's own build and runs (the next round); the suite `Grid` in
+            Release; the sanitizer.
           - [x] The `Tree`, read by the worker and checked by the conductor in the code: the frames of
             its hover and selection fades repaint through `Tree::InvalidateHoverRows`, which declares
             each invalidation, for a derived class too. Nothing to correct; no test of this kind runs
@@ -1813,6 +1821,12 @@ source file do not run at the same time.
 
 ### Checks owed across items
 
+- [ ] `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` failed once, in the conductor's Debug run of the suite
+  `Accessibility` on 21 December 2026 (`73a0d0a11`): "the second move within 100 ms on a presenting window is
+  deferred", with 0 deferred. The test depends on real time (two moves with a message pump between them must
+  fall within 100 ms) and three other folders were building; the count is taken before the test reaches the
+  code that commit changed. The suite stops at its first failure, so the rest of it did not run in Debug on
+  that commit. To run again in the next round; if it fails again, to look at.
 - [x] The focus-taking suites `Menu`, `NativeTextInput`, `MenuResources` and `MenuResourceScaling`, run on a desktop
   on 14 December 2026 on the changes of part 1: all four pass, `Menu` whole (142 tests, the two `W5.7` menu tests
   among them). The first runs of `Menu` found the popup window fault recorded below and an out-of-date picture
