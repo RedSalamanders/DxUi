@@ -690,6 +690,17 @@ struct ComboBox::Motion final
     std::array<size_t, kHighlightSlots> highlightRow{};
     std::array<bool, kHighlightSlots> highlightPainted{};
 
+    // When the last of the moving highlights the last paint did not draw settles, in whole milliseconds of the animation clock; 0
+    // for none.
+    [[nodiscard]] uint64_t UnseenHighlightSettleMs() const noexcept
+    {
+        uint64_t settleMs = 0u;
+        for (size_t slot = 0u; slot < kHighlightSlots; ++slot)
+            if (! highlight[slot].IsAtRest() && ! highlightPainted[slot])
+                settleMs = (std::max)(settleMs, (highlight[slot].SettleUs() + 999u) / 1'000u);
+        return settleMs;
+    }
+
     // Every field: landings, the release at rest.
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
@@ -1122,7 +1133,8 @@ void ComboBox::Paint(ControlHost& host) const
     if (_chromeVisible && frame.showLeftFocusAccent)
     {
         const D2D1_RECT_F accentRect = D2D1::RectF(GetBounds().left + 3.0f, GetBounds().top + 3.0f, GetBounds().left + 6.0f, GetBounds().bottom - 3.0f);
-        DrawRoundedRect(host, accentRect, frame.focusAccent, frame.focusAccent, 1.5f);
+        if (accentRect.bottom > accentRect.top) // a box too low for it shows none (Direct2D would draw it inverted)
+            DrawRoundedRect(host, accentRect, frame.focusAccent, frame.focusAccent, 1.5f);
     }
 
     const std::wstring_view text =
@@ -1202,13 +1214,15 @@ void ComboBox::PaintOverlay(ControlHost& host) const
         return;
     }
 
+    // A frame verifier's paints write nothing of the box's own state and ask nothing.
+    const bool verifierPaint = Detail::VerifierPaintDropsRequests();
     UpdatePopupLayout(&host);
     const ThemePalette& theme = host.GetTheme();
     const ComboBoxVisualStyle style =
         ResolveComboBoxVisualStyle(theme, GetVariant(), IsEnabled(), IsHovered(), true, HasFocus(), host.IsKeyboardFocusVisible());
     const D2D1_RECT_F popup                   = SnapRectToPixel(host, GetPopupBounds());
     const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, style);
-    if (! _popupSurfaceCache && ! Detail::g_paintVerificationActive) // a verifier's reference paint keeps nothing
+    if (! _popupSurfaceCache && ! verifierPaint)
     {
         try
         {
@@ -1250,7 +1264,7 @@ void ComboBox::PaintOverlay(ControlHost& host) const
     const bool highlightsMove = ! theme.reducedMotion && ! theme.highContrast && ! theme.rainbowMode && ! PopupMaterialBlurs(theme) && _motion &&
                                 std::ranges::any_of(_motion->highlight, [](const Detail::AnimatedFloat& highlight) noexcept { return ! highlight.IsAtRest(); });
     bool highlightPaintedBefore = false;
-    if (_motion)
+    if (_motion && ! verifierPaint)
         for (bool& painted : _motion->highlightPainted)
             highlightPaintedBefore = std::exchange(painted, false) || highlightPaintedBefore;
     const TransitionBrushScope highlightTransition(host, highlightsMove, TransitionBrushScope::NotedColors{});
@@ -1264,8 +1278,11 @@ void ComboBox::PaintOverlay(ControlHost& host) const
             const Detail::AnimatedFloat& highlight = _motion->highlight[slot];
             if (highlight.IsAtRest() || _motion->highlightItem[slot] != itemIndex || highlight.Target() != rest)
                 continue;
-            _motion->highlightRow[slot]     = popupListIndex;
-            _motion->highlightPainted[slot] = true;
+            if (! verifierPaint)
+            {
+                _motion->highlightRow[slot]     = popupListIndex;
+                _motion->highlightPainted[slot] = true;
+            }
             return Detail::ShownValue(&host, highlight);
         }
         return rest;
@@ -1333,10 +1350,17 @@ void ComboBox::PaintOverlay(ControlHost& host) const
             }
         }
     }
+    if (verifierPaint)
+        return;
     _popupPainted = true;
     // A moving highlight shown again (its row scrolled back into the list) asks for the frames it went without.
     if (! highlightPaintedBefore && _motion && std::ranges::any_of(_motion->highlightPainted, [](bool painted) noexcept { return painted; }))
         RequestHighlightFrames(host);
+    // A moving highlight this paint does not draw (its row scrolled out of the list) asks no frames (W3.4) but one tick at its
+    // settle, which lands it unseen so that the block goes.
+    const uint64_t unseenSettleMs = _motion ? _motion->UnseenHighlightSettleMs() : 0u;
+    if (unseenSettleMs != 0u)
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
 }
 
 bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
@@ -2391,6 +2415,15 @@ bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
         }
     }
     static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    // A highlight the last paint did not draw asks one tick at its settle, which lands it unseen and lets the block go; a frame
+    // asked for anything that still moves ticks it before that.
+    const uint64_t unseenSettleMs = _motion && ! more && ! fading && GetHost() == &host ? _motion->UnseenHighlightSettleMs() : 0u;
+    if (unseenSettleMs != 0u)
+    {
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
+        if (lifetime.expired())
+            return false;
+    }
     // The rows of the highlights that moved or landed: their rectangles alone, inside the popup.
     for (size_t at = 0u; at < rowCount; ++at)
     {

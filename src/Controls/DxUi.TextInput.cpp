@@ -2131,10 +2131,12 @@ void TextField::Paint(ControlHost& host) const
         auto* dc                  = host.GetDeviceContext();
         if (auto* brush = dc ? host.GetSolidBrush(accent) : nullptr)
         {
-            const D2D1_RECT_F bounds = GetBounds();
-            const D2D1_RECT_F accentBar =
-                D2D1::RectF(bounds.left + kTextFieldCornerRadiusDip, bounds.bottom - 2.0f, bounds.right - kTextFieldCornerRadiusDip, bounds.bottom);
-            dc->FillRectangle(&accentBar, brush);
+            // Only where the bounds leave it room (Direct2D would draw an inverted rectangle), and never above their top.
+            const D2D1_RECT_F bounds    = GetBounds();
+            const D2D1_RECT_F accentBar = D2D1::RectF(
+                bounds.left + kTextFieldCornerRadiusDip, (std::max)(bounds.top, bounds.bottom - 2.0f), bounds.right - kTextFieldCornerRadiusDip, bounds.bottom);
+            if (accentBar.right > accentBar.left && accentBar.bottom > accentBar.top)
+                dc->FillRectangle(&accentBar, brush);
         }
     }
 

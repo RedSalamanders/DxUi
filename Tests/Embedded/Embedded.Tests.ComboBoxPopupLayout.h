@@ -10,6 +10,9 @@
 //   measurement before W2.2, kept callable through testComboBoxMeasurePopupItemsEveryLayout, on seeded item sets.
 // - TestComboBoxPopupWidthsFollowTypography: a device replacement (a new DirectWrite factory) measures the items again.
 // - TestComboBoxPopupParity: the "combo-popup" incremental-versus-fresh script (Support.Tests.ComboBoxPopupLayout.h).
+// - TestComboBoxListVerifierPaintsLeaveTheFade: a frame verifier's paints leave the list's fading highlight and its schedule.
+// - TestComboBoxListFadeOutOfViewLandsAndFreesItsBlock: a highlight scrolled out of view lands at its settle, unseen, and the box's
+//   motion block goes with it; shown again before that, it goes on fading.
 #include "Embedded.Tests.IncrementalParity.h"
 #include "Support.Tests.ComboBoxPopupLayout.h"
 
@@ -341,11 +344,232 @@ __declspec(noinline) inline void TestComboBoxPopupParity(GraphicsFixture& gpu)
     IncrementalParity::RunParityScript(ComboBlurScript<EmbeddedParity::EmbeddedParityScene>(), make, "embedded", EmbeddedParity::kReplay);
 }
 
+// An open list of 24 items whose highlight fades, on a view of 640 by 480 with a clock the test moves: `step` is what each reading
+// of the clock adds to it (0: it stands still between advances).
+struct FadingListScene final
+{
+    DxUi::EmbeddedHost view;
+    DxUi::ComboBox* combo = nullptr;
+    uint64_t nowMs        = 1'000u;
+    uint64_t step         = 0u;
+
+    static uint64_t Now(void* context) noexcept
+    {
+        auto& scene = *static_cast<FadingListScene*>(context);
+        return scene.nowMs += scene.step;
+    }
+    explicit FadingListScene(GraphicsFixture& gpu)
+    {
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "fading list graphics");
+        Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{this, nullptr, &Now}), "fading list view");
+        view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
+        auto root = std::make_unique<DxUi::Panel>();
+        combo     = root->AddChild<DxUi::ComboBox>();
+        std::vector<DxUi::ComboBox::Item> items;
+        for (int index = 0; index < 24; ++index)
+            items.push_back(DxUi::ComboBox::Item{std::format(L"item{}", index), std::format(L"Item {}", index)});
+        combo->SetItems(std::move(items));
+        combo->SetSelectedIndex(0u);
+        combo->SetBounds(D2D1::RectF(8.0f, 8.0f, 208.0f, 40.0f));
+        view.Controls().SetRoot(std::move(root));
+        Paint();
+        static_cast<void>(view.AdvanceAnimation(nowMs));
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
+        view.Controls().SetFocusControl(combo, false);
+        Key(VK_F4);
+        Check(combo->IsPopupOpen(), "F4 opens the fading list");
+        Settle();
+        PointAt(0u);
+        Settle();
+    }
+    FadingListScene(const FadingListScene&)            = delete;
+    FadingListScene& operator=(const FadingListScene&) = delete;
+    FadingListScene(FadingListScene&&)                 = delete;
+    FadingListScene& operator=(FadingListScene&&)      = delete;
+    ~FadingListScene()                                 = default;
+    void Paint()
+    {
+        Hr(view.Prepare(640u, 480u), "fading list frame");
+    }
+    void Key(UINT key)
+    {
+        static_cast<void>(view.DispatchKey(key, true));
+        static_cast<void>(view.DispatchKey(key, false));
+    }
+    void Tick()
+    {
+        nowMs += 16u;
+        static_cast<void>(view.AdvanceAnimation(nowMs));
+    }
+    [[nodiscard]] bool Scheduled()
+    {
+        return view.Controls().DebugScheduleHoldsControlForTest(combo);
+    }
+    void Settle()
+    {
+        Paint();
+        for (int frame = 0; frame < 120 && Scheduled(); ++frame)
+        {
+            Tick();
+            Paint();
+        }
+        Check(! Scheduled(), "the fading list comes to rest");
+    }
+    void PointAt(size_t row)
+    {
+        const D2D1_RECT_F rect = combo->DebugGetPopupItemRect(row, &view.Controls());
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, (rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f}));
+    }
+    void Wheel(float delta)
+    {
+        const D2D1_RECT_F popup = combo->DebugGetPopupBounds();
+        const auto at           = D2D1::Point2F((popup.left + popup.right) * 0.5f, (popup.top + popup.bottom) * 0.5f);
+        Check(combo->OnMouseWheel(view.Controls(), at, delta, 0u), "the wheel scrolls the fading list");
+    }
+};
+
+// A frame verifier's paint writes nothing of the list's motion: with the clock moving between a frame and the verifier's paints of
+// it (each reading of the clock is a millisecond later, so the pictures differ and the verifier repaints too), the fade keeps its
+// two rows, asks its frames until it lands and then nothing. The verifier's paints visit the rows the frame visited and write the
+// same values, so this passed before those paints were told not to write: it guards the rule, it never showed a fault.
+__declspec(noinline) inline void TestComboBoxListVerifierPaintsLeaveTheFade(GraphicsFixture& gpu)
+{
+    const bool previousRegions = DxUi::Detail::PaintRegionsEnabled();
+    DxUi::Detail::SetPaintRegionsEnabledForTest(true);
+    const auto restoreRegions = wil::scope_exit([previousRegions]() noexcept { DxUi::Detail::SetPaintRegionsEnabledForTest(previousRegions); });
+    uint64_t verifiedBefore = 0u, verifiedAfter = 0u, mismatches = 0u;
+    size_t frames = 0u, unscheduled = 0u, reports = 0u;
+    {
+        const FrameVerifier::Collecting collecting;
+        FadingListScene scene(gpu);
+        DxUi::Detail::GetPaintRegionVerificationTotalsForTest(verifiedBefore, mismatches);
+        scene.step = 1u;
+        scene.PointAt(1u);
+        Check(scene.combo->DebugGetFadingPopupHighlightCount() == 2u, "the list's highlight fades from row to row");
+        for (; frames < 120u && scene.combo->DebugGetFadingPopupHighlightCount() != 0u; ++frames)
+        {
+            scene.Paint();
+            if (! scene.Scheduled())
+                ++unscheduled;
+            scene.Tick();
+        }
+        scene.Paint();
+        Check(scene.combo->DebugGetFadingPopupHighlightCount() == 0u && ! scene.Scheduled(), "the verified fade lands and asks nothing more");
+        reports = FrameVerifier::Collecting::Reports().size() + FrameVerifier::Collecting::Transients().size();
+        DxUi::Detail::GetPaintRegionVerificationTotalsForTest(verifiedAfter, mismatches);
+    }
+    std::cout << std::format("  [combo list] a fade with a clock moving between the verifier's paints: {} frame(s), {} verified, {} reported as moved, "
+                             "{} without a frame asked\n",
+                             frames,
+                             verifiedAfter - verifiedBefore,
+                             reports,
+                             unscheduled);
+    Check(verifiedAfter != verifiedBefore && unscheduled == 0u, "the verifier's paints leave the list's fade and its schedule as they were");
+    std::cout << "PASS a frame verifier's paints leave the ComboBox list's fade as it was\n";
+}
+
+// A highlight whose row the list scrolled away asks no frames but one tick at its settle, which lands it unseen: the box's motion
+// block goes then, not at whatever ticks the box next.
+__declspec(noinline) inline void TestComboBoxListFadeOutOfViewLandsAndFreesItsBlock(GraphicsFixture& gpu)
+{
+    const bool previousRegions = DxUi::Detail::PaintRegionsEnabled();
+    DxUi::Detail::SetPaintRegionsEnabledForTest(true);
+    const auto restoreRegions = wil::scope_exit([previousRegions]() noexcept { DxUi::Detail::SetPaintRegionsEnabledForTest(previousRegions); });
+    FadingListScene scene(gpu);
+    // The live bytes a call leaves behind on this thread.
+    const auto kept = [](const auto& action)
+    {
+        liveBytes      = 0;
+        countLiveBytes = true;
+        action();
+        countLiveBytes = false;
+        return liveBytes;
+    };
+    struct Round
+    {
+        ptrdiff_t block    = 0;
+        ptrdiff_t unseen   = 0;
+        uint64_t ticks     = 0u;
+        uint64_t painted   = 0u;
+        uint64_t landedMs  = 0u; // after the scroll; 0: not within two seconds
+        size_t fading      = 0u;
+        size_t fadingAfter = 0u;
+    };
+    const auto run = [&](bool scrollBack)
+    {
+        Round round;
+        round.block = kept([&] { scene.PointAt(1u); });
+        scene.Paint();
+        scene.Tick();
+        scene.Paint();
+        for (int notch = 0; notch < 4; ++notch)
+            scene.Wheel(-120.0f);
+        scene.Paint();
+        round.fading = scene.combo->DebugGetFadingPopupHighlightCount();
+        if (scrollBack)
+        {
+            // Shown again before its settle, the fade goes on: frames are asked, and it lands with its rows drawn.
+            scene.Tick();
+            for (int notch = 0; notch < 4; ++notch)
+                scene.Wheel(120.0f);
+            scene.Paint();
+            Check(scene.combo->DebugGetFadingPopupHighlightCount() == 2u &&
+                      scene.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                  "a fade scrolled back into view before its settle asks its frames again");
+            scene.Settle();
+            return round;
+        }
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t start = scene.nowMs;
+        for (int frame = 0; frame < 125; ++frame)
+        {
+            round.unseen += kept([&] { scene.Tick(); });
+            if (round.landedMs == 0u && scene.combo->DebugGetFadingPopupHighlightCount() == 0u)
+                round.landedMs = scene.nowMs - start;
+            scene.Paint();
+        }
+        const auto counted = work.Delta().frame;
+        round.ticks        = counted.tickCalls;
+        round.painted      = counted.pixelsPainted;
+        round.fadingAfter  = scene.combo->DebugGetFadingPopupHighlightCount();
+        Check(! scene.Scheduled(), "a fade out of view leaves nothing scheduled after two seconds");
+        // Closing the list lands its highlights at once, seen or not.
+        scene.Key(VK_F4);
+        Check(! scene.combo->IsPopupOpen() && scene.combo->DebugGetFadingPopupHighlightCount() == 0u, "closing the list lands every highlight at once");
+        scene.Settle();
+        scene.Key(VK_F4);
+        scene.Settle();
+        scene.PointAt(0u);
+        scene.Settle();
+        return round;
+    };
+    static_cast<void>(run(false)); // warm
+    const Round round = run(false);
+    std::cout << std::format("  [combo list] a fade scrolled out of view: the change keeps {} live byte(s) (the motion block); {} fading; in the two seconds "
+                             "after the scroll {} tick(s), {} pixel(s) painted, {} live byte(s) kept by the ticks, landed after {} ms (0: not), {} fading\n",
+                             round.block,
+                             round.fading,
+                             round.ticks,
+                             round.painted,
+                             round.unseen,
+                             round.landedMs,
+                             round.fadingAfter);
+    Check(round.fading == 2u, "both rows of the fade are out of view while it moves");
+    Check(round.fadingAfter == 0u && round.landedMs != 0u && round.landedMs <= 500u, "a fade out of view lands at its settle, unseen");
+    Check(round.ticks <= 2u && round.painted == 0u, "it asks one tick (after the frame asked before the scroll) and paints nothing");
+    Check(round.block > 0 && round.unseen == -round.block, "the tick that lands it frees the motion block");
+    static_cast<void>(run(true));
+    std::cout << "PASS a ComboBox list's fade out of view lands at its settle and frees its motion block\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestFx2PopupLayoutGate();
     TestComboBoxPopupMatchesLegacyMeasurement(gpu);
     TestComboBoxPopupWidthsFollowTypography(gpu);
     TestComboBoxPopupParity(gpu);
+    TestComboBoxListVerifierPaintsLeaveTheFade(gpu);
+    TestComboBoxListFadeOutOfViewLandsAndFreesItsBlock(gpu);
 }
 } // namespace ComboBoxPopupLayoutTests

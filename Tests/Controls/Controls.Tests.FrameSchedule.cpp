@@ -1528,8 +1528,8 @@ void TestFrameScheduleEmbeddedComboBoxPopupHighlightLandings()
         scene.Settle();
         if (event == 4)
         {
-            // An item the wheel scrolled out of the list holds its highlight where it stopped and asks no frame (as the Tree's rows
-            // do, W3.4) until it shows again or the popup closes.
+            // An item the wheel scrolled out of the list asks no frame (W3.4) but one tick at its settle, which lands its highlight
+            // unseen (TestComboBoxListFadeOutOfViewLandsAndFreesItsBlock); closing the popup lands what still moves.
             Require(! scene.view.Controls().DebugScheduleHoldsControlForTest(&combo), "a highlight out of view asks no frame");
             static_cast<void>(scene.view.DispatchKey(VK_F4, true));
             static_cast<void>(scene.view.DispatchKey(VK_F4, false));

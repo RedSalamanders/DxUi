@@ -3,7 +3,7 @@
 // (Detail::kLibraryPaintReachDip, the margin every region frame grants a control around its bounds): a pixel drawn beyond it is
 // repainted by no region frame and stays on screen when the control moves or goes. Included once from Embedded.Tests.Embedded.cpp
 // after the reset model call tests; uses Check, Hr and StoppedTestClock from there. The Embedded suite runs RunAll, and alone
-// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
+// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
 //   width 200, and of width 0, 2, 7 and 8 with height 40: every pixel outside the bounds grown by the reach equals the same
@@ -11,6 +11,9 @@
 // - scene: a StackPanel with its layout transition on, a Button of extent 64 and a ColorSwatch given no extent (laid out with
 //   height 0 under the Button); the Button is taken out and the panel laid out again: the frame verifier reports nothing and,
 //   after the last frame, the view equals a whole repaint of it.
+// - textfield, combobox: a focused TextField and Modern ComboBox at widths and heights from 0 to 9 DIP and at their usual size:
+//   the accent's own pixels (two pictures whose themes differ by its colour) lie inside the bounds themselves, and there are none
+//   where the bounds leave the accent no room.
 // - others (a measure, not part of RunAll): each control of the motion catalog at bounds of 0 x 0, 3 x 3 and 7 x 7 DIP in the
 //   middle of the view: one line for each that draws outside its bounds grown by the reach.
 #include "Controls/DxUi.Internal.h"
@@ -246,6 +249,128 @@ inline void TestRemovalLeavesNoStraySwatchRow(GraphicsFixture& gpu)
     std::cout << "PASS a child taken out above a swatch of no height leaves no stray row\n";
 }
 
+// The pixels of a focused control's accent at `bounds`: those that differ between two pictures whose themes differ by the accent's
+// colour alone (`tint` sets it), so nothing else the control draws counts.
+struct AccentInk
+{
+    size_t count   = 0u;
+    size_t outside = 0u; // of them, outside the bounds themselves (no reach)
+    size_t aside   = 0u; // of those, left or right of the bounds
+    RECT box{LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
+};
+
+using Tint = void (*)(DxUi::ThemePalette&, D2D1_COLOR_F);
+
+[[nodiscard]] inline std::vector<uint8_t> RenderFocused(GraphicsFixture& gpu, Maker make, Tint tint, D2D1_RECT_F bounds, D2D1_COLOR_F accent)
+{
+    SmallView scene(gpu);
+    DxUi::ThemePalette theme = ControlMotionCatalog::MakeCatalogTheme(ControlMotionCatalog::CatalogTheme::Light, true);
+    tint(theme, accent);
+    scene.View().Controls().SetTheme(theme);
+    auto root = std::make_unique<DxUi::Panel>();
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+    DxUi::Control* const control = make(*root);
+    control->SetBounds(bounds);
+    scene.View().Controls().SetRoot(std::move(root));
+    scene.Frame();
+    scene.View().Controls().SetFocusControl(control, false);
+    static_cast<void>(scene.View().DispatchKey(VK_SHIFT, true)); // the keyboard is in use: the focus shows its accent
+    static_cast<void>(scene.View().DispatchKey(VK_SHIFT, false));
+    Check(control->HasFocus() && scene.View().Controls().IsKeyboardFocusVisible(), "small bounds accent: the control has the keyboard's focus");
+    for (int frame = 0; frame < 3; ++frame)
+        scene.Frame();
+    return scene.WholePixels();
+}
+
+[[nodiscard]] inline AccentInk MeasureAccent(GraphicsFixture& gpu, const char* name, Maker make, Tint tint, float width, float height)
+{
+    const float left                = 240.0f;
+    const float top                 = 100.0f;
+    const D2D1_RECT_F bounds        = D2D1::RectF(left, top, left + width, top + height);
+    const std::vector<uint8_t> red  = RenderFocused(gpu, make, tint, bounds, D2D1::ColorF(1.0f, 0.0f, 0.0f, 1.0f));
+    const std::vector<uint8_t> blue = RenderFocused(gpu, make, tint, bounds, D2D1::ColorF(0.0f, 0.0f, 1.0f, 1.0f));
+    AccentInk ink;
+    for (LONG y = 0; y < static_cast<LONG>(kViewHeight); ++y)
+        for (LONG x = 0; x < static_cast<LONG>(kViewWidth); ++x)
+        {
+            const size_t at = (static_cast<size_t>(y) * kViewWidth + static_cast<size_t>(x)) * 4u;
+            if (std::memcmp(&red[at], &blue[at], 4u) == 0)
+                continue;
+            ++ink.count;
+            const bool aside = static_cast<float>(x) < bounds.left || static_cast<float>(x) >= bounds.right;
+            if (aside || static_cast<float>(y) < bounds.top || static_cast<float>(y) >= bounds.bottom)
+                ++ink.outside;
+            if (aside)
+                ++ink.aside;
+            ink.box.left   = (std::min)(ink.box.left, x);
+            ink.box.top    = (std::min)(ink.box.top, y);
+            ink.box.right  = (std::max)(ink.box.right, x + 1);
+            ink.box.bottom = (std::max)(ink.box.bottom, y + 1);
+        }
+    std::cout << std::format("  [small bounds] {} accent at {} x {} DIP: {} pixel(s), {} outside the bounds ({} of them left or right), box {}; hash {:016x}\n",
+                             name,
+                             width,
+                             height,
+                             ink.count,
+                             ink.outside,
+                             ink.aside,
+                             ink.count == 0u ? std::string("-")
+                                             : std::format("({},{})-({},{}) from the bounds' corner",
+                                                           ink.box.left - static_cast<LONG>(left),
+                                                           ink.box.top - static_cast<LONG>(top),
+                                                           ink.box.right - static_cast<LONG>(left),
+                                                           ink.box.bottom - static_cast<LONG>(top)),
+                             Hash(red));
+    return ink;
+}
+
+// The bar at the bottom of a TextField whose focus shows: 4 DIP in from each side, so it has room only beyond 8 DIP of width, and
+// 2 DIP tall, or as tall as a field with less.
+inline void TestTextFieldAccentStaysInsideSmallBounds(GraphicsFixture& gpu)
+{
+    const Maker make = [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::TextField>(); };
+    const Tint tint  = [](DxUi::ThemePalette& theme, D2D1_COLOR_F color) { theme.accent = color; };
+    size_t failing   = 0u;
+    for (const float width : {0.0f, 2.0f, 3.0f, 7.0f, 8.0f, 9.0f})
+    {
+        const AccentInk ink = MeasureAccent(gpu, "TextField", make, tint, width, 40.0f);
+        if (ink.outside != 0u || (ink.count != 0u) != (width > 8.0f))
+            ++failing;
+    }
+    for (const float height : {0.0f, 1.0f, 2.0f, 3.0f, 7.0f, 40.0f})
+    {
+        const AccentInk ink = MeasureAccent(gpu, "TextField", make, tint, 200.0f, height);
+        if (ink.outside != 0u || ink.count != static_cast<size_t>(192.0f * (std::min)(height, 2.0f)))
+            ++failing;
+    }
+    Check(failing == 0u, "a focused TextField draws its accent bar only where its bounds leave it room, and nothing of it outside them");
+    std::cout << "PASS a focused TextField's accent bar stays inside small bounds\n";
+}
+
+// The Modern ComboBox's accent: 3 DIP in from the top and the bottom, so it has room only beyond 6 DIP of height. It keeps its 3 DIP
+// of width at 3 DIP from the left edge whatever the width (measured here, not judged).
+inline void TestComboBoxAccentStaysInsideSmallHeights(GraphicsFixture& gpu)
+{
+    const Maker make = [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const combo = parent.AddChild<DxUi::ComboBox>();
+        combo->SetVariant(DxUi::ComboBoxVariant::Modern);
+        return combo;
+    };
+    const Tint tint = [](DxUi::ThemePalette& theme, D2D1_COLOR_F color) { theme.focusStroke = color; };
+    size_t failing  = 0u;
+    for (const float height : {0.0f, 2.0f, 3.0f, 5.0f, 6.0f, 7.0f, 40.0f})
+    {
+        const AccentInk ink = MeasureAccent(gpu, "ComboBox", make, tint, 200.0f, height);
+        if (ink.outside != 0u || (ink.count != 0u) != (height > 6.0f))
+            ++failing;
+    }
+    for (const float width : {0.0f, 2.0f, 3.0f, 7.0f})
+        static_cast<void>(MeasureAccent(gpu, "ComboBox", make, tint, width, 40.0f));
+    Check(failing == 0u, "a focused Modern ComboBox draws its accent only where its height leaves it room, and nothing of it above or below its bounds");
+    std::cout << "PASS a focused Modern ComboBox's accent stays inside small heights\n";
+}
+
 // A measure, not a gate: each control of the motion catalog made small and plain, at 0 x 0, 3 x 3 and 7 x 7 DIP in the middle of
 // the view; a line for each that draws outside its bounds grown by the reach.
 inline void MeasureOtherControls(GraphicsFixture& gpu)
@@ -285,6 +410,8 @@ inline void RunAll(GraphicsFixture& gpu)
 {
     TestSwatchStaysInsideItsReach(gpu);
     TestRemovalLeavesNoStraySwatchRow(gpu);
+    TestTextFieldAccentStaysInsideSmallBounds(gpu);
+    TestComboBoxAccentStaysInsideSmallHeights(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -296,6 +423,10 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestSwatchStaysInsideItsReach(gpu);
     else if (name == L"scene")
         TestRemovalLeavesNoStraySwatchRow(gpu);
+    else if (name == L"textfield")
+        TestTextFieldAccentStaysInsideSmallBounds(gpu);
+    else if (name == L"combobox")
+        TestComboBoxAccentStaysInsideSmallHeights(gpu);
     else if (name == L"others")
         MeasureOtherControls(gpu);
     else

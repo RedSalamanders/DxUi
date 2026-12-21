@@ -507,7 +507,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     bar"). One progress each in the field's motion block, which it holds only while one moves (the control grows by the
     block's pointer). The frame's border and fill are the resting looks of the two ends of each progress, mixed in the
     space of their ends at rest; the accent bar at the bottom of a field whose focus shows its chrome fades by its opacity
-    alone, its geometry unchanged. A change makes one start; the resting looks, and the text, caret, selection,
+    alone, its geometry unchanged (4 DIP in from each side and 2 DIP tall; a field of 8 DIP of width or less shows none, and
+    one less than 2 DIP tall a bar as tall as itself). A change makes one start; the resting looks, and the text, caret, selection,
     composition underline, mask, placeholder and the reveal and clear buttons, do not move. In High Contrast focus lands
     at once, as the Button family's focus does. Under reduced motion, before the first paint, without a host, disabled or
     hidden, a change lands at once (one landing) and asks for no tick; a field disabled, hidden or leaving its host in
@@ -520,7 +521,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     Window open", "ComboBox Window focus border", "ComboBox Edit hover", "ComboBox Edit focus border", "ComboBox Modern
     hover", "ComboBox Modern open", "ComboBox Modern focus accent"). One progress each in the box's motion block, held only
     while one moves (the control grows by the block's pointer). The field's fill and border, the drop button's fill and
-    border, the split line and the Modern left focus accent are the resting looks of the two ends of each progress, mixed in
+    border, the split line and the Modern left focus accent (3 DIP in from the top and the bottom; a box of 6 DIP of height
+    or less shows none) are the resting looks of the two ends of each progress, mixed in
     the space of their ends at rest; a part drawn at one end only (the Modern drop button's background, its focus accent)
     fades from or to its transparent form. The open look follows the popup opening and closing, which itself shows and goes
     at once; the Edit variant draws no open look, so its open lands. A frame of the hover, open or focus motion repaints the
@@ -566,7 +568,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     popup's shadow, which depends on the clip (W4.9), so a frame repaints at most the popup with its shadow reach, never
     the whole view: in a 640 by 480 view, a 212 by 248 DIP popup, one row to the next takes 15 frames of at most 77,559
     pixels where the change repainted the whole view's 307,200 once before. A scroll keeps a fade on its item; an item
-    scrolled out of the list holds and asks no frame until it shows again. The highlight lands at once (one landing)
+    scrolled out of the list asks no frame while out of view, goes on with its fade when it shows again before its end, and
+    otherwise lands unseen at one tick at its settle, with which the motion block goes. The highlight lands at once (one landing)
     under reduced motion, before the first paint, without a host, disabled or hidden (one landing per row the change
     moves), and, as one landing for the change, on a closed popup or one not painted since it opened, in High Contrast
     (the fill and its text are two system colours with no colour between them; the `Tree`'s and the `Grid`'s row hover
