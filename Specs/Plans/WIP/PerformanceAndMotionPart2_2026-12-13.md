@@ -52,6 +52,11 @@ The developer's decisions, in the developer's words where they have a name; each
 - **Measurement**: memory and CPU are measured on the hardware adapter and on WARP (every item).
 - **On-screen runs**: an on-screen judged run is never started without the developer's agreement, asked before each
   run (`W0.10`, `W10.1`).
+- **"Yes, paint live"** (21 December 2026): a `TabControl` page fade paints the arriving page live at each frame
+  (`W5.4`).
+- **"Yes, theme field"**, **"Yes, land at once"** and **"Yes, all land"** (21 December 2026): an application
+  selects `Reduce` through a field of `ThemePalette`; under `Reduce` a movement with no picture to fade from lands
+  at once; in High Contrast every colour fade lands at once (`W5.14`, and every control's fades).
 - **Default presentation mode**: still the developer's to decide (`A5` of part 1; `W5.9`–`W5.11`).
 
 ## Order of work
@@ -2790,8 +2795,18 @@ source file do not run at the same time.
         a cross-fade would need a picture of the view (691,200 bytes for a 480 x 360 view, 4.3 MB for 800 x 600
         at 150%). The item's sentence "spatial motion becomes a `curve.fade` cross-fade" therefore holds for
         the page changes, where both pictures exist; the normative text will say so.
-    - [ ] High Contrast, laid out and NOT decided; nothing of it changes in this item until the developer
-      chooses. Today the focus ring and tint land, the popup and menu row highlights and the `Grid` and `Tree`
+    - [x] High Contrast: decided by the developer on 21 December 2026 ("Yes, all land"): in High Contrast every
+      colour fade lands at once, so no frame shows a colour between two system colours. It is built with the
+      slices that keep fades under `Reduce` (5 and 6), in the one place that decides whether a state change
+      lands. Page cross-fades and the tooltip fade mix pictures, not two system colours: they are not concerned
+      (told to the developer with the question).
+      - [ ] To build: the fades that run there today land: the `Grid` and `Tree` row hover, the `MenuBar` item,
+        the buttons' hover and press, the `ComboBox` hover and open, the `TagPicker` frame, the `Splitter`,
+        `NumericStepper` and `ColorSwatch` hover and press, the scrollbars' hot colour. The catalog rows run in
+        the High Contrast theme then expect a landing; the design system's sentence on High Contrast and the
+        controls' normative text are rewritten with it.
+    - What was put to the developer: High Contrast, laid out; nothing of it changed in this item until the
+      choice. Today the focus ring and tint land, the popup and menu row highlights and the `Grid` and `Tree`
       selection looks land, while the `Grid` and `Tree` row hover, the `MenuBar` item, the buttons' hover and
       press, the `ComboBox` hover and open, the `TagPicker` frame and the scrollbars' hot colour fade. Two
       coherent rules: every colour fade lands there (the reason written in the `Grid` and the `Tree`: no colour
