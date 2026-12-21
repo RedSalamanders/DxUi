@@ -458,10 +458,28 @@ source file do not run at the same time.
         - [ ] Noted: this highlight lands at once in High Contrast (two system colours, no colour in
           between), where the `Tree`'s and the `Grid`'s row hover fade: one more difference for the
           High Contrast decision of `W5.14`.
-      - [ ] The `TagPicker` frame: a worker is on it since 21 December 2026 (one hover progress for the whole
-        picker, the pointer over a tag, the padding or the inner box; exactly today's pixels at rest;
-        frames inside the picker's bounds; it reports what a hover, press and selection look of a tag
-        would need, since none exists). It still snaps and shows no wrong in-between picture, since
+      - [ ] The `TagPicker` frame: a first worker wrote it on 21 December 2026 and stopped at its budget,
+        with the motion committed on its own branch and NOT on this one: one hover progress of the
+        picker's own for the pointer over a tag, the padding or the inner box (a hover that leaves the
+        picker is decided at its next tick, so that a move onto the inner box starts nothing; a hover
+        change of the inner box alone is noticed at the picker's next paint, one frame late), and the
+        focus read from the inner box's own field. Its catalog rows pass in Debug; nothing else was run,
+        no test of its own was written, nothing was measured, and it names one wrong landing (a reset
+        of the interaction state while the inner box is the hovered control). A second worker reviews
+        that design, proves it and finishes it since the same day; its questions from the conductor: a
+        way to hear of the inner box's hover at the change, and what a paint outside a frame (a page
+        picture, a removed child's picture) does with the state the picker's paint now changes.
+        - Found by the first worker, read in the code by the conductor: the frame has no open look (the
+          fill and border of the Edit variant do not depend on the open state), so nothing moves at an
+          open or a close.
+        - [ ] Found by the first worker, not checked: the editable inner `ComboBox` allocates at each
+          repaint, on the base too (the catalog rows of the picker use a selection-only box for that
+          reason). The second worker counts it; to correct with the `ComboBox`.
+        - [ ] To put to the developer: the row "hover, press and selection" of the picker names looks
+          that do not exist. A tag has one look and its remove mark none; the design system names no
+          state of a tag. Each would need a state (the tag under the pointer, the pressed tag, a
+          selected tag), its colours and a hit test. To design, or to close the row as it stands.
+        Until the motion is on this branch the frame still snaps and shows no wrong in-between picture, since
         its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
         about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
         the inner box's shown look through `ComboBoxMotionAccess::ShownFieldStyle` (internal). Its paint is
