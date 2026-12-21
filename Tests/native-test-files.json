@@ -185,6 +185,7 @@
   "Tests/Embedded/Embedded.Tests.AccessibilityResidency.h",
   "Tests/Embedded/Embedded.Tests.AnimationRequest.h",
   "Tests/Embedded/Embedded.Tests.AssignSetters.h",
+  "Tests/Embedded/Embedded.Tests.AttachParentDestroyed.h",
   "Tests/Embedded/Embedded.Tests.BenchmarkInstrument.h",
   "Tests/Embedded/Embedded.Tests.BenchmarkMain.h",
   "Tests/Embedded/Embedded.Tests.BorrowedScheduler.h",

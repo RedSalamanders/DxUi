@@ -2552,7 +2552,7 @@ public:
         }
         _children.push_back(std::move(child));
         InvalidateMeasure();
-        return raw;
+        return ownerLifetime.expired() || childLifetime.expired() ? nullptr : raw;
     }
 
     virtual void ClearChildren() noexcept;

@@ -154,6 +154,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Support.Tests.RichSemanticGeometry.h"
 
 // After the Tree data path tests, whose allocation stacks it uses.
+#include "Embedded.Tests.AttachParentDestroyed.h"
 #include "Embedded.Tests.Expander.h"
 #include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.TabReorderGlide.h"
@@ -2706,6 +2707,13 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "tab reorder glide WARP device");
         return TabReorderGlideTests::Run(gpu, __wargv[2]);
     }
+    // A parent destroyed by the application while a child attaches, alone: one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-attach-parent-destroyed")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "attach parent destroyed WARP device");
+        return AttachParentDestroyedTests::Run(gpu, __wargv[2]);
+    }
     // Plan W5.3 part F (point 1), measurement only: the cost of the effect census per pointer dispatch and of the paint extents
     // of a deep, wide tree (no window; run it in Release).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--measure-render-effects-cost")
@@ -3117,6 +3125,7 @@ __declspec(noinline) static int RunFunctionalTests()
     ExpanderTests::RunAll(gpu);
     TagPickerFrameTests::RunAll(gpu);
     TabReorderGlideTests::RunAll(gpu);
+    AttachParentDestroyedTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     CrispGeometryTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();

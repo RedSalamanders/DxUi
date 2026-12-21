@@ -4489,8 +4489,32 @@ PaintExtentAccess::VerificationScope::~VerificationScope()
 }
 #endif
 
+namespace
+{
+// An attach that is running (Control::ReparentWithPreviousInheritance), innermost first. The control being attached is not yet
+// among its parent's children, so it outlives a parent that application code destroys inside the attach. ~Control then clears
+// the control's parent, at any depth of the attached subtree's walk: whatever reads the ancestors next ends at the control.
+struct RunningAttach final
+{
+    Control* child        = nullptr;
+    const Control* parent = nullptr;
+    RunningAttach* outer  = nullptr;
+};
+thread_local RunningAttach* t_runningAttach = nullptr;
+} // namespace
+
 Control::~Control()
 {
+    for (RunningAttach* attach = t_runningAttach; attach; attach = attach->outer) [[unlikely]]
+    {
+        if (attach->child == this)
+            attach->child = nullptr;
+        if (attach->parent != this)
+            continue;
+        attach->parent = nullptr;
+        if (attach->child && attach->child->_parent == this)
+            attach->child->_parent = nullptr;
+    }
     // Normally a control leaves its host (PropagateHost(nullptr)) before it is destroyed; one destroyed while attached must
     // not leave the host counting it, which would turn hit-result reuse off for the host's life.
     if (_host && (_hitTestReporting & kHitTestCounted) != 0u)
@@ -5074,7 +5098,10 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
         ++_host->_paintTopologyRevision;
         PaintExtentAccess::MarkFull(*_host);
     }
-    _parent = parent;
+    RunningAttach attach{.child = this, .parent = parent, .outer = t_runningAttach};
+    t_runningAttach      = &attach;
+    const auto endAttach = wil::scope_exit([&attach]() noexcept { t_runningAttach = attach.outer; });
+    _parent              = parent;
     if (parent || host)
     {
         _detachedFlowDirection.reset();

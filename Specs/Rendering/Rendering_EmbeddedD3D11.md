@@ -217,7 +217,10 @@ view. Failed preparation suppresses composition/input until a successful prepare
 The callback must not re-enter EmbeddedHost preparation, composition, input, device replacement or lifecycle methods.
 It may retire or replace controls through a `ControlHost` reference borrowed before the callback; this limited
 retirement is tolerated. Library continuations that may run after synchronous scheduling or measurement callbacks
-MUST keep a weak control lifetime and stop before later member access if it expired. Host-specific continuation also
+MUST keep a weak control lifetime and stop before later member access if it expired. A control being
+attached is not yet among its parent's children and outlives a parent retired there: destroying the parent ends the
+control's ancestor chain at once, and the call that was attaching the control destroys it (`Panel::AddChild` and the
+calls built on it return null). Host-specific continuation also
 revalidates current ownership. This contract does not promise safety when the callback destroys the owning host.
 
 Optional control visual preparation and cancellation are separate from content-geometry preparation. They may

@@ -627,9 +627,6 @@ struct StripCause
     void (*run)(TabView&);
     bool endsDragOnly = false; // does nothing without a drag
     bool glidesBack   = false; // the passed tabs glide back instead of landing
-    // The cause's first request is not the strip's: Panel::AddChild asks it while it attaches the page, as for any panel, so an
-    // application that destroys the TabControl there is that call's case and is left out of the first test.
-    bool attachesPage = false;
 };
 inline constexpr std::pair<StripState, const char*> kStripStates[]{
     {StripState::Gliding, "gliding"},
@@ -644,7 +641,7 @@ inline const StripCause kStripCauses[]{
     {"a tab made closable", [](TabView& v) { v.tabs->SetTabClosable(1u, true); }},
     {"a tab hidden", [](TabView& v) { v.tabs->SetTabVisible(2u, false); }},
     {"new bounds", [](TabView& v) { v.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 399.0f, 120.0f)); }},
-    {"a tab added", [](TabView& v) { static_cast<void>(v.tabs->AddTab<DxUi::Panel>(L"Echo")); }, false, false, true},
+    {"a tab added", [](TabView& v) { static_cast<void>(v.tabs->AddTab<DxUi::Panel>(L"Echo")); }},
     {"a tab removed", [](TabView& v) { v.tabs->RemoveTab(3u); }},
     {"the children cleared", [](TabView& v) { v.tabs->ClearChildren(); }},
     {"right to left", [](TabView& v) { v.tabs->SetFlowDirection(DxUi::FlowDirection::RightToLeft); }},
@@ -681,7 +678,7 @@ inline void TestTabReorderGlideCausesLetTheApplicationRetireTheTabs(GraphicsFixt
         const bool dragging = state == StripState::Gliding || state == StripState::Previewed;
         for (const StripCause& cause : kStripCauses)
         {
-            if (cause.attachesPage || (cause.endsDragOnly && ! dragging))
+            if (cause.endsDragOnly && ! dragging)
                 continue;
             std::cout << "tab reorder glide causes (" << stateName << "; " << cause.what << "): " << std::flush;
             TabDropper dropper;
