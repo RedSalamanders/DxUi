@@ -455,8 +455,11 @@ source file do not run at the same time.
           disabled, before the first paint), one for the change under the popup's own rule (High
           Contrast, rainbow mode, a blurred material, a list not painted yet), as the catalog asks of
           a row that never starts.
-        - [ ] To put to the developer: the highlight not fading under Mica and Acrylic (the other way
-          is the fade everywhere, at the cost above).
+        - [x] Decided by the developer on 21 December 2026 ("Yes, land at once"): under Mica and Acrylic
+          the highlight changes at once, with no fade, as built (`ComboBox::HighlightLandsAtOnce`, its
+          term `PopupMaterialBlurs`); the fade everywhere, at the cost above, is not taken. The
+          conductor's reading: MicaAlt goes with Mica (the built term is true for any popup material
+          that blurs what is behind it). Nothing to build.
         - [ ] Open, not assigned: frames of the size of the two rows (about 11,500 pixels against
           77,559), which need the popup's shadow and backdrop extents not to depend on the clip inside
           the pane, or the popup on a surface of its own (`W5.9`); it would also lift the limit under
