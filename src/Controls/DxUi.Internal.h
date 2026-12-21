@@ -2762,6 +2762,30 @@ private:
     struct Popup;
     std::unique_ptr<Popup> _popup;
 };
+
+// Tests only (W5.4): a menu popup's row highlight with no window or focus (DxUi.Menu.cpp). AddMenuPopupContentForTest adds to
+// `parent` a popup's content control over `items` with `theme`, `menuWidthDip` wide and as tall as its rows, with no shadow
+// margin, its own popup and a closed menu session; it paints the popup at its bounds' origin. SetMenuPopupHighlightForTest sets
+// the pointer's and the keys' rows as the popup's handlers set them, then runs the change as InvalidatePopup does (the fade's
+// start). SetMenuPopupScrollForTest scrolls as the wheel does; RebuildMenuPopupRowsForTest builds the rows again as a DPI
+// relayout does.
+struct MenuPopupHighlightStateForTest final
+{
+    bool blockHeld     = false; // the highlight's motion block
+    size_t movingSlots = 0u;
+    size_t blockBytes  = 0u; // sizeof the block
+    size_t popupBytes  = 0u; // sizeof the popup
+    std::optional<size_t> hoveredIndex;
+    std::optional<size_t> keyboardIndex;
+};
+[[nodiscard]] Control* AddMenuPopupContentForTest(Panel& parent, std::span<const MenuFlyoutItem> items, const ThemePalette& theme, float menuWidthDip);
+void SetMenuPopupHighlightForTest(Control& content, std::optional<size_t> hoveredIndex, std::optional<size_t> keyboardIndex) noexcept;
+void SetMenuPopupScrollForTest(Control& content, float offsetDip) noexcept;
+void SetMenuPopupHeightForTest(Control& content, float menuHeightDip) noexcept;
+void RebuildMenuPopupRowsForTest(Control& content) noexcept;
+[[nodiscard]] MenuPopupHighlightStateForTest GetMenuPopupHighlightStateForTest(const Control& content) noexcept;
+// The row as the popup's paint draws it, in the view's coordinates (at the content's bounds' origin once painted).
+[[nodiscard]] D2D1_RECT_F MenuPopupRowRectForTest(const Control& content, size_t itemIndex) noexcept;
 #endif
 } // namespace Detail
 

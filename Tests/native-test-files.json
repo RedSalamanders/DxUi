@@ -222,6 +222,7 @@
   "Tests/Embedded/Embedded.Tests.MathDiagramsFx8.h",
   "Tests/Embedded/Embedded.Tests.MathPaintAllocations.h",
   "Tests/Embedded/Embedded.Tests.MemoryMetrics.h",
+  "Tests/Embedded/Embedded.Tests.MenuPopupHighlight.h",
   "Tests/Embedded/Embedded.Tests.MotionValueFx11.h",
   "Tests/Embedded/Embedded.Tests.PaintRegions.h",
   "Tests/Embedded/Embedded.Tests.PairedBenchmark.cpp",

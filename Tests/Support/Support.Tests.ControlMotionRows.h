@@ -246,6 +246,33 @@ inline void OpenMenuBarItem(Scene& scene, bool on)
         bar.ClearInteractionState();
 }
 
+// The menu popup's rows (W5.4): a popup's content control with two commands (no window: Detail::AddMenuPopupContentForTest),
+// its highlight moved as the popup's pointer and key handlers move it.
+inline DxUi::Control* MakeCatalogMenuPopup(DxUi::Panel& parent)
+{
+    const std::array<DxUi::MenuFlyoutItem, 2u> items{
+        DxUi::MenuFlyoutItem{.text = L"Motion catalog command", .acceleratorText = L"Ctrl+M", .iconGlyph = L"\uE70F"},
+        DxUi::MenuFlyoutItem{.text = L"Motion catalog submenu", .children = {DxUi::MenuFlyoutItem{.text = L"Inner"}}},
+    };
+    return DxUi::Detail::AddMenuPopupContentForTest(parent, items, DxUi::MakeDefaultThemePalette(false), 160.0f); // it follows its host's theme
+}
+
+// The pointer reaches the first row from none (the highlight fades in), then leaves the popup (it fades out).
+inline void PointMenuPopupRow(Scene& scene, bool on)
+{
+    DxUi::Detail::SetMenuPopupHighlightForTest(*scene.control, on ? std::optional<size_t>{0u} : std::nullopt, std::nullopt);
+}
+
+// The keys move the highlight from the first row to the second (it fades out of one and into the other), then back.
+inline void PrepareMenuPopupKeys(Scene& scene)
+{
+    DxUi::Detail::SetMenuPopupHighlightForTest(*scene.control, std::nullopt, 0u);
+}
+inline void MoveMenuPopupKeys(Scene& scene, bool on)
+{
+    DxUi::Detail::SetMenuPopupHighlightForTest(*scene.control, std::nullopt, on ? 1u : 0u);
+}
+
 // The Grid's rows (W5.4, second slice): one column whose header the row's change marks, over one text row. The model lives
 // for the whole program (the catalog builds a Grid per row and theme).
 class CatalogGridModel final : public DxUi::IGridModel
@@ -922,6 +949,10 @@ constexpr std::array kRows{
     Row{"MenuBar item hover", MotionToken::SpringMicro, MakeCatalogMenuBar, None, Hover},
     Row{"MenuBar item press", MotionToken::SpringMicro, MakeCatalogMenuBar, FocusAndHover, Press},
     Row{"MenuBar open item", MotionToken::SpringMicro, MakeCatalogMenuBar, None, OpenMenuBarItem},
+    // W5.4: a menu popup's row highlight under spring.micro (it snapped before): the pointer onto a row from none (one start),
+    // the keys from one row to the next (two starts: out of one, into the other); in High Contrast both land by rule (RowInTheme).
+    Row{"MenuPopup row highlight in", MotionToken::SpringMicro, MakeCatalogMenuPopup, None, PointMenuPopupRow},
+    Row{"MenuPopup row highlight out", MotionToken::SpringMicro, MakeCatalogMenuPopup, PrepareMenuPopupKeys, MoveMenuPopupKeys, 2u},
     // W5.15: the Expander's reveal under spring.spatial (one field: its chevron turns with it, and a content's clip and fade
     // follow it), and its header's hover under spring.micro. The row's Expander has no content (the catalog's bounds hold
     // only its header), so the reveal draws the chevron alone. A collapse moves only in a parent whose layout transition is on:
@@ -1131,8 +1162,9 @@ constexpr uint32_t kHeight = 60u;
     if (row.theme != CatalogTheme::Light)
         return theme == CatalogTheme::Light;
     themed.theme = theme;
-    if (theme == CatalogTheme::HighContrast && (row.apply == &Focus || row.apply == &SelectTreeFirstRow || row.apply == &UnselectTreeFirstRow ||
-                                                row.apply == &SelectGridRow || row.apply == &UnselectGridRow))
+    if (theme == CatalogTheme::HighContrast &&
+        (row.apply == &Focus || row.apply == &SelectTreeFirstRow || row.apply == &UnselectTreeFirstRow || row.apply == &SelectGridRow ||
+         row.apply == &UnselectGridRow || row.apply == &PointMenuPopupRow || row.apply == &MoveMenuPopupKeys))
         themed.starts = 0u;
     return true;
 }

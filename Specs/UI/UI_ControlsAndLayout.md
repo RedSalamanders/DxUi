@@ -455,6 +455,27 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
   progress moves; at rest the bar keeps the block's pointer and a record of the look the last change left (the item and
   whether it shows pressed), 16 bytes more than before.
+- The `MenuPopup` row highlight (W5.4): `spring.micro`, rows of the catalog ("MenuPopup row highlight in", "MenuPopup row
+  highlight out"; in High Contrast both land at once). The row the highlight reaches (the pointer's
+  row or the keys' row) fades in and the row it leaves fades out, each a progress from no highlight to the highlight in
+  one of four slots with its item, in a block on the popup held only while a row moves and owned by the popup's content
+  control (whose Tick advances it and releases it at rest). Slots are chosen as the `ComboBox` list's: a row highlighted
+  again continues from the highlight it shows, and a change that finds the four busy lands the one nearest its landing.
+  Every colour the highlight changes moves with the one progress: the fill (from its transparent form), the label and
+  description, the accelerator, the icon glyph, the check or radio mark, the submenu arrow, and a slider item's track,
+  stops and thumb border; at 0 and at 1 a row draws exactly what it drew before, and in between through the paint's
+  transition brushes (no text layout is made and nothing is kept per row). The state does not wait: the highlighted
+  item, the submenu that opens or closes on it, the keys, the command and UI Automation change at the moment they did;
+  a row that keeps its highlight (its submenu open) moves nothing. The change repaints the popup as before; each frame of
+  the fade then repaints the moving rows alone, cut to the popup's viewport, never another popup of the chain. A popup
+  window draws its shadow from a bitmap over its cleared composition surface, so a row's region does not grow to the
+  shadow there. The highlight lands at once (one landing per row under the motion core's rule, one for the change
+  otherwise) under reduced motion, before the content's first paint since the popup opened, without a host, in High
+  Contrast (the fill and the text it turns are two system colours with nothing between them; the `MenuBar`'s highlight
+  moves there because its text does not change), in rainbow mode (the text follows its fill), on a scroll of the popup
+  and when its rows are built again (an item list, a DPI change, a measured description); a closed popup frees its
+  block with it. The popup holds 40 bytes more at rest: the block's pointer, its content control and the record of the
+  look the last change or paint showed (the pointer's row, the keys' row, the scroll offset).
 - The host's tooltip fade (W5.4, third slice): `curve.fade` (140 ms, cubic-bezier 0.55, 0.55, 0, 1), through the motion
   core, on the window host and the embedded host. The tooltip the host draws (its own `TooltipLayer`) fades in at a show
   (after the delay, a tracking `SetTooltip`, an inspection) and out at a hide (after the delay, `ClearTooltip`, a

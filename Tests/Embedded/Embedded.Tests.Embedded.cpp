@@ -116,6 +116,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.CrispGeometry.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
 #include "Embedded.Tests.IncrementalPublication.h"
+#include "Embedded.Tests.MenuPopupHighlight.h"
 #include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
@@ -3085,6 +3086,7 @@ __declspec(noinline) static int RunFunctionalTests()
     ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
     ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
     SelectionMotionTests::RunAll(gpu);
+    MenuPopupHighlightTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
     PanelGlideTests::RunAll(gpu);
     ExpanderTests::RunAll(gpu);
