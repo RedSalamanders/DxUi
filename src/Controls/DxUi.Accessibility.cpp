@@ -5073,10 +5073,11 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                     {
                         if (rowAvailability && visibleIndex >= runEnd)
                         {
-                            const ModelRowRun run = rowAvailability->GetRowRun(visibleIndex, record.BuildingTree().treeVisibleItemCount - visibleIndex);
+                            const size_t asked    = record.BuildingTree().treeVisibleItemCount - visibleIndex;
+                            const ModelRowRun run = rowAvailability->GetRowRun(visibleIndex, asked);
                             if (! isCurrent())
                                 return false;
-                            runEnd   = visibleIndex + (std::max)(size_t{1u}, run.count);
+                            runEnd   = visibleIndex + std::clamp(run.count, size_t{1u}, asked); // a longer answer is cut to the rows asked
                             runState = run.state;
                         }
                         TreeItemData item{};

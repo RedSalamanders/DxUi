@@ -1183,6 +1183,75 @@ inline void TestTreeReorderGlideSecondDropOnASmallTree(GraphicsFixture& gpu)
     Check(atOnce, "W5.5 Tree reorder test 13: a second drop whose drag painted no frame is drawn at once");
 }
 
+// ---- 14. The application drops the Tree in the landing of a hover fill or a selection look ----------------------------------
+// As test 11, with no glide: a hover fill in flight that the host's reset lands, and selection looks in flight on rows out of view
+// (the view is idle, so the landing's request for the tick that frees the motion block is the first the application hears of).
+// The library reads nothing of the destroyed Tree after the request (the sanitizer build reports any such read).
+inline void CheckLookLandingDropsTheTree(GraphicsFixture& gpu, const char* what, bool hover, void (*cause)(TreeView&))
+{
+    Model model;
+    TreeView view(gpu, model, 400u, 480u, hover ? 0.0f : 200.0f, 96.0f, true);
+    size_t moving = 0u;
+    if (hover)
+    {
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(3u));
+        view.Frame();
+        view.Advance(16u);
+        moving = view.tree->DebugGetFadingHoverRowCount();
+    }
+    else
+    {
+        view.tree->SetMultiSelectEnabled(true);
+        view.tree->SetSelectedItemId(model.rows[0].id);
+        view.Frame();
+        view.Advance(16u);
+        view.tree->DebugSetVerticalScrollOffset(200.0);
+        view.view.MarkDirty();
+        view.Frame();
+        view.Advance(16u);
+        moving = view.tree->DebugGetFadingSelectionRowCount();
+    }
+    std::cout << "Tree landing drop (" << what << "): looks in flight before " << moving << std::endl;
+    view.dropOnRequest = true;
+    cause(view);
+    view.dropOnRequest = false;
+    view.Frame();
+    std::cout << "Tree landing drop (" << what << "): the Tree destroyed in the call " << view.dropped << std::endl;
+    Check(moving != 0u && view.dropped, "an application that destroys the Tree in the landing of a look leaves nothing read of it");
+}
+inline void TestTreeHoverLandingApplicationDropsTheTree(GraphicsFixture& gpu)
+{
+    CheckLookLandingDropsTheTree(gpu, "hover, ResetInteractionState", true, [](TreeView& view) { view.view.Controls().ResetInteractionState(); });
+}
+inline void TestTreeLookLandingDropsTheTreeAtADataChange(GraphicsFixture& gpu)
+{
+    CheckLookLandingDropsTheTree(gpu, "a data change", false, [](TreeView& view) { view.tree->NotifyDataChanged(); });
+}
+inline void TestTreeLookLandingDropsTheTreeAtANewModel(GraphicsFixture& gpu)
+{
+    CheckLookLandingDropsTheTree(gpu, "a new model", false, [](TreeView& view) { view.tree->SetModel(nullptr); });
+}
+inline void TestTreeLookLandingDropsTheTreeAtASelectionMode(GraphicsFixture& gpu)
+{
+    CheckLookLandingDropsTheTree(gpu, "the selection mode", false, [](TreeView& view) { view.tree->SetMultiSelectEnabled(false); });
+}
+// More rows in view change at once than looks can move: every look lands.
+inline void TestTreeLookLandingDropsTheTreeAtASelection(GraphicsFixture& gpu)
+{
+    CheckLookLandingDropsTheTree(gpu,
+                                 "a selection of every item",
+                                 false,
+                                 [](TreeView& view)
+    {
+        std::vector<uint64_t> ids;
+        for (const Row& row : view.model.rows)
+            ids.push_back(row.id);
+        // The last item given is one in view, so the Tree does not scroll (a scroll's request would come before the landing's).
+        const size_t last = view.tree->GetFirstVisibleItemIndex() + 2u;
+        std::swap(ids.at(last), ids.back());
+        view.tree->SetSelectedItemIds(ids);
+    });
+}
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -1197,6 +1266,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideApplicationDropsTheTree", &TestTreeReorderGlideApplicationDropsTheTree},
     {L"TestTreeReorderGlideDropMark", &TestTreeReorderGlideDropMark},
     {L"TestTreeReorderGlideSecondDropOnASmallTree", &TestTreeReorderGlideSecondDropOnASmallTree},
+    {L"TestTreeHoverLandingApplicationDropsTheTree", &TestTreeHoverLandingApplicationDropsTheTree},
+    {L"TestTreeLookLandingDropsTheTreeAtADataChange", &TestTreeLookLandingDropsTheTreeAtADataChange},
+    {L"TestTreeLookLandingDropsTheTreeAtANewModel", &TestTreeLookLandingDropsTheTreeAtANewModel},
+    {L"TestTreeLookLandingDropsTheTreeAtASelectionMode", &TestTreeLookLandingDropsTheTreeAtASelectionMode},
+    {L"TestTreeLookLandingDropsTheTreeAtASelection", &TestTreeLookLandingDropsTheTreeAtASelection},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

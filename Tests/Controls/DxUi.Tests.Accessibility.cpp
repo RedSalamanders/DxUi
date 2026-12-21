@@ -13148,6 +13148,10 @@ public:
     {
         if (maxCount == 0u || first >= states.size())
             return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        asksAtRow1 += first == 1u ? 1u : 0u;
+        asksAtRow20 += first == 20u ? 1u : 0u;
+        if (overReportFrom && first >= overReportFrom.value())
+            return {states[first], (std::numeric_limits<size_t>::max)()};
         size_t count = 1u;
         while (count < maxCount && first + count < states.size() && states[first + count] == states[first])
             ++count;
@@ -13157,8 +13161,42 @@ public:
     {
     }
     std::vector<DxUi::ModelRowState> states = std::vector<DxUi::ModelRowState>(10u, DxUi::ModelRowState::Pending);
+    std::optional<size_t> overReportFrom; // from this row on, a run answers SIZE_MAX rows (a model in breach)
+    mutable size_t asksAtRow1  = 0u;
+    mutable size_t asksAtRow20 = 0u;
 };
 
+// The Tree's twin of TestAccessibilityGridRowStateCursorClampsAnOverReportedRun: row 0 is ready, the rows after it answer a pending
+// run whose count wraps past the end. The record cuts it to the count asked, so it asks once per run and never again at row 20.
+void TestAccessibilityTreeRecordClampsAnOverReportedRun()
+{
+    PendingAccessibilityTreeModel model;
+    model.states.assign(40u, DxUi::ModelRowState::Pending);
+    model.states[0]      = DxUi::ModelRowState::Ready;
+    model.overReportFrom = 1u;
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* tree = root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(1u);
+    Require(rect.has_value(), "the pending row is in view");
+    const auto fragment = GetProviderAtDipPoint(
+        window.Hwnd(), window.Host(), *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+    RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+    Require(ReadPendingStringProperty(*simple.get(), UIA_NamePropertyId) == L"Loading", "a pending row is named by the pending-state text");
+    std::cout << std::format(
+        "    the Tree's record, an over-reported run from row 1: asked at row 1 {} times, at row 20 {} times\n", model.asksAtRow1, model.asksAtRow20);
+    Require(model.asksAtRow1 != 0u && model.asksAtRow20 == 0u, "the record asks once per run, whatever count the model answers");
+}
 // A pending or failed Tree row is named, and given its ItemStatus, by the pending-state or failed-state text. Only the focused row
 // of a focused Tree raises its changes of state (pending to failed, failed to pending, failed to ready, and a ready row evicted back
 // to pending), by its Name change alone; a row that is not focused, or any row with the focus elsewhere, raises nothing.
@@ -13707,6 +13745,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
     DXUI_RUN_TEST(TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction);
     DXUI_RUN_TEST(TestAccessibilityGridRowStateCursorClampsAnOverReportedRun);
+    DXUI_RUN_TEST(TestAccessibilityTreeRecordClampsAnOverReportedRun);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
     DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
     DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView);

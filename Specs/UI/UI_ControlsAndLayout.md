@@ -2674,7 +2674,8 @@ call per row.
 - **Identity and content.** A row the model reports Pending or Failed is still read with `GetVisibleItem`: its `id`,
   `parentId`, `depth`, `hasChildren` and `expanded` are used as for any row. Its `text`, `iconText`, `badgeText`,
   `badgeTone`, `badgeIsDot` and `tooltipText` are dropped right after the read and used by no reader. Paint asks
-  `GetRowRun` once per run of rows in view that share a state.
+  `GetRowRun` once per run of rows in view that share a state, a frame of an expansion's glide included; a count beyond
+  the rows asked for is cut to them, there and in the UI Automation record.
 - **Placeholder and pulse.** The row's fill, focus ring and chevron are drawn as for any row; in a Pending row's text
   rectangle one pill 8 DIP high, 60 % of the rectangle wide (at most 160 DIP), from the leading edge, in the Grid's
   placeholder style (`ResolveGridPlaceholderVisualStyle`). The episode, its 150 ms grace and the pulse (50 ms steps over

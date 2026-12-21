@@ -59,6 +59,8 @@ public:
         ++runCalls;
         if (maxCount == 0u || first >= rows.size())
             return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        if (overReport)
+            return {rows[first].state, overReport.value()};
         size_t count = 1u;
         while (count < maxCount && first + count < rows.size() && rows[first + count].state == rows[first].state)
             ++count;
@@ -81,7 +83,8 @@ public:
     uint64_t* lateRequests  = nullptr; // outlives the fixture, so a call during its teardown is seen
     mutable std::optional<size_t> replaceAfterReads;
     std::function<void()> replace;
-    bool decorations = true; // false: the rows have their text alone (no icon, badge or tooltip)
+    std::optional<size_t> overReport; // the count every run answers, whatever was asked (a model in breach)
+    bool decorations = true;          // false: the rows have their text alone (no icon, badge or tooltip)
 };
 
 // Forty rows through ITreeModel alone: a model that is not an availability.
@@ -317,7 +320,7 @@ inline void TestTreePendingRowsOtherReaders()
     }
 }
 
-// Expanding row 0 publishes one pending child row of the model's own (id 900); the children (901 to 903) replace it later.
+// Expanding row 0 publishes the model's own pending child rows (one: id 900); the children (901 to 903) replace it later.
 class ExpandingPendingTreeDelegate final : public DxUi::ITreeDelegate
 {
 public:
@@ -327,12 +330,14 @@ public:
             return;
         auto& rows       = fixture->model.rows;
         rows[0].expanded = true;
-        rows.insert(rows.begin() + 1, PendingTreeModel::Row{.id = 900u, .depth = 1u, .state = DxUi::ModelRowState::Pending});
+        for (size_t child = 0u; child < children; ++child)
+            rows.insert(rows.begin() + 1, PendingTreeModel::Row{.id = 900u + child, .depth = 1u, .state = DxUi::ModelRowState::Pending});
         ++expansions;
         fixture->tree->NotifyDataChanged();
     }
     PendingTreeFixture* fixture = nullptr;
     size_t expansions           = 0u;
+    size_t children             = 1u;
 };
 
 inline void TestTreeExpandWithPendingChildren()
@@ -925,8 +930,112 @@ inline void TestTreeFailedRowsCostNothingPerFrame()
     Require(delta.resources.textLayout.created == 0u, std::format("a frame makes no text layout ({})", delta.resources.textLayout.created).c_str());
 }
 
+// The count a model answers is in [1, maxCount]. One that answers more is cut to the count asked, as the Grid cuts it: the rows
+// of one state in view stay one GetRowRun wherever the view starts, for a count that wraps too.
+inline void TestTreePaintClampsAnOverReportedRun()
+{
+    using namespace DxUi;
+    size_t most = 0u;
+    for (const size_t answered : {size_t{90u}, size_t{1'000u}, (std::numeric_limits<size_t>::max)()})
+    {
+        PendingTreeFixture fixture(100u);
+        fixture.model.overReport              = answered;
+        const std::optional<D2D1_RECT_F> top0 = fixture.tree->GetVisibleItemHitRect(0u);
+        Require(top0.has_value(), "the first row is on screen");
+        fixture.tree->DebugSetVerticalScrollOffset(5.0 * (top0->bottom - top0->top));
+        fixture.tree->Paint(fixture.host);
+        std::cout << std::format("    pending rows scrolled to row 5, runs answered {}: {} GetRowRun calls in one paint\n", answered, fixture.model.runCalls);
+        most = (std::max)(most, fixture.model.runCalls);
+    }
+    Require(most == 1u, std::format("one GetRowRun for the rows in view ({})", most).c_str());
+}
+
+// Part way through an expansion the rows drawn reach past the rows in view at rest: still one GetRowRun per run that shares a state.
+inline void TestTreeGlideFrameAsksOnePerRun()
+{
+    using namespace DxUi;
+    PendingTreeFixture fixture(100u, ModelRowState::Ready);
+    fixture.model.rows[0].hasChildren = true;
+    ExpandingPendingTreeDelegate delegate;
+    delegate.fixture  = &fixture;
+    delegate.children = 8u;
+    fixture.tree->SetDelegate(&delegate);
+    fixture.tree->NotifyDataChanged();
+    fixture.tree->Paint(fixture.host);
+    Require(fixture.tree->RequestExpandedState(0u, true) && delegate.expansions == 1u, "the expand reaches the model");
+    size_t most = 0u, frames = 0u;
+    for (uint64_t at = 1'000u; at <= 1'160u; at += 16u)
+    {
+        fixture.At(at);
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+        if (! fixture.tree->DebugGetExpansionAnimationItemId())
+            break;
+        const size_t before = fixture.model.runCalls;
+        fixture.tree->Paint(fixture.host);
+        most = (std::max)(most, fixture.model.runCalls - before);
+        ++frames;
+    }
+    std::cout << std::format("    a Tree expanding 8 rows, {} glide frames: at most {} GetRowRun calls in one, for 3 runs\n", frames, most);
+    Require(frames >= 4u, "the expansion glides");
+    Require(most <= 3u, std::format("a glide frame asks one GetRowRun per run ({})", most).c_str());
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// A paint of the frame verifier draws the same and changes nothing, on a clock that moved on since the frame too: it does not show
+// the pending episode (whose pulse would then count from the verifier's instant) and sends no request for rows.
+inline void TestTreeVerifierPaintChangesNothing()
+{
+    using namespace DxUi;
+    const auto verifierPaint = [](PendingTreeFixture& fixture)
+    {
+        const bool previous               = Detail::g_paintVerificationActive;
+        Detail::g_paintVerificationActive = true;
+        const auto restore                = wil::scope_exit([previous]() noexcept { Detail::g_paintVerificationActive = previous; });
+        const Detail::WorkCounterScope work;
+        fixture.tree->Paint(fixture.host);
+        return work.Delta().lists.treePlaceholderRows;
+    };
+    const auto ticksAt = [](PendingTreeFixture& fixture, uint64_t at)
+    {
+        fixture.At(at);
+        const Detail::WorkCounterScope work;
+        static_cast<void>(fixture.host.DebugAnimationTickForTest(at));
+        return work.Delta().frame.tickCalls;
+    };
+    PendingTreeFixture fixture(100u);
+    fixture.tree->Paint(fixture.host);
+    fixture.At(1'200u);
+    const uint64_t bars = verifierPaint(fixture);
+    // The frame's own paint at 1,320 shows the episode: its first pulse step is 50 ms later, at 1,370.
+    static_cast<void>(ticksAt(fixture, 1'320u));
+    fixture.tree->Paint(fixture.host);
+    const uint64_t early = ticksAt(fixture, 1'355u);
+    const uint64_t due   = ticksAt(fixture, 1'370u);
+    fixture.tree->NotifyDataChanged(); // the want's generation is gone: the next frame asks again
+    const size_t before = fixture.model.requests.size();
+    static_cast<void>(verifierPaint(fixture));
+    const size_t verifierWants = fixture.model.requests.size() - before;
+    fixture.tree->Paint(fixture.host);
+    const size_t frameWants = fixture.model.requests.size() - before - verifierWants;
+    std::cout << std::format(
+        "    a verifier paint past the grace: {} bars, ticks before the pulse is due {}, when due {}, row requests {} (the frame after {})\n",
+        bars,
+        early,
+        due,
+        verifierWants,
+        frameWants);
+    Require(bars != 0u, "a verifier paint draws the placeholders the frame draws");
+    Require(early == 0u && due != 0u, "a verifier paint leaves the pending episode as it was");
+    Require(verifierWants == 0u && frameWants == 1u, "a verifier paint asks for no rows");
+}
+#endif
 inline void RunTreeAsyncRowsTests()
 {
+    DXUI_RUN_TEST(TestTreePaintClampsAnOverReportedRun);
+    DXUI_RUN_TEST(TestTreeGlideFrameAsksOnePerRun);
+#if DXUI_ENABLE_DIAGNOSTICS
+    DXUI_RUN_TEST(TestTreeVerifierPaintChangesNothing);
+#endif
     DXUI_RUN_TEST(TestTreeFailedRowDrawsItsText);
     DXUI_RUN_TEST(TestTreeFailedRowsCostNothingPerFrame);
     DXUI_RUN_TEST(TestTreeTooltipEndsWhenItsRowLeavesReady);
