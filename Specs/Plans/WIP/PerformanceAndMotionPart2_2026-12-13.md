@@ -1098,16 +1098,55 @@ source file do not run at the same time.
         disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
         that reason and not for the fault.
     - [ ] `Grid` visible rows glide after a sort or an insert.
-      - [ ] A worker is on it since 21 December 2026, on the conductor's choices, to confirm with the
-        developer when it comes back: opt-in and off by default, as the panels' glide
-        (`Grid::SetLayoutTransitionEnabled`, the only public addition), with nothing at all changed for a
-        `Grid` that leaves it off; the places before the change come from the last paint, never from the
-        model (the model has already changed when the `Grid` hears of it), in a record of at most 128
-        rows held only while the setter is on; a Ready row in view before and after moves from the old
-        place to the new one, a row that enters or leaves the view does so at once; the hit test, the
-        selection, the focus and UI Automation read the rows at rest from the change on; a glide frame
-        repaints the rows' area alone. It reports what one glide asks of the model at each frame (every
-        row in view is painted again), a figure to put to the developer.
+      - [x] Built by a worker on 21 December 2026 and on this branch the same day (`86d448ec4`), on the
+        conductor's choices: opt-in and off by default, as the panels' glide
+        (`Grid::SetLayoutTransitionEnabled` and `Grid::IsLayoutTransitionEnabled`, the only public
+        additions). The conductor read the change and the worker's logs; it has not built it yet.
+        - How: every whole paint with the setter on records the Ready rows it draws (stable id and drawn
+          top), at most 128, with the geometry they were drawn under. `NotifyDataChanged` only notes the
+          change and asks the model nothing. The first whole paint after it starts each recorded row that
+          it draws at another place from its old place, all on one progress under `spring.spatial`. Only
+          the drawing moves: the hit test, the hover, the selection, the focus and UI Automation read
+          the rows at rest from the change on. A second change under a glide starts each row from where
+          it is drawn.
+        - At once, with no glide: a row that enters or leaves the view, a row that is not Ready, the
+          default ids (the row indices), more than 128 rows in view, reduced motion, a `Grid` hidden,
+          disabled, not yet painted or in no host. A glide in flight lands at each of these and at a new
+          model, a change of the columns, the row height, the size, the DPI, the density, the flow
+          direction or the scroll offset, a group toggled, the setter turned off and the four resets of
+          the host (no model call there).
+        - Cost, in the worker's Release log (1280 x 720, 4 columns, a sort): with the setter off the
+          change's paint asks 100 cells and 85 ids, then no frame; with it on the same paint, then 39
+          frames of 100 cells and 25 ids each (3,900 cells and 975 ids for one glide). A glide frame
+          makes 0 allocations in Release; in Debug 26, as any region frame of a `Grid` does there (a
+          hover frame at rest too). A `Grid` with the setter on holds one block of 6,400 bytes from its
+          first whole paint until the setter is turned off; with it off, an empty pointer.
+          `sizeof(Grid)` is 1,416 bytes in Release and 1,608 in Debug, 8 more than before by the
+          worker's derivation (the size before was not measured).
+        - Tests (`Tests/Embedded/Embedded.Tests.GridRowGlide.h`, ten tests, in the `Embedded` suite and
+          alone with `--test-grid-rows-glide`), run by the worker in Debug, in Release and under the
+          sanitizer: all pass. With the setter off, seven of them fail (the worker kept the logs) and
+          three pass by design (they say that nothing happens). Region frames equal whole frames over
+          42 frames at 96 and at 120 DPI, with a hover and a click under the glide. The reset tests
+          gained the state "rows glide in flight": 0 model calls at the four resets. The worker's
+          suites: `Grid`, `Accessibility`, `Animation`, `Rendering` and `Embedded` in Debug; `Grid`,
+          `Animation` and `Embedded` in Release.
+        - [ ] Found by the conductor in the code: the glide's repaints are not declared to UI Automation
+          (`Grid::AdvanceRowGlide`, `Grid::LandRowGlide` and the setter repaint the body with no
+          attestation). With a UI Automation client, each of the 39 frames then makes the next
+          accessibility publication a whole one, although nothing changes for it during the glide. The
+          hover fade's frames are declared (`Grid::InvalidateHoverRows`). Sent back to the worker on
+          21 December 2026, with a test that must fail first; it also looks at releasing the block
+          while the `Grid` is hidden.
+        - [ ] Not done: the conductor's own build and runs (the next round); "nothing changes with the
+          setter off" against a build of the base (shown inside one build and by reading); a `Grid` with
+          groups; a scroll by the user (the same path as a scroll by the application, by reading); the
+          window host; a gallery tile half way through a glide; a look on screen at rows that cross
+          each other during a sort.
+        - [ ] To put to the developer: the setter itself; the model asked for every row in view at each
+          glide frame (the same kind of cost as the hover fade's, accepted on 20 December 2026); a
+          `Grid` that fills more than half of its window repaints the whole view at each glide frame
+          (the host repaints whole above half the view, `src/Controls/DxUi.cpp` near line 3585).
     - [x] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
       (two commits), on this branch the same day: one animated scalar under `spring.spatial`
       per tab, held only during a drag and its glide; the value is the tab's drawn leading edge and its target
