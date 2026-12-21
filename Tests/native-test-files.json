@@ -260,6 +260,7 @@
   "Tests/Embedded/Embedded.Tests.SmallBoundsPaint.h",
   "Tests/Embedded/Embedded.Tests.PanelGlide.h",
   "Tests/Embedded/Embedded.Tests.Expander.h",
+  "Tests/Embedded/Embedded.Tests.TagPickerFrame.h",
   "Tests/Embedded/Embedded.Tests.RetainedTextLayouts.h",
   "Tests/Embedded/Embedded.Tests.PreparedTreeEvents.h",
   "Tests/Embedded/Embedded.Tests.PreparedTreeRootLifetime.h",

@@ -151,6 +151,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 
 // After the Tree data path tests, whose allocation stacks it uses.
 #include "Embedded.Tests.Expander.h"
+#include "Embedded.Tests.TagPickerFrame.h"
 #include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.TabReorderGlide.h"
 
@@ -2663,6 +2664,13 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "expander WARP device");
         return ExpanderTests::Run(gpu, __wargv[2]);
     }
+    // Plan W5.4, the TagPicker's frame motion alone: one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tagpicker-frame")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "tagpicker frame WARP device");
+        return TagPickerFrameTests::Run(gpu, __wargv[2]);
+    }
     // Plan W5.5, the TabControl reorder glide alone: one test by name or "all" (WARP, no window).
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tab-reorder-glide")
     {
@@ -3068,6 +3076,7 @@ __declspec(noinline) static int RunFunctionalTests()
     RenderEffectsTests::RunAll(gpu);
     PanelGlideTests::RunAll(gpu);
     ExpanderTests::RunAll(gpu);
+    TagPickerFrameTests::RunAll(gpu);
     TabReorderGlideTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     CrispGeometryTests::RunAll(gpu);

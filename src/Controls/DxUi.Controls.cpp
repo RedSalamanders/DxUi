@@ -9212,12 +9212,21 @@ void TagPicker::Paint(ControlHost& host) const
     // box's focus, as before. A hover the picker has not taken up yet (the inner box's, which reaches it here) is resolved at its
     // next tick, and a focus motion of the box asks the picker's frames.
     const ComboBoxMotionAccess::ShownFocus focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host) : ComboBoxMotionAccess::ShownFocus{};
-    if (FrameHoverWanted() != _frameHovered && ! std::exchange(_frameHoverCheck, true))
-        MotionScheduleAccess::RequestOnce(host, *this);
-    if (focus.moving && ! std::exchange(_frameFollowsFocus, true))
-        static_cast<void>(Detail::AnimatedAssignmentDetail::RequestWake(host, *this, Detail::AnimationClockUs(host.GetAnimationTickMs()), *focus.moving));
-    const float hoverRest = _frameHovered ? 1.0f : 0.0f;
-    const float hover     = _motion ? Detail::ClampProgress(_motion->hover.Value(host)) : hoverRest;
+    const bool hoverPending                      = FrameHoverWanted() != _frameHovered;
+    // Only a paint of the picker on its own host asks anything: a picture painted outside it (a removed child's, a page's) and
+    // a verifier's reference paint, whose requests the host drops, leave no flag set that no tick would clear.
+    if (GetHost() == &host && ! Detail::VerifierPaintDropsRequests())
+    {
+        if (hoverPending && ! std::exchange(_frameHoverCheck, true))
+            MotionScheduleAccess::RequestOnce(host, *this);
+        if (focus.moving && ! std::exchange(_frameFollowsFocus, true))
+            static_cast<void>(Detail::AnimatedAssignmentDetail::RequestWake(host, *this, Detail::AnimationClockUs(host.GetAnimationTickMs()), *focus.moving));
+    }
+    // A pending hover that would land (reduced motion, hidden, disabled, before the first paint) is drawn at once, as before; one
+    // that moves is drawn from where it was until the tick starts it.
+    const bool hoverLands = hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::StateChangeLandsAtOnce(&host, *this));
+    const float hoverRest = (hoverLands ? FrameHoverWanted() : _frameHovered) ? 1.0f : 0.0f;
+    const float hover     = _motion && ! hoverLands ? Detail::ClampProgress(_motion->hover.Value(host)) : hoverRest;
     {
         const TransitionBrushScope transition(host, (_motion && ! _motion->hover.IsAtRest()) || focus.moving != nullptr, TransitionBrushScope::NotedColors{});
         const auto resolve = [&](bool hovered, bool focused) noexcept
@@ -9362,8 +9371,10 @@ void TagPicker::MoveFrameHover(bool hovered) noexcept
     const bool was                      = std::exchange(_frameHovered, hovered);
     ControlHost* const host             = GetHost();
     // As the ComboBox field's: at once with no motion without a host, before the first paint on it, hidden, disabled or under
-    // reduced motion, and while the host resets its interaction state.
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host);
+    // reduced motion, and while the host resets its interaction state. Also with the inner box's list open: the frame's region
+    // meets the open list, so each frame of a motion would repaint the whole view (measured on a 480 x 240 view).
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host) ||
+                      (_combo && _combo->IsPopupOpen());
     if (! _motion)
     {
         if (was == hovered)
@@ -9394,6 +9405,9 @@ void TagPicker::LandFrameMotion() noexcept
     _frameFollowsFocus = false;
     if (_motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    // A hover change left to a tick (the check just cleared) lands on the union as it is now: nothing stays pending.
+    if (FrameHoverWanted() != _frameHovered && Detail::StateChangeLandsAtOnce(GetHost(), *this))
+        MoveFrameHover(FrameHoverWanted());
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
@@ -9426,8 +9440,10 @@ void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
 {
     Panel::OnHoverChanged(host, hovered);
     // A hover arriving is the frame's at once. One leaving may be the pointer moving onto the inner box, whose hover the host
-    // gives it after this call: the next tick resolves it, so that move starts nothing (at once while the host resets).
-    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host))
+    // gives it after this call: the next tick resolves it, so that move starts nothing. A change that lands is taken at once (while
+    // the host resets, or the picker hidden, disabled or under reduced motion): it asks for no tick, which a hidden picker would
+    // not get.
+    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::StateChangeLandsAtOnce(&host, *this))
     {
         MoveFrameHover(FrameHoverWanted());
         return;
@@ -9446,11 +9462,9 @@ void TagPicker::OnEnabledChanged(bool enabled) noexcept
 
 void TagPicker::OnHidden() noexcept
 {
-    // A hidden picker is not ticked: its frame's hover lands.
-    if (_motion)
-        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    // A hidden picker is not ticked: its frame's hover lands, and no hover check or focus follow stays asked.
+    LandFrameMotion();
     Panel::OnHidden();
-    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void TagPicker::PropagateHost(ControlHost* host) noexcept
@@ -9495,7 +9509,8 @@ bool TagPicker::Tick(ControlHost& host, uint64_t nowTickMs)
     }
     if (hoverMoves)
     {
-        if (_motion->hover.StartsAfter(nowUs))
+        // A list opened in flight lands the hover (MoveFrameHover): one repaint, not a whole view per frame.
+        if (_motion->hover.StartsAfter(nowUs) || (_combo && _combo->IsPopupOpen()))
             _motion->hover.Land();
         else
             static_cast<void>(_motion->hover.Advance(nowUs, Detail::HostMotionPolicy(host)));

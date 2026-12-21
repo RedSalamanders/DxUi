@@ -506,16 +506,24 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     "TagPicker frame focus out"). The frame's fill and border move between the Edit field's resting looks; at rest they are
     the Edit style of the hover and focus as before. Its hover is one progress of the picker's own for the pointer over a tag,
     the frame's padding or the inner box (the union): a hover arriving at the picker starts at once; one leaving it, which may
-    be the pointer moving onto the inner box, and the inner box's own hover changes (which reach the picker at the paint the host
-    gives it for them) are resolved at the picker's next tick, so a pointer moving from a tag onto the box (or back) starts no
-    motion and the frame repaints nothing. Its focus is the inner box's own focus field, read through `ComboBoxMotionAccess`
-    (no second motion): while it moves the picker asks its own frames. The Edit variant has no open look, so the list opening
-    and closing changes nothing of the frame. Each frame repaints the picker's bounds and the library's paint reach as one
-    rectangle, the list open or not, never the view. The landings are the `ComboBox` field's: under reduced motion, before
-    the first paint, without a host, disabled or hidden the hover lands at once (as it does while the host resets its
-    interaction state, which asks no model and calls no callback); in High Contrast focus lands at once (the box's) and hover
-    moves. The hover's block is held only while it moves. The tags have no hover, press or selection look: nothing of them
-    moves.
+    be the pointer moving onto the inner box, is resolved at the picker's next tick, so a pointer moving from a tag onto the
+    box (or back) starts no motion and the frame repaints nothing of its own. The host tells a hover change to the hovered
+    control alone, so the inner box's own hover changes (the pointer straight onto the box from outside the picker, or off it)
+    reach the picker only at the paint the host gives it for them (the picker paints its inner box's hover, below): the frame's
+    motion then starts at the picker's next tick, one frame after the change, from the look it had. Its focus is the inner
+    box's own focus field, read through `ComboBoxMotionAccess` (no second motion): while it moves the picker asks its own
+    frames. The Edit variant has no open look, so the list opening and closing changes nothing of the frame. Each frame
+    repaints the picker's bounds and the library's paint reach as one rectangle, never the view. With the inner box's list
+    open the frame's region would meet the open list, which repaints the whole view, so a hover change then lands at once
+    (and a hover in flight lands when the list opens). Only a
+    paint of the picker on its own host asks for a tick or a frame: a picture painted outside it (a page's at a `TabControl`
+    page change, a removed child's) and a frame verifier's reference paint ask nothing. The landings are the `ComboBox`
+    field's: under reduced motion, before the first paint, without a host, disabled or hidden the hover lands at once and
+    asks for no tick (a pending hover change too, drawn at once); hidden, disabled or leaving its host in flight it lands; in
+    High Contrast focus lands at once (the box's) and hover moves. While the host resets its interaction state the picker's
+    own hover lands; the inner box's hover and focus are the box's, which move at a reset as the `ComboBox` field's do, and the
+    frame follows them; a reset calls no callback. The hover's block is held only while it moves. The tags have no hover,
+    press or selection look: nothing of them moves.
   - `ComboBox` popup item highlight: `spring.micro` ("ComboBox popup item highlight in", "ComboBox popup item highlight
     out"). The row that gains the highlight (pointer or keys) fades its fill and text in and the row that loses it fades
     them out, each in one of four slots of the box's motion block with its item, chosen as the `Tree`'s and the `Grid`'s
