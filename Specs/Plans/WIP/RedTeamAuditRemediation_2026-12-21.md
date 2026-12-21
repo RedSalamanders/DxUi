@@ -15,14 +15,14 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
 
 | ID | Severity | Area | Status |
 | --- | --- | --- | --- |
-| `DX-MAIN-01` | High | `PaperFlow::Prepare` 2-column narrow→wide transition, divide-by-zero `scale`, band merge dropping `wide` | Open, to verify |
-| `DX-MAIN-02` | High | `TrySetAppearance` leaves `PaperHeading::references` and `citationStyle` unvalidated (Debug abort + invalid UTF-16) | Open, to verify |
-| `DX-MAIN-03` | High | `paperHeadingChanged` skips semantic rejection reset, UIA retirement, and image cancellation | Open, to verify |
-| `DX-MAIN-04` | High | `PaperFlow::PageAt` empty `_pages` underflow & `NaN` UB + `DrawPageOutlines` finiteness guard | Open, to verify |
-| `DX-MAIN-05` | Medium | W9.2 `WindowHost` stale `_hiddenReleaseRequest` survives show / `RenderInitialFrameForShow()` / `WM_SETREDRAW(FALSE)` | Open, to verify |
-| `DX-MAIN-06` | Medium | `SvgLength` / `SvgViewBoxSize` UTF-16→`char` truncation, `+inf` overflow skipping `viewBox` fallback, XML whitespace | Open, to verify |
-| `DX-MAIN-07` | Medium | `PaperText` breaks Markdown abbreviations, splits UTF-16 surrogate pairs per code unit, skips work budgets | Open, to verify |
-| `DX-MAIN-08` | Medium / Low | Wide-section `Quote`/default `Callout` zero right padding; `TryReadYamlFrontMatter` `\0` escapes / `CheckYamlKeys` / flow ranges; MSVC Debug `noexcept` default-ctor hazards | Open, to verify |
+| `DX-MAIN-01` | High | `PaperFlow::Prepare` 2-column narrow→wide transition, divide-by-zero `scale`, band merge dropping `wide` | Verified: 1 of 3 claims holds in part; being corrected |
+| `DX-MAIN-02` | High | `TrySetAppearance` leaves `PaperHeading::references` and `citationStyle` unvalidated (Debug abort + invalid UTF-16) | Verified: holds, one part worse (a process end); to correct |
+| `DX-MAIN-03` | High | `paperHeadingChanged` skips semantic rejection reset, UIA retirement, and image cancellation | Verified: holds (3 of 3); to correct |
+| `DX-MAIN-04` | High | `PaperFlow::PageAt` empty `_pages` underflow & `NaN` UB + `DrawPageOutlines` finiteness guard | Verified: holds in part (a NaN top through `SetBounds`); being corrected |
+| `DX-MAIN-05` | Medium | W9.2 `WindowHost` stale `_hiddenReleaseRequest` survives show / `RenderInitialFrameForShow()` / `WM_SETREDRAW(FALSE)` | Verified: holds, sequence B wider; to correct |
+| `DX-MAIN-06` | Medium | `SvgLength` / `SvgViewBoxSize` UTF-16→`char` truncation, `+inf` overflow skipping `viewBox` fallback, XML whitespace | Verified: 1 of 3 holds, 1 in part; to correct |
+| `DX-MAIN-07` | Medium | `PaperText` breaks Markdown abbreviations, splits UTF-16 surrogate pairs per code unit, skips work budgets | Verified: 1 of 3 holds, 1 in part; to correct |
+| `DX-MAIN-08` | Medium / Low | Wide-section `Quote`/default `Callout` zero right padding; `TryReadYamlFrontMatter` `\0` escapes / `CheckYamlKeys` / flow ranges; MSVC Debug `noexcept` default-ctor hazards | Verified: padding, four constructors and the YAML ranges hold; to correct |
 | `DX-PM2-00` | Blocker (Hygiene) | 127 raw measurement files (12.12 MB / ~700K lines, incl. 692,108-line JSON + 72 PNGs) committed to git | Counted: true. Decision owed (history) |
 | `DX-PM2-01` | High | `Grid::RowGlide` stale `drawn` after region-painted glides -> backward teleports & phantom re-glides | Corrected (`4aed6303a`); one test pass to add |
 | `DX-PM2-02` | High | Re-entrant embedded-host invalidation UAF & null derefs (`Tree`, `TabControl`, `TagPicker`, `Menu`) | Verified: holds at 7 of 9 places; being corrected |
@@ -35,6 +35,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
 ## Findings on `main` (`aa298ad7f..d913ddae3`)
 
 ### `DX-MAIN-01` [HIGH] `PaperFlow::Prepare` 2-column narrow→wide transition, non-positive band height, and dropped `wide` on merge
+- **Verification (21 December 2026):** Read only, nothing built or run. Claim 1 HOLDS IN PART: at a width change `Prepare` keeps `column` and starts from the last span alone, ignoring column 0; the audit's route is wrong for a callout that ends in text (its pad merges into the last narrow line); the fault is reached when `wideUntil` falls inside a panel callout whose last child is a fenced code block (Subtle style, two columns), and gives a wrong picture, not a crash. Claim 2 DOES NOT HOLD: every band push in `BuildPaperFlow` is guarded, a zero height gives a scale of 1, and no caller can make an inverted band. Claim 3 is true of the code and NOT a fault: the proposed `previous.wide || band.wide` must not be applied, since it would create the fault of claim 1 for ordinary text callouts that are placed correctly today. Correction: on a width change start below the lowest span of the page with `column = 0u`; the callout's bottom pad is wide only when the callout ends before `wideDisplay`.
 - **Locations:** `src/Controls/DxUi.RichPageFlow.h:145-182`, `src/Controls/DxUi.RichSemanticGeometry.cpp:1283-1312`
 - **Trigger & Impact:**
   1. In `BuildPaperFlow` (`DxUi.RichSemanticGeometry.cpp:1288-1292`), a callout panel starting before `wideDisplay` and extending past `wideDisplay` emits its bottom pad band with `wide = true` after inner narrow lines (`wide = false`). Sorting by `top` yields `wide: true -> false -> true`. In `PaperFlow::Prepare` (`DxUi.RichPageFlow.h:145-149`), `spanOpen && wasWide != band.wide` sets `spanOpen = false` and `columnStart = _spans.back().bounds.bottom - pageTop + ...` **without resetting `column = 0u`** and **ignoring column 0's bottom**. From `column == 1`, line `179` computes `left = _paper.leftDip + 1 * (fullWidth + _paper.columnGapDip)` — placing the wide span completely off the right edge of the page — and vertically overlapping column 0 whenever column 0 is taller than column 1.
@@ -50,6 +51,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Overlapping narrow + wide bands merging to `wide == true`.
 
 ### `DX-MAIN-02` [HIGH] Validate `PaperHeading::references`, `citationStyle`, and string invariants in `TrySetAppearance`
+- **Verification (21 December 2026):** Read only, nothing built or run; the conductor read the two places of the worst part. Claim 2 HOLDS and is WORSE than stated: a cited reference whose `author`, `year` or `entry` holds a lone surrogate passes `TrySetAppearance`; `AdmitStage` then refuses the block as invalid source and its caller ends the process through `Failure::FailContract(E_UNEXPECTED)`, in every configuration (high). Claim 1 HOLDS IN PART: an unsorted table silently misses the citation; there is no Debug abort (`ranges::lower_bound` checks no order). The missing size cap holds in part (an oversize table ends cleanly in `CapacityExceeded` and the Source fallback). Claim 3 HOLDS (low: only a cast reaches an invalid `citationStyle`). The public header says "Sorted by exact key" and says nothing of what happens otherwise; the neighbouring fields of the appearance are refused with `InvalidSource` through the return value. No public addition is needed: a check inside `TrySetAppearance` and one specification sentence. Conductor's choices for the correction: invalid UTF-16 in any of the four strings, an embedded NUL, an out-of-range `citationStyle` and keys not in ascending order are refused with `InvalidSource`; equal keys stay accepted (the first record wins today and no document forbids them); no new size cap (the capacity path already answers).
 - **Locations:** `src/Controls/DxUi.RichTextEditor.cpp:1875-1885`, `src/Controls/DxUi.RichSemanticDocument.cpp:1881-1904, 2013-2048`, `include/DxUi/RichTextPresentation.h:66-78`
 - **Trigger & Impact:**
   1. `FindReference` (`DxUi.RichSemanticDocument.cpp:1886`) binary-searches `*paperHeading->references` with `std::ranges::lower_bound(records, key, {}, &PaperReference::key)`. Unsorted input aborts in MSVC Debug (`_ITERATOR_DEBUG_LEVEL=2`) and silently misses citations in Release.
@@ -65,6 +67,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Reject unsorted `references`, duplicate keys, lone surrogates in `key`/`author`/`year`/`entry`, embedded NULs, oversized vectors/strings, newline in `runningTitle`, and invalid `citationStyle` enum values via `TrySetAppearance`.
 
 ### `DX-MAIN-03` [HIGH] Changing `appearance.paperHeading` bypasses semantic rejection reset, UIA retirement, and image cancellation
+- **Verification (21 December 2026):** Read only. All three hold: the semantic rejection stays latched (stuck in the Source fallback, normally until an edit; medium); the UI Automation providers are not retired until the next snapshot (the client's effect is inferred); the images are not suspended (a completion in that window is refused and the image is requested again). A trap in the proposed fix: `SemanticBuilder::SetPaperHeading` clears on a POINTER change, so guarding the new resets by a value comparison (`SamePaperHeading`) would bring the fault back for an equal heading in a new object. Correction: the resets run under the setter's own pointer condition, by widening the existing block of `TrySetAppearance`.
 - **Locations:** `src/Controls/DxUi.RichTextEditor.cpp:1906, 1961-1983`
 - **Trigger & Impact:** `semanticPolicyChanged` only checks `previous.softBreakPolicy != next.softBreakPolicy` (line `1906`). Changing `paperHeading` resets `_state->semantic`, **but skips lines `1967-1977`**: `_state->rejections.semantic` stays latched (permanently stuck in Source fallback after a `CapacityExceeded` rejection), `RetireSemanticAccessibility()` is never called (stale UIA element providers), and `_state->images` is not suspended/cancelled.
 - **Concrete Fix:**
@@ -74,6 +77,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Force semantic `CapacityExceeded` with a large `paperHeading` (`appendReferences = true`), clear/shrink `paperHeading` via `TrySetAppearance`, and assert semantic rendering recovers without an edit, UIA providers are retired, and pending image jobs are cancelled/suspended.
 
 ### `DX-MAIN-04` [HIGH] `PaperFlow::PageAt` empty `_pages` underflow and `NaN` UB / OOB read
+- **Verification (21 December 2026):** Read only. The empty flow DOES NOT HOLD: the flow is published only after `Prepare`, which always adds a page. The NaN HOLDS IN PART: every caller of `PageAt` checks for finite values except `DrawPageOutlines`, called only by `RichTextEditor::Paint`; the one public route found is `SetBounds` with a NaN top (a NaN bottom is removed by `TextViewport`), and the likely effect is a very long loop, not an out-of-bounds read (inferred, not proven). Correction: a finite and order guard in `DrawPageOutlines`.
 - **Locations:** `src/Controls/DxUi.RichPageFlow.h:219-225`, `src/Controls/DxUi.RichSemanticGeometry.cpp:4172-4183`
 - **Trigger & Impact:** `PageAt(y)` computes `static_cast<std::size_t>(std::clamp(y / Stride(), 0.f, static_cast<float>(_pages.size() - 1u)))`. When `_pages.empty()`, `_pages.size() - 1u` wraps to `SIZE_MAX`. When `y` is `NaN`, `std::clamp` returns `NaN` and `static_cast<std::size_t>(NaN)` is UB (`0x8000000000000000` on x64), causing OOB indexing in `_pages[page]`. Reachable via `PreparedSemanticGeometry::DrawPageOutlines`.
 - **Concrete Fix:**
@@ -83,6 +87,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Unit tests calling `PageAt` on empty `PaperFlow`, `NaN`, `-inf`, `+inf`, `-100.f`, and `DrawPageOutlines` with `NaN`/`+inf` bounds.
 
 ### `DX-MAIN-05` [MEDIUM] W9.2 `WindowHost`: stale `_hiddenReleaseRequest` survives show / `RenderInitialFrameForShow()` and fires under `WM_SETREDRAW(FALSE)`
+- **Verification (21 December 2026):** Read only, on the part 2 branch (the pending-release code and its test are the same as on `main`); the conductor read the handler. The premise HOLDS: a show or a primed frame does not clear the pending request, and the handler tests only `IsWindowVisible`. Sequence A HOLDS (low): it needs a message pump between the render and the show; the primed frame is lost, then a repaint. Sequence B HOLDS and is WIDER (medium to low): a redraw block or a hide on an ANCESTOR after the child's show does it too; it breaks two sentences of `Specs/Rendering/Rendering_Win32Host.md` ("A show before the message keeps the chain"; a redraw-blocked window keeps its chain). The test's label is wrong (a show between two hides) though its assertion is right today. Two of the proposed fixes are wrong: do not clear the request in `EnsureSizeDependentResources`, and do not bail out of the handler on `_nativeRedrawSuppressed` (a really hidden window would then keep its memory, and the ancestor case would stay uncovered). Correction: clear the request at `SWP_SHOWWINDOW`, before the effective-visibility test, and when `RenderInitialFrameForShow` has presented; the test's message count changes with it.
 - **Locations:** `src/Controls/DxUi.WindowHost.cpp:2738-2766, 5441-5457, 5600-5608, 5753-5767, 7579-7594`; `Tests/Controls/Controls.Tests.FramePacing.cpp:1413-1418`
 - **Trigger & Impact:** Neither `SWP_SHOWWINDOW`, `WM_SHOWWINDOW(TRUE)`, nor `RenderInitialFrameForShow()` clears `_hiddenReleaseRequest`, and the `WindowHostHiddenRelease` handler only checks `IsWindowVisible(hwnd) != FALSE`.
   - Sequence A: `SW_HIDE` (posts release) -> `RenderInitialFrameForShow()` (while still hidden) -> message pump -> destroys the freshly rendered initial swap chain and clears `_frameReadyForShow.valid`.
@@ -93,6 +98,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Update `Tests/Controls/Controls.Tests.FramePacing.cpp:1413-1418` (which currently mixes `SW_SHOWNOACTIVATE` between two hides and asserts `DispatchHiddenReleases == 1u`) to test two hides without an intervening show, and add tests for Sequences A and B.
 
 ### `DX-MAIN-06` [MEDIUM] `SvgLength` / `SvgViewBoxSize` UTF-16 truncation, `+inf` overflow, and XML whitespace
+- **Verification (21 December 2026):** Read only. Claim 1 DOES NOT HOLD: `CreateSvgImpl` refuses every byte at or above 0x80 and every `&` before a length is read (the proposed test passes before any fix). Claim 2 HOLDS (low): a large finite length that overflows to infinity is refused instead of falling back to the `viewBox`, although a length that is already infinite as parsed falls back. Claim 3 HOLDS IN PART, a strictness: a length padded with XML spaces is not read, and with a `viewBox` the image is then accepted at the viewBox's size. Correction: return 0 when the scaled length is not finite, and trim the four XML spaces. `DecodeSvg` has no test today.
 - **Locations:** `src/Controls/DxUi.RichImage.cpp:388-437, 583-595`
 - **Trigger & Impact:**
   1. `static_cast<char>(unit)` at lines `393` and `418` accepts non-ASCII code units whose low byte matches ASCII (`U+0130` → `'0'`, `U+0170` → `'p'`, `U+012C` → `','`).
@@ -106,6 +112,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Non-ASCII `U+0130` in `width`/`viewBox`, whitespace-padded `" 100px "`, and `width="1e37in"` with a valid `viewBox`.
 
 ### `DX-MAIN-07` [MEDIUM] `PaperText` breaks Markdown abbreviations, splits surrogate pairs, and skips work budgets
+- **Verification (21 December 2026):** Read only. Claim 1 HOLDS, against the specification (`Specs/UI/UI_ControlsAndLayout.md`, the paper abbreviations): a text node with `[`, `@` or a backslash loses its abbreviations, and so do the text siblings joined to it. Claim 2 DOES NOT HOLD: text, spans and runs merge before validation, which sees only the finished block; ordinary text is written the same way. Claim 3 HOLDS IN PART: no budget per step, but the work is linear and bounded, and ordinary text is not budgeted either. Correction, by judgement: the paper token match moves into the cooperative abbreviation work.
 - **Locations:** `src/Controls/DxUi.RichSemanticDocument.cpp:1906-2006, 3825-3843`
 - **Trigger & Impact:**
   1. `if (...) PaperText(...) else if (... !abbreviations.empty())` skips all abbreviation expansions in any text node containing `[`, `@`, or `\`.
@@ -118,6 +125,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - Paragraph combining `paperHeading` citations/figures + Markdown abbreviation + non-BMP emoji/surrogate pair in the same text node.
 
 ### `DX-MAIN-08` [MEDIUM / LOW] Wide `Quote`/`Callout` padding, YAML front-matter edge cases, Debug `noexcept` ctors
+- **Verification (21 December 2026):** First bullet (read only): HOLDS, and it is the most common of this audit's faults: any quote before `wideUntil` in a two-column paper loses its right padding; the audit's one-line fix (`WidthFor(element.display.first)`) is right. Second bullet (YAML): a `\0` in a scalar is valid YAML held in a counted string, NOT a fault: it is documented, not refused (a refusal would reject YAML the parser admitted without a diagnostic); the budget literal written twice is a duplication only; `CheckYamlKeys` DOES NOT HOLD (the diagnostics gate already covers it); the flow ranges HOLD and are WIDER: every BLOCK collection reports an EMPTY range at its first key, against the public header's "the YAML body range" (read in the code, to settle by a test), and a closing-token fix alone is not enough since block ends have no extent either. Conductor's choice: the collections get the full ranges the header promises (nothing in the library uses them yet). Third bullet: HOLDS, in Debug builds only, for `headings`, `figures`, `cited`, `footerBefore` and the `Header` strings (a failed proxy allocation gives `std::terminate` instead of the named fatal record); HOLDS IN PART for `PaperReference` (only records the application builds); DOES NOT HOLD for `YamlMetadataNode::scalar` (its one construction is already explicit).
 - **Wide `Quote`/default `Callout` padding (`src/Controls/DxUi.RichSemanticGeometry.cpp:3966-3970`):** `else` branch uses narrow `work.state->options.widthDip` instead of `work.state->WidthFor(element.display.first)`, clamping right padding to `0.f` in wide sections. Replace with `WidthFor(element.display.first)`.
 - **`TryReadYamlFrontMatter` (`src/Controls/DxUi.YamlMetadata.cpp:295-303, 707-766`, `include/DxUi/MarkdownSyntax.h:395-399`):**
   - Double-quoted `\0` / `\u0000` escapes pass `MetadataUtf8` and survive `TryDecodeUtf8` into `scalar`, silently truncating `.c_str()` callers — reject embedded `'\0'` (matching `MetadataUtf8`) or explicitly document it.
@@ -129,6 +137,10 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
   - `include/DxUi/RichTextPresentation.h:62` (`PaperReference::key/author/year/entry`)
   - `include/DxUi/MarkdownSyntax.h:367` (`YamlMetadataNode::scalar`)
 
+### Seen beside the audit while verifying (not findings of the audit; none started)
+- In the Subtle style, when a fenced code block is the first thing of a column or a page, the strip above its first line belongs to no span and is clipped: its language label and the top of its fill would not be drawn (read, not proven). Same cause as `DX-MAIN-01` claim 1: the code frame is not in the bands. It needs a pixel test first, and correcting it can move page breaks: the developer's to decide.
+- `Tools/tests/Test-CountedCreation.ps1` fails on `main` and on the branch for three DirectWrite creations of `PaperFlow::PrepareHeader` that are not counted (`CreateTextFormat` once, `CreateTextLayout` twice). It blocks the full validation, hence any push of the branch. The worker that corrects the page flow takes it in a commit of its own.
+- `DX-MAIN-02`: whether equal reference keys should be refused, and whether the references need a size cap of their own, are left as they are (see its verification); to revisit if the developer wants them stricter.
 ## Findings on the part 2 branch (`d913ddae3..36e9eca21`)
 
 ### `DX-PM2-00` [T0 HYGIENE] Strip 12.12 MB / ~700,000 lines of raw measurement dumps from git history
@@ -230,7 +242,7 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
 
 ## Simplifications and structural improvements
 
-None is started. They are assessed after the faults.
+None is started. The three on `main` were read by the verifiers (21 December 2026): all three are refactorings, none a fault in disguise. Comparing a `PaperHeading` by value (1) must not guard the resets of `DX-MAIN-03` (see its verification); if wanted later, `TrySetAppearance` reuses the previous pointer when the values are equal. Splitting the page flow out of its header (2) is not needed for testing (a test can include the header today) and edits the functions `DX-MAIN-01` and `DX-MAIN-04` correct: after them, in a commit of its own, if still wanted. The gap clamping of `ForFlow` (3): recommended not to do. The four on the part 2 branch are assessed after the faults.
 
 ### On `main`
 
