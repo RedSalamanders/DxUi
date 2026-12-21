@@ -10495,24 +10495,98 @@ TabControl::TabControl()
 // `glide` is the reorder glide (W5.5): one spring.spatial field per tab, in the model's order, whose value is where the strip
 // draws the tab's leading edge and whose target is its place at rest, both along the strip's content (a scroll moves neither).
 // Sized at a reorder drag's start and kept until the drag ends and every tab has landed; the block is not released before.
+// `page` is the page change's cross-fade (W5.4): the incoming page's opacity under curve.page, from 0 to 1, over `pageShot`, the
+// picture of what the page area showed at the change (made by the PageHost's snapshot mechanism on `pageContext`, a device
+// context of its own). The picture and the context are released when the fade lands, at once or at its end; `pageDpi` and
+// `pageTheme` are what the picture was made under (a frame under another DPI, theme or device lands the fade).
 struct TabControl::Motion final
 {
     Detail::AnimatedFloat position;
     Detail::AnimatedFloat focus;
+    Detail::AnimatedFloat page{1.0f, Detail::MotionToken::CurvePage};
     mutable float painted = 0.0f;
     std::optional<size_t> fromTab;
     PreparedAttachedGeometry from;
     std::vector<Detail::AnimatedFloat> glide;
+    Detail::PageSnapshot pageShot;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> pageContext;
+    float pageDpi = 0.0f;
+    std::array<D2D1_COLOR_F, 3u> pageTheme{};
+    bool pageHighContrast = false;
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(position, focus);
+        return function(position, focus, page);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
-        return function(position, focus);
+        return function(position, focus, page);
+    }
+    // Releases the page change's picture and its device context (nothing of a fade outlives it).
+    void ReleasePagePicture() noexcept
+    {
+        pageShot = Detail::PageSnapshot{};
+        pageContext.reset();
     }
 };
+
+namespace
+{
+// What a page change's picture holds: `previous` (the picture of a fade the change interrupts) at `previousOpacity`, under the
+// page that shows now at `pageOpacity` (under a layer below 1), both inside the content rectangle `clip`.
+struct TabPagePicturePaint final
+{
+    const Control* page                  = nullptr;
+    const Detail::PageSnapshot* previous = nullptr;
+    float previousOpacity                = 0.0f;
+    float pageOpacity                    = 1.0f;
+    D2D1_RECT_F clip{};
+};
+
+void PaintTabPagePicture(ControlHost& host, const void* context)
+{
+    const auto& paint      = *static_cast<const TabPagePicturePaint*>(context);
+    ID2D1DeviceContext& dc = *host.GetDeviceContext();
+    if (paint.previous && paint.previous->bitmap)
+        PageTransitionAccess::DrawSnapshot(dc, *paint.previous->bitmap, paint.previous->rectDip, paint.previousOpacity, paint.clip);
+    if (paint.pageOpacity <= 0.0f)
+        return;
+    const bool fades = paint.pageOpacity < 1.0f;
+    if (fades)
+        SurfaceBackdropAccess::PushLayer(
+            host,
+            dc,
+            D2D1::LayerParameters1(
+                paint.clip, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), paint.pageOpacity, nullptr, D2D1_LAYER_OPTIONS1_NONE),
+            nullptr);
+    const auto pop = wil::scope_exit([&]() noexcept
+    {
+        if (fades)
+            SurfaceBackdropAccess::PopLayer(host, dc);
+    });
+    {
+        Detail::NotePaintDispatch();
+        const PaintExtentAccess::PaintingScope painting(host, *paint.page);
+        if (! painting.SkipsPaint())
+            paint.page->Paint(host);
+    }
+    const PaintExtentAccess::OverlayScope overlay(host, *paint.page);
+    paint.page->PaintOverlay(host);
+}
+
+// The theme colours a page change's picture is compared under: the page area's card, the window and the text.
+[[nodiscard]] std::array<D2D1_COLOR_F, 3u> TabPageThemeMark(const ThemePalette& theme) noexcept
+{
+    return {theme.cardBackground, theme.windowBackground, theme.text};
+}
+[[nodiscard]] bool SameTabPageThemeMark(const std::array<D2D1_COLOR_F, 3u>& a, const std::array<D2D1_COLOR_F, 3u>& b) noexcept
+{
+    for (size_t index = 0u; index < a.size(); ++index)
+        if (a[index].r != b[index].r || a[index].g != b[index].g || a[index].b != b[index].b || a[index].a != b[index].a)
+            return false;
+    return true;
+}
+} // namespace
 
 void TabControl::MotionDeleter::operator()(Motion* motion) const noexcept
 {
@@ -10606,12 +10680,170 @@ void TabControl::LandSelectionPosition() noexcept
     if (! _motion)
         return;
     const float target = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : _motion->position.Target();
-    // The focus ring around the chrome lands with it (its place jumps with the structure). A landing routes no code before the
-    // last one.
+    // The focus ring around the chrome lands with it (its place jumps with the structure), and a page change's fade with them
+    // (its picture is released). A landing routes no code before the last one.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool pageLanded             = LandPageFade();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
-    static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint));
+    const bool moved = Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint);
+    if (pageLanded && ! moved && ! lifetime.expired())
+        RouteAffects(Affects::Paint);
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool TabControl::LandPageFade() noexcept
+{
+    if (! _motion || (_motion->page.IsAtRest() && ! _motion->pageShot.bitmap))
+        return false;
+    _motion->ReleasePagePicture();
+    if (_motion->page.IsAtRest())
+        return false;
+    _motion->page.Snap(1.0f);
+    Detail::NoteMotion(*this, &_motion->page, &_motion->page, Detail::MotionToken::CurvePage, 0u, true, Detail::MotionFieldKind::Scalar);
+    return true;
+}
+
+TabControl::PageChange TabControl::PreparePageChange(std::optional<size_t> index) noexcept
+{
+    // The page area changes when a shown page gives way to another one: with no page before or after, no host or no content
+    // area there is nothing to fade and nothing is recorded (as a PageHost given its first page).
+    ControlHost* const host = GetHost();
+    const auto& children    = AccessChildren();
+    Control* const leaving  = GetSelectedPage();
+    Control* const arriving = index && index.value() < children.size() ? children[index.value()].get() : nullptr;
+    const D2D1_RECT_F area  = GetContentRect();
+    if (! host || ! leaving || ! arriving || leaving == arriving || ! (area.right > area.left) || ! (area.bottom > area.top))
+        return PageChange::None;
+    // At once, with no picture (W5.6's Remove form and the shared rules): reduced motion, a tab control not yet painted, hidden or
+    // disabled, a window that is not seen or a control outside the view, a page that was not shown, a last paint whose
+    // transform was not a translation, no device context.
+    ID2D1DeviceContext* const dc = host->GetDeviceContext();
+    if (Detail::StateChangeLandsAtOnce(host, *this) || Detail::ResolvePageTransitionMode(*host) == Detail::PageTransitionMode::Remove ||
+        host->GetAnimationSuspendReasons() != 0u || ! MotionScheduleAccess::IsSeen(*host, *this) || ! leaving->IsVisible() || ! std::isfinite(_paintOrigin.x) ||
+        ! std::isfinite(_paintOrigin.y) || ! dc)
+        return PageChange::Lands;
+    // The picture of what the page area shows now: the page that leaves, over a fade it interrupts at that fade's progress.
+    const bool interrupts = _motion && ! _motion->page.IsAtRest() && _motion->pageShot.bitmap;
+    const float shown     = interrupts ? Detail::ClampProgress(Detail::ShownValue(host, _motion->page)) : 1.0f;
+    const TabPagePicturePaint paint{leaving, interrupts ? &_motion->pageShot : nullptr, 1.0f - shown, shown, area};
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context = _motion ? _motion->pageContext : nullptr;
+    Detail::PageSnapshot shot;
+    bool made                         = false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    {
+        // Outside a frame its text goes through the host's layout table as a paint's does (the Panel's removed-child picture
+        // does the same); the picture is drawn on its own context, never on the host's.
+        const TextLayoutPaintScope textScope(*host, true);
+        static_cast<void>(TryControlCallback([&]
+        {
+            made = PageTransitionAccess::RenderSnapshot(*this,
+                                                        *host,
+                                                        *dc,
+                                                        D2D1::Matrix3x2F::Translation(_paintOrigin.x, _paintOrigin.y),
+                                                        context,
+                                                        area,
+                                                        0u,
+                                                        Detail::PageSnapshotBudget(),
+                                                        &PaintTabPagePicture,
+                                                        &paint,
+                                                        shot,
+                                                        true);
+        }));
+    }
+    // The page's paint is application code: it may have retired the tab control or moved it to another host.
+    if (lifetime.expired())
+        return PageChange::None;
+    if (! made || GetHost() != host)
+        return PageChange::Lands; // over the budget or not drawable: the page changes at once (a hidden page is never painted live)
+    const float position = GetShownSelectionPosition().value_or(0.0f);
+    if (! _motion)
+    {
+        EnsureSelectionMotionBlock(_motion, position, HasFocus());
+        _motion->painted = position;
+    }
+    // The interrupted fade's picture is released here: at most two pictures exist, for the length of this call.
+    float dpiY = 96.0f;
+    dc->GetDpi(&_motion->pageDpi, &dpiY);
+    _motion->pageShot         = std::move(shot);
+    _motion->pageContext      = std::move(context);
+    _motion->pageTheme        = TabPageThemeMark(host->GetTheme());
+    _motion->pageHighContrast = host->GetTheme().highContrast;
+    return PageChange::Fades;
+}
+
+void TabControl::FinishPageChange(PageChange change) noexcept
+{
+    if (change == PageChange::None)
+        return;
+    if (change == PageChange::Lands)
+    {
+        // One landing, no start and no tick (a fade it interrupts lands with it and releases its picture).
+        if (! LandPageFade())
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::CurvePage);
+        return;
+    }
+    if (! _motion || ! _motion->pageShot.bitmap)
+        return;
+    // From the picture at full opacity (what the area showed at the change) to the page that arrives; the selection's own
+    // change routed the repaint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    _motion->page.Snap(0.0f);
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->page, 1.0f, Detail::MotionToken::CurvePage, false, Affects::None));
+    if (! lifetime.expired() && _motion && _motion->page.IsAtRest())
+        _motion->ReleasePagePicture(); // landed by the shared rules after all
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool TabControl::PaintPageFade(ControlHost& host) const
+{
+    Motion* const motion = _motion.get();
+    if (! motion || motion->page.IsAtRest() || ! motion->pageShot.bitmap)
+        return false;
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return false;
+    // A picture made under another DPI, theme or device no longer matches what the page draws: released now, the page drawn at
+    // rest, and the next tick lands the fade.
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    wil::com_ptr_nothrow<ID2D1Device> own;
+    dc->GetDevice(device.put());
+    if (motion->pageContext)
+        motion->pageContext->GetDevice(own.put());
+    if (dpiX != motion->pageDpi || device.get() != own.get() || host.GetTheme().highContrast != motion->pageHighContrast ||
+        ! SameTabPageThemeMark(motion->pageTheme, TabPageThemeMark(host.GetTheme())))
+    {
+        motion->ReleasePagePicture();
+        host.RequestAnimation(*this);
+        return false;
+    }
+    const D2D1_RECT_F area = GetContentRect();
+    const float shown      = Detail::ClampProgress(Detail::ShownValue(&host, motion->page));
+    {
+        // The picture is at the surface's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
+        const PaintExtentAccess::HostScaleScope hostScale(host);
+        PageTransitionAccess::DrawSnapshot(*dc, *motion->pageShot.bitmap, motion->pageShot.rectDip, 1.0f - shown, area);
+    }
+    if (shown <= 0.0f)
+        return true;
+    // The page that arrives, live, under Direct2D's pooled layer while it fades (no layer resource is created), as a PageHost's
+    // incoming page: its text is grayscale until the fade lands.
+    const bool fades = shown < 1.0f;
+    if (fades)
+        SurfaceBackdropAccess::PushLayer(
+            host,
+            *dc,
+            D2D1::LayerParameters1(area, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), shown, nullptr, D2D1_LAYER_OPTIONS1_NONE),
+            nullptr);
+    const auto pop = wil::scope_exit([&]() noexcept
+    {
+        if (fades)
+            SurfaceBackdropAccess::PopLayer(host, *dc);
+    });
+    Panel::Paint(host);
+    return true;
 }
 
 bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -10623,6 +10855,23 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
     // W5.9: a reorder drag resting near the strip's edge scrolls it. W5.5: then the tabs its slot passed glide, from the places
     // the scroll left them at (the glide is held along the strip's content, so the two add up without a jump).
     bool more = TickDragAutoScroll(host, nowTickMs);
+    // W5.4: a page change's fade repaints the content rectangle alone, declared (never the header strip, the whole control or
+    // the view); a fade whose picture a paint released (another DPI, theme or device) lands. Its picture and device context go
+    // when it lands.
+    if (_motion && ! _motion->page.IsAtRest())
+    {
+        if (! _motion->pageShot.bitmap)
+            static_cast<void>(LandPageFade()); // the paint that released the picture drew the page at rest; one landing is noted
+        else
+        {
+            const std::weak_ptr<int> pageLifetime = GetLifetimeToken();
+            more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, [this]() noexcept { return GetContentRect(); }, _motion->page) || more;
+            if (pageLifetime.expired())
+                return false;
+        }
+        if (_motion && _motion->page.IsAtRest())
+            _motion->ReleasePagePicture();
+    }
     if (_motion)
     {
         const std::weak_ptr<int> glideLifetime = GetLifetimeToken();
@@ -10685,8 +10934,11 @@ void TabControl::OnEnabledChanged(bool enabled) noexcept
 
 void TabControl::OnHidden() noexcept
 {
-    // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag.
+    // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag. W5.4: a page change's fade lands and
+    // releases its picture (nothing is held for an unseen fade).
     CancelTabReorderDrag(GetHost());
+    if (LandPageFade())
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
     Panel::OnHidden();
 }
 
@@ -11092,12 +11344,18 @@ void TabControl::SetSelectedIndex(std::optional<size_t> index) noexcept
         }
     }
     // The selected tab item, and the one a focused tab control reports focused; the page switches at once and the selected tab
-    // chrome moves there from where it shows (W5.4).
+    // chrome moves there from where it shows (W5.4). The page area cross-fades from a picture of the page that leaves, made
+    // before it is hidden.
     const std::optional<float> from   = GetShownSelectionPosition();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const PageChange change           = index != _selectedIndex ? PreparePageChange(index) : PageChange::None;
+    if (lifetime.expired())
+        return;
     Assign(_selectedIndex, index, Affects::Paint | Affects::SemanticState, [this]() noexcept { static_cast<void>(SyncLayout(false)); });
     if (! lifetime.expired())
         MoveSelectionPosition(from);
+    if (! lifetime.expired())
+        FinishPageChange(change);
 }
 
 std::optional<size_t> TabControl::GetSelectedIndex() const noexcept
@@ -11665,8 +11923,14 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     // is asked for before the focus changes (review B, M-1): the focus change of an unfocused control makes the motion block,
     // which must then hold the motion from the tab the chrome showed on, not a block at rest on the new tab.
     const std::optional<float> from = GetShownSelectionPosition();
-    _selectedIndex                  = index;
+    // W5.4: the picture of the page that leaves, before it is hidden; the fade starts after the chrome's motion.
+    const PageChange change = PreparePageChange(index);
+    if (controlLifetime.expired())
+        return false;
+    _selectedIndex = index;
     MoveSelectionPosition(from);
+    if (! controlLifetime.expired())
+        FinishPageChange(change);
     if (controlLifetime.expired() || (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
     {
         return false;
@@ -12242,6 +12506,15 @@ void TabControl::Paint(ControlHost& host) const
     const D2D1_RECT_F bounds      = GetBounds();
     const D2D1_RECT_F headerRect  = GetHeaderRect();
     const D2D1_RECT_F contentRect = GetContentRect();
+    {
+        // W5.4: where this paint draws (in DIPs, W5.13), the phase a page change's picture is made at.
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
+        world                   = PaintExtentAccess::DipWorld(host, world);
+        const bool translation  = world._11 == 1.0f && world._12 == 0.0f && world._21 == 0.0f && world._22 == 1.0f;
+        constexpr float unknown = std::numeric_limits<float>::quiet_NaN();
+        _paintOrigin            = translation ? D2D1::Point2F(world._31, world._32) : D2D1::Point2F(unknown, unknown);
+    }
 
     // W5.13: on whole device pixels, so that no fill spills a partial pixel outside the content's border.
     FillRectangleWithColor(host, SnapRectToPixel(host, bounds), theme.windowBackground);
@@ -12471,7 +12744,9 @@ void TabControl::Paint(ControlHost& host) const
             dc->PopAxisAlignedClip();
     }
 
-    Panel::Paint(host);
+    // W5.4: during a page change's fade the page area is its picture under the page that arrives.
+    if (! PaintPageFade(host))
+        Panel::Paint(host);
     PaintHeaderDivider(host);
 }
 

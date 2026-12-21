@@ -59,13 +59,14 @@ static_assert(sizeof(DxUi::Slider) <= kSliderBytes, "Slider grew: lower memory f
 static_assert(sizeof(DxUi::ProgressBar) <= kProgressBarBytes, "ProgressBar grew: lower memory first, or re-measure with the reason");
 static_assert(sizeof(DxUi::ThroughputGraph) <= kThroughputGraphBytes, "ThroughputGraph grew: lower memory first, or re-measure with the reason");
 // W5.4 (2026-12-07): PageIndicator and TabControl moved their selection onto the motion core, a lazily held block released at
-// rest (a pointer each), measured x64 Debug and Release.
+// rest (a pointer each), measured x64 Debug and Release. 2026-12-21: the TabControl's page change cross-fades from a picture
+// made at the change, placed at the origin its last paint recorded (8 bytes; 864/792 before).
 #if _ITERATOR_DEBUG_LEVEL != 0
 inline constexpr size_t kPageIndicatorBytes = 384;
-inline constexpr size_t kTabControlBytes    = 864;
+inline constexpr size_t kTabControlBytes    = 872;
 #else
 inline constexpr size_t kPageIndicatorBytes = 344;
-inline constexpr size_t kTabControlBytes    = 792;
+inline constexpr size_t kTabControlBytes    = 800;
 #endif
 static_assert(sizeof(DxUi::PageIndicator) <= kPageIndicatorBytes, "PageIndicator grew: lower memory first, or re-measure with the reason");
 static_assert(sizeof(DxUi::TabControl) <= kTabControlBytes, "TabControl grew: lower memory first, or re-measure with the reason");

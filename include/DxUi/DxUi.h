@@ -4045,6 +4045,23 @@ private:
     // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
+    // The page change (W5.4): the page area cross-fades under curve.page, from a picture of the page that leaves (made by the
+    // PageHost's one snapshot mechanism, in the motion block) to the page that arrives, painted live. PreparePageChange runs
+    // before the selection changes, while the page that leaves is still shown, and makes the picture; FinishPageChange runs
+    // after it and starts the fade or lands it. A second change under a fade pictures what the fade shows (as the PageHost's
+    // retarget composite does). Defined in DxUi.Controls.cpp.
+    enum class PageChange : uint8_t
+    {
+        None,  // no page area changes: no page before or after, no host, no content area
+        Lands, // at once, no picture held: reduced motion, before the first paint, hidden, unseen, over the budget, no picture
+        Fades,
+    };
+    [[nodiscard]] PageChange PreparePageChange(std::optional<size_t> index) noexcept;
+    void FinishPageChange(PageChange change) noexcept;
+    // Lands a page fade at once and releases its picture and device context; true when one was shown. Routes nothing.
+    bool LandPageFade() noexcept;
+    // Paints the page area of a fade (the picture, then the page under a layer); false at rest, which Panel::Paint paints.
+    [[nodiscard]] bool PaintPageFade(ControlHost& host) const;
 
     void CancelPointerGesture(ControlHost* host = nullptr) noexcept;
     // W5.9: ends a reorder drag with the order unchanged and no callback, and repaints the strip in the model's order;
@@ -4111,6 +4128,9 @@ private:
     HeaderGesture _headerGesture;
     float _headerScrollOffsetDip = 0.0f;
     bool _tabReorderingEnabled   = true;
+    // W5.4: where the last paint drew the control (its world translation in DIPs; NaN when it was not a translation or there
+    // was none yet): the page change's picture is made at that sub-pixel phase, outside any frame.
+    mutable D2D1_POINT_2F _paintOrigin{std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN()};
     friend struct RetainedCacheAccess;
     mutable TabHeaderLayoutCache _tabHeaderLayoutCache;
     PreparedAttachedGeometry _selectedHeaderGeometry;

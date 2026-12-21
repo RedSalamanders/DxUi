@@ -8,11 +8,13 @@
 // - a structural change while moving (items added or removed) and a disabled control land the position at once and release
 //   the control's motion block.
 // Included once, from Embedded.Tests.Embedded.cpp, after the control motion catalog.
+#include "Controls/DxUi.PageTransition.h"
 #include "Embedded.Tests.ControlMotionCatalog.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -215,13 +217,14 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
     DxUi::Detail::MotionProbe probe;
     DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
 
-    // The setter: the tab and its page at once; one start of the position from tab 0 toward tab 2.
+    // The setter: the tab and its page at once; one start of the position from tab 0 toward tab 2, then the page area's
+    // curve.page cross-fade (W5.4, third slice: TestTabControlPageChangeCrossFades).
     tabs->SetSelectedIndex(2u);
     require(tabs->GetSelectedIndex() == std::optional<size_t>{2u} && tabs->GetSelectedPage() == third && third->IsVisible() && ! first->IsVisible(),
             "the setter selects the tab and switches the page at once");
     const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*tabs);
-    require(probe.CountFor(*tabs) == 1u && started && started->token == MotionToken::SpringSpatial && started->scalar,
-            "the setter makes one spring.spatial start of an animated scalar");
+    require(probe.CountFor(*tabs) == 2u && started && started->token == MotionToken::SpringSpatial && started->scalar,
+            "the setter makes one spring.spatial start of an animated scalar, then the page area's");
     if (started && started->scalar)
     {
         require(started->scalar->Sample(started->nowUs).value == 0.0f && started->scalar->Target() == 2.0f,
@@ -237,14 +240,15 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
                 "at position 0.5 the indicator is half way between tab 0 and tab 1, in position and in width");
 
         // The frames in flight repaint the strip the indicator crosses, not the page: a control well below the header is
-        // painted by the change's own frame, then no more while the indicator moves.
-        TabsFrames(scene, 1u);
+        // painted by the change's own frame and by the page area's fade (curve.page, 250 ms), then no more while the indicator
+        // moves on.
+        TabsFrames(scene, 17u);
         PaintCount count{deep, 0u};
         const uint64_t fullBefore = DxUi::Detail::Work().frame.paintRegionFull;
         DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &count);
         TabsFrames(scene, 3u);
         DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
-        require(started->scalar && ! started->scalar->IsAtRest(), "the indicator is still moving after four frames");
+        require(started->scalar && ! started->scalar->IsAtRest(), "the indicator is still moving after twenty frames");
         require(count.paints == 0u && DxUi::Detail::Work().frame.paintRegionFull == fullBefore,
                 "the frames in flight repaint the header strip only, not the page under it");
 
@@ -303,7 +307,7 @@ inline bool TestTabControlSelectionPosition(GraphicsFixture& gpu)
     landsAtOnce(1u, [&] { tabs->SetEnabled(false); }, "disabling the control while moving lands the position at once");
     probe.Clear();
     tabs->SetSelectedIndex(0u);
-    require(probe.CountFor(*tabs) == 0u && probe.CountFor(*tabs, true) == 1u, "a disabled control's selection lands at once");
+    require(probe.CountFor(*tabs) == 0u && probe.CountFor(*tabs, true) == 2u, "a disabled control's selection lands at once (the chrome and the page area)");
     tabs->SetEnabled(true);
 
     DxUi::Detail::InstallMotionProbe(previous);
@@ -1098,6 +1102,455 @@ inline bool TestMotionFromRestRepaintsTheMoverOnly(GraphicsFixture& gpu)
     return held;
 }
 
+// W5.4, the TabControl's page change: a curve.page cross-fade of the page area, from a picture of the page that leaves (the
+// PageHost's snapshot mechanism) to the page that arrives, painted live.
+[[nodiscard]] inline size_t StartsUnder(const DxUi::Detail::MotionProbe& probe, const DxUi::Control& control, MotionToken token, bool landed = false) noexcept
+{
+    size_t count = 0u;
+    for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+        count += probe.starts[index].control == &control && probe.starts[index].landed == landed && probe.starts[index].token == token ? 1u : 0u;
+    return count;
+}
+
+// A Grid model of 4 columns and many rows that counts the cells the Grid asks for.
+class CountingGridModel final : public DxUi::IGridModel
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 1'000u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 4u;
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t columnIndex) const override
+    {
+        DxUi::GridColumnDesc column;
+        column.id       = std::wstring(1u, static_cast<wchar_t>(L'a' + columnIndex));
+        column.title    = column.id;
+        column.widthDip = 200.0f;
+        return column;
+    }
+    void GetCellData(size_t /*rowIndex*/, size_t /*columnIndex*/, DxUi::GridCellData& outCell) const override
+    {
+        ++cells;
+        outCell.kind = DxUi::GridCellKind::Text;
+        outCell.text = L"Cell";
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId < 1'000u ? std::optional<size_t>(static_cast<size_t>(rowId)) : std::nullopt;
+    }
+    mutable size_t cells = 0u;
+};
+
+struct PageFadeScene final
+{
+    PageFadeScene()                                = default;
+    PageFadeScene(const PageFadeScene&)            = delete;
+    PageFadeScene& operator=(const PageFadeScene&) = delete;
+    PageFadeScene(PageFadeScene&&)                 = delete;
+    PageFadeScene& operator=(PageFadeScene&&)      = delete;
+    ~PageFadeScene()                               = default;
+
+    Scene scene;
+    DxUi::TabControl* tabs = nullptr;
+    std::array<DxUi::Panel*, 3u> pages{};
+    std::array<DxUi::Button*, 3u> buttons{};
+    // The view is larger than the control, so a frame of the page area alone stays a region (above half the view a frame
+    // repaints all of it).
+    uint32_t width      = 2u * kTabsWidth;
+    uint32_t height     = 4u * kTabsHeight;
+    float dpi           = 96.0f;
+    float controlWidth  = static_cast<float>(kTabsWidth);
+    float controlHeight = static_cast<float>(kTabsHeight);
+};
+
+inline void PageFadeFrames(PageFadeScene& fade, size_t count)
+{
+    for (size_t frame = 0u; frame < count; ++frame)
+    {
+        fade.scene.clockMs += 16u;
+        static_cast<void>(ControlMotionCatalog::View(fade.scene).AdvanceAnimation(fade.scene.clockMs));
+        if (FAILED(ControlMotionCatalog::View(fade.scene).Prepare(fade.width, fade.height, fade.dpi)))
+            Check(false, "W5.4 tab page change frame");
+    }
+}
+
+inline void BuildPageFade(PageFadeScene& fade, GraphicsFixture& gpu)
+{
+    std::shared_ptr<DxUi::GraphicsDevice> graphics;
+    Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 tab page change graphics");
+    fade.scene.port = std::make_unique<ControlMotionCatalog::EmbeddedCatalogPort>();
+    Hr(ControlMotionCatalog::View(fade.scene).Attach(std::move(graphics), StoppedTestClock()), "W5.4 tab page change attach");
+    ControlMotionCatalog::SetReducedMotion(fade.scene, false);
+    auto root          = std::make_unique<DxUi::Panel>();
+    fade.tabs          = root->AddChild<DxUi::TabControl>();
+    fade.scene.control = fade.tabs;
+    for (size_t index = 0u; index < fade.buttons.size(); ++index)
+    {
+        auto* const page    = fade.tabs->AddTab<DxUi::Panel>(std::wstring(L"Tab ") + std::to_wstring(index));
+        fade.pages[index]   = page;
+        fade.buttons[index] = page->AddChild<DxUi::Button>(std::wstring(L"Page ") + std::to_wstring(index));
+        fade.buttons[index]->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+    }
+    fade.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, fade.controlWidth, fade.controlHeight));
+    ControlMotionCatalog::View(fade.scene).Controls().SetRoot(std::move(root));
+    Hr(ControlMotionCatalog::View(fade.scene).Prepare(fade.width, fade.height, fade.dpi), "W5.4 tab page change prepare");
+    static_cast<void>(ControlMotionCatalog::View(fade.scene).AdvanceAnimation(fade.scene.clockMs));
+    PageFadeFrames(fade, 60u);
+}
+
+// The frames a page change asks for at 60 Hz until the view is idle, the pixels they repaint, the incoming page's paints and
+// the snapshot bytes it makes.
+struct PageChangeCost final
+{
+    size_t frames               = 0u;
+    uint64_t pixels             = 0u;
+    uint64_t largestPixels      = 0u;
+    size_t wholeViewFrames      = 0u;
+    size_t incomingPaints       = 0u;
+    size_t outgoingPaints       = 0u;
+    uint64_t snapshotBytes      = 0u;
+    size_t fadeFrames           = 0u; // frames whose region reaches the page area below the header strip's reach
+    uint64_t smallestFadePixels = 0u;
+    bool regionInsideControl    = true;
+};
+
+inline PageChangeCost MeasurePageChange(PageFadeScene& fade, size_t to, size_t from)
+{
+    PageChangeCost cost;
+    DxUi::ControlHost& host    = ControlMotionCatalog::View(fade.scene).Controls();
+    const uint64_t bytesBefore = DxUi::Detail::Work().memory.pageSnapshotBytes;
+    struct TwoPaintCounts final
+    {
+        PaintCount incoming;
+        PaintCount outgoing;
+        static void Observe(const DxUi::Control& control, void* context) noexcept
+        {
+            auto* const counts = static_cast<TwoPaintCounts*>(context);
+            PaintCount::Observe(control, &counts->incoming);
+            PaintCount::Observe(control, &counts->outgoing);
+        }
+    };
+    TwoPaintCounts counts{PaintCount{fade.buttons[to], 0u}, PaintCount{fade.buttons[from], 0u}};
+    fade.tabs->SetSelectedIndex(to);
+    cost.snapshotBytes = DxUi::Detail::Work().memory.pageSnapshotBytes - bytesBefore;
+    // The change's own frame (the control's repaint, as before), then every frame the view asks for.
+    Hr(ControlMotionCatalog::View(fade.scene).Prepare(fade.width, fade.height, fade.dpi), "W5.4 tab page change frame");
+    const float scale = fade.dpi / 96.0f;
+    const D2D1_RECT_F area{0.0f, 32.0f, fade.controlWidth, fade.controlHeight};
+    for (size_t step = 0u; step < 120u; ++step)
+    {
+        fade.scene.clockMs += 16u;
+        const bool more = ControlMotionCatalog::View(fade.scene).AdvanceAnimation(fade.scene.clockMs).kind != DxUi::EmbeddedAnimationRequest::Kind::None;
+        const DxUi::PaintExtentAccess::PendingRegion region = DxUi::PaintExtentAccess::PendingRegionForTest(host);
+        if (region.pixels == 0u && ! region.full && ! more)
+            break;
+        ++cost.frames;
+        cost.pixels += region.pixels;
+        cost.largestPixels = (std::max)(cost.largestPixels, region.pixels);
+        cost.wholeViewFrames += region.full ? 1u : 0u;
+        if (region.full || region.box.left < 0 || region.box.top < 0 || region.box.right > static_cast<LONG>(std::ceil(area.right * scale)) ||
+            region.box.bottom > static_cast<LONG>(std::ceil(area.bottom * scale)))
+            cost.regionInsideControl = false;
+        // The chrome's strip reaches 16 DIP below the strip at most (its attach fill and focus reach); a frame below it repaints the page area.
+        if (region.box.bottom > static_cast<LONG>(std::ceil((area.top + 16.0f) * scale)))
+        {
+            cost.smallestFadePixels = cost.fadeFrames == 0u ? region.pixels : (std::min)(cost.smallestFadePixels, region.pixels);
+            ++cost.fadeFrames;
+        }
+        DxUi::Detail::SetPaintObserverForTest(&TwoPaintCounts::Observe, &counts);
+        Hr(ControlMotionCatalog::View(fade.scene).Prepare(fade.width, fade.height, fade.dpi), "W5.4 tab page change frame");
+        DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    }
+    cost.incomingPaints = counts.incoming.paints;
+    cost.outgoingPaints = counts.outgoing.paints;
+    return cost;
+}
+
+inline void PrintPageChangeCost(const char* what, const PageChangeCost& cost)
+{
+    std::cout << "  TabControl page change cost (" << what << "): " << cost.frames << " frames after the change's own, " << cost.pixels << " px repainted ("
+              << cost.largestPixels << " px at most per frame, " << cost.wholeViewFrames << " whole-view frames, " << cost.fadeFrames
+              << " reaching the page area, " << cost.smallestFadePixels << " px at least there), incoming page painted " << cost.incomingPaints
+              << " times, outgoing " << cost.outgoingPaints << ", snapshot bytes " << cost.snapshotBytes << '\n';
+}
+
+inline bool TestTabControlPageChangeCrossFades(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  TabControl page change: " << what << '\n';
+            held = false;
+        }
+    };
+    PageFadeScene fade;
+    BuildPageFade(fade, gpu);
+    DxUi::TabControl& tabs  = *fade.tabs;
+    DxUi::ControlHost& host = ControlMotionCatalog::View(fade.scene).Controls();
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+
+    // The state changes at once: the selection, the pages' hidden state, hit testing; one curve.page start after the chrome's.
+    tabs.SetSelectedIndex(1u);
+    const DxUi::Control* const hit = host.DebugHitTestControl(D2D1::Point2F(90.0f, 65.0f));
+    require(tabs.GetSelectedIndex() == std::optional<size_t>{1u} && tabs.GetSelectedPage() == fade.pages[1] && fade.pages[1]->IsVisible() &&
+                ! fade.pages[0]->IsVisible(),
+            "the selection and the pages' hidden state change at once");
+    require(hit == fade.buttons[1], "hit testing reaches the page that arrives at once");
+    require(StartsUnder(probe, tabs, MotionToken::CurvePage) == 1u && StartsUnder(probe, tabs, MotionToken::SpringSpatial) == 1u,
+            "one curve.page start (the page area) beside the chrome's spring.spatial start");
+    const DxUi::Detail::MotionProbe::Start* const chrome = probe.FirstFor(tabs);
+    require(chrome && chrome->token == MotionToken::SpringSpatial, "the chrome's start comes first");
+    const DxUi::Detail::MotionProbe::Start* const page = LastStart(probe, tabs, MotionToken::CurvePage);
+    require(page && page->scalar && page->scalar->Sample(page->nowUs).value == 0.0f && page->scalar->Target() == 1.0f, "the fade runs from 0 to 1");
+    PageFadeFrames(fade, 60u);
+    require(probe.FirstFor(tabs) && probe.FirstFor(tabs)->scalar == nullptr, "the motion block (and the picture in it) is released once the fade has landed");
+
+    // The cost: frames, pixels, paints of the incoming page, the picture's bytes.
+    const PageChangeCost cost = MeasurePageChange(fade, 2u, 1u);
+    PrintPageChangeCost("400x120 at 100%", cost);
+    require(cost.snapshotBytes == 400u * 88u * 4u, "the picture covers the content rectangle at device scale");
+    // A fade frame repaints the content rectangle it declares (400 x 88 px); the chrome's strip, moving at the same time,
+    // declares its own band, which touches it, so the two merge into the control's bounds (400 x 120 px): never the view.
+    require(cost.regionInsideControl && cost.wholeViewFrames == 0u && cost.fadeFrames >= 10u && cost.fadeFrames <= 20u &&
+                cost.smallestFadePixels >= 400u * 88u && cost.largestPixels <= 400u * 120u,
+            "a frame of the fade repaints the content rectangle and nothing else, declared");
+    require(cost.outgoingPaints == 0u, "the page that leaves is never painted live during the fade");
+    require(cost.incomingPaints >= 10u && cost.incomingPaints <= cost.frames + 1u, "the page that arrives is painted once per frame of the fade");
+
+    // Reduced motion: as before, at once, one landing and no start, no picture and no tick.
+    ControlMotionCatalog::SetReducedMotion(fade.scene, true);
+    PageFadeFrames(fade, 10u);
+    probe.Clear();
+    const uint64_t bytesBefore = DxUi::Detail::Work().memory.pageSnapshotBytes;
+    tabs.SetSelectedIndex(0u);
+    require(StartsUnder(probe, tabs, MotionToken::CurvePage) == 0u && StartsUnder(probe, tabs, MotionToken::CurvePage, true) == 1u,
+            "reduced motion: no start and one landing");
+    require(DxUi::Detail::Work().memory.pageSnapshotBytes == bytesBefore, "reduced motion: no picture is made");
+    const PageChangeCost reduced = MeasurePageChange(fade, 1u, 0u);
+    PrintPageChangeCost("reduced motion", reduced);
+    require(reduced.frames == 0u && reduced.snapshotBytes == 0u, "reduced motion: no frame after the change's own");
+    ControlMotionCatalog::SetReducedMotion(fade.scene, false);
+    PageFadeFrames(fade, 10u);
+
+    // Over the budget the page changes at once (a hidden page is never painted live).
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1'000u);
+    probe.Clear();
+    tabs.SetSelectedIndex(0u);
+    require(StartsUnder(probe, tabs, MotionToken::CurvePage) == 0u && StartsUnder(probe, tabs, MotionToken::CurvePage, true) == 1u,
+            "a picture over the budget lands the change at once");
+    DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+    PageFadeFrames(fade, 60u);
+
+    // A second change under a fade (held Ctrl+Tab): its picture is what the fade shows, one picture held, one start each.
+    probe.Clear();
+    tabs.SetSelectedIndex(1u);
+    PageFadeFrames(fade, 3u);
+    const uint64_t secondBefore = DxUi::Detail::Work().memory.pageSnapshotBytes;
+    tabs.SetSelectedIndex(2u);
+    require(DxUi::Detail::Work().memory.pageSnapshotBytes - secondBefore == 400u * 88u * 4u, "a change under a fade makes one picture of what the fade shows");
+    require(StartsUnder(probe, tabs, MotionToken::CurvePage) == 2u, "each change starts the fade once");
+    const PageChangeCost second = MeasurePageChange(fade, 0u, 2u);
+    PrintPageChangeCost("a third change under the second's fade", second);
+    require(second.outgoingPaints == 0u && second.regionInsideControl && second.wholeViewFrames == 0u && second.largestPixels <= 400u * 120u,
+            "the fade after a change under a fade repaints the content rectangle alone");
+    PageFadeFrames(fade, 60u);
+
+    // Under a fade each of these lands it and releases its picture: a structural change at once, a DPI or theme change at the
+    // frame that sees it (the paint compares the picture's DPI, device and theme with the frame's). The block then goes at the
+    // next tick once the chrome rests too, and nothing ticks afterwards.
+    const auto landsUnderFadeThen = [&](size_t to, bool atOnce, auto&& change, auto&& after, const char* what)
+    {
+        PageFadeFrames(fade, 60u);
+        probe.Clear();
+        tabs.SetSelectedIndex(to);
+        const DxUi::Detail::MotionProbe::Start* const fading = LastStart(probe, tabs, MotionToken::CurvePage);
+        if (! fading || ! fading->scalar)
+        {
+            require(false, "a page change starts the fade");
+            return;
+        }
+        PageFadeFrames(fade, 2u);
+        change();
+        if (! atOnce)
+            PageFadeFrames(fade, 2u);
+        require(! fading->scalar || fading->scalar->IsAtRest(), what);
+        if (StartsUnder(probe, tabs, MotionToken::CurvePage, true) != 1u)
+            std::cout << "  (" << what << ": " << StartsUnder(probe, tabs, MotionToken::CurvePage, true) << " landings)\n";
+        require(StartsUnder(probe, tabs, MotionToken::CurvePage, true) == 1u, "one landing of the page area is recorded");
+        // A hidden control is not ticked: its block (the picture already released) goes once it is shown again.
+        after();
+        for (size_t frame = 0u; fading->scalar && frame < 60u; ++frame)
+            PageFadeFrames(fade, 1u);
+        if (fading->scalar)
+            std::cout << "  (" << what << ": the block is held)\n";
+        require(fading->scalar == nullptr, "the motion block (and the picture in it) is released");
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        PageFadeFrames(fade, 10u);
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, "no frame is asked for after it");
+    };
+    const auto landsUnderFade = [&](size_t to, bool atOnce, auto&& change, const char* what) { landsUnderFadeThen(to, atOnce, change, [] {}, what); };
+    landsUnderFade(1u, true, [&] { tabs.SetTabTitle(0u, L"Renamed"); }, "a tab retitled under a fade lands it (a structural change, as a reorder)");
+    landsUnderFade(0u, true, [&] { tabs.SetTabVisible(2u, false); }, "a tab hidden under a fade lands it");
+    tabs.SetTabVisible(2u, true);
+    landsUnderFade(1u, true, [&] { tabs.RemoveTab(2u); }, "a tab removed under a fade lands it");
+    static_cast<void>(tabs.AddTab<DxUi::Panel>(L"Again"));
+    landsUnderFade(0u, true, [&] { tabs.SetEnabled(false); }, "a disabled tab control lands its fade");
+    tabs.SetEnabled(true);
+    landsUnderFadeThen(1u, true, [&] { tabs.SetVisible(false); }, [&] { tabs.SetVisible(true); }, "a hidden tab control lands its fade");
+    landsUnderFade(
+        0u, true, [&] { tabs.SetBounds(D2D1::RectF(0.0f, 0.0f, fade.controlWidth - 40.0f, fade.controlHeight)); }, "a size change under a fade lands it");
+    landsUnderFade(1u, false, [&] { fade.dpi = 144.0f; }, "a DPI change under a fade lands it");
+    fade.dpi = 96.0f;
+    landsUnderFade(0u, false, [&] {
+        host.SetTheme(ControlMotionCatalog::MakeCatalogTheme(ControlMotionCatalog::CatalogTheme::Dark, false));
+    }, "a theme change under a fade lands it");
+    // Detached under a fade: it lands (the host change), then the control is destroyed with its block; the probe is not read
+    // after that (it forgets a block only when the control releases it), and the view asks for nothing.
+    PageFadeFrames(fade, 60u);
+    probe.Clear();
+    tabs.SetSelectedIndex(1u);
+    const DxUi::Detail::MotionProbe::Start* const detached = LastStart(probe, tabs, MotionToken::CurvePage);
+    PageFadeFrames(fade, 2u);
+    std::unique_ptr<DxUi::Control> taken = host.GetRoot() ? static_cast<DxUi::Panel*>(host.GetRoot())->TakeChild(0u) : nullptr;
+    require(taken.get() == &tabs && detached && (! detached->scalar || detached->scalar->IsAtRest()), "a tab control detached under a fade lands it");
+    probe.Clear();
+    taken.reset();
+    const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+    PageFadeFrames(fade, 10u);
+    require(DxUi::Detail::Work().frame.tickCalls == ticks, "no frame is asked for after a tab control detached and destroyed under a fade");
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
+// The page change's pictures: frozen at 0 it is the page that left as it was drawn, at 1 the page that arrived at rest; the
+// last frame of the fade against the first frame at rest (the layer's grayscale text: on this host the text is grayscale at
+// rest too, so only the opacity differs).
+inline bool TestTabControlPageChangePictures(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  TabControl page change pictures: " << what << '\n';
+            held = false;
+        }
+    };
+    PageFadeScene fade;
+    fade.width         = ControlMotionCatalog::kWidth;
+    fade.height        = ControlMotionCatalog::kHeight;
+    fade.controlWidth  = static_cast<float>(ControlMotionCatalog::kWidth);
+    fade.controlHeight = static_cast<float>(ControlMotionCatalog::kHeight);
+    BuildPageFade(fade, gpu);
+    for (DxUi::Button* const button : fade.buttons)
+        button->SetBounds(D2D1::RectF(10.0f, 34.0f, 120.0f, 58.0f));
+    PageFadeFrames(fade, 60u);
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    // The page area only (rows 33 and below): the tab strip shows the chrome, which moves on its own spring and which the
+    // probe's frozen progress freezes too.
+    const auto differing = [&gpu](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, int& largest)
+    {
+        size_t count = 0u;
+        largest      = 0;
+        for (size_t index = 0u; index + 3u < a.size() && index + 3u < b.size(); index += 4u)
+        {
+            if ((index / 4u) / gpu.width < 33u || (index / 4u) % gpu.width >= ControlMotionCatalog::kWidth ||
+                (index / 4u) / gpu.width >= ControlMotionCatalog::kHeight)
+                continue;
+            int pixel = 0;
+            for (size_t channel = 0u; channel < 4u; ++channel)
+                pixel = (std::max)(pixel, std::abs(static_cast<int>(a[index + channel]) - static_cast<int>(b[index + channel])));
+            count += pixel > 0 ? 1u : 0u;
+            largest = (std::max)(largest, pixel);
+        }
+        return count;
+    };
+    const std::vector<uint8_t> before = ControlMotionCatalog::Capture(fade.scene, gpu);
+    fade.tabs->SetSelectedIndex(1u);
+    probe.frozenProgress              = 0.0f;
+    const std::vector<uint8_t> atZero = ControlMotionCatalog::Capture(fade.scene, gpu);
+    probe.frozenProgress              = 0.5f;
+    const std::vector<uint8_t> atHalf = ControlMotionCatalog::Capture(fade.scene, gpu);
+    probe.frozenProgress              = 1.0f;
+    const std::vector<uint8_t> atOne  = ControlMotionCatalog::Capture(fade.scene, gpu);
+    probe.frozenProgress              = -1.0f;
+    // The last frame of the fade at 60 Hz (curve.page lands at 250 ms) and the first frame at rest.
+    std::vector<uint8_t> lastFade;
+    for (size_t step = 0u; step < 30u; ++step)
+    {
+        const DxUi::Detail::MotionProbe::Start* const page = LastStart(probe, *fade.tabs, MotionToken::CurvePage);
+        if (! page || ! page->scalar || page->scalar->IsAtRest())
+            break;
+        lastFade = ControlMotionCatalog::Capture(fade.scene, gpu);
+        PageFadeFrames(fade, 1u);
+    }
+    const std::vector<uint8_t> rest = ControlMotionCatalog::Capture(fade.scene, gpu);
+    int largest                     = 0;
+    const size_t zeroDiffers        = differing(before, atZero, largest);
+    const int zeroLargest           = largest;
+    std::cout << "  TabControl page change pictures: frozen 0 against before: " << zeroDiffers << " px differ (largest " << zeroLargest << " levels)";
+    const size_t oneDiffers = differing(atOne, rest, largest);
+    std::cout << "; frozen 1 against rest: " << oneDiffers << " px (largest " << largest << ")";
+    const size_t halfDiffers = differing(atHalf, rest, largest);
+    std::cout << "; frozen 0.5 against rest: " << halfDiffers << " px";
+    const size_t landing = lastFade.empty() ? 0u : differing(lastFade, rest, largest);
+    std::cout << "; last fade frame against the first at rest: " << landing << " px (largest " << (lastFade.empty() ? 0 : largest) << " levels)\n";
+    require(zeroLargest <= 1, "frozen at 0 the page area is the page that left, within 1 level (the snapshot rule)");
+    require(oneDiffers == 0u, "frozen at 1 the page area is the page that arrived, at rest");
+    require(halfDiffers > 0u && differing(atHalf, before, largest) > 0u, "frozen at 0.5 the picture is between the two");
+    require(! lastFade.empty(), "the fade spans frames");
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
+// The figure that decides whether the incoming page must come from a picture too: the cells a Grid of 4 columns in a 1280x720
+// control asks its model over one fade, against the one paint of a change at once; and the picture's bytes at 100% and 175%.
+inline bool TestTabControlPageChangeGridCost(GraphicsFixture& gpu)
+{
+    bool held = true;
+    for (const float dpi : {96.0f, 168.0f})
+    {
+        PageFadeScene fade;
+        fade.width         = static_cast<uint32_t>(std::lround(1280.0f * dpi / 96.0f));
+        fade.height        = static_cast<uint32_t>(std::lround(720.0f * dpi / 96.0f));
+        fade.dpi           = dpi;
+        fade.controlWidth  = 1280.0f;
+        fade.controlHeight = 720.0f;
+        BuildPageFade(fade, gpu);
+        auto model       = std::make_unique<CountingGridModel>();
+        auto* const page = fade.pages[1];
+        auto* const grid = page->AddChild<DxUi::Grid>();
+        grid->SetBounds(D2D1::RectF(0.0f, 32.0f, 1280.0f, 720.0f));
+        grid->SetModel(model.get());
+        fade.tabs->SetSelectedIndex(1u);
+        PageFadeFrames(fade, 60u);
+        fade.tabs->SetSelectedIndex(0u);
+        PageFadeFrames(fade, 60u);
+        for (const bool reduced : {true, false})
+        {
+            ControlMotionCatalog::SetReducedMotion(fade.scene, reduced);
+            PageFadeFrames(fade, 10u);
+            model->cells              = 0u;
+            const PageChangeCost cost = MeasurePageChange(fade, 1u, 0u);
+            std::cout << "  TabControl page change to a Grid page of 4 columns, 1280x720 at " << dpi * 100.0f / 96.0f << "%"
+                      << (reduced ? " (reduced motion, at once)" : " (cross-fade)") << ": cells asked " << model->cells << ", frames " << cost.frames
+                      << ", snapshot bytes " << cost.snapshotBytes << '\n';
+            fade.tabs->SetSelectedIndex(0u);
+            PageFadeFrames(fade, 60u);
+        }
+        grid->SetModel(nullptr);
+    }
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     std::cout << "W5.4 selection motion: sizeof(PageIndicator) " << sizeof(DxUi::PageIndicator) << ", sizeof(TabControl) " << sizeof(DxUi::TabControl) << '\n';
@@ -1120,6 +1573,11 @@ inline void RunAll(GraphicsFixture& gpu)
           "a motion begun from rest wakes the application without repainting the whole view, on its first frame as on the later ones");
     Check(TestTabControlDragRepaintsTheHeaderBandOnly(gpu),
           "W5.9 TabControl: a reorder drag repaints the header band only and only on a slot change; a DPI change ends it with the order unchanged");
+    Check(TestTabControlPageChangeGridCost(gpu), "W5.4 TabControl: the cells a Grid page asks over a page change (figures)");
+    Check(TestTabControlPageChangeCrossFades(gpu),
+          "W5.4 TabControl: the page change cross-fades the content rectangle under curve.page from a picture, the state at once; it lands at once "
+          "under reduced motion, over the budget and on a structural change, and a change under a fade pictures what it shows");
+    Check(TestTabControlPageChangePictures(gpu), "W5.4 TabControl: the page change's pictures at progress 0, 0.5 and 1 and at its landing");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,
           "W5.4 TabControl: the selection indicator interpolates the neighbouring tabs, repaints its strip only, retargets in flight and lands on a "

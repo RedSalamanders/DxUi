@@ -122,7 +122,22 @@ struct Row final
     // from the pictures before and after the change, beyond frozenEndSlack's count: the popup a change opens or closes, which
     // shows and goes at once. Empty (the default): nowhere. A row that sets it says why.
     D2D1_RECT_U frozenEndArea{};
+    // Which of the change's starts (in the order they are recorded, 0 the first) is the row's field, under the row's token, that
+    // G14, the landing and the release follow: 0 for every row whose field starts first. A change that moves two fields of
+    // which the row's starts second (the TabControl's page area, after its chrome) says so.
+    size_t followedStart = 0u;
 };
+
+// The `index`th start (not a landing) recorded for `control`, 0 the first; null when there are fewer.
+[[nodiscard]] inline const DxUi::Detail::MotionProbe::Start* NthStartFor(const DxUi::Detail::MotionProbe& probe,
+                                                                         const DxUi::Control& control,
+                                                                         size_t index) noexcept
+{
+    for (size_t record = 0u; record < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++record)
+        if (probe.starts[record].control == &control && ! probe.starts[record].landed && index-- == 0u)
+            return &probe.starts[record];
+    return nullptr;
+}
 
 template <typename T> [[nodiscard]] T& As(Scene& scene) noexcept
 {
@@ -813,7 +828,7 @@ constexpr std::array kRows{
 },
         None,
         [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
-        1u},
+        2u}, // the chrome's spring.spatial, then the page area's curve.page (the row "TabControl page change")
     // The focus ring's opacity (spring.micro) of Slider, PageIndicator and TabControl, under keyboard modality (the plan's row
     // "Focus ring (PaintFocusRing)"). A PageIndicator is made focusable, as an application that lets it take focus does.
     Row{"Slider focus ring",
@@ -847,6 +862,27 @@ constexpr std::array kRows{
 },
         KeyboardModality,
         Focus},
+    // W5.4, the third slice: the same change cross-fades the page area under curve.page (its second start, after the chrome's).
+    Row{"TabControl page change",
+        MotionToken::CurvePage,
+        [](DxUi::Panel& parent) -> DxUi::Control*
+{
+    auto* const tabs = parent.AddChild<DxUi::TabControl>();
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+    static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+    return tabs;
+},
+        None,
+        [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
+        2u,
+        CatalogTheme::Light,
+        0u,
+        false,
+        false,
+        0u,
+        false,
+        {},
+        1u},
     // W5.4, the third slice: the MenuBar's item highlight under spring.micro (it snapped before). The pointer onto the item
     // fades its highlight in (and away out); a press moves its tint from the hover fill to the pressed fill; the item whose menu
     // opens shows the highlight, which the cleared state takes away.
@@ -1234,7 +1270,7 @@ inline bool RunRow(const Row& row, Scene& scene)
         probe.Clear();
         row.apply(scene, true);
         const size_t starts                                   = probe.CountFor(*scene.control);
-        const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*scene.control);
+        const DxUi::Detail::MotionProbe::Start* const started = NthStartFor(probe, *scene.control, row.followedStart);
         require(starts == row.starts, "the change makes exactly the row's starts on the control (one per field it moves)");
         require(started && started->token == row.token, "under the row's token");
         require(started && started->scalar, "of an animated scalar");
@@ -1266,6 +1302,13 @@ inline bool RunRow(const Row& row, Scene& scene)
             ++frames;
         }
         require(! moving() && (! started->scalar || started->scalar->Target() == reference.Target()), "the field lands on its target");
+        // A row that follows a later start: the fields that started before it may land after it; the frames go on until they have.
+        const DxUi::Detail::MotionProbe::Start* const firstStarted = NthStartFor(probe, *scene.control, 0u);
+        for (size_t step = 0u; row.followedStart != 0u && firstStarted && firstStarted->scalar && step < 4u * Fx11::WindowSteps(rate); ++step)
+        {
+            scene.clockMs += Fx11::FrameTimeMs(rate, 1u);
+            Frame(scene, "W5.4 catalog frame of the fields started before the row's");
+        }
         require(started->scalar == nullptr, "M4: the control releases its motion block once every field has landed");
         require(probe.count <= DxUi::Detail::MotionProbe::kCapacity, "the probe kept every record (count <= capacity)");
         require(frames >= 2u, "the motion spans frames");

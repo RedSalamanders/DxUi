@@ -348,7 +348,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `ProgressBar`: determinate value: `spring.control`; indeterminate sweep: `curve.loop`.
   - `ThroughputGraph`: newest value and current-value marker: `spring.control`.
   - `PageIndicator`: selected dot: `spring.spatial`; focus ring: `spring.micro`.
-  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`.
+  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`; page change: `curve.page` (the third
+    slice, "TabControl page change" below).
   - `Splitter`: hover, drag grip, focus ring, a subtle separator's handle: `spring.micro`.
   - `NumericStepper`: each step button's hover and press (its field's focus is the `TextField`'s): `spring.micro`.
   - `ColorSwatch`: hover, press, focus border and ring: `spring.micro`.
@@ -849,6 +850,43 @@ the flight ends where the target is drawn at rest.
   lands (`spring.spatial` outlasts the 250 ms page curve), not when the page curve does, so a click never reaches the target
   while it is still drawn away from its laid-out place. UI Automation
   rectangles during the flight are the laid-out ones (the target's included): the transition moves pixels only.
+
+### TabControl page change
+
+A `TabControl` whose selected page changes (`SetSelectedIndex`, a click on a tab, the keyboard) cross-fades its content
+rectangle (`GetContentRect()`, below the tab strip) on `curve.page` (250 ms, 16 frames at 60 Hz) through the motion core,
+with the `PageHost`'s snapshot mechanism ("Page transitions"): its one snapshot function, its budget and its mode. Only the
+picture moves; it starts beside the chrome's `spring.spatial` start, after it.
+
+- **State at once.** The selection, the selection callbacks, focus, the pages' hidden state, layout, hit testing and UI
+  Automation change at the call, exactly as before: the page that leaves is hidden at once, is never painted live again and
+  is not ticked; the page that arrives receives input at once.
+- **The picture.** At the change, before the page that leaves is hidden, the `TabControl` renders what its content rectangle
+  shows into one bitmap (`PageTransitionAccess::RenderSnapshot`, premultiplied BGRA at the frame's DPI, on a device context
+  of its own, at the origin its last paint recorded) and holds it with the fade in its lazily held motion block. Each frame
+  of the fade draws that picture at opacity `1 - p` and paints the page that arrives live at opacity `p` under a pooled
+  layer (`PushLayer(parameters, nullptr)`), cut to the content rectangle; at `p = 1` the page is painted without a layer. The
+  arriving page's overlay content (`PaintOverlay`) is drawn at full opacity during the fade. Each frame repaints the content
+  rectangle alone (a declared ink rectangle, `AdvanceAnimatedInk`): the tab strip and the controls beside the
+  `TabControl` are not repainted by the fade.
+- **At once, with no picture.** The page changes as before, with one landing recorded and nothing asked, under reduced motion
+  (the transition mode `Remove`), before the control's first paint, with no host, on a hidden or disabled control, in a
+  window that is hidden or minimised, for a control outside the view, when no page leaves or none arrives, when the content
+  rectangle is empty, when the last paint's transform was not a translation, and when the picture does not fit the budget
+  (`Detail::PageSnapshotBudget()`, 16 MiB; a 1280x720 content area is 3.4 MiB at 100%, 10.3 MiB at 175%) or cannot be made.
+  A page that is hidden is never painted live.
+- **Lands.** A fade lands at once, its picture and context released, on a structural change (a tab added, removed, hidden,
+  retitled or reordered, the children cleared), on a size, flow direction or density change, when the control is disabled
+  or hidden or leaves its host; on a DPI, device or theme change (High Contrast included), at the frame that paints it,
+  which then paints the page at rest. At landing the picture and its device context are released, and the motion block
+  goes at the next tick once the chrome rests too. A window hidden in mid-fade sends no notification to the control: the
+  picture is held until the window paints again, and the first tick then lands the fade (as a `PageHost`'s).
+- **A change under a fade.** It starts from what is shown: the new picture is the composite of the interrupted fade's
+  picture and its arriving page at the fade's progress, made at the change; the interrupted picture is released in the same
+  call, so at most two pictures exist for that call and one otherwise.
+- **High Contrast** fades as the `PageHost`'s transition does (its mode depends on reduced motion alone).
+- **ClearType.** Text inside a layer is grayscale, so on a ClearType host the arriving page's text is grayscale during the
+  fade and returns to ClearType at landing, as a `PageHost`'s incoming page does; the picture is grayscale too.
 
 ### Hairlines
 
