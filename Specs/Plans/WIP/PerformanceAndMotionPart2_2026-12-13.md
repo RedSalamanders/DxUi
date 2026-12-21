@@ -486,14 +486,22 @@ source file do not run at the same time.
         - [ ] Not corrected: at a reset of the interaction state with the inner box hovered or focused,
           the box's own fields move (the `ComboBox` has no landing for a reset) and the frame follows.
           No model and no callback is involved. To decide with the `ComboBox`: land or leave.
-        - [ ] Its landings test FAILS at one case, in the frame verifier: a picker removed from a
-          `StackPanel` whose layout transition is on leaves one row of the removed child on screen, at 8%
-          opacity, in a frame whose region does not cover it (472 pixels, row 67). The conductor's
-          reading: the panel's picture of a removed child, not the picker (the region is the place the
-          next child glides into, which is shorter). If so, every panel with the transition has it
-          since part 1, where the removed child is taller than what takes its place. A third worker
-          looks for the cause and corrects it since the same day. The cases written after that one (a
-          `TabControl` page that leaves, the reset) never ran.
+        - [ ] Its landings test FAILS at one case, in the frame verifier: after a picker is removed from
+          a `StackPanel` whose layout transition is on, one row stays on screen in frames whose region
+          does not cover it (472 pixels, row 67). The conductor first read it as the panel's picture of
+          a removed child: WRONG. A third worker found the cause the same day, with runs kept as logs
+          (the conductor read the code: it is as said): neither the panel nor the picker, but the
+          scene's second child, a `ColorSwatch` given no extent. The panel lays it out with a height of
+          0, and `ColorSwatch::Paint` draws its inner swatch at its bounds shrunk by 4 DIP with no
+          guard: under 8 DIP the rectangle turns inside out and is drawn up to 4 DIP outside the
+          bounds, one DIP beyond the 3 DIP a region frame grants a control. The row is there before
+          the removal; nothing repaints it once the swatch glides away. The same scene fails with a
+          `Button` or a `TextField` in place of the picker, passes with a swatch of 40 DIP and passes
+          with no swatch (the removed child's picture alone repaints as it must). `main` has the
+          same line. A sixth worker corrects `ColorSwatch::Paint` since the same day (a test of small
+          bounds seen failing first) and measures, without correcting them, which other controls
+          draw beyond their bounds and that margin when laid out at 0, 3 and 7 DIP. The landing case
+          stays as written: it must pass once the swatch is corrected.
         - [x] A fourth worker (runs and figures only, no library change) took what was missing, the same
           day, as one more commit on its own branch (its logs read by the conductor for the failing
           line; the rest by its report): the code is formatted; the pixels at rest are equal to the
