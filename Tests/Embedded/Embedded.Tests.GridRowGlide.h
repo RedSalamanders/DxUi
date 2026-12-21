@@ -1112,15 +1112,27 @@ inline void TestGridGlideLandingsLetTheApplicationRetireTheGrid(GraphicsFixture&
 
 // ---- 13. A second change after region frames ----------------------------------------------------------------------------
 // Test 7 on a Grid 220 DIP tall in a 640 x 480 view, whose glide frames are region paints (the body alone, asserted): a second
-// change while the first glide runs, and one after it landed, start every row from where the frame before drew it.
+// change while the first glide runs, and one after it landed, start every row from where the frame before drew it. A third
+// pass lands the first glide by disabling and enabling the Grid and changes the data again with no paint between, so the
+// record kept through the landing is the one the change reads: every row starts from where the landing put it. That pass
+// covers a path that was already right; it did not fail before it was written.
 inline void TestGridGlideSecondChangeAfterRegionFrames(GraphicsFixture& gpu)
 {
     constexpr float kTallDip   = 220.0f;
     constexpr uint64_t kBodyPx = static_cast<uint64_t>(640.0f * (kTallDip - 32.0f));
     std::vector<std::string> failures;
-    for (const bool landed : {false, true})
+    enum class Landing
     {
-        const char* const when = landed ? "after the first landed" : "under the first";
+        None,
+        ByFrames,
+        BySetters
+    };
+    for (const Landing landing : {Landing::None, Landing::ByFrames, Landing::BySetters})
+    {
+        const bool landed      = landing == Landing::ByFrames;
+        const char* const when = landing == Landing::None       ? "under the first"
+                                 : landing == Landing::ByFrames ? "after the first landed"
+                                                                : "after the setters landed the first, no paint between";
         Model model(40u);
         GridView view(gpu, model, true, 640u, 480u, false);
         view.grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, kTallDip));
@@ -1140,7 +1152,17 @@ inline void TestGridGlideSecondChangeAfterRegionFrames(GraphicsFixture& gpu)
             frame();
         while (landed && view.TickRequested() && regionFrames + wholeFrames < 300u)
             frame();
-        const bool gliding = view.Gliding();
+        const bool gliding  = view.Gliding();
+        size_t offAtLanding = 0u; // rows the last frame drew away from the places the setters' landing puts them
+        if (landing == Landing::BySetters)
+        {
+            for (const auto& [id, top] : view.RestTops())
+                offAtLanding += std::fabs(view.Offset(id)) > 0.01f ? 1u : 0u;
+            view.grid->SetEnabled(false);
+            view.grid->SetEnabled(true);
+            if (view.Gliding())
+                failures.push_back(std::format("{}: the setters did not land the first glide", when));
+        }
         std::vector<std::pair<uint64_t, float>> drawn;
         for (const auto& [id, top] : view.RestTops())
             drawn.emplace_back(id, top + view.Offset(id));
@@ -1154,7 +1176,10 @@ inline void TestGridGlideSecondChangeAfterRegionFrames(GraphicsFixture& gpu)
         const size_t frames = view.Settle();
         std::cout << "W5.5 Grid test 13 (second change " << when << "): " << regionFrames << " region frames, " << wholeFrames
                   << " whole; gliding at the change " << gliding << "; " << kept << " rows drawn where they were, " << jumped << " jumped; the second glides "
-                  << glides << ", settled after " << frames << " frames\n";
+                  << glides << ", settled after " << frames << " frames";
+        if (landing == Landing::BySetters)
+            std::cout << "; " << offAtLanding << " rows were still off their places at the landing";
+        std::cout << '\n';
         if (wholeFrames != 0u || regionFrames < 4u)
             failures.push_back(std::format("{}: the glide's frames are not region paints", when));
         if (gliding == landed)

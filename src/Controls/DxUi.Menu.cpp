@@ -3563,6 +3563,7 @@ public:
 
         const D2D1_RECT_F viewportRect = popup->GetViewportRect();
         dc->PushAxisAlignedClip(viewportRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        auto popClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
 
         // W5.4: a highlight in flight mixes its row's colours through the paint's transition brushes.
         const bool highlightsMove =
@@ -3892,7 +3893,7 @@ public:
             Debug::Perf::EmitValue(L"dxui.menu.popup.visible_rows", static_cast<uint64_t>(paintedItemCount));
         }
 
-        dc->PopAxisAlignedClip();
+        popClip.reset(); // the scrollbar is drawn outside the rows' clip
 
         if (popup->NeedsScrollbar())
         {

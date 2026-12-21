@@ -517,7 +517,7 @@ SourceResult MarkdownSyntax::TrySlice(MarkdownRange range, std::wstring& buffer,
     {
         Failure::FailAllocation((range.last - range.first) * sizeof(wchar_t));
     }
-    catch (...)
+    catch (const std::exception&)
     {
         Failure::FailUnexpected();
     }

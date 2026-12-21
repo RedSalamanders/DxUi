@@ -585,6 +585,7 @@ try
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(immediate->Map(copy.get(), 0u, D3D11_MAP_READ, 0u, &mapped)))
         return;
+    const auto unmap      = wil::scope_exit([&]() noexcept { immediate->Unmap(copy.get(), 0u); });
     layer.record.widthPx  = width;
     layer.record.heightPx = height;
     layer.record.bgraPixels.resize(static_cast<size_t>(width) * height * 4u);
@@ -592,11 +593,14 @@ try
         std::copy_n(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
                     static_cast<size_t>(width) * 4u,
                     layer.record.bgraPixels.data() + static_cast<size_t>(row) * width * 4u);
-    immediate->Unmap(copy.get(), 0u);
 }
-catch (...)
+catch (const std::bad_alloc&)
 {
-    layer.record = {};
+    Failure::FailAllocation();
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
 }
 #endif
 
@@ -1461,9 +1465,13 @@ try
     host.Invalidate();
     return true;
 }
-catch (...)
+catch (const std::bad_alloc&)
 {
-    return false;
+    Failure::FailAllocation();
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
 }
 
 bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) noexcept
@@ -1672,14 +1680,14 @@ bool CompositionLayersAccess::PaintElsewhere(
     D2D1_MAPPED_RECT mapped{};
     if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped)))
         return false;
-    out.widthPx  = size.width;
-    out.heightPx = size.height;
+    const auto unmap = wil::scope_exit([&]() noexcept { static_cast<void>(readable->Unmap()); });
+    out.widthPx      = size.width;
+    out.heightPx     = size.height;
     out.bgraPixels.resize(static_cast<size_t>(size.width) * size.height * 4u);
     for (UINT32 row = 0u; row < size.height; ++row)
         std::copy_n(mapped.bits + static_cast<size_t>(row) * mapped.pitch,
                     static_cast<size_t>(size.width) * 4u,
                     out.bgraPixels.data() + static_cast<size_t>(row) * size.width * 4u);
-    static_cast<void>(readable->Unmap());
     return true;
 }
 
