@@ -394,10 +394,10 @@ source file do not run at the same time.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement); the frozen pictures in the gallery.
       - [ ] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
-        row to row under `spring.micro`, as the `Tree`'s row hover: NOT started, the worker's budget being
-        spent after the open look. A next worker takes it, and stops and reports if a fading row needs
-        the popup's whole surface made again at each frame. The popup opening and closing with motion is
-        not in it: it needs the host files, which other workers hold.
+        row to row under `spring.micro`, as the `Tree`'s row hover: not started by the worker of the open
+        look, whose budget was spent. A second worker is on it since 21 December 2026, and stops and
+        reports if a fading row needs the popup's whole surface made again at each frame. The popup
+        opening and closing with motion is not in it: it needs the host files.
       - [ ] The `TagPicker` frame: not started. It still snaps and shows no wrong in-between picture, since
         its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
         about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
@@ -2294,9 +2294,12 @@ source file do not run at the same time.
           system key message; the rule's sentence and the changelog fragment corrected.
         - [ ] Not built and not run yet: the two tests wait, with the commit that holds them alone on the
           code before the correction (the local branch `pm2/alt-f4-tests-only`), for the next round.
-    - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
-      count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
-      agreement).
+    - [ ] The gallery tile and its captures at frozen progress 0, 0.5 and 1 in three themes: a worker is on
+      them since 21 December 2026 (the tile at the end of the sheet, each `Expander` directly in a
+      `StackPanel` that glides, a receipt of the pictures). It does not republish the gallery.
+    - [ ] The gallery under `docs` is republished once by the conductor, on the final tip of this branch (the
+      count above; other changes of this branch alter the sheets too). The suite `Gallery` takes the focus
+      and is owed for the new tile (with the developer's agreement).
 
 - [ ] **W10.4 DxUi-owned GPU backend (conditional).**
   - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes
