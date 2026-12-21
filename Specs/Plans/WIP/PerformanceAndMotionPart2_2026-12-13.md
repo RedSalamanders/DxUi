@@ -517,13 +517,29 @@ source file do not run at the same time.
             `BuildNativeCompositionUnderlineRects` from `ComboBox::Paint`; 0 in Release. So nothing
             to correct in the library; the catalog rows of the picker may be marked as the `Grid`'s are
             (a paint that builds a standard container) and use the editable box an application has.
-        - [ ] Its run of the landings test, with the `StackPanel` case moved last, FAILS earlier: "on a
+        - [x] Its run of the landings test, with the `StackPanel` case moved last, FAILED earlier: "on a
           TabControl page that leaves: 39 ticks, scheduled 1" against at most 2 ticks and nothing
-          scheduled. The conductor's reading: the test counts every tick of the view, the
-          `TabControl`'s own page fade included, and the picker's request asked just before its page
-          was hidden is held by the host as for any hidden control; so the case's expectation, not
-          the picker. Not proven. A fifth worker measures whose ticks they are, corrects the case or
-          the picker, and then takes the cases that never ran (the page shown again, the reset).
+          scheduled. A fifth worker measured it the same day (one more commit on its own branch; its
+          diff and its final Debug log read by the conductor). Both were wrong:
+          - the expectation: the 39 ticks are the `TabControl`'s own page fade (39 with no pointer
+            move at all), and the picker's request asked before its page was hidden is held by the
+            host as for any hidden control. The case now compares with that baseline;
+          - FAULT of the picker, corrected: when its page leaves, the picker is told it is hidden while
+            its inner box is still the hovered control (the host takes that hover after), so it kept
+            a hovered frame; shown again, its first frames drew that stale hover and moved away from
+            it (17 ticks more than the baseline, 1 start). A hidden picker now lands not hovered:
+            shown again, 0 starts and 2 ticks more than the baseline (the two held requests served).
+          - The reset cases, which had never run: with the picker hovered its hover lands (0 ticks);
+            with the inner box hovered or focused the box's own field moves and the frame follows it
+            (24 and 25 ticks, the picker asking frames at most one frame longer than the box), with no
+            start of the picker's own during the reset call and no callback of the application.
+            The cases now assert that, under names that say it.
+          - Debug and Release: rest, half way, tag to box and frames pass; the catalog passes (84
+            rows, 240 runs, 0 failed); `NewControls` and `ComboBox` pass in Debug.
+        - [ ] The last landing case (the removal from a `StackPanel`) also fails its own assertion in
+          Release: 32 ticks against at most 2. The conductor's reading, as for the page case: the
+          panel's own glide. The fifth worker takes it, with the `ColorSwatch` guard applied on its
+          side only to pass the frame verifier.
         - Found by the first worker, read in the code by the conductor: the frame has no open look (the
           fill and border of the Edit variant do not depend on the open state), so nothing moves at an
           open or a close.
