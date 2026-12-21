@@ -1109,13 +1109,17 @@ glide frames makes an undeclared invalidation and may be followed by a whole pub
 **Tree reorder drop.** A `Tree` glides its rows in view after the data change that answers a drop of its own reorder drag
 ([Tree row drag](#tree-row-drag)), always (no setter, as its expand and collapse) and for that change only; any other
 change is drawn at once, as before. The `Grid` rows' rule applies, with its own record: every whole paint of a reorder
-drag records the Ready rows it draws, each by its item id with the top it was drawn at and whether it belongs to the
+drag records the Ready rows it draws, each by its item id with its top at rest and whether it belongs to the
 dragged row's subtree, at most 128 rows (more rows in view: no record, the drop is drawn at once), with the geometry it
 was drawn under (the bounds, the scroll offset, the row height, the pixel scale, the density, the flow direction and the
 model binding). The record is read from those paints and never from the model: a drop asks the model nothing more than
-before. The drop marks the record just before `OnTreeReorder`; the first `NotifyDataChanged` after it (in the callback or
-later) takes the mark when the scroll offset is still the one the drag drew under, and the first whole paint after the
-drop drops a mark no change took. The first whole paint after that change starts the glide: each Ready row in view that
+before. A record serves its own drag alone: a drag released before any paint of it has none, and its drop is drawn at
+once. The drop adds to each recorded row the offset a glide in flight draws it at, then marks the record just before
+`OnTreeReorder`. The change that glides is the one published inside the delegate's call, before the `Tree`'s next paint:
+the first `NotifyDataChanged` there takes the mark when the scroll offset is still the one the drag drew under, and
+further notifications before the next whole paint join it (a delegate that publishes its move in two steps glides as one
+that publishes once). The release asks a repaint of the `Tree`; that paint drops a mark no change took, so a move
+published after it is drawn at once. The first whole paint after the change starts the glide: each Ready row in view that
 the record holds at another place starts there and moves to its place on one `spring.spatial` progress, on whole device
 pixels. The rows between the drop's ends shift by the dragged rows' height, the dragged row's visible children travel
 with it, and the dragged rows are drawn last, above the rows they cross, on the tree's background. A row that was not in
@@ -1127,10 +1131,15 @@ drop under a glide starts every row from where it is drawn. Each glide frame rep
 rectangle, never the frame or the scroll bar) and reads every row in view from the model, as a whole paint does; no glide
 frame allocates. Each glide frame's repaint, and each landing's, is declared to UI Automation (it changes nothing a client
 reads, so it makes no undeclared invalidation and no whole publication) and is made last, after the glide's state has
-changed and with nothing of the `Tree` read after it. Nothing glides under reduced motion, while the `Tree` is hidden, disabled, out of view or not painted, or
-when the geometry changed between the drag's paint and the change; a glide in flight lands at once at those causes, at a
-new model, a size, DPI, density, row height or flow direction change, a scroll by the user or the application, any other
-data change, an expand or a collapse (the reorder glide lands, then the expansion glides as before), a host that resets
+changed and with nothing of the `Tree` read after it; a repaint request can run the application's code, which may retire
+the `Tree`. The tick checks the `Tree`'s lifetime after a frame or a landing in it. Outside a tick, a landing repaints
+the rows' area only at an expand or a collapse, which checks the `Tree`'s lifetime after it; a landing when the `Tree` is
+disabled, at a new model, at a data change or when the host resets its interaction state repaints nothing of its own,
+since the whole `Tree` repaints after it under the caller's lifetime check, and a hidden `Tree` or one that leaves its
+host forgets its glide with no repaint. Nothing glides under reduced motion, while the `Tree` is hidden, disabled, out
+of view or not painted, or when the geometry changed between the drag's paint and the change; a glide in flight lands at
+once at those causes, at a new model, a size, DPI, density, row height or flow direction change, a scroll by the user or
+the application, any other data change, an expand or a collapse (the reorder glide lands, then the expansion glides as before), a host that resets
 its interaction state (with no model call) and when the `Tree` leaves its host. High Contrast glides. The block (the
 record and the rows that glide, 128 each) is 4,288 bytes, allocated by the drag's first whole paint and released when
 the glide lands, when the drag ends without a drop that a change answered, or at the landings above: a `Tree` at rest

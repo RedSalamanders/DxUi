@@ -1039,9 +1039,11 @@ void Tree::MotionDeleter::operator()(Motion* motion) const noexcept
 }
 
 // W5.5: the rows' glide after a reorder drop, the Grid's rows' glide (Grid::RowGlide) applied to a drop. Every whole paint of a
-// reorder drag records the Ready rows it draws (item id, drawn top, whether the row is of the dragged subtree), sorted by id, at
-// most kRows: that is "before", read from the paints and never from the model (at NotifyDataChanged the model has already
-// moved). The drop marks the block just before OnTreeReorder; the first data change published after it takes the mark, and the
+// reorder drag records the Ready rows it draws (item id, top at rest, whether the row is of the dragged subtree), sorted by id, at
+// most kRows; the drop adds the offset a glide in flight draws each at (its frames need not repaint the whole Tree, so they
+// record nothing). That is "before", read from the paints and never from the model (at NotifyDataChanged the model has already
+// moved). The drop marks the block just before OnTreeReorder; the first data change published before the Tree's next whole paint
+// takes the mark (further ones before that paint join it), and the
 // first whole paint after that change looks each Ready row it draws up in the record: a row drawn elsewhere before starts at
 // its drawn place, and all of them move to their places on one progress from 0 to 1 under spring.spatial, on whole device
 // pixels. The dragged rows are drawn last, above the rows they cross. The record is valid only for the geometry it was drawn
@@ -1054,7 +1056,7 @@ struct Tree::ReorderGlide final
     struct Place final
     {
         uint64_t id  = 0u;
-        float top    = 0.0f;  // a row's drawn top (in `drawn`), or its start offset (in `moving`)
+        float top    = 0.0f;  // a row's top (in `drawn`: at rest until the drop, then as drawn), or its start offset (in `moving`)
         bool dragged = false; // a row of the dragged subtree
     };
     // What a row's place depends on besides the data.
@@ -1116,6 +1118,16 @@ struct Tree::ReorderGlide final
         const auto at  = std::lower_bound(places.begin(), end, id, [](const Place& place, uint64_t key) noexcept { return place.id < key; });
         return at == end || at->id != id ? nullptr : &*at;
     }
+    // At a drop: each recorded row's top at rest becomes the top it is drawn at, a glide in flight included.
+    void AddShownOffsets(const ControlHost& host) noexcept
+    {
+        if (! IsGliding())
+            return;
+        const float shown = ShownProgress(host);
+        for (size_t at = 0u; at < drawnCount; ++at)
+            if (const Place* const start = Lookup(moving, movingCount, drawn[at].id))
+                drawn[at].top += Offset(start->top, shown, drawnKey.pixelScale);
+    }
     // The progress Paint draws: the panels' frozen test seam when set, else the host's clock.
     [[nodiscard]] float ShownProgress(const ControlHost& host) const noexcept
     {
@@ -1158,7 +1170,7 @@ void Tree::OnEnabledChanged(bool enabled) noexcept
     if (! enabled && _motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
     if (! enabled)
-        LandReorderGlide(); // W5.5: the rows' glide after a reorder drop too
+        LandReorderGlide(); // W5.5: the rows' glide after a reorder drop too (SetEnabled repaints the whole Tree after)
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
@@ -1265,7 +1277,7 @@ void Tree::SetModel(ITreeModel* model) noexcept
     _dragThumbOffsetDip       = 0.0f;
     InvalidateTreeTextMeasurementCaches();
     ClearTreeExpansionAnimation();
-    LandReorderGlide(); // W5.5: the old model's rows are no "before" for the new one
+    LandReorderGlide(); // W5.5: the old model's rows are no "before" for the new one (the whole Tree repaints)
     // W5.4: the hover fills moving for the old model's items land (the whole Tree repaints).
     LandHoverFills(nullptr, false);
     LandSelectionLooks(); // the selection looks too
@@ -1453,7 +1465,9 @@ void Tree::NotifyDataChanged()
     const auto invalidateGeometry = ControlModelQueryAccess::InvalidateGeometry(*this);
     ++_modelRevision;
     // W5.5: the change that answers a reorder drop glides the rows at its first whole paint (the scroll offset still the one the
-    // drag's paints drew under); any other change lands a reorder glide in flight and forgets the record.
+    // drag's paints drew under); a further change before that paint joins it (a delegate that publishes its move as two
+    // notifications), the record being still the drag's. Any other change lands a reorder glide in flight and forgets the record
+    // (the whole Tree repaints).
     if (_reorderGlide)
     {
         if (_reorderGlide->marked && _reorderGlide->drawnKey.scrollDip == _verticalScrollDip)
@@ -1461,7 +1475,7 @@ void Tree::NotifyDataChanged()
             _reorderGlide->marked        = false;
             _reorderGlide->changePending = true;
         }
-        else
+        else if (! _reorderGlide->changePending)
             LandReorderGlide();
     }
     // W5.4: the hovered row is kept by its index, which may now show another item: the fill fading in lands. The fills fading
@@ -1942,8 +1956,11 @@ try
     // W5.5: no row is captured or copied. A collapse first renders its visible removed rows into one picture (its ghost),
     // since the model no longer has them after the change; after the change the rows below glide by the rows it inserted or
     // removed, on the shared recorder's band rule.
-    // W5.5: a reorder glide lands first (a collapse's picture shows the rows at rest), then the expansion glides as before.
-    LandReorderGlide();
+    // W5.5: a reorder glide lands first (a collapse's picture shows the rows at rest), then the expansion glides as before. Its
+    // rows' area repaints here (a refused toggle repaints nothing after), which may run the application's code.
+    LandReorderGlide(true);
+    if (! guard.IsCurrent())
+        return false;
     ControlHost* const animationHost = GetHost();
     // Round 3 (finding 4): a Tree that is not shown starts no glide and makes no picture; shown again, its rows are at rest.
     const bool animate = animationHost && ! animationHost->GetTheme().reducedMotion && IsShownInHost(*this);
@@ -2450,11 +2467,13 @@ void Tree::Paint(ControlHost& host) const
             if (wholePaint && reorder->changePending)
             {
                 reorder->changePending = false;
+                reorder->marked        = false;
                 // The drop's change may have anchored the scroll offset: the rows glide from the places drawn to those on screen now.
                 reorderStarts =
                     reorder->drawnValid && reorder->drawnKey.SamePlaces(key, false) && ! Detail::StateChangeLandsAtOnce(&host, *this) && ! animateTreeExpansion;
-                reorder->Land(); // a glide in flight goes on from the places the record holds
-                reorder->glideKey = key;
+                reorder->Land();             // a glide in flight goes on from the places the record holds
+                reorder->drawnValid = false; // used: a later drop needs its own drag's paint
+                reorder->glideKey   = key;
             }
             else if (wholePaint)
                 reorder->marked = false; // the first whole paint after a drop that no change answered
@@ -2498,7 +2517,7 @@ void Tree::Paint(ControlHost& host) const
         {
             if (reorder->drawnCount < ReorderGlide::kRows)
                 reorder->drawn[reorder->drawnCount++] =
-                    ReorderGlide::Place{itemId, restTopDip + offset, visibleIndex >= _reorderSourceIndex && visibleIndex < _reorderSubtreeEnd};
+                    ReorderGlide::Place{itemId, restTopDip, visibleIndex >= _reorderSourceIndex && visibleIndex < _reorderSubtreeEnd};
             else
                 reorderOverflow = true;
         }
@@ -3158,6 +3177,9 @@ bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         if (! IsReorderDragging() && (dx * dx) + (dy * dy) >= 16.0f)
         {
             _rowGesture = RowPointerGestureKind::ReorderDragging;
+            // W5.5: an earlier drag's record is no "before" for this one (a drop's change not painted yet still needs it).
+            if (_reorderGlide && ! _reorderGlide->changePending)
+                _reorderGlide->drawnValid = false;
             _singleClickInvokeItemId.reset();
             host.ClearTooltip();
             if (! guard.IsCurrent())
@@ -3286,7 +3308,7 @@ bool Tree::OnMouseLeave(ControlHost& host)
     const bool hadHotScrollbar = _verticalScrollbarHotPart != ScrollbarHotPart::None;
     const bool hadTooltip      = host.HasTooltip();
     if (ControlModelQueryAccess::IsResettingInteractionState(host))
-        LandReorderGlide(); // W5.5: a reset of the host's interaction state lands the reorder glide (no model call)
+        LandReorderGlide(); // W5.5: a reset of the host's interaction state lands the reorder glide (no model call; the host repaints)
     if (! hadHover && ! hadHotScrollbar && ! _dragVerticalThumb && ! hadTooltip)
     {
         return false;
@@ -3700,11 +3722,17 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         if (commit)
         {
             const uint64_t revisionBeforeDrop = _modelRevision;
-            // W5.5: the drop is marked for the first data change published after it (in the callback or later), when the drag's
-            // paints recorded the rows in view under the geometry the Tree has now; the next whole paint with no change drops it.
+            // W5.5: the drop is marked for the data change published inside the delegate's call, before the Tree's next
+            // paint (the release's repaint above), when the drag's paints recorded the rows in view under the
+            // geometry the Tree has now; the next whole paint with no change drops it.
             if (_reorderGlide)
+            {
                 _reorderGlide->marked = _reorderGlide->drawnValid && _reorderGlide->drawnKey.SamePlaces(ReorderGlide::MakeKey(*this, host), true) &&
                                         ! Detail::StateChangeLandsAtOnce(&host, *this);
+                // Not for a drop whose predecessor's change waits for its paint: the record holds the drawn places already.
+                if (_reorderGlide->marked && ! _reorderGlide->changePending)
+                    _reorderGlide->AddShownOffsets(host);
+            }
             _delegate->OnTreeReorder(drop);
             // The delegate may have moved rows without publishing them: an id index built before the drop no longer answers.
             if (guard.IsBindingCurrent())
@@ -6390,15 +6418,16 @@ bool Tree::IsReorderGliding() const noexcept
     return _reorderGlide && _reorderGlide->IsGliding();
 }
 
-void Tree::LandReorderGlide() const noexcept
+void Tree::LandReorderGlide(bool repaint) const noexcept
 {
     if (! _reorderGlide)
         return;
     // Every state change first, the repaint last: a repaint request can run the application's code, which may take the Tree out
-    // of its host or destroy it, so nothing of the Tree or of its block is touched after it.
+    // of its host or destroy it, so nothing of the Tree or of its block is touched after it, and the caller that asks for it
+    // checks the Tree's lifetime after this returns. The other callers repaint the whole Tree after, under their own check.
     ControlHost* repaintHost = nullptr;
     D2D1_RECT_F repaintRect{};
-    if (_reorderGlide->IsGliding())
+    if (repaint && _reorderGlide->IsGliding())
     {
         repaintHost = GetHost();
         repaintRect = _reorderGlide->rowsRect;

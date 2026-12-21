@@ -7137,9 +7137,10 @@ private:
     };
     mutable std::unique_ptr<ReorderGlide, ReorderGlideDeleter> _reorderGlide;
     [[nodiscard]] bool IsReorderGliding() const noexcept;
-    // Every row at rest at once (a glide in flight repaints the rows' area), the mark and the record forgotten, the block released
-    // unless a reorder drag still records into it.
-    void LandReorderGlide() const noexcept;
+    // Every row at rest at once, the mark and the record forgotten, the block released unless a reorder drag still records into it.
+    // `repaint`: a glide in flight repaints the rows' area, which can run the application's code (a caller that passes it checks
+    // the Tree's lifetime after); without it the caller repaints the whole Tree after.
+    void LandReorderGlide(bool repaint = false) const noexcept;
     // The glide's frame: lands it where it must land, else advances it and repaints the rows' area. Returns whether it still moves.
     [[nodiscard]] bool AdvanceReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
     // The translation of the world transform the Tree was last painted under (a collapse's ghost is rendered at the change,

@@ -75,7 +75,8 @@ public:
     std::vector<Row> rows;
     mutable Calls calls;
     DxUi::Tree* tree = nullptr;
-    bool publish     = true; // the delegate publishes its move inside the callback
+    bool publish     = true;  // the delegate publishes its move inside the callback
+    bool publishTwo  = false; // as two notifications: the row taken out, then put back at its new place
     size_t drops     = 0u;
     size_t dropCalls = 0u; // the model calls the Tree made from the release to the callback
     size_t callsAtUp = 0u;
@@ -109,7 +110,7 @@ public:
         dropCalls = calls.Total() - callsAtUp;
         ++drops;
         last = drop;
-        Move(drop);
+        Move(drop, publish && publishTwo);
         if (publish && tree)
             tree->NotifyDataChanged();
     }
@@ -128,7 +129,8 @@ public:
                 return index;
         return std::nullopt;
     }
-    void Move(const DxUi::TreeDrop& drop)
+    // `publishTaken`: the row taken out is published before it is put back (the caller publishes the rest).
+    void Move(const DxUi::TreeDrop& drop, bool publishTaken = false)
     {
         std::vector<Node>* from = nullptr;
         size_t at               = 0u;
@@ -136,6 +138,11 @@ public:
             return;
         Node moved = std::move((*from)[at]);
         from->erase(from->begin() + static_cast<std::ptrdiff_t>(at));
+        if (publishTaken && tree)
+        {
+            Flatten();
+            tree->NotifyDataChanged();
+        }
         if (drop.place == DxUi::TreeDropPlace::Inside)
         {
             if (Node* const target = Find(roots, drop.targetId))
@@ -207,8 +214,19 @@ struct TreeView
     float dpi         = 96.0f;
     UINT width        = 0u;
     UINT height       = 0u;
+    // The application's requestPreparation: counted; armed, it takes the Tree out of its parent and destroys it there.
+    size_t requests    = 0u;
+    bool dropOnRequest = false;
+    bool dropped       = false;
 
-    TreeView(GraphicsFixture& device, Model& treeModel, UINT widthPx = 400u, UINT heightPx = 480u, float treeHeightDip = 0.0f, float viewDpi = 96.0f)
+    // `requestPreparation`: the view is given the application's callback below (the other tests run without one).
+    TreeView(GraphicsFixture& device,
+             Model& treeModel,
+             UINT widthPx            = 400u,
+             UINT heightPx           = 480u,
+             float treeHeightDip     = 0.0f,
+             float viewDpi           = 96.0f,
+             bool requestPreparation = false)
         : gpu(device),
           model(treeModel),
           dpi(viewDpi),
@@ -217,7 +235,10 @@ struct TreeView
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "Tree reorder glide graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "Tree reorder glide attach");
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.context            = this;
+        callbacks.requestPreparation = requestPreparation ? &TreeView::Requested : nullptr;
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "Tree reorder glide attach");
         SetReducedMotion(false);
         const float wide = static_cast<float>(width) * 96.0f / dpi;
         const float tall = static_cast<float>(height) * 96.0f / dpi;
@@ -244,6 +265,20 @@ struct TreeView
     {
         model.tree = nullptr;
         view.Controls().SetRoot({});
+    }
+    static void Requested(void* context) noexcept
+    {
+        auto* const self = static_cast<TreeView*>(context);
+        ++self->requests;
+        if (! self->dropOnRequest || ! self->tree)
+            return;
+        self->dropOnRequest                  = false;
+        self->dropped                        = true;
+        self->tree                           = nullptr;
+        self->model.tree                     = nullptr;
+        std::unique_ptr<DxUi::Control> taken = self->root->TakeChild(0u);
+        static_cast<void>(self->root->CompactChildren());
+        taken.reset();
     }
     void SetReducedMotion(bool reduced)
     {
@@ -955,6 +990,199 @@ inline void TestTreeReorderGlideDeclaresItsFrames(GraphicsFixture& gpu)
           "W5.5 Tree reorder test 10: the glide's frames and landings make no undeclared invalidation and no whole publication");
 }
 
+// ---- 11. The application drops the Tree in a repaint request --------------------------------------------------------------
+// The view has the application's requestPreparation, which takes the Tree out of its parent and destroys it (the header lets the
+// application retire controls there). Each cause runs during a glide: the library reads nothing of the destroyed Tree after
+// the request (the sanitizer build reports any such read); a Tree that survives the cause glides no more.
+inline void TestTreeReorderGlideApplicationDropsTheTree(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    using Cause = std::function<void(TreeView&)>;
+    const std::vector<std::pair<const char*, Cause>> causes{
+        {"disabled", [](TreeView& view) { view.tree->SetEnabled(false); }},
+        {"new model", [](TreeView& view) { view.tree->SetModel(&view.model); }},
+        {"a change with no drop", [](TreeView& view) { view.tree->NotifyDataChanged(); }},
+        {"collapse", [](TreeView& view) { static_cast<void>(view.tree->RequestExpandedState(*view.model.IndexOf(112u), false)); }},
+        {"expand", [](TreeView& view) { static_cast<void>(view.tree->RequestExpandedState(*view.model.IndexOf(108u), true)); }},
+        {"ResetInteractionState", [](TreeView& view) { view.view.Controls().ResetInteractionState(); }},
+        {"hidden", [](TreeView& view) { view.tree->SetVisible(false); }},
+        {"a glide frame",
+         [](TreeView& view)
+    {
+        view.clockMs += 16u;
+        static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+    }},
+    };
+    for (const auto& [what, cause] : causes)
+    {
+        Model model;
+        TreeView view(gpu, model, 400u, 480u, 0.0f, 96.0f, true);
+        static_cast<void>(view.Drag(6u, 12u, 0.1f));
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+        const bool before = view.Gliding();
+        std::cout << "W5.5 Tree reorder test 11 (" << what << "): gliding before " << before << std::endl;
+        const size_t requestsBefore = view.requests;
+        view.dropOnRequest          = true;
+        cause(view);
+        view.dropOnRequest  = false;
+        const bool survived = view.tree != nullptr;
+        const bool after    = survived && view.Gliding();
+        view.Frame();
+        std::cout << "W5.5 Tree reorder test 11 (" << what << "): " << (view.requests - requestsBefore) << " requests in the call, the Tree destroyed in it "
+                  << view.dropped << ", gliding after " << after << "\n";
+        if (! before || ! view.dropped || after)
+            failures.push_back(std::format("{}: the glide is not in flight before, the application was not asked, or the glide goes on after", what));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 Tree reorder test 11: " << failure << '\n';
+    Check(failures.empty(), "W5.5 Tree reorder test 11: an application that destroys the Tree in a landing's repaint request leaves nothing read of it");
+}
+
+// ---- 12. The drop's mark ------------------------------------------------------------------------------------------------
+// A delegate that publishes its move as two notifications in its call (the row taken out, then put back) glides as one that
+// publishes once. A delegate that publishes after the drop's own paint (here: after the next frame, once the view has settled) is
+// drawn at once: nothing glides, no frame is asked, nothing is held.
+inline void TestTreeReorderGlideDropMark(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    {
+        Model model;
+        model.publishTwo = true;
+        TreeView view(gpu, model);
+        const auto before                        = view.RestTops();
+        const std::optional<DxUi::TreeDrop> drop = view.Drag(6u, 12u, 0.1f); // 104 before 110
+        const auto after                         = view.RestTops();
+        view.Frame();
+        size_t moved                     = 0u;
+        std::vector<std::string> started = CheckStartedGlide(view, before, after, moved);
+        const size_t gliding             = DxUi::TreeTransitionAccess::ReorderMovingRows(*view.tree);
+        const size_t frames              = view.Settle();
+        std::cout << "W5.5 Tree reorder test 12 (two notifications in the call): drop " << drop.has_value() << ", " << moved << " rows move, " << gliding
+                  << " glide; " << started.size() << " rows not drawn where they were; settled after " << frames << " frames, block " << view.Held()
+                  << " bytes\n";
+        for (const std::string& failure : started)
+            failures.push_back(std::format("two notifications: {}", failure));
+        if (! drop || moved == 0u || gliding != moved || frames < 8u || view.Gliding() || view.Held() != 0u)
+            failures.push_back("a drop published as two notifications in the call does not glide");
+    }
+    {
+        Model model;
+        model.publish = false;
+        TreeView view(gpu, model);
+        const std::optional<DxUi::TreeDrop> drop = view.Drag(6u, 12u, 0.1f);
+        view.Frame(); // the drop's own paint: nothing published yet
+        view.Settle();
+        if (drop)
+            model.Move(*drop);
+        view.tree->NotifyDataChanged();
+        view.Frame();
+        const bool gliding = view.Gliding();
+        const bool asked   = view.TickRequested();
+        const size_t held  = view.Held();
+        const bool equal   = view.Pixels() == view.WholePixels();
+        std::cout << "W5.5 Tree reorder test 12 (published after the drop's paint): drop " << drop.has_value() << ", gliding " << gliding << ", tick asked "
+                  << asked << ", block " << held << " bytes, pixels equal a whole paint " << equal << "\n";
+        if (! drop || gliding || asked || held != 0u || ! equal)
+            failures.push_back("a move published after the drop's own paint is not drawn at once");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 Tree reorder test 12: " << failure << '\n';
+    Check(failures.empty(), "W5.5 Tree reorder test 12: the drop glides for the change its delegate publishes in its call, in one or two notifications");
+}
+
+// ---- 13. A second drop under a glide on a Tree smaller than half its view -------------------------------------------------
+// Test 6 on a Tree 220 DIP tall in a 400 x 480 view, whose glide frames alone are region paints (test 7). The second drag is
+// held, the pointer still, until its press's selection look has settled (a look that moves repaints the whole Tree during a
+// glide): the last frames before the drop are region paints. At the second drop's first frame each row in view is drawn where
+// the frame before drew it. A second drag that no frame painted (press, move and release between two frames) has no record:
+// its change is drawn at once, never from the places of the first drag.
+inline void TestTreeReorderGlideSecondDropOnASmallTree(GraphicsFixture& gpu)
+{
+    constexpr float kTallDip = 220.0f;
+    const uint64_t treePx    = static_cast<uint64_t>(400.0f * kTallDip);
+    size_t kept = 0u, jumped = 0u, regionRun = 0u, frames = 0u;
+    float most = 0.0f;
+    bool held  = false;
+    {
+        Model model;
+        TreeView view(gpu, model, 400u, 480u, kTallDip);
+        static_cast<void>(view.Drag(1u, 5u, 0.9f)); // 101 after 103
+        view.Frame();
+        view.Advance(16u);
+        const D2D1_POINT_2F press   = view.RowPoint(6u);
+        const D2D1_POINT_2F release = view.RowPoint(2u, 0.1f);
+        view.Pointer(DxUi::PointerAction::Move, press);
+        view.Pointer(DxUi::PointerAction::Down, press);
+        view.Advance(16u);
+        view.Pointer(DxUi::PointerAction::Move, release);
+        view.Advance(16u);
+        // Until three frames in a row repaint the rows' area alone.
+        for (; frames < 60u && regionRun < 3u && view.Gliding(); ++frames)
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            view.Advance(16u);
+            const DxUi::Detail::WorkCounters delta = scope.Delta();
+            const bool region                      = delta.frame.paintRegionFull == 0u && delta.frame.pixelsPainted != 0u && delta.frame.pixelsPainted < treePx;
+            regionRun                              = region ? regionRun + 1u : 0u;
+        }
+        const bool glidingAtDrop = view.Gliding();
+        std::vector<std::pair<uint64_t, float>> drawn;
+        size_t offset = 0u;
+        for (const auto& [id, top] : view.RestTops())
+        {
+            drawn.emplace_back(id, top + view.Offset(id));
+            offset += view.Offset(id) != 0.0f ? 1u : 0u;
+        }
+        view.Pointer(DxUi::PointerAction::Up, release);
+        view.Frame();
+        for (const auto& [id, top] : view.RestTops())
+        {
+            if (const std::optional<float> was = TopOf(drawn, id))
+            {
+                const float off = std::fabs(top + view.Offset(id) - *was);
+                most            = (std::max)(most, off);
+                (off <= 0.01f ? kept : jumped) += 1u;
+            }
+        }
+        const bool started  = view.Gliding();
+        const size_t settle = view.Settle();
+        held                = glidingAtDrop && started && regionRun == 3u && ! view.Gliding() && view.Held() == 0u;
+        std::cout << "W5.5 Tree reorder test 13 (second drop, a Tree smaller than half its view): the last " << regionRun << " of " << frames
+                  << " still drag frames are region paints; gliding at the drop " << glidingAtDrop << " (" << offset << " rows off their places); " << kept
+                  << " rows drawn where they were, " << jumped << " jumped (at most " << most << " DIP); the second glide started " << started
+                  << ", settled after " << settle << " frames\n";
+    }
+    bool atOnce = false;
+    {
+        Model model;
+        TreeView view(gpu, model, 400u, 480u, kTallDip);
+        static_cast<void>(view.Drag(1u, 5u, 0.9f));
+        view.Frame();
+        for (size_t step = 0u; step < 10u; ++step)
+            view.Advance(16u);
+        const bool gliding          = view.Gliding();
+        const size_t drops          = model.drops;
+        const D2D1_POINT_2F press   = view.RowPoint(6u);
+        const D2D1_POINT_2F release = view.RowPoint(2u, 0.1f);
+        view.Pointer(DxUi::PointerAction::Move, press);
+        view.Pointer(DxUi::PointerAction::Down, press);
+        view.Pointer(DxUi::PointerAction::Move, release);
+        view.Pointer(DxUi::PointerAction::Up, release);
+        view.Frame();
+        size_t off = 0u;
+        for (const auto& [id, top] : view.RestTops())
+            off += view.Offset(id) != 0.0f ? 1u : 0u;
+        atOnce = gliding && model.drops == drops + 1u && off == 0u && ! view.Gliding();
+        std::cout << "W5.5 Tree reorder test 13 (a second drag no frame painted): gliding before " << gliding << ", drops " << (model.drops - drops) << ", "
+                  << off << " rows drawn off their places after it\n";
+    }
+    Check(held && kept >= 5u && jumped == 0u,
+          "W5.5 Tree reorder test 13: a second drop on a Tree smaller than half its view starts every row from where the frame before drew it");
+    Check(atOnce, "W5.5 Tree reorder test 13: a second drop whose drag painted no frame is drawn at once");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -966,6 +1194,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideAllocatesNothing", &TestTreeReorderGlideAllocatesNothing},
     {L"TestTreeReorderGlideCost", &TestTreeReorderGlideCost},
     {L"TestTreeReorderGlideDeclaresItsFrames", &TestTreeReorderGlideDeclaresItsFrames},
+    {L"TestTreeReorderGlideApplicationDropsTheTree", &TestTreeReorderGlideApplicationDropsTheTree},
+    {L"TestTreeReorderGlideDropMark", &TestTreeReorderGlideDropMark},
+    {L"TestTreeReorderGlideSecondDropOnASmallTree", &TestTreeReorderGlideSecondDropOnASmallTree},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
