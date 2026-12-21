@@ -7,5 +7,7 @@
     or disabled tree or a reset of the host, the rows land at once.
   - The rows are drawn live (no picture); the record is read from the drag's own paints, so a drop asks the model nothing
     more. A `Tree` holds a 4,288-byte block from a reorder drag's first paint to the glide's landing, nothing at rest.
+  - Each glide frame's repaint and each landing's is declared to UI Automation, so a client listening sees no undeclared
+    invalidation and no whole publication, and the repaint is made last, after the glide's state has changed.
   - Validation: `DxUi.EmbeddedTests.exe --test-tree-reorder-glide all` (drops Before, After and Inside, children, landings,
     the state at the change, region frames against whole frames, allocations, cost) and `--test-reset-model-calls`.

@@ -887,6 +887,74 @@ inline void TestTreeReorderGlideCost(GraphicsFixture& gpu)
     Check(drop.has_value(), "W5.5 Tree reorder test 9: the drag makes a drop");
 }
 
+// ---- 10. UI Automation ----------------------------------------------------------------------------------------------------
+// With a UI Automation client listening, a glide changes nothing it reads: after the drop's own paint (the data changed), no
+// frame of the glide, and no landing forced in flight (the Tree disabled, the host resetting its interaction state) makes an
+// undeclared invalidation or a whole publication. The step that makes the cause itself is counted apart: the cause's own
+// change (the enabled state, the host's hover exit) is not the glide's.
+inline void TestTreeReorderGlideDeclaresItsFrames(GraphicsFixture& gpu)
+{
+    uint64_t undeclared = 0u, wholeBuilds = 0u, publications = 0u, causeUndeclared = 0u, causeWhole = 0u;
+    size_t frames = 0u;
+    bool glided   = true;
+    bool landed   = true;
+    for (int round = 0; round < 3; ++round)
+    {
+        Model model;
+        TreeView view(gpu, model);
+        AccessibilityBuildCost::Client client(view.view, 0x5C2B57u + static_cast<uint64_t>(round), view.width, view.height);
+        static_cast<void>(client.Publish());
+        bool afterCause     = false;
+        const auto measured = [&](bool cause, auto&& step)
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            step();
+            static_cast<void>(client.Publish());
+            const DxUi::Detail::WorkCounters delta = work.Delta();
+            // The step after a cause publishes the cause's own undeclared change (the enabled state, the hover exit): its whole
+            // build is the cause's, so it is counted apart too.
+            const bool causes = cause || afterCause;
+            (cause ? causeUndeclared : undeclared) += delta.accessibility.undeclaredInvalidations;
+            (causes ? causeWhole : wholeBuilds) += delta.accessibility.snapshotBuilds;
+            afterCause = cause;
+            publications += delta.accessibility.incrementalPublications;
+            if (delta.accessibility.undeclaredInvalidations != 0u || delta.accessibility.snapshotBuilds != 0u)
+                std::cout << "W5.5 Tree reorder test 10: round " << round << (cause ? " cause step" : " step") << ": undeclared "
+                          << delta.accessibility.undeclaredInvalidations << ", whole builds " << delta.accessibility.snapshotBuilds << "\n";
+        };
+        // 1. A glide to its landing. 2. The Tree disabled in flight. 3. The host resets its interaction state in flight.
+        static_cast<void>(view.Drag(6u, 12u, 0.1f));
+        view.Frame(); // the drop's own paint: the data changed
+        static_cast<void>(client.Publish());
+        glided = glided && view.Gliding();
+        if (round == 0)
+        {
+            for (; frames < 300u && view.TickRequested(); ++frames)
+                measured(false, [&] { view.Advance(16u); });
+        }
+        else
+        {
+            measured(false, [&] { view.Advance(16u); });
+            measured(true,
+                     [&]
+            {
+                if (round == 1)
+                    view.tree->SetEnabled(false);
+                else
+                    view.view.Controls().ResetInteractionState();
+            });
+            landed = landed && ! view.Gliding();
+            measured(false, [&] { view.Advance(16u); });
+        }
+    }
+    std::cout << "W5.5 Tree reorder test 10: " << frames << " glide frames and two landings in flight: undeclared invalidations " << undeclared
+              << ", whole publications built " << wholeBuilds << ", incremental publications " << publications
+              << "; the causes' own steps and the publication after each: undeclared " << causeUndeclared << ", whole " << causeWhole << "; glided " << glided
+              << ", landed " << landed << "\n";
+    Check(glided && landed && frames >= 8u && undeclared == 0u && wholeBuilds == 0u,
+          "W5.5 Tree reorder test 10: the glide's frames and landings make no undeclared invalidation and no whole publication");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -897,6 +965,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideRegionFramesEqualWholeFrames", &TestTreeReorderGlideRegionFramesEqualWholeFrames},
     {L"TestTreeReorderGlideAllocatesNothing", &TestTreeReorderGlideAllocatesNothing},
     {L"TestTreeReorderGlideCost", &TestTreeReorderGlideCost},
+    {L"TestTreeReorderGlideDeclaresItsFrames", &TestTreeReorderGlideDeclaresItsFrames},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

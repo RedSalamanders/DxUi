@@ -1114,7 +1114,9 @@ test, the hover, the selection, the focus, the keyboard, the scroll offset and U
 change on; a hover fill or a selection look in flight moves with its row, and the chevrons and spinners go on. A second
 drop under a glide starts every row from where it is drawn. Each glide frame repaints the rows' area (the content
 rectangle, never the frame or the scroll bar) and reads every row in view from the model, as a whole paint does; no glide
-frame allocates. Nothing glides under reduced motion, while the `Tree` is hidden, disabled, out of view or not painted, or
+frame allocates. Each glide frame's repaint, and each landing's, is declared to UI Automation (it changes nothing a client
+reads, so it makes no undeclared invalidation and no whole publication) and is made last, after the glide's state has
+changed and with nothing of the `Tree` read after it. Nothing glides under reduced motion, while the `Tree` is hidden, disabled, out of view or not painted, or
 when the geometry changed between the drag's paint and the change; a glide in flight lands at once at those causes, at a
 new model, a size, DPI, density, row height or flow direction change, a scroll by the user or the application, any other
 data change, an expand or a collapse (the reorder glide lands, then the expansion glides as before), a host that resets

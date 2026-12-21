@@ -6394,15 +6394,27 @@ void Tree::LandReorderGlide() const noexcept
 {
     if (! _reorderGlide)
         return;
+    // Every state change first, the repaint last: a repaint request can run the application's code, which may take the Tree out
+    // of its host or destroy it, so nothing of the Tree or of its block is touched after it.
+    ControlHost* repaintHost = nullptr;
+    D2D1_RECT_F repaintRect{};
     if (_reorderGlide->IsGliding())
-        if (ControlHost* const host = GetHost())
-            PaintExtentAccess::InvalidateInk(*host, *this, _reorderGlide->rowsRect);
+    {
+        repaintHost = GetHost();
+        repaintRect = _reorderGlide->rowsRect;
+    }
     _reorderGlide->Land();
     _reorderGlide->marked        = false;
     _reorderGlide->changePending = false;
     _reorderGlide->drawnValid    = false;
     if (! IsReorderDragging())
         _reorderGlide.reset();
+    if (repaintHost)
+    {
+        // The landing's repaint changes nothing a UI Automation client reads: declared.
+        const AttestedInvalidation declared(repaintHost);
+        PaintExtentAccess::InvalidateInk(*repaintHost, *this, repaintRect);
+    }
 }
 
 bool Tree::AdvanceReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept
@@ -6420,14 +6432,23 @@ bool Tree::AdvanceReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept
         glide.progress.Land();
     else
         static_cast<void>(glide.progress.Advance(nowUs, Detail::HostMotionPolicy(host)));
-    // Each frame, and the landing's, repaints the rows' area alone: never the frame or the scroll bar.
-    PaintExtentAccess::InvalidateInk(host, *this, glide.rowsRect);
-    if (! glide.progress.IsAtRest())
-        return true;
-    glide.Land();
-    if (glide.Idle(*this))
-        _reorderGlide.reset();
-    return false;
+    // Each frame, and the landing's, repaints the rows' area alone: never the frame or the scroll bar. The repaint is last: a
+    // repaint request can run the application's code, which may take the Tree out of its host or destroy it, so nothing of the
+    // Tree or of its block is read or written after it.
+    const D2D1_RECT_F rowsRect = glide.rowsRect;
+    const bool continues       = ! glide.progress.IsAtRest();
+    if (! continues)
+    {
+        glide.Land();
+        if (glide.Idle(*this))
+            _reorderGlide.reset();
+    }
+    {
+        // A glide frame and its landing change nothing a UI Automation client reads: declared.
+        const AttestedInvalidation declared(&host);
+        PaintExtentAccess::InvalidateInk(host, *this, rowsRect);
+    }
+    return continues;
 }
 
 bool TreeTransitionAccess::IsReorderGliding(const Tree& tree) noexcept
