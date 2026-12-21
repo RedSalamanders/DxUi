@@ -2739,6 +2739,11 @@ source file do not run at the same time.
     only for the fade duration; a tooling test finds 0 direct `reducedMotion` reads outside the policy; harness gallery
     capture of a `Reduce` page change at frozen progress 0.5.
   - **Needs**: `W5.1`, `W5.4`. **Size**: S.
+  - Started on 21 December 2026 with a design pass that reads only: the inventory of the direct reads (70 lines
+    in 20 files on that day, 26 of them in the `Tree` and 13 in the `Grid`), the smallest public change for both
+    hosts, what `Reduce` shows for each motion, how the gate is counted, the High Contrast differences laid out
+    for the developer, and slices that do not collide. The `PageHost` already has a `Reduce` cross-fade, reached
+    only through a test seam. No code until the two rows glides' corrections are on the branch (the same files).
 
 - [ ] **W5.15 `Expander` control.**
   - **Moved whole from part 1.**
