@@ -687,6 +687,14 @@ source file do not run at the same time.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
+      - [ ] A worker is on the page change since 21 December 2026, on the conductor's choices: the
+        `PageHost`'s mechanism and no second one (the page that leaves drawn from a snapshot inside the
+        page snapshot budget, the page that arrives painted live while it fades, the mode from
+        `ResolvePageTransitionMode`); the state changes at once and only the picture fades; only the page
+        area is repainted, never the header strip; it lands at once where the snapshot does not fit or
+        cannot be made (a hidden page is never painted live); no new public member. It reports what a page
+        holding a `Grid` asks of its model over one fade, which decides whether the arriving page must
+        come from a picture too.
     - `TagPicker` hover, press and selection (`spring.micro`).
     - Popup elevation: the item's text names a cross-fade of two cached nine-slice shadows (`W4.4`), which was closed
       unbuilt (to confirm what replaces it).
