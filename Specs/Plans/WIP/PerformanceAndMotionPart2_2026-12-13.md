@@ -2643,6 +2643,48 @@ source file do not run at the same time.
   extent, changes what such a child shows today); grow the repaint extent of a control to what it draws (no
   change of picture, needs each control's natural size); or clip such a control to its bounds and reach.
 
+### An audit of this branch (21 December 2026)
+
+An audit of the branch against `main`, made outside this plan's work on 21 December 2026, lists eight findings and
+four simplifications. The developer decided the same day ("Yes, verify and fix"): each finding is verified
+against the code first, and those that hold are corrected in part 2, each with its test. The audit's line
+numbers are of an earlier commit of the branch. Rewriting the branch's history is NOT part of that decision.
+
+- [ ] Measurement files: the branch adds 127 files under `Measurements/PerformanceAndMotionPart2_2026-12-13/`
+  (700,829 lines; one receipt of 692,108 lines, about 9.6 MB). Counted by the conductor: true. `main` already
+  tracks 12,576 measurement files, one of 12.4 MB and one receipt of 9.6 MB among them: keeping evidence in the
+  repository is its practice. The audit asks to move the raw files out and to rewrite the branch's history: the
+  developer's to decide, not started.
+- [x] The `Grid` rows glide starts a second change from a stale record: the fault the independent review found
+  (under `W5.5`), corrected on this branch (`4aed6303a`). To verify: that the correction covers the audit's three
+  cases (a change during a glide, a change after its landing, a landing that leaves the record).
+- [ ] Application code inside a repaint request, then a control used with no lifetime check. The `Tree` reorder
+  glide's part is corrected (`45f6e81e3`). To verify: the `Tree`'s hover fills (`MoveHoverFill`,
+  `LandHoverFills`), the `TabControl` reorder glide (`LandReorderGlide`, `CancelTabReorderDrag`,
+  `TickReorderGlide`, `Tick`), the `TagPicker` frame (`LandFrameMotion`, `OnHidden`) and the menu content's
+  `OnEnabledChanged`.
+- [ ] Unbalanced pairs and `catch (...)`: a texture mapped with no scope guard in the compositor layers' record
+  for tests (seen by the conductor: it holds; test-only code); `catch (...)` in the failed row text and twice in
+  the layers file; clips pushed with no scope guard in `Tree::Paint` and the menu content's paint; the page
+  transition's paint at the host's scale restored with no scope guard. To verify.
+- [ ] A row run's count taken unclamped from the model (`Tree::Paint` and the accessibility provider), and a
+  `Tree` model that gives prepared accessibility rows together with row availability (the two readings of the
+  rows differ). To verify.
+- [ ] Motion blocks kept while their rows are scrolled out of view (`Tree`, `ComboBox`); an `Expander` hidden
+  half way through a collapse keeps its content visible; the walk for a hidden window's pictures misses a
+  collapsing `Expander`'s content; a panel's pending pictures kept across a device change. To verify.
+- [ ] The frame verifier's paints change live state in `Tree::Paint` and `ComboBox::PaintOverlay` (motion
+  fields, row state, row wants, frame requests). To verify.
+- [ ] Small things: accent rectangles inverted at tiny bounds (`TextField`, `ComboBox`); a byte count computed
+  before its size check in the page transition's snapshot; the menu slider's thumb at its first move. To verify.
+- [ ] The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows
+  glide for the `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the
+  Windows includes of the public headers): to assess after the faults; none started. The shared rows glide is
+  the "not factored" point already open under `W5.5`.
+- Two read-only verifiers have the findings since 21 December 2026; no correction is written before their
+  verdicts. The corrections that touch the control files come before the reduced-motion policy's slices 3 to 6,
+  which edit the same files.
+
 ## B — Compositor
 
 - [ ] **W5.9 Compositor layers (rest).**
