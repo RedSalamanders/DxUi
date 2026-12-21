@@ -464,8 +464,9 @@ source file do not run at the same time.
         - [ ] Noted: this highlight lands at once in High Contrast (two system colours, no colour in
           between), where the `Tree`'s and the `Grid`'s row hover fade: one more difference for the
           High Contrast decision of `W5.14`.
-      - [ ] The `TagPicker` frame: a first worker wrote it on 21 December 2026 and stopped at its budget,
-        with the motion committed on its own branch and NOT on this one: one hover progress of the
+      - [x] The `TagPicker` frame: on this branch since 21 December 2026, in five commits by five workers
+        (`3a44ac272` to `d8b774ac0`), after the `ColorSwatch` correction its last test needed (`718c2b211`).
+        A first worker wrote it and stopped at its budget: one hover progress of the
         picker's own for the pointer over a tag, the padding or the inner box (a hover that leaves the
         picker is decided at its next tick, so that a move onto the inner box starts nothing; a hover
         change of the inner box alone is noticed at the picker's next paint, one frame late), and the
@@ -505,8 +506,7 @@ source file do not run at the same time.
           `Button` or a `TextField` in place of the picker, passes with a swatch of 40 DIP and passes
           with no swatch (the removed child's picture alone repaints as it must). `main` has the
           same line. Corrected on this branch the same day (`718c2b211`; the entry and the measure of
-          the other controls are under "Checks owed across items"). The landing case stays as
-          written: it must pass in the frame verifier once the picker's commits are on this branch.
+          the other controls are under "Checks owed across items"). The landing case kept its scene.
         - [x] A fourth worker (runs and figures only, no library change) took what was missing, the same
           day, as one more commit on its own branch (its logs read by the conductor for the failing
           line; the rest by its report): the code is formatted; the pixels at rest are equal to the
@@ -541,27 +541,33 @@ source file do not run at the same time.
             The cases now assert that, under names that say it.
           - Debug and Release: rest, half way, tag to box and frames pass; the catalog passes (84
             rows, 240 runs, 0 failed); `NewControls` and `ComboBox` pass in Debug.
-        - [ ] The last landing case (the removal from a `StackPanel`) also fails its own assertion in
-          Release: 32 ticks against at most 2. The conductor's reading, as for the page case: the
-          panel's own glide. The fifth worker takes it, with the `ColorSwatch` guard applied on its
-          side only to pass the frame verifier.
+        - [x] The last landing case (the removal from a `StackPanel`) also failed its own assertion in
+          Release: 32 ticks against at most 2. Measured by the fifth worker: the 32 ticks are the
+          panel's own glide (32 with no pointer move, 32 with a hover pending on the picker); the
+          removed picker and its box are held by the schedule in 0 of 120 frames and start nothing;
+          the picture the panel paints of the removed picker asks nothing. The case now compares
+          with that baseline. No library change. With the `ColorSwatch` guard the whole landings
+          test passes in Debug and Release.
         - Found by the first worker, read in the code by the conductor: the frame has no open look (the
           fill and border of the Edit variant do not depend on the open state), so nothing moves at an
           open or a close.
-        - [ ] Found by the first worker, not checked: the editable inner `ComboBox` allocates at each
-          repaint, on the base too (the catalog rows of the picker use a selection-only box for that
-          reason). The second worker counts it; to correct with the `ComboBox`.
+        - [x] Found by the first worker: the editable inner `ComboBox` allocates at each repaint, on the
+          base too. Counted by the fourth worker (above): Debug only, an iterator proxy; nothing to
+          correct in the library.
+        - [ ] Open: the catalog rows of the picker still use a selection-only box for that reason; to
+          mark as the `Grid`'s rows are and to run with the editable box an application has.
         - [ ] To put to the developer: the row "hover, press and selection" of the picker names looks
           that do not exist. A tag has one look and its remove mark none; the design system names no
           state of a tag. Each would need a state (the tag under the pointer, the pressed tag, a
           selected tag), its colours and a hit test. To design, or to close the row as it stands.
-        Until the motion is on this branch the frame still snaps and shows no wrong in-between picture, since
-        its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
-        about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
-        the inner box's shown look through `ComboBoxMotionAccess::ShownFieldStyle` (internal). Its paint is
-        in `src/Controls/DxUi.Controls.cpp`, which the tooltip fade and then the `ScrollPanel` hold. The
-        comment at the `TagPicker` rows of the catalog says its frame "moves with the ComboBox": not true
-        yet, to correct with it.
+        - [ ] Not done: the conductor's own build and runs (the next round); the sanitizer; the frozen
+          pictures in the gallery; the window host; the suite `NativeTextInput`, which takes the focus
+          (the picker's inner box is an editable field).
+        Checked by the conductor: the first commit's diff and the second's corrections, read; the picker
+        fault and its correction; the failing lines and the figures in the kept logs; the quick checks
+        on the merged tip. The first commit replaced the unused `ComboBoxMotionAccess::ShownFieldStyle`
+        by `ComboBoxMotionAccess::Focus` (the frame reads the inner box's focus progress and nothing
+        else of it) and corrected the catalog's comment that said the frame "moves with the ComboBox".
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
