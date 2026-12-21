@@ -438,8 +438,14 @@ source file do not run at the same time.
           highlight at once, by name. Checked by the conductor: the library change, read; the figures
           in the kept logs (for Mica and MicaAlt the worker's report gave an earlier build's); the
           quick checks on the merged tip.
-        - [ ] Not done: Release and the sanitizer, which the worker did not run (its budget); the
-          conductor's own build and runs (the next round); the frozen pictures in the gallery.
+        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+          `ComboBox`, `NewControls`, `Animation`, `Accessibility`, `Control` and `Embedded` pass in Debug
+          and, for the first time for this change, in Release. Same figures in both: a change's paint
+          77,559 pixels in one rectangle; 15 frames at 60 Hz of at most 77,559 pixels; a second fade
+          creates no Direct2D resource; Down held over 20 rows, at most 4 rows fading, 52 frames, 20
+          of them whole; under the three blurred materials no fade and no frame asked.
+        - [ ] Not done: the sanitizer, which the worker did not run (its budget); the frozen pictures
+          in the gallery.
         - [ ] Open: a change that lands (reduced motion, High Contrast, a blurred material) repaints
           the whole view, as before this work, where a change that fades repaints the popup alone. The
           worker's narrower repaint for a landing made
@@ -895,7 +901,13 @@ source file do not run at the same time.
           existing assertion changed: the catalog expects no start in High Contrast for the two new
           rows, as for the `Tree`'s. Checked by the conductor: the capture and the compare, read whole;
           the figures in the kept logs; the quick checks on the merged tip.
-        - [ ] Not done: the conductor's own build and runs (the next round); the suites whole with the
+        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+          `Grid`, `Accessibility`, `Animation`, `Control` and `Embedded` pass in Debug and Release. A
+          change asks 2 cells and 41 ids; 15 fade frames after it; under a held arrow key at most 4
+          rows' looks move at once, with 0 allocations in the frames in Release (984 in Debug, the
+          iterator proxies); at a change in Release: select all 3 allocations, Shift+Down to 100,000
+          rows 1 (of 800,047 bytes), Ctrl+click 0, none of them the fade's.
+        - [ ] Not done: the suites whole with the
           sanitizer; the final UI Automation test was never seen failing on the base (an earlier
           version of it was); the allocations at a change before this work (the "before" run stopped
           at its first new test); the frozen pictures in the gallery.
@@ -936,7 +948,11 @@ source file do not run at the same time.
           `Grid` and `Embedded` in Release. Checked by the conductor: the change, read; the kept logs
           (56 state and reset pairs, 8 with calls before, none after); the quick checks on the merged
           tip.
-        - [ ] Not done: the conductor's own build and runs (the next round); the same states on the
+        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+          `Tree`, `Grid` and `Embedded` pass in Debug and Release, the two new tests among them (a
+          `Tree`, then a `Grid`, asks its model nothing at a detach, a destroyed host, a root replaced
+          or `ResetInteractionState`).
+        - [ ] Not done: the same states on the
           window host; states the tests do not reach: a row drag in progress (the `Tree`'s reorder, a
           `Grid` column drag or resize), a touch pan in progress.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
@@ -988,7 +1004,14 @@ source file do not run at the same time.
           today.
         - [ ] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity
           during the fade.
-        - [ ] Not done: the conductor's own build and runs (the next round); the sanitizer beyond the
+        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+          `NewControls`, `Control`, `Animation`, `Accessibility`, `Rendering` and `Embedded` pass in
+          Debug and Release; the catalog passes in both (80 rows, 232 runs, 0 failed; on the window
+          host 0 failed). A page change to a `Grid` page of 1280 x 720: the picture 3,522,560 bytes at
+          100% and 10,787,840 at 175%; over the fade the `Grid` is asked 1,536 cells in Release (3,648
+          in Debug, the verifier's reference paints) against 96 under reduced motion: the figure of
+          the decision to put to the developer above.
+        - [ ] Not done: the sanitizer beyond the
           catalog; ClearType on a window host (the embedded host draws grayscale; the arriving
           page's text is grayscale inside the layer and returns at the landing, as the `PageHost`'s);
           the time of the frame that makes the picture; a destroy under a fade beyond the detach; an
