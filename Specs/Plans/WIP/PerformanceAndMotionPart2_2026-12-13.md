@@ -2013,6 +2013,14 @@ source file do not run at the same time.
   watchdog once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
   `TestRichTextNativeFileDropInsertion` failed once there too (its child process outlived its wait) and passed
   alone. Neither is in code that worker changed. To run again on a quiet machine in the proof round.
+- [ ] Three more tests failed once each in workers' runs of 21 December 2026 under the same load, then passed
+  alone and in a second whole run: `TestFramePacingIdleArmsNothing` (suite `WindowHost`, Debug: 1 pacer wake with
+  nothing armed, the gate is 0), `TestVideoMemoryRestorePresentsAWholeFrame` (suite `WindowHost`, Release: "the
+  frame presented at the restore is whole and equals the image before the minimize"), and the first
+  failure-policy child of the suite `Foundation` (`allocation-0`, which uses no control, left a hang dump after
+  about 30 s where it takes about 0.3 s). None is in code those workers changed. To run again on a quiet machine
+  in the proof round; the pacer wake is the one to look at first if it fails again, since its gate is an exact
+  count.
 - [ ] The tooling test "public v2 boundary runner binds and canonicalizes Default"
   (`Tools/tests/Test-PerformanceProfiling.ps1`, a fixture with a stand-in runner) failed once, in the tooling
   run of the same round (167 of 168), while two workers were building. It passed in the four rounds before on
