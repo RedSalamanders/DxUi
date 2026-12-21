@@ -1148,11 +1148,15 @@ source file do not run at the same time.
               Debug, `WindowHost` in Release; the page transition and motion catalog groups in both.
             - [x] Found by the conductor in the code: the walk's list allocates inside functions
               that do not throw, with no fatal path at the site. Corrected by the conductor the
-              same day, as the window host does elsewhere (`Failure::FailAllocation`). Not built
-              yet.
-            - [ ] Not done: the conductor's own build and runs (the next round); a hardware adapter
-              and the composition swap chain for the new tests; the whole suites under the
-              sanitizer.
+              same day, as the window host does elsewhere (`Failure::FailAllocation`).
+            - [x] The conductor's own build and runs (`73a0d0a11`, 21 December 2026, the RTX 5080): the
+              suites `WindowHost`, `NewControls`, `Control`, `Animation`, `Tree`, `Rendering`, `Grid`
+              and `Embedded` pass in Debug; the same and `Accessibility` pass in Release. The twelve
+              picture cases print the worker's figures in both (748,800, 864,000, 78,496 and 447,552
+              bytes held before, 0 after the release, 0 after 600 ms unseen). `Accessibility` stopped
+              in Debug at a timing test (under "Checks owed across items").
+            - [ ] Not done: a hardware adapter and the composition swap chain for the new tests; the
+              whole suites under the sanitizer.
             - [ ] Open: a window hidden only through an ancestor gets no message and keeps its
               pictures until it is shown.
           - [ ] To put to the developer: the wider way, not taken: the native host calling `OnHidden`
@@ -1282,12 +1286,21 @@ source file do not run at the same time.
             taken by the worker to be the hover exit's; not shown without a glide).
           - With it: the repaint now comes last in a glide frame and in a landing, since on an embedded
             host it can run application code; the conductor added the check that the `Grid` is still
-            current after it (`7ccf9d07f`, not built yet). A hidden `Grid` now releases the glide's
+            current after it (`7ccf9d07f`, built in the next round). A hidden `Grid` now releases the glide's
             block (0 bytes held after a hide, asserted; the next whole paint makes it again).
           - The conductor was wrong on one point when it sent this back: the hover fade's frames are
             NOT declared for a `Grid` (the entry "`Grid::InvalidateHoverRows` gives the same
             declaration" under `W10.3`, with what this adds to it).
-        - [ ] Not done: the conductor's own build and runs (the next round); "nothing changes with the
+        - [x] The conductor's own build and runs of the glide as first built (`73a0d0a11`, 21 December
+          2026, the RTX 5080): the suites `Grid`, `Animation`, `Rendering`, `Control`, `NewControls`,
+          `Tree` and `Embedded` pass in Debug; the same and `Accessibility` pass in Release. Read in the
+          logs: region frames equal whole frames over 42 frames (39 of the glide) at 96 and at 120 DPI
+          in both; 39 glide frames make 0 allocations in Release (1,014 in Debug, 26 a frame, as a
+          hover frame at rest); 3,900 cells and 975 ids over the 39 frames, 0 frames with the setter
+          off; the block holds 6,400 bytes; `sizeof(Grid)` is 1,416 bytes in Release, 1,608 in Debug.
+          The catalog: 84 rows, 240 runs, 0 failed.
+        - [ ] Not done: the conductor's runs of the declared repaints and of its own check (`597139c7a`,
+          `7ccf9d07f`: the next round); "nothing changes with the
           setter off" against a build of the base (shown inside one build and by reading); a `Grid` with
           groups; a scroll by the user (the same path as a scroll by the application, by reading); the
           window host; a gallery tile half way through a glide; a look on screen at rows that cross
@@ -2591,22 +2604,49 @@ source file do not run at the same time.
     - [x] M2: a commit that fails confirms nothing: every layer leaves (one never shown at once, a shown one through
       the protocol), a device loss goes to the host's loss handling at the next frame, another failure is retried at
       most 8 frames in a row.
-    - [ ] M3: at the start of a page transition the card is shown twice, in different places, for about three
-      presented frames.
-    - [ ] M4: the owner's own render effects are not refused.
+    - [x] M3: at the start of a page transition the card is shown twice, in different places, for about three
+      presented frames. Corrected (below): the transition is held at its start until the layer is gone.
+    - [x] M4: the owner's own render effects are not refused. Corrected (below): refused.
     - [ ] M5: the next-frame rule relies on an order of commit and
-      present (`CommitLayers` (`src/Controls/DxUi.CompositionLayers.cpp:387`)) that DirectComposition does not
+      present (`CommitLayers` (`src/Controls/DxUi.CompositionLayers.cpp:390`)) that DirectComposition does not
       document; verify it at screen level.
-    - [ ] L1: a committed layer that meets a backdrop pane or popup material publishes the Solid fill above the blur.
-    - [ ] L2: a `W5.5` layout glide is ignored (suspected).
+    - [x] L1: a committed layer that meets a backdrop pane or popup material publishes the Solid fill above the blur.
+      Corrected (below): the refused paint is never published.
+    - [x] L2: a `W5.5` layout glide is ignored (suspected). Read by the worker: it cannot happen today (below).
     - [ ] L3: layer bytes are miscounted.
     - [ ] L4: the layers object outlives its last layer.
     - [ ] L5: test switches are compiled into the product.
     - [ ] L6: some tests test only test-only code or can pass on wrong code.
-    - A worker has M3, M4, L1 and L2 since 21 December 2026, each with a test that shows the fault before its
-      correction, and the tests of L6 that those points need. M4 is built as a refusal (the owner's own effects
-      carried on the visual are slice 2). M5 waits for a run at screen level, which needs the developer's
-      agreement. L3, L4, L5 and the rest of L6 follow in the same files, after it.
+    - [x] M3, M4, L1 and L2, by a worker on 21 December 2026, on this branch the same day (`da7e8c482`), each
+      with a test that fails on the base (logs kept by the worker, read by the conductor):
+      - M3: while a layer is left under a `PageHost`'s pages its transition is held at its start, where its
+        picture is the one the layer shows; the time held is taken off the transition's clock, so it then
+        runs its whole length. A layer sent back by a page transition is not painted again. Before: 1 frame
+        showed the card twice with the outgoing page from its picture and 1 with it painted live; after: 0
+        and 0. The review's "about three presented frames" was 1 stepped frame in the test. The cost, by
+        reading and not measured per present: the transition starts about 2 presented frames later when a
+        layer is under its pages. A hook in `PageHost::Tick`; nothing for a `PageHost` with no layer.
+      - M4: a control with a render transform, an opacity below 1 or a clip of its own is refused, and a
+        promoted one leaves (a new refusal reason, `OwnerEffects`). Before: the layer stayed for each of
+        scale, rotation, opacity, clip and render offset, and the composed picture at rest was beyond the
+        bound for scale and rotation. After: refused, and the picture at rest is within the bound.
+      - L1: a refused material paint is never published; the visual keeps the picture it showed until it
+        goes. Before: 2 frames published it in each of the two cases; after: 0. The existing test asked for
+        "shows the subtree now" in these two cases; it now asks for the unchanged picture there.
+      - L2: a layer's owner is a child of a `PopupLayer`, which has no layout transition; a gliding ancestor
+        of the `PopupLayer` is read as any ancestor's translation. Nothing changed but a comment.
+      - The mirror under the device-scale state, which the review suspected: a new test passes on the base
+        (0 bad frames at 120 and 144 DPI). Kept as it is.
+      - [ ] Open: in the one frame where a layer leaves after its owner took a scale, 1 opaque pixel was 49
+        levels off the scene with no layer (printed by the test in the worker's run of the whole suite); the
+        test prints that frame and does not assert on it. To bound, or to leave without the mirror.
+      - [ ] Open: a layer under an open Direct2D layer is no longer mirrored either, with no test: the
+        worker found no way for a committed layer to meet one today. To keep or to take out.
+      - The worker ran the four tests and the whole suite `WindowHost` in Debug: pass. The conductor's quick
+        checks pass on the commit.
+      - [ ] Not done: `WindowHost` in Release (the next round); the layer tests under the sanitizer.
+    - M5 waits for a run at screen level, which needs the developer's agreement. L3, L4, L5 and the rest of L6
+      follow in the same files.
 
     Then the slices of the design, in order, each in composition mode only, adding no thread, timer or swap chain:
     - [ ] Slice 2: offset, opacity and clip; commit-only frames at the paced compositor time; promotion and demotion.
