@@ -144,7 +144,12 @@ public:
             const auto pageTop = PageTop(_pages.size() - 1u);
             if (spanOpen && wasWide != band.wide)
             {
-                columnStart = _spans.back().bounds.bottom - pageTop + (std::max)(6.f, band.top - _spans.back().bottom);
+                // The new region starts below every column of the page, at its first column.
+                float lowest{};
+                for (const auto& span : SpansAt(_pages.size() - 1u))
+                    lowest = (std::max)(lowest, span.bounds.bottom);
+                columnStart = lowest - pageTop + (std::max)(6.f, band.top - _spans.back().bottom);
+                column      = 0u;
                 spanOpen    = false;
             }
             wasWide              = band.wide;
@@ -348,7 +353,8 @@ private:
     struct Header
     {
         wil::com_ptr<IDWriteFactory> factory;
-        std::wstring caption, family;
+        std::wstring caption = std::wstring(0u, L' ');
+        std::wstring family  = std::wstring(0u, L' ');
         wil::com_ptr<IDWriteTextLayout> title;
         std::array<wil::com_ptr<IDWriteTextLayout>, 10u> digits;
         std::array<float, 10u> advances{};

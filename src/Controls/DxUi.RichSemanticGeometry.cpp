@@ -1273,7 +1273,9 @@ struct PreparedSemanticGeometry::State
             else if (box->height > 0.f)
                 bands.push_back({box->y, box->y + box->height, wide, false});
         }
-        const auto elements = document->Elements();
+        std::ranges::sort(bands, {}, &PaperBand::top);
+        const auto lineBands = bands.size();
+        const auto elements  = document->Elements();
         for (std::size_t index = 0u; index < elements.size(); ++index)
         {
             if (! bounds[index])
@@ -1287,8 +1289,12 @@ struct PreparedSemanticGeometry::State
                 // page span even when the first body line begins a column.
                 const auto pad  = std::min(calloutVerticalPaddingDip + .25f, frame.bottom - frame.top);
                 const bool wide = element.display.first < wideDisplay;
+                // The width can change inside the callout: its end keeps the width of the line above it.
+                const auto lines   = std::span(bands).first(lineBands);
+                const auto below   = std::ranges::lower_bound(lines, frame.bottom - pad, {}, &PaperBand::top);
+                const bool wideEnd = below == lines.begin() ? wide : std::prev(below)->wide;
                 bands.push_back({frame.top, frame.top + pad, wide, false});
-                bands.push_back({frame.bottom - pad, frame.bottom, wide, false});
+                bands.push_back({frame.bottom - pad, frame.bottom, wideEnd, false});
                 continue;
             }
             if (element.role != SemanticRole::Row && element.role != SemanticRole::Diagram && element.role != SemanticRole::Image &&
@@ -3966,7 +3972,7 @@ LayoutAdvance PreparedSemanticGeometry::Advance(LayoutWorkBudget budget)
                     else
                     {
                         frame.left -= std::min(6.0f, std::max(0.0f, frame.left));
-                        frame.right += std::min(6.0f, std::max(0.0f, work.state->options.widthDip - frame.right));
+                        frame.right += std::min(6.0f, std::max(0.0f, work.state->WidthFor(element.display.first) - frame.right));
                     }
                 }
                 if (parent != MarkdownNoNode && work.state->bounds[index])
@@ -4171,7 +4177,7 @@ std::optional<PreparedPaperPages> PreparedSemanticGeometry::PaperPages() const n
 }
 void PreparedSemanticGeometry::DrawPageOutlines(ID2D1RenderTarget& target, ID2D1Brush* border, D2D1_POINT_2F origin, float top, float bottom) const noexcept
 {
-    if (! border || ! Paged())
+    if (! border || ! Paged() || ! std::isfinite(top) || ! std::isfinite(bottom) || top > bottom)
         return;
     const auto& paper = *_state->paper;
     const auto last   = paper.PageAt(bottom);

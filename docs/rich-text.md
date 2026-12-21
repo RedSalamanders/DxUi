@@ -1850,6 +1850,9 @@ before drawing. A tall equation expands its line. Callers may synchronize two
 editor projections with `TryGetScrollAnchor` and `TryApplyScrollAnchor` using
 the same source revision.
 
+Content before `PaperLayout::wideUntil` uses the full page width, and what follows reads down the columns. Put
+`wideUntil` between two blocks. A callout panel that contains it closes at the width of its last content.
+
 For local SVG bytes, `RichImage::DecodeSvg` obtains dimensions from the root size
 or viewBox and uses the same restricted parser as `CreateSvg`. Spaces around a
 root length are ignored. A length it cannot use, one too large for a float in pixels

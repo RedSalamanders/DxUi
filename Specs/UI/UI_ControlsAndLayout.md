@@ -3192,6 +3192,10 @@ Draw and print replay use the same physical placement. The viewport scales the p
 without changing line breaks. Proportional manuscript leading lets an inline object affect its own
 line. Justification applies to wrapped column prose when enabled. An explicit reference section
 range and generated bibliography paragraphs stay leading-aligned.
+Content before `wideUntil` uses the full printable width; what follows reads down each column. A paragraph or
+code block that begins before `wideUntil` keeps the full width to its end. A callout panel that contains
+`wideUntil` closes at the width of its last content. A full-width region that follows columns starts at
+the left margin, below the lowest column. A quote's frame passes its content by 6 DIP on both sides at either width.
 
 The paper heading may supply a citation style and a key-sorted table of reference records.
 `TrySetAppearance` refuses with `InvalidSource`, and changes nothing, an unknown citation style, a table that is not
