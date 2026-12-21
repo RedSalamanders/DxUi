@@ -1,5 +1,5 @@
 {
-  "description": "Hits of Tools/MotionCore.psm1 that are allowed today (see Tools/tests/Test-MotionCore.ps1). Each entry names file, symbol, identifier, kind (E call of EvaluateEasing, T transition field) and a reason: \"later slice: ...\", \"kept public member: ...\" or \"not a transition: ...\". An entry that matches no hit is stale: remove it. Never add an entry for a control that already moves under the motion core.",
+  "description": "Hits of Tools/MotionCore.psm1 that are allowed today (see Tools/tests/Test-MotionCore.ps1). Each entry names file, symbol, identifier, kind (E call of EvaluateEasing, T transition field, R access of reducedMotion outside the motion policy) and a reason: for E and T \"later slice: ...\", \"kept public member: ...\" or \"not a transition: ...\"; for R \"write: ...\" where the function only writes the member, otherwise \"routed through the policy in a later change of W5.14\". An entry that matches no hit is stale: remove it. Never add an entry for a control that already moves under the motion core.",
   "entries": [
     {
       "file": "src/Controls/DxUi.Controls.cpp",
@@ -231,6 +231,307 @@
       "identifier": "_sharedTransitionColorCount",
       "kind": "T",
       "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
+    },
+    {
+      "file": "src/Controls/DxUi.Accessibility.cpp",
+      "symbol": "AccessibilityProvider::ExecuteExpandOnWindowThread",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.ComboBox.cpp",
+      "symbol": "ComboBox::PaintOverlay",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.ComboBox.cpp",
+      "symbol": "ComboBox::Tick",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Controls.cpp",
+      "symbol": "ProgressBar::DebugGetIndeterminateSegmentRect",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Controls.cpp",
+      "symbol": "ThroughputGraph::GetDebugState",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "write: fills the debug state's own field of that name from a member; it reads no theme"
+    },
+    {
+      "file": "src/Controls/DxUi.Controls.cpp",
+      "symbol": "ThroughputGraph::Paint",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Controls.cpp",
+      "symbol": "ScrollMotionPolicy",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "SelectionLooksLand",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::DebugGetScrollbarVisualState",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::PlaceholderOpacity",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::Paint",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::AdvanceRowAvailability",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::StateMotion",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::Tick",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::ResolveSortGlyphVisualState",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::OnMouseWheel",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::ContinueScrollPan",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid::FinishScrollPan",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Menu.cpp",
+      "symbol": "MenuPopupSliderForTest::SetReducedMotion",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "write: a test seam sets the theme of the popup host"
+    },
+    {
+      "file": "src/Controls/DxUi.PageTransition.cpp",
+      "symbol": "ResolvePageTransitionMode",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.PanelLayoutGlide.cpp",
+      "symbol": "GlidePolicy",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.RichTextEditor.cpp",
+      "symbol": "RichTextEditor::InvokeSemanticCodeCopy",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.RichTextEditor.cpp",
+      "symbol": "RichTextEditor::Tick",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.RichTextEditor.cpp",
+      "symbol": "RichTextEditor::OnMouseWheel",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Scrollbar.cpp",
+      "symbol": "ResolveScrollbarVisuals",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.ScrollMotion.cpp",
+      "symbol": "ScrollFeelAccess::AdvanceScrollPanel",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Theme.cpp",
+      "symbol": "MakeDefaultThemePalette",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "write: the system setting (SPI_GETCLIENTAREAANIMATION) turns reduction on in the default theme"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "TreeSelectionLooksLand",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::RequestExpandedState",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::DebugGetScrollbarVisualState",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::Paint",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::StateMotion",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::AdvanceRowAvailability",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::Tick",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::OnMouseDown",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::OnMouseDoubleClick",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::OnMouseWheel",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::ContinueScrollPan",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::FinishScrollPan",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::OnKeyDown",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.Tree.cpp",
+      "symbol": "Tree::MakeCollapseGhost",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.WindowHost.cpp",
+      "symbol": "ControlHost::SetTheme",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
+    },
+    {
+      "file": "src/Controls/DxUi.WindowHost.cpp",
+      "symbol": "ControlHost::CaretBlinks",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "reason": "routed through the policy in a later change of W5.14"
     }
   ]
 }

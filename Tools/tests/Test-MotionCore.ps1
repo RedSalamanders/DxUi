@@ -1,7 +1,8 @@
 <# .SYNOPSIS Proves the motion-core scan (Tools/MotionCore.psm1; performance and motion plan W5.4, gate "0 transition fields or EvaluateEasing
 calls outside the motion core"): outside the core files, src and include hold no call of EvaluateEasing and no transition field
 (a duration constant, a transition member, a duration setter or an animation-progress getter) except what Tools/MotionCoreAllowList.json
-names with a reason; an allow-list entry that matches nothing is stale, so the list can only shrink. #>
+names with a reason; an allow-list entry that matches nothing is stale, so the list can only shrink. The same rule for W5.14, gate
+"0 direct reads outside the policy": a member access of reducedMotion outside the motion policy's own files is a hit of kind R. #>
 [CmdletBinding()] param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,9 @@ function Entry([string] $File, [string] $Symbol, [string] $Identifier, [string] 
     [pscustomobject]@{ file = $File; symbol = $Symbol; identifier = $Identifier; kind = $Kind; reason = $Reason }
 }
 function Findings([object[]] $Hits, [object[]] $AllowList) { , @(Get-MotionCoreFindings -Hits $Hits -AllowList $AllowList) }
+
+function ReducedMotionHits([string] $Text, [string] $Path = 'src/Controls/Probe.cpp') { , @(Find-ReducedMotionHitsInText $Path $Text) }
+$routed = 'routed through the policy in a later change of W5.14'
 
 $easingCall = @'
 void Widget::Tick(uint64_t nowMs)
@@ -220,6 +224,106 @@ Invoke-TestCase 'the repository holds no call of EvaluateEasing and no transitio
     Assert-True (Test-Path -LiteralPath $allowPath) 'the allow list exists'
     $findings = Get-MotionCoreFindings -Hits @(Find-MotionCoreHits -Root $root) -AllowList @(Read-MotionCoreAllowList -Path $allowPath) -Root $root
     Assert-Equal 0 @($findings).Count ("`n" + (@($findings) -join "`n"))
+}
+
+Invoke-TestCase 'a read of reducedMotion is found with its file and function, however it is written' {
+    $hits = ReducedMotionHits "void Widget::Tick(ControlHost& host)`n{`n    if (host.GetTheme().reducedMotion)`n        return;`n}`n"
+    Assert-Equal 1 $hits.Count 'one hit'
+    Assert-Equal 'src/Controls/Probe.cpp|Widget::Tick|reducedMotion|R|False|1' ('{0}|{1}|{2}|{3}|{4}|{5}' -f $hits[0].Path, $hits[0].Symbol, $hits[0].Identifier, $hits[0].Kind, $hits[0].Write, $hits[0].Count) 'the hit'
+    foreach ($read in @(
+            'if (theme->reducedMotion)',
+            'if (_palette.reducedMotion == other)',
+            'if (_palette . reducedMotion != other)',
+            "return theme.`r`n    reducedMotion;",
+            'MotionPolicy{host.GetTheme().reducedMotion}',
+            'theme.reducedMotion |= other;')) {
+        $hits = ReducedMotionHits $read
+        Assert-Equal 1 $hits.Count "one hit for: $read"
+        Assert-True (-not $hits[0].Write) "a read: $read"
+    }
+}
+
+Invoke-TestCase 'comments, strings, declarations, parameters and other names are no reads of reducedMotion' {
+    foreach ($clean in @(
+            '// theme.reducedMotion selects Remove',
+            "/* a`n   theme->reducedMotion b */",
+            'Debug::Log(L"theme.reducedMotion");',
+            'const char* text = R"x(theme.reducedMotion)x";',
+            'bool reducedMotion = false;',
+            'void SetReducedMotion(bool reducedMotion) noexcept;',
+            'const bool reducedMotionChanged = false;',
+            'theme.reducedMotionForm = MotionMode::Reduce;',
+            'state._reducedMotion = true;')) {
+        Assert-Equal 0 (ReducedMotionHits $clean).Count "no hit for: $clean"
+    }
+}
+
+Invoke-TestCase 'a write of reducedMotion is a hit marked as a write, and a function that also reads it is a read' {
+    foreach ($write in 'theme.reducedMotion = reduced;', "theme->reducedMotion`n    = reduced;", 'const Options options{.reducedMotion = true};') {
+        $hits = ReducedMotionHits $write
+        Assert-Equal 1 $hits.Count "one hit for: $write"
+        Assert-True $hits[0].Write "a write: $write"
+    }
+    $mixed = ReducedMotionHits "void Widget::Set(bool value)`n{`n    theme.reducedMotion = value;`n    Use(theme.reducedMotion);`n}`n"
+    Assert-Equal 1 $mixed.Count 'one function is one hit'
+    Assert-True (-not $mixed[0].Write) 'and a read, so a reason "write" cannot hide it'
+    Assert-Equal 2 $mixed[0].Count 'with both places counted'
+}
+
+Invoke-TestCase 'the hits of reducedMotion are told apart by function, not by class' {
+    $hits = ReducedMotionHits "bool Widget::Tick()`n{`n    return theme.reducedMotion;`n}`n`nvoid Widget::Paint()`n{`n    Use(theme.reducedMotion);`n}`n"
+    Assert-Equal 'Widget::Tick,Widget::Paint' (@($hits | ForEach-Object Symbol) -join ',') 'a new read in another function of a listed class is a new hit'
+}
+
+Invoke-FixtureCase 'reducedMotion is free in the policy files and scanned in every other file, the motion core included' {
+    param($fixture)
+    $text = "bool Probe(const ThemePalette& theme)`n{`n    return theme.reducedMotion;`n}`n"
+    $policy = @((Get-MotionPolicyFiles).Keys)
+    Assert-Equal 'include/DxUi/FrameRuntime.h,src/Controls/DxUi.MotionPolicy.h,src/Foundation/FrameRuntime.cpp' (@($policy | Sort-Object) -join ',') 'the policy files'
+    foreach ($file in $policy) {
+        $path = Join-Path $fixture $file
+        New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($path)) | Out-Null
+        [IO.File]::WriteAllText($path, $text)
+    }
+    Assert-Equal 0 @(Find-MotionCoreHits -Root $fixture).Count 'a read in a policy file is no hit'
+    foreach ($file in 'src/Controls/DxUi.ScrollMotion.cpp', 'src/Controls/DxUi.Other.cpp') {
+        [IO.File]::WriteAllText((Join-Path $fixture $file), $text)
+    }
+    $hits = @(Find-MotionCoreHits -Root $fixture)
+    Assert-Equal 'src/Controls/DxUi.Other.cpp|Probe|R,src/Controls/DxUi.ScrollMotion.cpp|Probe|R' (@($hits | ForEach-Object { '{0}|{1}|{2}' -f $_.Path, $_.Symbol, $_.Kind }) -join ',') 'a motion core file is scanned as any other'
+}
+
+Invoke-TestCase 'a read of reducedMotion needs an entry with a reason that fits it, and an entry without its hit is stale' {
+    $read = ReducedMotionHits "void Widget::Tick()`n{`n    Use(theme.reducedMotion);`n}`n"
+    $write = ReducedMotionHits "void Widget::Tick()`n{`n    theme.reducedMotion = true;`n}`n"
+    $file = 'src/Controls/Probe.cpp'
+    Assert-Equal 0 (Findings $read @((Entry $file 'Widget::Tick' 'reducedMotion' 'R' $routed))).Count 'an allowed read passes'
+    Assert-Equal 0 (Findings $write @((Entry $file 'Widget::Tick' 'reducedMotion' 'R' 'write: a test seam'))).Count 'an allowed write passes'
+    $unlisted = Findings $read @()
+    Assert-True ($unlisted.Count -eq 1 -and $unlisted[0] -like '*Widget::Tick*reducedMotion*outside the motion policy and not on the allow list*') "an unlisted read fails: $unlisted"
+    foreach ($case in @(@($read, 'write: a test seam'), @($write, $routed))) {
+        $findings = Findings $case[0] @((Entry $file 'Widget::Tick' 'reducedMotion' 'R' $case[1]))
+        Assert-True ($findings.Count -eq 1 -and $findings[0] -like '*reason*') "refused: '$($case[1])' for the other access: $findings"
+    }
+    foreach ($reason in '', 'write:', 'later slice: Grid', 'because') {
+        Assert-True (@(Findings $read @((Entry $file 'Widget::Tick' 'reducedMotion' 'R' $reason)) | ForEach-Object { $_ } | Where-Object { $_ -like '*reason*' }).Count -ge 1) "refused reason '$reason'"
+    }
+    $stale = Findings @() @((Entry $file 'Widget::Tick' 'reducedMotion' 'R' $routed))
+    Assert-True ($stale.Count -eq 1 -and $stale[0] -like '*Widget::Tick*stale*') "a stale entry fails: $stale"
+}
+
+Invoke-TestCase 'the repository reads reducedMotion outside the policy only where the allow list names it' {
+    foreach ($entry in (Get-MotionPolicyFiles).GetEnumerator()) {
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string] $entry.Value)) "a reason for $($entry.Key)"
+        Assert-True (Test-Path -LiteralPath (Join-Path $root $entry.Key) -PathType Leaf) "$($entry.Key) exists"
+    }
+    $hits = @(Find-MotionCoreHits -Root $root | Where-Object Kind -CEQ 'R')
+    $allow = @(Read-MotionCoreAllowList -Path (Join-Path $root 'Tools/MotionCoreAllowList.json') | Where-Object kind -CEQ 'R')
+    $findings = Get-MotionCoreFindings -Hits $hits -AllowList $allow
+    Assert-Equal 0 @($findings).Count ("`n" + (@($findings) -join "`n"))
+    $writes = @($hits | Where-Object Write).Count
+    $places = [int] ($hits | Measure-Object -Property Count -Sum).Sum
+    Write-Host "Allowed hits of reducedMotion outside the motion policy (kind R): $($hits.Count) functions ($($hits.Count - $writes) read, $writes only write), $places places."
 }
 
 Complete-TestRun 'Motion core scan'
