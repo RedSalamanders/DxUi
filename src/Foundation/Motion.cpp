@@ -623,7 +623,7 @@ void MotionValue::RetargetUnlanded(float target, uint64_t nowUs, const MotionPol
 void MotionValue::RetargetFrom(
     float target, uint64_t nowUs, const MotionPolicy& policy, const MotionSpec& current, const MotionSpec& next, bool unlanded) noexcept
 {
-    if (! policy.ShouldAnimate() || ! std::isfinite(target))
+    if (! policy.Allows(ClassOf(Token())) || ! std::isfinite(target)) // Token() is the token moved to
     {
         Snap(target);
         return;
@@ -652,7 +652,7 @@ void MotionValue::Restart(float target, uint64_t nowUs, const MotionPolicy& poli
     const MotionSample state = StateAt(nowUs, GetMotionSpec(Token()), true, fromTimed);
     _token                   = static_cast<uint16_t>(token);
     const MotionSpec& spec   = GetMotionSpec(token);
-    if (! std::isfinite(state.value) || ! std::isfinite(target) || ! policy.ShouldAnimate())
+    if (! std::isfinite(state.value) || ! std::isfinite(target) || ! policy.Allows(ClassOf(token)))
     {
         Snap(target);
         return;
@@ -674,7 +674,7 @@ void MotionValue::Restart(float target, uint64_t nowUs, const MotionPolicy& poli
 void MotionValue::Launch(float from, float velocity, float target, uint64_t nowUs, const MotionPolicy& policy, MotionToken token) noexcept
 {
     _token = static_cast<uint16_t>(token);
-    if (! policy.ShouldAnimate() || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target))
+    if (! policy.Allows(ClassOf(token)) || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target))
     {
         Snap(target);
         return;
@@ -692,7 +692,7 @@ void MotionValue::Start(float from, float target, uint64_t nowUs, uint64_t delay
 
 void MotionValue::Start(float from, float target, uint64_t nowUs, uint64_t delayUs, const MotionPolicy& policy, const MotionSpec& spec) noexcept
 {
-    if (! std::isfinite(from) || ! std::isfinite(target) || ! policy.ShouldAnimate() || (from == target && spec.IsSpring()))
+    if (! std::isfinite(from) || ! std::isfinite(target) || ! policy.Allows(ClassOf(Token())) || (from == target && spec.IsSpring()))
     {
         Snap(target);
         return;
@@ -844,7 +844,7 @@ bool MotionValue::Advance(uint64_t nowUs, const MotionPolicy& policy, const Moti
 {
     if (_mode == Mode::Rest)
         return false;
-    if (! policy.ShouldAnimate() || nowUs >= SettleUs(spec))
+    if (! policy.Allows(ClassOf(Token())) || nowUs >= SettleUs(spec))
     {
         Snap(FinalValue(spec));
         return false;
@@ -942,7 +942,7 @@ void MotionSequence::Play(uint64_t nowUs, const MotionPolicy& policy) noexcept
 
 bool MotionSequence::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
-    if (! policy.ShouldAnimate())
+    if (policy.Mode() == MotionMode::Remove)
     {
         StartSegment(nowUs, policy); // each remaining segment lands at once
         return _value.Advance(nowUs, policy);
@@ -951,7 +951,9 @@ bool MotionSequence::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcep
     {
         if (_value.IsAtRest())
             return false;
-        const uint64_t settleUs = _value.SettleUs();
+        // A moving segment whose class the policy no longer allows (reduced motion turned on in flight) lands now.
+        const bool plays        = policy.Allows(ClassOf(_value.Token()));
+        const uint64_t settleUs = plays ? _value.SettleUs() : (std::min)(nowUs, _value.SettleUs());
         if (nowUs < settleUs)
             return _value.Advance(nowUs, policy);
         static_cast<void>(_value.Advance(settleUs, policy));
@@ -1168,7 +1170,7 @@ void MotionColor::Retarget(const MotionRgba& target, MotionToken token, uint64_t
             Land();
         return;
     }
-    if (! policy.ShouldAnimate())
+    if (! policy.Allows(ClassOf(token)))
     {
         _target = target;
         Land();
@@ -1271,7 +1273,7 @@ bool MotionColor::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
     if (IsAtRest())
         return false;
-    if (! policy.ShouldAnimate() || nowUs >= _settleUs)
+    if (! policy.Allows(ClassOf(_channels[0].Token())) || nowUs >= _settleUs) // the channels share one token
     {
         Land();
         return false;

@@ -149,9 +149,29 @@ FrameStageScope::~FrameStageScope() noexcept
     g_currentDebugFrameStage = _previousDebugStage;
 }
 
+MotionMode MotionPolicy::Mode() const noexcept
+{
+    if (! reducedMotion)
+    {
+        return MotionMode::Full;
+    }
+    return reducedForm == MotionMode::Reduce ? MotionMode::Reduce : MotionMode::Remove;
+}
+
+bool MotionPolicy::Allows(MotionClass motion) const noexcept
+{
+    switch (Mode())
+    {
+        case MotionMode::Full: return true;
+        case MotionMode::Reduce: return motion == MotionClass::Fade;
+        case MotionMode::Remove: return false;
+    }
+    return false;
+}
+
 bool MotionPolicy::ShouldAnimate() const noexcept
 {
-    return ! reducedMotion;
+    return Mode() == MotionMode::Full;
 }
 
 float MotionPolicy::ResolveProgress(float animatedProgress, float targetProgress) const noexcept

@@ -1,6 +1,7 @@
 #include "Controls.Tests.MotionValue.h"
 
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.MotionPolicy.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // the fixture's scenarios are never copied
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
@@ -26,7 +27,12 @@
 
 namespace
 {
+using DxUi::MotionClass;
+using DxUi::MotionMode;
 using DxUi::MotionPolicy;
+using DxUi::Detail::ClassOf;
+using DxUi::Detail::MotionColor;
+using DxUi::Detail::MotionRgba;
 using DxUi::Detail::MotionSample;
 using DxUi::Detail::MotionSequence;
 using DxUi::Detail::MotionSpec;
@@ -37,6 +43,7 @@ using DxUi::Detail::MotionWake;
 
 constexpr MotionPolicy kAnimate{false};
 constexpr MotionPolicy kReduced{true};
+constexpr MotionPolicy kReduce{true, MotionMode::Reduce};
 
 [[nodiscard]] MotionSpec Spring(float responseSeconds, float dampingRatio) noexcept
 {
@@ -897,6 +904,146 @@ void TestMotionValueAsksNoTickUnderReducedMotion()
         Require(probe.ticks <= before + 1u && probe.ticksAfterLanding == 0u, "at its next tick, after which it asks for none");
     }
     std::cout << "PASS a motion value asks for no tick under reduced motion\n";
+}
+
+// The policy's three modes and what each allows, the class of every token, and the policy a theme gives.
+void TestMotionPolicyModesAndClasses()
+{
+    struct Row
+    {
+        bool reducedMotion;
+        MotionMode form;
+        MotionMode mode;
+        bool fade;
+        bool spatial;
+        bool loop;
+    };
+    constexpr std::array<Row, 6> kRows{{
+        {false, MotionMode::Full, MotionMode::Full, true, true, true},
+        {false, MotionMode::Reduce, MotionMode::Full, true, true, true},
+        {false, MotionMode::Remove, MotionMode::Full, true, true, true},
+        {true, MotionMode::Full, MotionMode::Remove, false, false, false},
+        {true, MotionMode::Reduce, MotionMode::Reduce, true, false, false},
+        {true, MotionMode::Remove, MotionMode::Remove, false, false, false},
+    }};
+    const auto follows = [](const MotionPolicy& policy, const Row& row, const char* what)
+    {
+        Require(policy.Mode() == row.mode, what);
+        Require(policy.Allows(MotionClass::Fade) == row.fade && policy.Allows(MotionClass::Spatial) == row.spatial &&
+                    policy.Allows(MotionClass::Loop) == row.loop,
+                what);
+        Require(policy.ShouldAnimate() == (row.mode == MotionMode::Full), what);
+        Require(policy.ResolveProgress(0.25f, 1.0f) == (row.reducedMotion ? 1.0f : 0.25f), what);
+    };
+    for (const Row& row : kRows)
+    {
+        follows(MotionPolicy{row.reducedMotion, row.form}, row, "the mode of a policy and the classes it allows");
+        DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
+        theme.reducedMotion      = row.reducedMotion;
+        theme.reducedMotionForm  = row.form;
+        follows(DxUi::Detail::ThemeMotionPolicy(theme), row, "the policy a theme gives");
+    }
+    Require(MotionPolicy{true}.Mode() == MotionMode::Remove && MotionPolicy{false}.Mode() == MotionMode::Full && MotionPolicy{}.Mode() == MotionMode::Full,
+            "a policy built from one flag removes every motion or none");
+    Require(DxUi::ThemePalette{}.reducedMotionForm == MotionMode::Remove && DxUi::MakeDefaultThemePalette(false).reducedMotionForm == MotionMode::Remove,
+            "a theme removes motion unless the application selects another form");
+
+    constexpr std::array<std::pair<MotionToken, MotionClass>, 7> kClasses{{
+        {MotionToken::SpringMicro, MotionClass::Fade},
+        {MotionToken::SpringControl, MotionClass::Spatial},
+        {MotionToken::SpringSpatial, MotionClass::Spatial},
+        {MotionToken::CurvePage, MotionClass::Spatial},
+        {MotionToken::CurveFade, MotionClass::Fade},
+        {MotionToken::CurveLoop, MotionClass::Loop},
+        {MotionToken::CurveBlink, MotionClass::Loop},
+    }};
+    static_assert(kClasses.size() == static_cast<size_t>(MotionToken::Count));
+    for (size_t index = 0u; index < kClasses.size(); ++index)
+    {
+        Require(static_cast<size_t>(kClasses[index].first) == index, "every token is named once");
+        Require(ClassOf(kClasses[index].first) == kClasses[index].second, "the class of a token");
+    }
+    std::cout << "PASS motion policy modes and classes\n";
+}
+
+// Under MotionMode::Reduce a value, a color and a sequence follow the class of the token they move under: a fade plays and
+// settles as with full motion, a spatial motion and a loop land at once and ask for no frame.
+void TestMotionValuesUnderReduceFollowTheirClass()
+{
+    constexpr uint64_t start = Ms(1'000u);
+    for (const MotionToken token : {MotionToken::SpringMicro, MotionToken::CurveFade})
+    {
+        MotionValue value(0.0f, token);
+        MotionValue full(0.0f, token);
+        value.Retarget(1.0f, start, kReduce);
+        full.Retarget(1.0f, start, kAnimate);
+        Require(! value.IsAtRest() && value.NextWake(start).kind == MotionWake::Kind::Frame, "a fade under reduce moves and asks for a frame");
+        Require(value.SettleUs() == full.SettleUs(), "and settles when it does with full motion");
+        const uint64_t half = start + (value.SettleUs() - start) / 2u;
+        Require(value.Advance(half, kReduce) && value.SampleAt(half).value == full.SampleAt(half).value && value.SampleAt(half).value > 0.0f,
+                "half way it is where full motion has it");
+        Require(! value.Advance(value.SettleUs(), kReduce) && value.IsAtRest() && value.SampleAt(full.SettleUs()).value == 1.0f &&
+                    value.NextWake(full.SettleUs()).kind == MotionWake::Kind::None,
+                "it lands on its target and asks for nothing");
+        value.Start(0.0f, 1.0f, start, 0u, kReduce);
+        Require(! value.IsAtRest(), "a fade started under reduce moves");
+        Require(! value.Advance(start + 1'000u, kReduced) && value.IsAtRest(), "and lands when the policy becomes remove");
+    }
+    for (const MotionToken token :
+         {MotionToken::SpringControl, MotionToken::SpringSpatial, MotionToken::CurvePage, MotionToken::CurveLoop, MotionToken::CurveBlink})
+    {
+        const auto landed = [](const MotionValue& value) noexcept
+        { return value.IsAtRest() && value.Target() == 1.0f && value.NextWake(start).kind == MotionWake::Kind::None; };
+        MotionValue value(0.0f, token);
+        value.Retarget(1.0f, start, kReduce);
+        Require(landed(value), "a retarget outside the fades lands at once and asks for no frame");
+        value.Start(0.0f, 1.0f, start, Ms(50u), kReduce);
+        Require(landed(value), "a delayed start too");
+        value.Snap(0.0f);
+        value.Restart(1.0f, start, kReduce, token);
+        Require(landed(value), "a restart too");
+        value.Launch(0.0f, 2.0f, 1.0f, start, kReduce, token);
+        Require(landed(value), "a launch with a velocity too");
+        MotionValue changed(0.0f, MotionToken::SpringMicro);
+        changed.Retarget(1.0f, start, kReduce, token);
+        Require(landed(changed), "the token a retarget moves to decides, not the one it had");
+        MotionValue moving(0.0f, token);
+        moving.Retarget(1.0f, start, kAnimate);
+        Require(! moving.IsAtRest() && ! moving.Advance(start + 1'000u, kReduce) && moving.IsAtRest(), "a value in flight lands at its next advance");
+    }
+
+    const MotionRgba white{1.0f, 1.0f, 1.0f, 1.0f};
+    const MotionRgba black{0.0f, 0.0f, 0.0f, 1.0f};
+    MotionColor fade(black, MotionToken::SpringMicro);
+    fade.Retarget(white, MotionToken::SpringMicro, start, kReduce);
+    Require(! fade.IsAtRest() && fade.Advance(start + 1'000u, kReduce), "a color fade under reduce moves");
+    Require(! fade.Advance(fade.SettleUs(), kReduce) && fade.IsAtRest(), "and settles");
+    MotionColor turn(black, MotionToken::SpringMicro);
+    turn.Retarget(white, MotionToken::SpringControl, start, kReduce);
+    Require(turn.IsAtRest() && turn.SampleAt(start).r == 1.0f, "a color moved by a spatial token lands at once");
+    MotionColor flying(black, MotionToken::SpringControl);
+    flying.Retarget(white, MotionToken::SpringControl, start, kAnimate);
+    Require(! flying.IsAtRest() && ! flying.Advance(start + 1'000u, kReduce) && flying.IsAtRest(), "or at its next advance");
+
+    // A sequence plays its fades and lands the rest in between, each at the instant the segment before it ended.
+    MotionSequence sequence(0.0f);
+    Require(sequence.Append(10.0f, MotionToken::SpringSpatial) && sequence.Append(11.0f, MotionToken::CurveFade) &&
+                sequence.Append(20.0f, MotionToken::CurvePage) && sequence.Append(21.0f, MotionToken::CurveFade),
+            "four segments");
+    sequence.Play(start, kReduce);
+    const uint64_t fadeUs = DxUi::Detail::GetMotionSpec(MotionToken::CurveFade).durationUs;
+    Require(sequence.SampleAt(start).value == 10.0f && sequence.Advance(start, kReduce), "the spatial segment lands and the fade after it moves");
+    Require(sequence.Advance(start + fadeUs, kReduce) && sequence.SampleAt(start + fadeUs).value == 20.0f,
+            "the page segment lands the instant the first fade ends and the last fade starts there");
+    Require(! sequence.Advance(start + 2u * fadeUs, kReduce) && sequence.SampleAt(start + 2u * fadeUs).value == 21.0f, "the last fade settles");
+    // Reduce turned on while a spatial segment moves: it lands and the fade after it starts at that instant.
+    MotionSequence switched(0.0f);
+    Require(switched.Append(10.0f, MotionToken::SpringSpatial) && switched.Append(11.0f, MotionToken::CurveFade), "two segments");
+    switched.Play(start, kAnimate);
+    const uint64_t later = start + Ms(16u);
+    Require(switched.Advance(later, kReduce) && switched.SampleAt(later).value == 10.0f, "the moving spatial segment lands, the fade starts");
+    Require(! switched.Advance(later + fadeUs, kReduce) && switched.SampleAt(later + fadeUs).value == 11.0f, "and settles");
+    std::cout << "PASS motion values under reduce follow their class\n";
 }
 
 // The timed retarget rule: the carried velocity is limited to |v T| <= 3 |target - x|. Toward the new target the segment is

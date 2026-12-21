@@ -12,6 +12,8 @@ void TestMotionBezierSolverKeepsEasingCallers();
 void TestMotionSequenceAndStagger();
 void TestMotionValueAsksNoTickAfterSettle();
 void TestMotionValueAsksNoTickUnderReducedMotion();
+void TestMotionPolicyModesAndClasses();
+void TestMotionValuesUnderReduceFollowTheirClass();
 void TestMotionTimedRetargetLimitsCarriedVelocity();
 void TestMotionTimedToSpringLimitsCarriedVelocity();
 void TestMotionSpecChangeInFlightKeepsValueAndVelocity();

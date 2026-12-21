@@ -6,6 +6,7 @@
 // nothing: a control without an animated field pays nothing. A stated class (MotionScheduleAccess::State) folds its fields
 // into its StateMotion with StateAnimatedMotion.
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "Support/Motion.h"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ namespace DxUi::Detail
 }
 [[nodiscard]] inline MotionPolicy HostMotionPolicy(const ControlHost& host) noexcept
 {
-    return MotionPolicy{host.GetTheme().reducedMotion};
+    return ThemeMotionPolicy(host.GetTheme());
 }
 [[nodiscard]] constexpr MotionRgba ToMotionRgba(const D2D1_COLOR_F& color) noexcept
 {
@@ -284,7 +285,7 @@ public:
     {
         if (_motion.IsAtRest())
             return false;
-        if (! policy.ShouldAnimate() || nowUs >= _settleUs)
+        if (! policy.Allows(ClassOf(_motion.Token())) || nowUs >= _settleUs)
         {
             LandAtEnd(nowUs, policy);
             return false;

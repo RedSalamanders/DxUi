@@ -798,6 +798,31 @@ void TestButtonReducedMotionSnapsInteractionAnimation()
     host.DebugSetAnimationClockForTest(std::nullopt);
 }
 
+// MotionMode::Reduce shows as Remove does until the controls keep their fades under it: a Button hover, which is a fade,
+// lands at once.
+void TestButtonHoverLandsAtOnceUnderReduce()
+{
+    using namespace DxUi;
+
+    ThemePalette theme      = MakeAnimatedTestThemePalette(true);
+    theme.reducedMotion     = true;
+    theme.reducedMotionForm = MotionMode::Reduce;
+
+    WindowHost host;
+    EnableMotionForTest(host);
+    host.SetTheme(theme);
+    auto root             = std::make_unique<Panel>();
+    ExposedButton& button = *root->AddChild<ExposedButton>(L"Apply");
+    button.SetBounds(D2D1::RectF(0.0f, 0.0f, 96.0f, 32.0f));
+    host.SetRoot(std::move(root));
+    MarkPaintedForTest(button); // a state set before a first paint lands anyway
+    host.DebugSetAnimationClockForTest(1'000'000u);
+    button.OnHoverChanged(host, true);
+    RequireFloatNear(button.DebugGetHoverAnimationProgress(), 1.0f, 0.0001f, "a button hover under reduce lands at once");
+    Require(! button.Tick(host, 1'000'000u), "and asks for no frame");
+    host.DebugSetAnimationClockForTest(std::nullopt);
+}
+
 void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
 {
     using namespace DxUi;
@@ -2400,6 +2425,9 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionRestartRetargetUnlandedAndSampleUnlanded);
     DXUI_RUN_TEST(TestMotionSequencePlayOnMovingValue);
     DXUI_RUN_TEST(TestMotionTimeAndPolicyRules);
+    DXUI_RUN_TEST(TestMotionPolicyModesAndClasses);
+    DXUI_RUN_TEST(TestMotionValuesUnderReduceFollowTheirClass);
+    DXUI_RUN_TEST(TestButtonHoverLandsAtOnceUnderReduce);
     DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);
     DXUI_RUN_TEST(TestLayoutTransitionInsertedItemFadesAndScalesIn);
     DXUI_RUN_TEST(TestLayoutTransitionRemovedItemBecomesAGhost);

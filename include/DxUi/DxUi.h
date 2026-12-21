@@ -1,5 +1,6 @@
 #pragma once
 #include "Configuration.h"
+#include "FrameRuntime.h"
 #include "MarkdownSyntax.h"
 #include "NativeDiagramExport.h"
 #include "PreparedTreeAccessibility.h"
@@ -18,6 +19,8 @@
 #define DXUI_HAS_FAILURE_POLICY 1
 #define DXUI_HAS_RICH_PAPER_LAYOUT 1
 #define DXUI_HAS_MANUSCRIPT_TYPESETTING 1
+// ThemePalette::reducedMotionForm, MotionMode and MotionClass are available.
+#define DXUI_HAS_MOTION_MODES 1
 
 #include <array>
 #include <atomic>
@@ -972,12 +975,17 @@ struct TreeItemLayoutMetrics
 struct ThemePalette
 {
     // ── Environment ──────────────────────────────────────────────────
-    bool dark           = false;
-    bool highContrast   = false;
-    bool reducedMotion  = false;
-    bool rainbowMode    = false;
-    Density density     = Density::Standard;
-    D2D1_COLOR_F accent = D2D1::ColorF(0.0f, 0.47f, 0.84f, 1.0f);
+    bool dark          = false;
+    bool highContrast  = false;
+    bool reducedMotion = false;
+    // What reducedMotion selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
+    // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
+    // fades, turns a page change into a cross-fade and lands every other movement. Full is read as Remove. Set it
+    // each time the palette is rebuilt, before ControlHost::SetTheme.
+    MotionMode reducedMotionForm = MotionMode::Remove;
+    bool rainbowMode             = false;
+    Density density              = Density::Standard;
+    D2D1_COLOR_F accent          = D2D1::ColorF(0.0f, 0.47f, 0.84f, 1.0f);
 
     // ── Surfaces ─────────────────────────────────────────────────────
     D2D1_COLOR_F windowBackground   = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
