@@ -1703,9 +1703,9 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         UpdatePopupLayout(&host);
     }
 
-    // Space and Enter with Alt held are the system's or the application's (Alt+Space opens the window menu): never a toggle of
-    // the list. F4, Alt+Down and Alt+Up stay the box's.
-    if ((virtualKey == VK_F4 || (! _editable && ! ModifiersContainAlt(modifiers) && (virtualKey == VK_SPACE || virtualKey == VK_RETURN))) && ! _items.empty())
+    // F4, Space and Enter with Alt held are the system's or the application's (Alt+F4 closes the window, Alt+Space opens the
+    // window menu): never a toggle of the list. Alt+Down and Alt+Up stay the box's.
+    if (! ModifiersContainAlt(modifiers) && (virtualKey == VK_F4 || (! _editable && (virtualKey == VK_SPACE || virtualKey == VK_RETURN))) && ! _items.empty())
     {
         if (_open)
         {

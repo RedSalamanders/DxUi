@@ -3161,6 +3161,45 @@ void TestAltHeldKeysAreLeftByButtonLikeControls()
     Require(radio->OnKeyDown(host, VK_SPACE, 0u) && radio->IsChecked() && selections == 1u, "a RadioButton is selected by Space");
 }
 
+// Alt+F4 is the system's (it closes the window): a Button with a drop-down opens it at F4 only while Alt is not held, and the
+// host reports the press on a focused one as not handled, so the window procedure passes it on. Alt+Down stays the Button's.
+void TestAltF4IsLeftByADropDownButton()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    auto root          = std::make_unique<Panel>();
+    auto* const button = root->AddChild<Button>(L"Button");
+    button->SetBounds(D2D1::RectF(0.0f, 0.0f, 120.0f, 28.0f));
+    size_t clicks = 0u, dropDowns = 0u;
+    button->SetOnClick([&clicks]() { ++clicks; });
+    button->SetVariant(ButtonVariant::DropDown);
+    button->SetOnDropDownClick([&dropDowns]() { ++dropDowns; });
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(button);
+
+    // Counted before anything is required, so a run on the code before the correction names each.
+    size_t handled = 0u;
+    for (const UINT modifiers : {UINT{kModifierAlt}, UINT{kModifierAlt | MK_CONTROL}, UINT{kModifierAlt | MK_SHIFT}})
+        handled += button->OnKeyDown(host, VK_F4, modifiers) ? 1u : 0u;
+    const size_t openedDirectly = dropDowns;
+    bool viaHost                = true;
+    static_cast<void>(host.HandleMessage(nullptr, WM_SYSKEYDOWN, VK_F4, 0, viaHost));
+    std::cout << std::format("    F4 with Alt held on a drop-down Button: handled {} of 3 presses (opened {} times); through the host handled {} (opened {})\n",
+                             handled,
+                             openedDirectly,
+                             viaHost,
+                             dropDowns - openedDirectly);
+    Require(handled == 0u && openedDirectly == 0u, "a drop-down Button leaves F4 pressed with Alt held: its drop-down does not open");
+    Require(! viaHost && dropDowns == 0u && clicks == 0u, "the host reports Alt+F4 on a focused drop-down Button as not handled");
+
+    // Without Alt, F4 opens the drop-down as before (Ctrl and Shift change nothing), and Alt+Down stays the Button's.
+    Require(button->OnKeyDown(host, VK_F4, 0u) && dropDowns == 1u, "F4 opens a drop-down Button");
+    Require(button->OnKeyDown(host, VK_F4, MK_SHIFT) && dropDowns == 2u, "Shift+F4 opens it too");
+    Require(button->OnKeyDown(host, VK_DOWN, kModifierAlt) && dropDowns == 3u, "Alt+Down opens it");
+    Require(clicks == 0u, "none of these presses clicks the Button");
+}
+
 void TestMutableCallbackCaptureStatePersistsForPageIndicator()
 {
     using namespace DxUi;
@@ -3427,6 +3466,7 @@ void RunNewControlTests()
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForComboBoxPopupRequest);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForRadioControls);
     DXUI_RUN_TEST(TestAltHeldKeysAreLeftByButtonLikeControls);
+    DXUI_RUN_TEST(TestAltF4IsLeftByADropDownButton);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForPageIndicator);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForSliderCallbacks);
     DXUI_RUN_TEST(TestMutableCallbackCaptureStatePersistsForMenuBarCallbacks);

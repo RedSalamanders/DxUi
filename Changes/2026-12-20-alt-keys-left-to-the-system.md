@@ -4,5 +4,7 @@
     closed the `ComboBox`'s list; Alt+Enter and, on a `Toggle` or a `Checkbox`, Alt+Left and Alt+Right changed the
     control and never reached the application. They are now reported not handled, and a `Checkbox` keeps its
     indeterminate mark.
-  - Ctrl and Shift change nothing, and the drop-down keys of a `Button` (F4, Alt+Down) and of a `ComboBox` (F4,
-    Alt+Down, Alt+Up) stay its own.
+  - Alt+F4 on a focused `ComboBox` with items, or on a `Button` with a drop-down, opened or closed the list or the
+    drop-down, and the window stayed open. F4 now acts only while Alt is not held, on an editable `ComboBox` too.
+  - Ctrl and Shift change nothing, and the drop-down keys pressed with Alt held stay the control's own: Alt+Down on
+    a `Button`, Alt+Down and Alt+Up on a `ComboBox`.

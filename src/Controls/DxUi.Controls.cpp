@@ -5122,7 +5122,8 @@ bool Button::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     {
         return Invoke(host, false);
     }
-    if ((virtualKey == VK_F4 || (virtualKey == VK_DOWN && ModifiersContainAlt(modifiers))) && InvokeDropDown(host))
+    // F4 opens the drop-down only while Alt is not held (Alt+F4 closes the window); Alt+Down opens it.
+    if (((virtualKey == VK_F4 && ! ModifiersContainAlt(modifiers)) || (virtualKey == VK_DOWN && ModifiersContainAlt(modifiers))) && InvokeDropDown(host))
     {
         return true;
     }

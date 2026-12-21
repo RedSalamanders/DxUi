@@ -276,8 +276,8 @@ void TestComboBoxClosesOnFocusLoss()
 }
 
 // A Space or Enter pressed with Alt held is the system's or the application's (Alt+Space opens the window menu): a selection-only
-// ComboBox neither opens nor closes its list for it, open or closed. F4, Alt+Down and Alt+Up stay its own; Ctrl and Shift change
-// nothing.
+// ComboBox neither opens nor closes its list for it, open or closed. F4 without Alt, Alt+Down and Alt+Up stay its own; Ctrl and
+// Shift change nothing.
 void TestComboBoxLeavesAltHeldSpaceAndEnterToTheSystem()
 {
     using namespace DxUi;
@@ -332,6 +332,68 @@ void TestComboBoxLeavesAltHeldSpaceAndEnterToTheSystem()
     Require(combo->OnKeyDown(host, VK_RETURN, MK_CONTROL) && ! combo->IsPopupOpen(), "Ctrl+Enter closes it");
     Require(combo->OnKeyDown(host, VK_SPACE, MK_SHIFT) && combo->IsPopupOpen(), "Shift+Space opens it");
     Require(combo->OnKeyDown(host, VK_RETURN, 0u) && ! combo->IsPopupOpen(), "Enter closes it");
+}
+
+// Alt+F4 is the system's (it closes the window): a ComboBox opens and closes its list at F4 only while Alt is not held, editable
+// or not, list open or closed, and the host reports the press on a focused box as not handled, so the window procedure passes
+// it on. AltGr (Ctrl+Alt) is left alone the same way; Ctrl and Shift change nothing.
+void TestComboBoxLeavesAltF4ToTheSystem()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    auto root   = std::make_unique<Panel>();
+    auto* combo = root->AddChild<ComboBox>();
+    combo->SetBounds(D2D1::RectF(0.0f, 0.0f, 120.0f, 28.0f));
+    combo->SetItems({ComboBox::Item{L"one", L"One"}, ComboBox::Item{L"two", L"Two"}});
+    host.SetRoot(std::move(root));
+    host.SetFocusControl(combo);
+
+    // Counted for every case before anything is required, so a run on the code before the correction names each.
+    size_t handled = 0u, toggled = 0u, hostHandled = 0u, hostToggled = 0u;
+    for (const bool editable : {false, true})
+    {
+        combo->SetEditable(editable);
+        for (const bool open : {false, true})
+        {
+            const auto restore = [&]()
+            {
+                if (combo->IsPopupOpen() != open)
+                    Require(combo->OnKeyDown(host, VK_F4, 0u) && combo->IsPopupOpen() == open, "F4 without Alt opens and closes the list");
+            };
+            restore();
+            for (const UINT modifiers : {UINT{kModifierAlt}, UINT{kModifierAlt | MK_CONTROL}, UINT{kModifierAlt | MK_SHIFT}})
+            {
+                handled += combo->OnKeyDown(host, VK_F4, modifiers) ? 1u : 0u;
+                toggled += combo->IsPopupOpen() != open ? 1u : 0u;
+                restore();
+            }
+            if (! open)
+            {
+                // Through the host, as the window's own message (a system key press carries Alt).
+                bool viaHost = true;
+                static_cast<void>(host.HandleMessage(nullptr, WM_SYSKEYDOWN, VK_F4, 0, viaHost));
+                hostHandled += viaHost ? 1u : 0u;
+                hostToggled += combo->IsPopupOpen() != open ? 1u : 0u;
+                restore();
+            }
+        }
+    }
+    std::cout << std::format("    F4 with Alt held: handled {} of 12 presses (the list toggled {} times); through the host {} of 2 handled (toggled {})\n",
+                             handled,
+                             toggled,
+                             hostHandled,
+                             hostToggled);
+    Require(handled == 0u && toggled == 0u, "a ComboBox leaves F4 pressed with Alt held: its list neither opens nor closes");
+    Require(hostHandled == 0u && hostToggled == 0u, "the host reports Alt+F4 on a focused ComboBox as not handled");
+
+    // Without Alt, F4 opens and closes the list as before; Ctrl and Shift change nothing.
+    if (combo->IsPopupOpen())
+        Require(combo->OnKeyDown(host, VK_F4, 0u), "F4 closes the list");
+    Require(combo->OnKeyDown(host, VK_F4, 0u) && combo->IsPopupOpen(), "F4 opens the list");
+    Require(combo->OnKeyDown(host, VK_F4, MK_CONTROL) && ! combo->IsPopupOpen(), "Ctrl+F4 closes it");
+    Require(combo->OnKeyDown(host, VK_F4, MK_SHIFT) && combo->IsPopupOpen(), "Shift+F4 opens it");
+    Require(combo->OnKeyDown(host, VK_F4, 0u) && ! combo->IsPopupOpen(), "F4 closes it");
 }
 
 void TestComboBoxSecondClickTogglesPopupClosed()
@@ -1737,6 +1799,7 @@ void RunComboBoxTests()
     DXUI_RUN_TEST(TestComboRightClickInvokesContextMenuWithoutOpeningPopup);
     DXUI_RUN_TEST(TestComboBoxClosesOnFocusLoss);
     DXUI_RUN_TEST(TestComboBoxLeavesAltHeldSpaceAndEnterToTheSystem);
+    DXUI_RUN_TEST(TestComboBoxLeavesAltF4ToTheSystem);
     DXUI_RUN_TEST(TestComboBoxSecondClickTogglesPopupClosed);
     DXUI_RUN_TEST(TestAttachedComboBoxSentMouseHoverAndOutsideDismiss);
     DXUI_RUN_TEST(TestComboBoxPopupOverlayBlocksUnderlyingHover);

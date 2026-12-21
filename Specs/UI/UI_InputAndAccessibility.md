@@ -1161,8 +1161,10 @@ Checkbox, RadioButton and ColorSwatch act on Space and Enter (Checkbox on Space 
 and Right) only while Alt is not held, and report the press not handled otherwise: Alt+Space opens the window menu
 without invoking the focused control, and Alt+Enter and Alt+Left reach the application. A ComboBox that is not
 editable opens and closes its list at Space and Enter the same way, only while Alt is not held. AltGr is Ctrl+Alt and is
-left alone the same way. Ctrl and Shift change nothing: the press acts as without them. The drop-down keys of a Button
-(F4 and Alt+Down) stay the Button's, and those of a ComboBox (F4, Alt+Down and Alt+Up) stay the ComboBox's.
+left alone the same way. Ctrl and Shift change nothing: the press acts as without them. The drop-down keys pressed with
+Alt held stay the control's: Alt+Down on a Button with a drop-down, Alt+Down and Alt+Up on a ComboBox. F4 opens a
+Button's drop-down, and opens and closes a ComboBox's list (editable or not), only while Alt is not held: Alt+F4 is
+reported not handled, so the window closes.
 
 Wheel scrolling honours the user's lines per notch, `WHEEL_PAGESCROLL` included, in Grid, Tree and a multiline
 TextField through one shared reading. A window host refreshes it on `WM_SETTINGCHANGE`, which it leaves to the
