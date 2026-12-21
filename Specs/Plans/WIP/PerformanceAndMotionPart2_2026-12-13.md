@@ -2776,13 +2776,14 @@ source file do not run at the same time.
       file of the `Grid`, the `Tree` or the compositor layers. Until slice 5, `Reduce` shows as `Remove` does.
     - [ ] Slices 3 to 8: not started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
-      - [ ] An application selects `Reduce` through a new field of `ThemePalette` beside `reducedMotion`, not a
+      - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
+        through a new field of `ThemePalette` beside `reducedMotion`, not a
         host setter: seven readers have a theme and no host, four of them public. Example: one line where the
         application builds its palette; the system's "show animations" still turns reduction on and off.
       - [ ] `spring.control` lands under `Reduce` (a `Toggle` knob, a `Slider` thumb): it moves across pixels, and
         the gate's "ticks only for the fade duration" stays literal.
-      - [ ] The `Reduce` page cross-fade lasts `curve.fade`'s 140 ms, as the item says, not `curve.page`'s 250 ms
-        that the test seam uses today.
+      - The `Reduce` page cross-fade lasts `curve.fade`'s 140 ms, not `curve.page`'s 250 ms that the test seam
+        uses today: this is the item's own text ("a `curve.fade` cross-fade"), so it is not put as a question.
       - [ ] A spatial motion with no picture lands at once under `Reduce` (a `Tree` collapse, a `Grid` row move):
         a cross-fade would need a picture of the view (691,200 bytes for a 480 x 360 view, 4.3 MB for 800 x 600
         at 150%).
