@@ -1118,5 +1118,11 @@ offset, opacity below 1 or clip). A layer sent back by a page transition, an ope
 backdrop pane is never painted again: its visual keeps the picture it showed until it goes (a refused material paint is
 never published). A `PageHost` transition stays at its start, where its outgoing page shows the card as the layer does,
 until no layer is left under its pages, and then runs its whole length from there. An embedded host and a host in `HwndSwapChain` mode never
-create the layers' state, and without it a panel's paint pays one null test. Promotion by the controls themselves,
+create the layers' state, and without it a panel's paint pays one null test. A native host frees the layers' state at the
+end of a frame that leaves no layer, no visual removal and no commit waiting (and no device loss to report), so a panel's
+paint is back to that one null test once the last layer is gone; a later promotion makes the state again. The layer bytes
+the diagnostics report count every layer surface alive: each layer's newest surface, the surface its visual shows until
+the commit that shows the newest, and the surfaces of visuals taken out until their removal is committed (the records and
+staging textures kept for tests are not counted); the work counter of layer bytes counts the surfaces made and only
+grows. Promotion by the controls themselves,
 moving and fading a layer in the compositor, and its use by motion are planned work, not built.

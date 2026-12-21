@@ -62,10 +62,15 @@ struct CompositionLayerForTest final
 };
 struct CompositionLayersForTest final
 {
+    // Review L4: the host has a layers object now. The object is freed at the end of a frame that leaves no layer, removal or commit
+    // waiting; the figures below except `bytes` and `shownVisuals` then stay those of the freed object (a new one goes on from them).
     bool layersObject = false;
     std::vector<CompositionLayerForTest> layers;
-    uint64_t bytes      = 0u; // the layers' surface bytes held now, kept as surfaces are made, remade and dropped (round 2a)
-    uint64_t peakBytes  = 0u; // the most held at once since the layers object was made
+    // Review L3: the bytes of every surface of the layers alive now: each layer's newest, the one its visual shows until the commit
+    // that shows the newest, and those of visuals taken out until their removal is committed. Test records and their staging
+    // textures are not counted.
+    uint64_t bytes      = 0u;
+    uint64_t peakBytes  = 0u; // the most held at once since the host's first layers object
     uint64_t commits    = 0u; // the layers' commits
     size_t shownVisuals = 0u; // layer visuals with painted content as of the layers' last commit (what the compositor shows)
     // Commits made while a visual in the tree held a surface whose last update was not wholly drawn (review M4: never).
@@ -136,10 +141,13 @@ struct CompositionLayersAccess final
     }
     // Every layer released, and the layers object with its device context (design section 5): the subtrees paint in the main
     // surface again. `commit` commits the removal of the visuals; false when the caller commits itself (the unseen release).
+    // Without a layers object, the figures of one freed idle are forgotten (review L4).
     static void ReleaseAll(ControlHost& host, bool commit) noexcept
     {
         if (host._compositionLayers != nullptr)
             ReleasePromoted(host, commit);
+        else
+            ForgetIdle(host);
     }
     // A resize, a DPI change or a discard of the chain that is not a device loss (round 2a, review finding 6): the main surface's
     // buffers lose what they held, so every layer leaves through the protocol: its visual stays (nothing is committed here) until a
@@ -174,12 +182,14 @@ struct CompositionLayersAccess final
     // The test hooks' bodies (Detail::DebugPromoteForTest and the others below).
     [[nodiscard]] static bool Promote(ControlHost& host, const Control& control) noexcept;
     static bool Demote(ControlHost& host, const Control& control) noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
     [[nodiscard]] static Detail::CompositionLayersForTest Describe(const ControlHost& host);
     [[nodiscard]] static bool CaptureComposed(ControlHost& host, WindowHostBitmapCapture& out);
     [[nodiscard]] static double WaitForCommit(ControlHost& host) noexcept;
     [[nodiscard]] static bool PaintClip(const ControlHost& host, D2D1_RECT_F& clipDip) noexcept;
     [[nodiscard]] static bool PaintElsewhere(
         ControlHost& host, const Control& control, SIZE sizePx, const D2D1_MATRIX_3X2_F& world, WindowHostBitmapCapture& out);
+#endif
 
 private:
     [[nodiscard]] static bool DivertPromoted(ControlHost& host, const Control& child);
@@ -188,17 +198,19 @@ private:
     static void BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept;
     static void EndFramePromoted(ControlHost& host) noexcept;
     static void ReleasePromoted(ControlHost& host, bool commit) noexcept;
+    static void ForgetIdle(const ControlHost& host) noexcept;
     static void DemoteAllPromoted(ControlHost& host) noexcept;
     static void NoteBackdropPanePromoted(const ControlHost& host) noexcept;
     static void NotePopupMaterialPromoted(const ControlHost& host) noexcept;
     [[nodiscard]] static bool HoldsPagePromoted(const ControlHost& host, const Control& pages) noexcept;
 };
 
+#if DXUI_ENABLE_DIAGNOSTICS
 namespace Detail
 {
-// Test hooks. Promotes `control`, a child of a PopupLayer, into a layer of `host`: false, and no layers object made, on an
-// embedded host, a host in HwndSwapChain mode, a host without its composition device yet, or a control that is not a
-// PopupLayer's child. The whole view is painted again at the next frame.
+// Test hooks, compiled only under DXUI_ENABLE_DIAGNOSTICS with the switches they set (review L5). Promotes `control`, a child of a PopupLayer, into a layer of
+// `host`: false, and no layers object made, on an embedded host, a host in HwndSwapChain mode, a host without its composition device yet, or a control that is
+// not a PopupLayer's child. The whole view is painted again at the next frame.
 [[nodiscard]] bool DebugPromoteForTest(ControlHost& host, const Control& control) noexcept;
 // Demotes `control`'s layer (its subtree paints in the main surface from the next frame); false when it has none.
 bool DebugDemoteForTest(ControlHost& host, const Control& control) noexcept;
@@ -246,4 +258,5 @@ void DebugFailNextLayerPaintForTest(LayerPaintFailureForTest failure, HRESULT hr
 // The commits the layers' releases made, in the process (review L2: none on a device reported lost).
 [[nodiscard]] uint64_t DebugLayerReleaseCommitsForTest() noexcept;
 } // namespace Detail
+#endif
 } // namespace DxUi

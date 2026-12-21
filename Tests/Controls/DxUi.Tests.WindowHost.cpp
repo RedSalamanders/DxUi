@@ -8323,6 +8323,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestCompositionLayerPaintLeavesNoNotesInTheMainSurfaceOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerQuietFrameShowsALayoutChangeOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerFreesTheIdleLayersObjectOnWarp);
+    DXUI_RUN_TEST(TestCompositionLayerCountsEverySurfaceAliveOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerDemotionShowsNoStalePictureOnWarp);
     DXUI_RUN_TEST(TestCompositionLayerPromotionConfirmationIsMeasured);
     DXUI_RUN_TEST(TestCompositionLayerPopupMaterialOnALayerIsMeasured);
