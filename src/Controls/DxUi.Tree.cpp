@@ -976,6 +976,20 @@ struct Tree::Motion final
     std::array<size_t, kSelectionSlots> selectionRow{};
     std::array<bool, kSelectionSlots> selectionPainted{};
 
+    // When the last of the moving hover fills and selection looks the last paint did not draw settles, in whole milliseconds of
+    // the animation clock; 0 for none.
+    [[nodiscard]] uint64_t UnseenFadeSettleMs() const noexcept
+    {
+        uint64_t settleMs = 0u;
+        for (size_t slot = 0u; slot < kHoverSlots; ++slot)
+            if (! hover[slot].IsAtRest() && ! hoverPainted[slot])
+                settleMs = (std::max)(settleMs, (hover[slot].SettleUs() + 999u) / 1'000u);
+        for (size_t slot = 0u; slot < kSelectionSlots; ++slot)
+            if (! selection[slot].IsAtRest() && ! selectionPainted[slot])
+                settleMs = (std::max)(settleMs, (selection[slot].SettleUs() + 999u) / 1'000u);
+        return settleMs;
+    }
+
     // Every field: landings, the release at rest.
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
@@ -2924,6 +2938,13 @@ void Tree::Paint(ControlHost& host) const
                                     ShownScrollbarHot(&host, _motion ? &_motion->verticalThumbHot : nullptr, targets.thumb));
         PaintScrollbar(host, track, GetVerticalThumbRect(), visuals, ResolveScrollbarVisuals(theme, targets, targets.track, targets.thumb));
     }
+    // A moving fill or look this paint does not draw (its row scrolled out of view) asks no frames (W3.4) but one tick at its
+    // settle, which lands it unseen so that the block goes.
+    if (verifierPaint || ! guard.IsCurrent())
+        return;
+    const uint64_t unseenSettleMs = _motion ? _motion->UnseenFadeSettleMs() : 0u;
+    if (unseenSettleMs != 0u)
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
 }
 
 void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
@@ -3155,13 +3176,25 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
         }
     }
 
+    const bool more = hasActiveAnimation || scrollMoving || fieldsMoving || hoverFading || selectionFading || reorderGliding;
+    // A fill or look the last paint did not draw asks one tick at its settle, which lands it unseen and lets the block go; a
+    // frame asked for anything that still moves ticks it before that.
+    const uint64_t unseenSettleMs = _motion && ! more && GetHost() == &host ? _motion->UnseenFadeSettleMs() : 0u;
+    if (unseenSettleMs != 0u)
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
+        if (lifetime.expired())
+            return false;
+    }
+
     if (hasActiveAnimation || needsFinalRepaint)
     {
         // Expander and expansion transitions paint from the tick time, including their settling frame. A motion that landed at
         // this tick asks for that one repaint and no further tick (W5.5 gate: no tick after settle).
         Invalidate(host);
     }
-    return hasActiveAnimation || scrollMoving || fieldsMoving || hoverFading || selectionFading || reorderGliding;
+    return more;
 }
 
 bool Tree::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)

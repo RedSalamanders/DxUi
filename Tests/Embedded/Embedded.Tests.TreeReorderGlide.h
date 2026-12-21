@@ -1252,6 +1252,128 @@ inline void TestTreeLookLandingDropsTheTreeAtASelection(GraphicsFixture& gpu)
         view.tree->SetSelectedItemIds(ids);
     });
 }
+// ---- 15. A hover fill or selection look scrolled out of view lands at its settle, unseen, and its block goes ---------------
+// The live bytes a call leaves behind on this thread.
+template <typename Action> [[nodiscard]] ptrdiff_t KeptBytes(const Action& action)
+{
+    liveBytes      = 0;
+    countLiveBytes = true;
+    action();
+    countLiveBytes = false;
+    return liveBytes;
+}
+inline void CheckFadeOutOfViewLandsAndFreesItsBlock(GraphicsFixture& gpu, const char* what, bool hover)
+{
+    const bool previousRegions = DxUi::Detail::PaintRegionsEnabled();
+    DxUi::Detail::SetPaintRegionsEnabledForTest(true);
+    const auto restoreRegions = wil::scope_exit([previousRegions]() noexcept { DxUi::Detail::SetPaintRegionsEnabledForTest(previousRegions); });
+    Model model;
+    TreeView view(gpu, model);
+    const auto fading = [&] { return hover ? view.tree->DebugGetFadingHoverRowCount() : view.tree->DebugGetFadingSelectionRowCount(); };
+    const auto start  = [&]
+    {
+        if (hover)
+            view.Pointer(DxUi::PointerAction::Move, view.RowPoint(3u));
+        else
+            view.tree->SetSelectedItemId(model.rows[3].id);
+    };
+    const auto rest = [&]
+    {
+        view.tree->DebugSetVerticalScrollOffset(0.0);
+        view.view.MarkDirty();
+        view.Frame();
+        if (hover)
+            view.Pointer(DxUi::PointerAction::Leave, D2D1::Point2F(0.0f, 0.0f));
+        else
+            view.tree->SetSelectedItemId(std::nullopt);
+        view.Frame();
+        static_cast<void>(view.Settle());
+    };
+    const auto scrollTo = [&](double offset)
+    {
+        view.tree->DebugSetVerticalScrollOffset(offset);
+        view.view.MarkDirty();
+        view.Frame();
+    };
+    struct Round
+    {
+        ptrdiff_t block    = 0;
+        ptrdiff_t unseen   = 0;
+        uint64_t ticks     = 0u;
+        uint64_t painted   = 0u;
+        uint64_t landedMs  = 0u; // after the scroll; 0: not within two seconds
+        size_t fading      = 0u;
+        size_t fadingAfter = 0u;
+        bool scheduled     = false;
+    };
+    const auto run = [&]
+    {
+        Round round;
+        round.block = KeptBytes(start);
+        view.Frame();
+        view.Advance(16u);
+        scrollTo(600.0);
+        round.fading = fading();
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t startMs = view.clockMs;
+        for (int frame = 0; frame < 125; ++frame)
+        {
+            view.clockMs += 16u;
+            if (view.TickRequested())
+                round.unseen += KeptBytes([&] { static_cast<void>(view.view.AdvanceAnimation(view.clockMs)); });
+            if (round.landedMs == 0u && fading() == 0u)
+                round.landedMs = view.clockMs - startMs;
+            view.Frame();
+        }
+        const auto counted = work.Delta().frame;
+        round.ticks        = counted.tickCalls;
+        round.painted      = counted.pixelsPainted;
+        round.fadingAfter  = fading();
+        round.scheduled    = view.TickRequested();
+        rest();
+        return round;
+    };
+    static_cast<void>(run()); // warm
+    const Round round = run();
+    std::cout << std::format("Tree fade out of view ({}): the change keeps {} live byte(s); {} fading; in the two seconds after the scroll {} tick(s), "
+                             "{} pixel(s) painted, {} live byte(s) kept by the ticks, landed after {} ms (0: not), {} fading, scheduled {}\n",
+                             what,
+                             round.block,
+                             round.fading,
+                             round.ticks,
+                             round.painted,
+                             round.unseen,
+                             round.landedMs,
+                             round.fadingAfter,
+                             round.scheduled)
+              << std::flush;
+    Check(round.fading != 0u, "the Tree's fade is in flight while its row is out of view");
+    Check(round.fadingAfter == 0u && round.landedMs != 0u && round.landedMs <= 500u && ! round.scheduled,
+          "a Tree's fade out of view lands at its settle, unseen");
+    Check(round.ticks <= 2u && round.painted == 0u, "it asks one tick (after the frame asked before the scroll) and paints nothing");
+    Check(round.unseen <= -500 && round.unseen >= -round.block, "the tick that lands it frees the Tree's motion block");
+
+    // Shown again before its settle, the fade goes on: frames are asked, and it lands with its row drawn.
+    start();
+    view.Frame();
+    view.Advance(16u);
+    scrollTo(600.0);
+    view.Advance(16u);
+    scrollTo(0.0);
+    Check(fading() != 0u && view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+          "a Tree's fade scrolled back into view before its settle asks its frames again");
+    static_cast<void>(view.Settle());
+    Check(fading() == 0u && ! view.TickRequested(), "and lands");
+}
+inline void TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock(GraphicsFixture& gpu)
+{
+    CheckFadeOutOfViewLandsAndFreesItsBlock(gpu, "hover fill", true);
+}
+inline void TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock(GraphicsFixture& gpu)
+{
+    CheckFadeOutOfViewLandsAndFreesItsBlock(gpu, "selection look", false);
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -1271,6 +1393,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeLookLandingDropsTheTreeAtANewModel", &TestTreeLookLandingDropsTheTreeAtANewModel},
     {L"TestTreeLookLandingDropsTheTreeAtASelectionMode", &TestTreeLookLandingDropsTheTreeAtASelectionMode},
     {L"TestTreeLookLandingDropsTheTreeAtASelection", &TestTreeLookLandingDropsTheTreeAtASelection},
+    {L"TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock", &TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock},
+    {L"TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock", &TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
