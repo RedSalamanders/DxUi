@@ -395,9 +395,29 @@ source file do not run at the same time.
           agreement); the frozen pictures in the gallery.
       - [ ] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
         row to row under `spring.micro`, as the `Tree`'s row hover: not started by the worker of the open
-        look, whose budget was spent. A second worker is on it since 21 December 2026, and stops and
-        reports if a fading row needs the popup's whole surface made again at each frame. The popup
-        opening and closing with motion is not in it: it needs the host files.
+        look, whose budget was spent. A second worker is on it since 21 December 2026. The popup opening
+        and closing with motion is not in it: it needs the host files.
+        - The worker stopped, as asked, with the fade written and its tests passing in Debug, on this
+          cost (its figures, not the conductor's: a 640x480 view, a list of 24 items, Debug). Today a
+          highlight change from one row to the next repaints the whole view once (307,200 pixels). With
+          the fade, on the default material (Solid) the change repaints 77,559 pixels, then 15 frames
+          at 60 Hz repaint up to 77,559 pixels each (the popup with its shadow's reach, never the whole
+          view); under Mica up to 131,200 pixels a frame; under Acrylic the whole view at each of the
+          15 frames. A row's rectangle grows to the popup's shadow and backdrop because their extents
+          depend on the clip (`W4.9`); the popup's retained surface is not made again.
+        - [x] Decided by the conductor on 21 December 2026: the fade is kept on Solid as built, with its
+          frames bounded by the popup and its shadow's reach (asserted); under Mica and Acrylic the
+          highlight lands at once, as today, under one named condition; no host file is touched. The
+          worker finishes on these choices.
+        - [ ] To put to the developer: the highlight not fading under Mica and Acrylic (the other way
+          is the fade everywhere, at the cost above).
+        - [ ] Open, not assigned: frames of the size of the two rows (about 11,500 pixels against
+          77,559), which need the popup's shadow and backdrop extents not to depend on the clip inside
+          the pane, or the popup on a surface of its own (`W5.9`); it would also lift the limit under
+          Mica and Acrylic.
+        - [ ] Noted: this highlight lands at once in High Contrast (two system colours, no colour in
+          between), where the `Tree`'s and the `Grid`'s row hover fade: one more difference for the
+          High Contrast decision of `W5.14`.
       - [ ] The `TagPicker` frame: not started. It still snaps and shows no wrong in-between picture, since
         its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
         about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
