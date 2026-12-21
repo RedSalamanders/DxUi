@@ -2307,9 +2307,32 @@ source file do not run at the same time.
           system key message; the rule's sentence and the changelog fragment corrected.
         - [ ] Not built and not run yet: the two tests wait, with the commit that holds them alone on the
           code before the correction (the local branch `pm2/alt-f4-tests-only`), for the next round.
-    - [ ] The gallery tile and its captures at frozen progress 0, 0.5 and 1 in three themes: a worker is on
-      them since 21 December 2026 (the tile at the end of the sheet, each `Expander` directly in a
-      `StackPanel` that glides, a receipt of the pictures). It does not republish the gallery.
+    - [x] The gallery tile and its captures at frozen progress 0, 0.5 and 1 in three themes: built by a
+      worker and on this branch since 21 December 2026 (`bdbe167be`).
+      - Three tiles at the end of the sheet (`Expander / Collapsed`, `Half revealed`, `Expanded`), each an
+        `Expander` with a label and a button as content, directly in a `StackPanel` that glides, above one
+        sibling. The collapsed one shows the leading icon and the summary.
+      - The gallery's themes reduce motion, which lands a reveal at once, and no seam that existed could
+        hold one half way. One diagnostics-only seam was added (`Detail::SetExpanderRevealFrozenForTest`):
+        the paint of one `Expander` takes a given reveal value; the state, the layout, hit testing and the
+        ticks do not read it. So the half-way picture is the paint at 0.5, not a frame of the motion's own
+        path: the motion catalog's rows prove that path.
+      - The receipt (`Measurements/PerformanceAndMotionPart2_2026-12-13/W5.15/gallery-tiles/`): the three
+        tiles at 100, 125, 150 and 175% in the light, dark and high-contrast themes on WARP in Release, the
+        same pictures at two runs; the 282 earlier tiles of the sheet unchanged at 100% in the three
+        themes. Measured at 100% (dark and high contrast): the content's ink ends at row 81 at 0.5 (103 at
+        1, none at 0) and the sibling's top row is 56, 88 and 120 at 0, 0.5 and 1; the label's contrast at
+        0.5 is half its contrast at 1; the chevron is turned 45 degrees.
+      - Checked by the conductor: the seam and the tile, read whole; four of the nine kept pictures opened
+        (half revealed in dark and light, expanded in light, collapsed in high contrast); the quick checks.
+      - [ ] Not done: the pictures at 125, 150 and 175% opened by nobody (hashes and the two-run comparison
+        only); the worker's suites in Debug only (`Animation`, `NewControls`, the `Expander` tests and the
+        motion catalog), the conductor's build in the next round; the focus mark in High Contrast, which
+        no tile shows.
+      - [ ] Seen in the pictures, not new: in the light theme a standard `Button` at rest has no fill or
+        border that the eye tells from the card under it (the tile `Button / Standard` shows the same), so
+        the cut through the content's button at 0.5 shows in dark and in High Contrast only. A matter of
+        the light theme, not of this item; not assigned.
     - [ ] The gallery under `docs` is republished once by the conductor, on the final tip of this branch (the
       count above; other changes of this branch alter the sheets too). The suite `Gallery` takes the focus
       and is owed for the new tile (with the developer's agreement).
