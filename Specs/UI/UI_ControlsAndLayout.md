@@ -1088,7 +1088,9 @@ the change on. A hover fill or a selection look in flight is drawn on its row an
 of busy cells go on. A second change under a glide, or after it landed, starts every row from where it is drawn, also
 when the glide's frames repainted the body alone (a `Grid` whose body is less than half of its view) and no whole paint
 recorded since. Each glide frame repaints the body (the rows' area), never the header, and asks the model for every row
-in view again (its cells, its id and its style), as a whole paint of the body does; a glide frame allocates nothing. Nothing
+in view again (its cells, its id and its style), as a whole paint of the body does; a glide frame allocates nothing. Where
+the body covers more than half of the view, the host repaints the whole view at each glide frame, as for any region that
+large. Nothing
 glides, the change being drawn at once, under reduced motion, before the first paint, while the `Grid` is hidden,
 disabled, out of view or in no host, after a new model, or when the geometry the record was drawn under changed (a scroll
 by the user or the application, a resize, a DPI, density, flow direction, row or header height or column change, a group
