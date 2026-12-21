@@ -1992,6 +1992,11 @@ source file do not run at the same time.
   code that commit changed. The suite stops at its first failure, so the rest of it did not run in Debug on
   that commit. To run again in the next round; if it fails again, to look at. The suite passed in Release in
   the same round.
+- [ ] `TestWindowHostKeyboardMessageKeepsActivationCharactersWithTheirOwner` (suite `WindowHost`) failed once in
+  Release in a worker's run of the whole suite on 21 December 2026 ("the current text owner inserts its own
+  Return/Space once at the retained selection"), the second test of the suite, before any layer test. It passed
+  alone and in a second whole run. Not looked at: load, or real keyboard input during the run, is suspected.
+  To read in the next rounds.
 - [ ] The tooling test "public v2 boundary runner binds and canonicalizes Default"
   (`Tools/tests/Test-PerformanceProfiling.ps1`, a fixture with a stand-in runner) failed once, in the tooling
   run of the same round (167 of 168), while two workers were building. It passed in the four rounds before on
@@ -2654,43 +2659,92 @@ source file do not run at the same time.
 
 An audit of the branch against `main`, made outside this plan's work on 21 December 2026, lists eight findings and
 four simplifications. The developer decided the same day ("Yes, verify and fix"): each finding is verified
-against the code first, and those that hold are corrected in part 2, each with its test. The audit's line
-numbers are of an earlier commit of the branch. Rewriting the branch's history is NOT part of that decision.
+against the code first, and those that hold are corrected in part 2, each with its test. Rewriting the branch's
+history is NOT part of that decision. Two read-only verifiers gave their verdicts the same day. Nothing was built
+or run for them: no crash below was reproduced. The conductor read four of the places and the failure policy's
+text, which agree. "Old" means that the code is on `main` too.
 
 - [ ] Measurement files: the branch adds 127 files under `Measurements/PerformanceAndMotionPart2_2026-12-13/`
   (700,829 lines; one receipt of 692,108 lines, about 9.6 MB). Counted by the conductor: true. `main` already
   tracks 12,576 measurement files, one of 12.4 MB and one receipt of 9.6 MB among them: keeping evidence in the
   repository is its practice. The audit asks to move the raw files out and to rewrite the branch's history: the
   developer's to decide, not started.
-- [x] The `Grid` rows glide starts a second change from a stale record: the fault the independent review found
-  (under `W5.5`), corrected on this branch (`4aed6303a`). To verify: that the correction covers the audit's three
-  cases (a change during a glide, a change after its landing, a landing that leaves the record).
-- [ ] Application code inside a repaint request, then a control used with no lifetime check. The `Tree` reorder
-  glide's part is corrected (`45f6e81e3`). To verify: the `Tree`'s hover fills (`MoveHoverFill`,
-  `LandHoverFills`), the `TabControl` reorder glide (`LandReorderGlide`, `CancelTabReorderDrag`,
-  `TickReorderGlide`, `Tick`), the `TagPicker` frame (`LandFrameMotion`, `OnHidden`) and the menu content's
-  `OnEnabledChanged`.
-- [ ] Unbalanced pairs and `catch (...)`: a texture mapped with no scope guard in the compositor layers' record
-  for tests (seen by the conductor: it holds; test-only code); `catch (...)` in the failed row text and twice in
-  the layers file; clips pushed with no scope guard in `Tree::Paint` and the menu content's paint; the page
-  transition's paint at the host's scale restored with no scope guard. To verify.
-- [ ] A row run's count taken unclamped from the model (`Tree::Paint` and the accessibility provider), and a
-  `Tree` model that gives prepared accessibility rows together with row availability (the two readings of the
-  rows differ). To verify.
-- [ ] Motion blocks kept while their rows are scrolled out of view (`Tree`, `ComboBox`); an `Expander` hidden
-  half way through a collapse keeps its content visible; the walk for a hidden window's pictures misses a
-  collapsing `Expander`'s content; a panel's pending pictures kept across a device change. To verify.
-- [ ] The frame verifier's paints change live state in `Tree::Paint` and `ComboBox::PaintOverlay` (motion
-  fields, row state, row wants, frame requests). To verify.
-- [ ] Small things: accent rectangles inverted at tiny bounds (`TextField`, `ComboBox`); a byte count computed
-  before its size check in the page transition's snapshot; the menu slider's thumb at its first move. To verify.
+- [x] The `Grid` rows glide's stale record: corrected already (`4aed6303a`). The audit's three cases are covered
+  by the code, and two of them by a test. The audit's own fix (forget the record at each landing) is not needed
+  and would lose a correct glide.
+  - [ ] One more pass of the test for the third case: a second change right after a landing by a disable.
+- Application code inside a repaint request, then a control used with no lifetime check. On an embedded host
+  only: a window host only marks a region.
+  - [ ] Holds, new: `Tree::LandHoverFills` (a reset of the host's interaction state during a hover fade; the
+    function has no lifetime check) and, in part, `Tree::MoveHoverFill` (a release that reads the control; a
+    very narrow reach).
+  - [ ] Holds, new: `TabControl::LandReorderGlide` asks for a repaint, then its release reads the control. It is
+    reached from many ordinary setters while tabs glide. `CancelTabReorderDrag` holds too, wider than the audit
+    says: about a dozen callers go on with the control unchecked (`SetEnabled`, `SetVisible`, the tab setters,
+    `ClearChildren`, `RemoveTab`, `AddTab`, `SetBounds` and others), its glide back can run the application
+    too, and its last repaint request, with a drag preview shown, is old.
+  - [ ] Holds, old in shape and widened here: `TabControl::Tick` reads its motion block after
+    `TickDragAutoScroll`, which can run the application twice (the reorder update, then the header's repaint).
+  - [ ] Holds, new: `TagPicker::LandFrameMotion` and `TagPicker::OnHidden`, in a window of one frame, while a
+    hover change waits for its tick.
+  - [x] Does not hold: `TabControl::TickReorderGlide` (the lifetime is checked, and only the control's own
+    `Tick` frees the block) and the menu content's `OnEnabledChanged` (a menu popup's host is always a window
+    host, and nothing disables a menu's content).
+  - The way of the correction, as the `Grid`'s: a landing asks for no repaint where its cause repaints the
+    whole control; a lifetime check elsewhere.
+- Unbalanced pairs and `catch (...)`:
+  - [ ] Holds: four `catch (...)` in the library's sources, which the failure policy prohibits everywhere
+    (`Specs/Core/Core_FailureHandling.md`, "Unexpected exceptions and noexcept"): the failed row text (new), two
+    in the compositor layers file and one in the Markdown syntax file (old). `CaptureRemovedChild` (new)
+    catches an allocation failure by name and goes on: the same breach.
+  - [ ] Holds, test-only code: the texture mapped with no guard in the layers' record for tests, and the same
+    shape in `PaintElsewhere`, which the audit missed.
+  - [ ] Holds in part, old: the three clips of `Tree::Paint` and the clip of the menu content's paint have no
+    guard, but every normal path is balanced. The convention is a `wil::scope_exit` right after the push.
+  - [x] Does not hold: the page transition's paint at the host's scale (its callers restore by a scope guard).
+- A row run's count:
+  - [ ] Holds, new: `Tree::Paint` and the `Tree`'s accessibility record take the count unclamped. The public
+    header says that the count is in [1, maxCount], so a larger one is the application's breach; the `Grid`
+    clamps it anyway, with a test. Found beside it: in an expansion glide, rows past the span's end ask one
+    call per row, against the specification's "once per run".
+  - [ ] Holds in part, to decide: prepared accessibility rows together with row availability is a combination
+    the contract does not define (a pending row's name comes from the prepared source). The audit's fix is
+    wrong: the snapshot must not touch the live model. Proposed: the documentation says that the model puts
+    the state text in its prepared source. To put to the developer; not started.
+- Kept when hidden or at a device change:
+  - [ ] Holds, new, the first to correct: a panel's pictures of removed children across a device change. It is
+    worse than the audit says: remove a child, replace the device, remove another child before the first
+    picture is dropped; the one shared context moves to the new device, and the first picture, of the old
+    device, is drawn on it (that the frame then fails is inferred, not tested).
+  - [ ] Holds, new: the walk for a hidden window's pictures misses a collapsing `Expander`'s content (up to
+    16 MiB per holder while the window is hidden).
+  - [ ] Holds in part, new: the motion blocks of a `Tree` (about 616 bytes) and of a `ComboBox` (about 296; sums,
+    not measured) are kept longer than needed when their fading rows are out of view. They are not leaked:
+    freed at the next tick or with the control. `Expander::OnHidden` leaves only a stale `IsVisible()` on its
+    content.
+- [ ] The frame verifier's paints: holds in part, new, in diagnostics builds only. `Tree::Paint` and
+  `ComboBox::PaintOverlay` do not guard their writes as `Grid::Paint` does. Both visit the same rows as the
+  frame and write the same values while the clock reads the same, so no test with a stopped clock fails first:
+  the correction restores the convention, and says so.
+- Small things:
+  - [ ] Holds, old: the `TextField`'s accent bar is inverted below 8 DIP of width and outside the bounds below
+    4; the `ComboBox`'s accent is inverted in height (its width is the open small-bounds point above).
+  - [x] Does not hold: the snapshot's byte count (a wrapped count cannot pass the size check) and the menu
+    slider's thumb at its first move (a dead branch: the thumb is always set first).
 - [ ] The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows
   glide for the `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the
   Windows includes of the public headers): to assess after the faults; none started. The shared rows glide is
   the "not factored" point already open under `W5.5`.
-- Two read-only verifiers have the findings since 21 December 2026; no correction is written before their
-  verdicts. The corrections that touch the control files come before the reduced-motion policy's slices 3 to 6,
-  which edit the same files.
+- The verdicts in full (lines, reach, the correction proposed for each) are the conductor's working files, not
+  in the repository. Corrections: one worker per source file, each with its test first; those in the control
+  files come before the reduced-motion policy's slices 3 to 6, which edit the same files.
+  - [ ] Started on 21 December 2026, three workers: the `TabControl` and the `TagPicker` with the failed row
+    text's handler (`DxUi.Controls.cpp`); the `Tree` with its accessibility record (`DxUi.Tree.cpp`,
+    `DxUi.Accessibility.cpp`); the panel's pictures with the hidden walk and the `Expander`
+    (`DxUi.PanelLayoutGlide.cpp`, `DxUi.PageTransition.cpp`, `DxUi.Expander.cpp`), which also takes the weak
+    shape of the panels' `LandLayoutGlide` recorded under `W5.5`.
+  - [ ] To follow: the `ComboBox` and the `TextField`; the layers file, the menu's clip, the Markdown syntax
+    file's handler and the `Grid`'s test pass.
 
 ## B — Compositor
 
@@ -2718,10 +2772,10 @@ numbers are of an earlier commit of the branch. Rewriting the branch's history i
     - [x] L1: a committed layer that meets a backdrop pane or popup material publishes the Solid fill above the blur.
       Corrected (below): the refused paint is never published.
     - [x] L2: a `W5.5` layout glide is ignored (suspected). Read by the worker: it cannot happen today (below).
-    - [ ] L3: layer bytes are miscounted.
-    - [ ] L4: the layers object outlives its last layer.
-    - [ ] L5: test switches are compiled into the product.
-    - [ ] L6: some tests test only test-only code or can pass on wrong code.
+    - [x] L3: layer bytes are miscounted. Corrected (below).
+    - [x] L4: the layers object outlives its last layer. Corrected (below).
+    - [x] L5: test switches are compiled into the product. Marked as diagnostics (below).
+    - [x] L6: some tests test only test-only code or can pass on wrong code. Tightened (below).
     - [x] M3, M4, L1 and L2, by a worker on 21 December 2026, on this branch the same day (`da7e8c482`), each
       with a test that fails on the base (logs kept by the worker, read by the conductor):
       - M3: while a layer is left under a `PageHost`'s pages its transition is held at its start, where its
@@ -2742,19 +2796,45 @@ numbers are of an earlier commit of the branch. Rewriting the branch's history i
         of the `PopupLayer` is read as any ancestor's translation. Nothing changed but a comment.
       - The mirror under the device-scale state, which the review suspected: a new test passes on the base
         (0 bad frames at 120 and 144 DPI). Kept as it is.
-      - [ ] Open: in the one frame where a layer leaves after its owner took a scale, 1 opaque pixel was 49
-        levels off the scene with no layer (printed by the test in the worker's run of the whole suite); the
-        test prints that frame and does not assert on it. To bound, or to leave without the mirror.
+      - [x] In the one frame where a layer leaves after its owner took a scale, the test printed "1 opaque
+        pixel, largest 49 levels". Read again by the second worker (below): the 49 was the largest
+        difference of ANY pixel, at a partly transparent one; the opaque pixel is 7 levels off.
       - [ ] Open: a layer under an open Direct2D layer is no longer mirrored either, with no test: the
         worker found no way for a committed layer to meet one today. To keep or to take out.
       - The worker ran the four tests and the whole suite `WindowHost` in Debug: pass. The conductor's quick
         checks pass on the commit.
       - [ ] Not done: `WindowHost` in Release (the next round); the layer tests under the sanitizer.
-    - M5 waits for a run at screen level, which needs the developer's agreement. A second worker has L4, L3, the
-      pixel 49 levels off, the rest of L6 and L5, in that order, since 21 December 2026. The conductor's
-      choices for it: the wait at a promotion and its test stay until M5 is settled (the wait is the way back
-      from the next-frame rule); the count of layer bytes made only grows by its definition (work done), so
-      only the bytes held are corrected; L5 is a marking, since diagnostics are compiled into every build.
+    - M5 waits for a run at screen level, which needs the developer's agreement.
+    - [x] L3, L4, L5 and the rest of L6, by a second worker on 21 December 2026, on this branch the same day
+      (`78cdde78c`), on the conductor's choices: the wait at a promotion and its test stay until M5 is settled
+      (the wait is the way back from the next-frame rule); the count of layer bytes made only grows by its
+      definition (work done), so only the bytes held are corrected; L5 is a marking, since diagnostics are
+      compiled into every build. The conductor read the change and the logs:
+      - L4: the layers object is freed at the end of a frame that leaves no layer, removal, commit or device
+        loss waiting; a promotion makes it again. Before: the test fails ("the layers object outlives its
+        last layer"); after: freed after 3 commits. Its diagnostics stay readable for the host, and are
+        forgotten when the host releases its layers (its end included).
+      - L3: the bytes held count every surface alive: each layer's newest, the one its visual still shows
+        until the commit that shows the newest, and those of visuals taken out until their removal is
+        committed. Before: a peak of 105,600 bytes at a repaint with two surfaces alive (81,664 and
+        105,600), and 0 held while a removal waits; after: 187,264 and 105,600. Test records and staging
+        textures are not counted. After a failed commit the figure may stay too high until the next one
+        that succeeds; never too low.
+      - The scaled layer's leaving frame, the same in Debug, Release and under the sanitizer: with the
+        mirror, 1 opaque pixel 7 levels off for a scale and 0 for rotation, opacity, clip and render offset;
+        with the picture kept instead, 448 to 522 opaque pixels off. No pixel outside the layer differs.
+        The mirror is kept; the test now bounds it (at most 1 opaque pixel, at most 8 levels).
+      - [ ] Open: for a scale, that 1 opaque pixel 7 levels off is beyond the design's bound for opaque
+        pixels, in the one leaving frame. Its cause is not proven (the worker infers edge coverage rounded
+        at the layer's shifted origin).
+      - L6: the next-frame test must now judge at least 2 frames with the layer; the removal test asserts
+        that no page transition runs. Neither addition was seen failing on the base: they only tighten.
+      - L5: the test switches, their setters, the test record, the forced failures and the wait are under
+        `DXUI_ENABLE_DIAGNOSTICS`. [ ] A build without diagnostics was not tried (no configuration has it).
+      - The worker's runs: the whole suite `WindowHost` in Debug (pass) and in Release (the first run failed
+        in a keyboard test this item does not touch, see "Checks owed across items"; the second passed, 37
+        layer tests), 10 layer tests under the sanitizer (pass). The conductor's quick checks pass.
+      - [ ] Not done: the conductor's own build and runs (the next round).
 
     Then the slices of the design, in order, each in composition mode only, adding no thread, timer or swap chain:
     - [ ] Slice 2: offset, opacity and clip; commit-only frames at the paced compositor time; promotion and demotion.
