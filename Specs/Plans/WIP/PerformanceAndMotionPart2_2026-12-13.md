@@ -998,8 +998,8 @@ source file do not run at the same time.
         logs; the quick checks on the merged tip.
       - [ ] Not done: the conductor's own build and runs (the next round); the cost of a scroll frame with
         the change (the prototype's receipt alone: no cost seen); the hardware adapter (the tests run on
-        WARP); the gallery's changed pictures (the `ScrollPanel` tile at 125 and 175%), which go with the
-        gallery worker.
+        WARP); the gallery's changed pictures: a worker captures every tile before and after the change at
+        the four scales since 21 December 2026, compares them and looks at those that changed (a receipt).
       - [ ] Open, found by the worker: a logical scroll change that leaves the drawn offset where it was (a
         spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels) still repaints the whole panel.
         The pixels are proven unchanged; repainting the scroll bar alone needs a finer invalidation. Not
