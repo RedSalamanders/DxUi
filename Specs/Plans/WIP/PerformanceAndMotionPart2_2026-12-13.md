@@ -458,7 +458,10 @@ source file do not run at the same time.
         - [ ] Noted: this highlight lands at once in High Contrast (two system colours, no colour in
           between), where the `Tree`'s and the `Grid`'s row hover fade: one more difference for the
           High Contrast decision of `W5.14`.
-      - [ ] The `TagPicker` frame: not started. It still snaps and shows no wrong in-between picture, since
+      - [ ] The `TagPicker` frame: a worker is on it since 21 December 2026 (one hover progress for the whole
+        picker, the pointer over a tag, the padding or the inner box; exactly today's pixels at rest;
+        frames inside the picker's bounds; it reports what a hover, press and selection look of a tag
+        would need, since none exists). It still snaps and shows no wrong in-between picture, since
         its inner box hides its chrome; that inner box now runs its motion and repaints its own bounds for
         about 220 ms on a hover or a focus change while drawing nothing different. The frame is to read
         the inner box's shown look through `ComboBoxMotionAccess::ShownFieldStyle` (internal). Its paint is
@@ -552,6 +555,13 @@ source file do not run at the same time.
           catalog in both builds.
         - [ ] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
           (with the developer's agreement).
+      - [ ] The menu popup's row highlight: a worker is on it since 21 December 2026 (the fade from row to
+        row under `spring.micro`, the highlighted item, the submenus, the commands and UI Automation
+        changing at once; whether a fade frame stays the size of its rows in a popup that is a surface of
+        its own, measured). It may not run the suites that take the focus (`Menu`, `MenuResources`,
+        `MenuResourceScaling`, `MenuTextLayoutResources`): it lists each assertion of theirs that a
+        highlight change reaches, for the conductor's run with the developer's agreement. The popup's
+        open and close with motion is not in it: it reports what that needs.
     - [ ] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
       2026 (`4e8237074`): a change of the hovered row repaints the row that lost the hover and the row that
       gained it, each as `Paint` clips it, and nothing else (it repainted the whole `Tree`). A scrollbar hot
@@ -931,6 +941,16 @@ source file do not run at the same time.
         disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
         that reason and not for the fault.
     - [ ] `Grid` visible rows glide after a sort or an insert.
+      - [ ] A worker is on it since 21 December 2026, on the conductor's choices, to confirm with the
+        developer when it comes back: opt-in and off by default, as the panels' glide
+        (`Grid::SetLayoutTransitionEnabled`, the only public addition), with nothing at all changed for a
+        `Grid` that leaves it off; the places before the change come from the last paint, never from the
+        model (the model has already changed when the `Grid` hears of it), in a record of at most 128
+        rows held only while the setter is on; a Ready row in view before and after moves from the old
+        place to the new one, a row that enters or leaves the view does so at once; the hit test, the
+        selection, the focus and UI Automation read the rows at rest from the change on; a glide frame
+        repaints the rows' area alone. It reports what one glide asks of the model at each frame (every
+        row in view is painted again), a figure to put to the developer.
     - [x] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
       (two commits), on this branch the same day: one animated scalar under `spring.spatial`
       per tab, held only during a drag and its glide; the value is the tab's drawn leading edge and its target
