@@ -136,6 +136,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.SelectionMotion.h"
 #include "Embedded.Tests.SemanticConcurrentReads.h"
 #include "Embedded.Tests.SemanticProjection.h"
+#include "Embedded.Tests.SmallBoundsPaint.h"
 #include "Embedded.Tests.TextFieldPaint.h"
 #include "Embedded.Tests.TextHistory.h"
 #include "Embedded.Tests.TraceProvider.h"
@@ -2802,6 +2803,14 @@ __declspec(noinline) static int RunFunctionalTests()
         ResetModelCallTests::RunAll(gpu);
         return 0;
     }
+    // A control laid out smaller than its inner margins draws inside its bounds grown by the paint reach: all, or one by name.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-small-bounds-paint")
+    {
+        SmallBoundsPaintTests::RunAll(gpu);
+        return 0;
+    }
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-small-bounds-paint")
+        return SmallBoundsPaintTests::Run(gpu, __wargv[2]);
     // W10.1 review H2, M1 and M2 alone: the Grid a viewport or the view's edge cuts.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-cut-regions")
     {
@@ -3082,6 +3091,7 @@ __declspec(noinline) static int RunFunctionalTests()
     RetainedTextLayoutTests::Run(gpu);
     PaintRegionTests::RunAll(gpu);
     ResetModelCallTests::RunAll(gpu);
+    SmallBoundsPaintTests::RunAll(gpu);
     CaretFlipRegionTests::Run(gpu);
     EmbeddedPointerHit::TestPointerHitFx14AndFx2HitTestOncePerMove();
     EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();

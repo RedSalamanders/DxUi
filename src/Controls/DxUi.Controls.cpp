@@ -13700,8 +13700,11 @@ void ColorSwatch::Paint(ControlHost& host) const
                               atFocusEnd(false), atFocusEnd(true), focus, resolve(hoverRest, pressRest, false), resolve(hoverRest, pressRest, true));
     DrawRoundedRect(host, bounds, style.fill, style.border, 4.0f);
 
+    // The inner swatch needs room inside the 4 DIP margin: a swatch laid out smaller turns the rectangle inside out and draws it
+    // beyond the paint reach, where no region frame repaints it.
     const D2D1_RECT_F innerRect = InflateRect(bounds, -4.0f, -4.0f);
-    DrawRoundedRect(host, innerRect, style.swatchFill, style.swatchBorder, 2.5f);
+    if (innerRect.right > innerRect.left && innerRect.bottom > innerRect.top)
+        DrawRoundedRect(host, innerRect, style.swatchFill, style.swatchBorder, 2.5f);
 
     // The ring fades in and out with the focus progress (W5.4: spring.micro opacity) where focus chrome shows.
     if ((HasFocus() || focus > 0.0f) && resolve(false, false, true).showFocus)
