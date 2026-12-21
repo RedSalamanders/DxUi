@@ -1044,7 +1044,9 @@ layout change that does not animate, when the panel is hidden, leaves or changes
 size changes, under reduced motion and when the setter turns it off (which also frees the block). A landing adds the
 drawn places to the repaint and asks for no frame, since its cause asks for one after it; only the setter, whose change
 repaints nothing, asks for the frame, last. So an application that destroys the panel inside the glide's own request (an
-embedded host's `requestPreparation`), at a landing or at the pass that starts a glide, leaves nothing of it in use. A child that a
+embedded host's `requestPreparation`), at a landing or at the pass that starts a glide, leaves nothing of it in use.
+A `FlexPanel` whose ancestor is hidden asks for its layout, gliding or not, before anything lands, and does nothing more when the
+application destroyed it in that request. A child that a
 compositor layer draws is drawn by its layer at its layout. The block holds a fixed part and two entry buffers of 40
 bytes per child, and the recorder its items' buffers: 1,752 bytes for 3 children, 4,552 for 10 and 40,456 for 100. A
 change of the same size allocates nothing and no frame allocates. A panel adopts it by calling `BeginLayoutGlide` before its pass and `CommitLayoutGlide` after it.

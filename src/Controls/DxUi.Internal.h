@@ -1450,9 +1450,9 @@ struct PaintExtentAccess final
     static bool BeginLayoutGlide(Panel& panel, bool enabled) noexcept;
     static void CommitLayoutGlide(Panel& panel, bool completed) noexcept;
     // The glide in flight lands at once (the region gets the drawn places, the extents above are stale); `release` frees the
-    // block (hidden, another host, the glide turned off). It asks for a frame only when the panel's setter is off, last: every
+    // block (hidden, another host, the glide turned off). It asks for a frame only with `askFrame` (the setter turned off), last: every
     // other cause repaints itself after it, and the request can run the application's code, which may destroy the panel.
-    static void LandLayoutGlide(Panel& panel, bool release) noexcept;
+    static void LandLayoutGlide(Panel& panel, bool release, bool askFrame = false) noexcept;
     // Lands the glide when the panel's size is not the last pass's (its own bounds changed).
     static void LandLayoutGlideIfResized(Panel& panel) noexcept;
     // Panel::Tick: the frame on screen's drawn places and the new ones join the region; returns whether it still moves.

@@ -2262,10 +2262,9 @@ inline void TestPanelGlideLandingsLetTheApplicationRetireThePanel(GraphicsFixtur
     };
     for (const GlideCause& cause : GlideCauses<DxUi::StackPanel>())
         RetirePanelAt("StackPanel", cause, stack, stackStart, failures);
-    // Not here: a FlexPanel below an ancestor hidden asks for its layout before its glide lands, whether it glides or not.
+    // Below an ancestor hidden, a FlexPanel asks for its layout itself (FlexPanel::OnHidden), before its glide lands.
     for (const GlideCause& cause : GlideCauses<DxUi::FlexPanel>())
-        if (std::string_view(cause.what) != "an ancestor hidden")
-            RetirePanelAt("FlexPanel", cause, flex, flexStart, failures);
+        RetirePanelAt("FlexPanel", cause, flex, flexStart, failures);
     for (const GlideCause& cause : GlideCauses<DxUi::FormPanel>())
         RetirePanelAt("FormPanel", cause, form, formStart, failures);
     // A pass made during the glide asks for its next frame itself when it moves no child (a child's new bounds ask first).

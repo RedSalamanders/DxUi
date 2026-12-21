@@ -198,18 +198,6 @@ void AddPicturePlaces(ControlHost& host, const Panel& panel, const D2D1_RECT_F& 
             PaintExtentAccess::AddDip(host, rect);
     }
 }
-
-// Whether `panel` is one that glides and its setter is off: it stores its value before it lands the glide.
-[[nodiscard]] bool TransitionTurnedOff(const Panel& panel) noexcept
-{
-    if (const auto* const stack = dynamic_cast<const StackPanel*>(&panel))
-        return ! stack->IsLayoutTransitionEnabled();
-    if (const auto* const flex = dynamic_cast<const FlexPanel*>(&panel))
-        return ! flex->IsLayoutTransitionEnabled();
-    if (const auto* const form = dynamic_cast<const FormPanel*>(&panel))
-        return ! form->IsLayoutTransitionEnabled();
-    return false;
-}
 } // namespace
 
 bool PaintExtentAccess::LayoutGlideShows(const Panel& panel, const Control& child) noexcept
@@ -389,7 +377,11 @@ bool PaintExtentAccess::BeginLayoutGlide(Panel& panel, bool enabled) noexcept
     }
     catch (const std::bad_alloc&)
     {
-        return false; // the layout is drawn at once
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
     }
     LayoutGlide& glide   = *panel._sideState->layoutGlide;
     const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
@@ -451,11 +443,10 @@ void PaintExtentAccess::CommitLayoutGlide(Panel& panel, bool completed) noexcept
     if (! glide)
         return;
     ControlHost* const host = panel._host;
-    const auto all          = [](const LayoutGlide::Picture&) noexcept { return true; };
     if (! completed || ! host)
     {
         glide->recorder.Land();
-        static_cast<void>(DropPictures(*glide, all));
+        static_cast<void>(DropPictures(*glide, [](const LayoutGlide::Picture&) noexcept { return true; }));
         glide->laidOut = false;
         ExtentChanged(panel);
         return;
@@ -476,13 +467,11 @@ void PaintExtentAccess::CommitLayoutGlide(Panel& panel, bool completed) noexcept
     }
     catch (const std::bad_alloc&)
     {
-        glide->recorder.Land();
-        static_cast<void>(DropPictures(*glide, all));
-        glide->entries.clear();
-        glide->next.clear();
-        glide->laidOut = false;
-        ExtentChanged(panel);
-        return;
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
     }
     std::sort(glide->next.begin(), glide->next.end(), [](const LayoutGlide::Entry& a, const LayoutGlide::Entry& b) noexcept {
         return std::less<const Control*>{}(a.child, b.child);
@@ -521,7 +510,7 @@ void PaintExtentAccess::CommitLayoutGlide(Panel& panel, bool completed) noexcept
     MotionScheduleAccess::Request(*host, panel, (std::max)(settleTickMs, host->GetAnimationTickMs()));
 }
 
-void PaintExtentAccess::LandLayoutGlide(Panel& panel, bool release) noexcept
+void PaintExtentAccess::LandLayoutGlide(Panel& panel, bool release, bool askFrame) noexcept
 {
     LayoutGlide* const glide = panel._sideState ? panel._sideState->layoutGlide.get() : nullptr;
     if (! glide)
@@ -549,7 +538,7 @@ void PaintExtentAccess::LandLayoutGlide(Panel& panel, bool release) noexcept
     // The callers go on with the panel, and a request can run the application's code, which may destroy it: the landing asks for
     // no frame where its cause asks for one itself afterwards (hidden, resized, another host, another DPI). The setter turned
     // off is the cause that repaints nothing: its request is the last thing done here, and Assign checks the panel after it.
-    if (moving && host && TransitionTurnedOff(panel))
+    if (moving && host && askFrame)
         host->RequestRegionFrame();
 }
 

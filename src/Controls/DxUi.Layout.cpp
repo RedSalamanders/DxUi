@@ -1918,7 +1918,7 @@ void FlexPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
            [this, enabled]() noexcept
     {
         if (! enabled)
-            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+            PaintExtentAccess::LandLayoutGlide(*this, true, true); // W5.5: nothing else repaints, so it asks for the frame, last
     });
 }
 
@@ -1953,7 +1953,11 @@ void FlexPanel::OnHidden() noexcept
     for (const auto& child : GetChildren())
         if (child)
             ControlModelQueryAccess::DropMeasureCache(*child);
+    // On an embedded host the request can run the application's code, which may destroy the panel.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RequestIntrinsicLayout();
+    if (lifetime.expired())
+        return;
     Panel::OnHidden();
 }
 
