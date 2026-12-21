@@ -560,9 +560,14 @@ source file do not run at the same time.
           that do not exist. A tag has one look and its remove mark none; the design system names no
           state of a tag. Each would need a state (the tag under the pointer, the pressed tag, a
           selected tag), its colours and a hit test. To design, or to close the row as it stands.
-        - [ ] Not done: the conductor's own build and runs (the next round); the sanitizer; the frozen
-          pictures in the gallery; the window host; the suite `NativeTextInput`, which takes the focus
-          (the picker's inner box is an editable field).
+        - [x] The conductor's own build and runs (`0109a42d8`, 21 December 2026): `NewControls`,
+          `ComboBox`, `Control`, `Animation`, `Accessibility` and `Embedded` pass whole in Debug and in
+          Release. The catalog: 84 rows in three themes (240 runs), 0 failed, in both. A hover frame
+          repaints 22,820 pixels in 1 rectangle of a 320 x 64 picker, over 15 frames, and nothing at
+          rest; in Debug 29 region frames verified, 0 differ. Removed from a gliding panel: 32 ticks
+          with and without a hover pending, the picker and its box start nothing.
+        - [ ] Not done: the sanitizer; the frozen pictures in the gallery; the window host; the suite
+          `NativeTextInput`, which takes the focus (the picker's inner box is an editable field).
         Checked by the conductor: the first commit's diff and the second's corrections, read; the picker
         fault and its correction; the failing lines and the figures in the kept logs; the quick checks
         on the merged tip. The first commit replaced the unused `ComboBoxMotionAccess::ShownFieldStyle`
@@ -2335,7 +2340,11 @@ source file do not run at the same time.
     `StackPanel` with the layout transition, a `Button` above a swatch of no height, the `Button` taken out: 31
     frames verified with 31 reports before, 0 after, in Debug; the view equals a whole repaint at the end, in
     Debug and Release. `NewControls` passes in Debug; the catalog passes.
-  - [ ] Not done: the conductor's own build and runs (the next round); a focused swatch at small bounds.
+  - [x] The conductor's own build and runs (`0109a42d8`, 21 December 2026), the same in Debug and in Release:
+    a swatch draws 0 pixels beyond its bounds and the reach at each of the nine sizes tried (0, 2, 7, 8 and 40
+    DIP high or wide); the removal scene runs 31 frames with 0 reports and the view equals a whole repaint.
+    `NewControls` and `Embedded` pass whole in both.
+  - [ ] Not done: a focused swatch at small bounds.
   - Seen once by the worker under load, not looked into: the embedded program's frame attribution self-test
     ("the sampler takes samples inside preparation and composition") failed, then passed alone.
 - [ ] To cost, then to put to the developer: the `ColorSwatch` is not alone. The same worker measured, without
