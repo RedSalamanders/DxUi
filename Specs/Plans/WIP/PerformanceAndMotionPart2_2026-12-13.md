@@ -59,8 +59,10 @@ The developer's decisions, in the developer's words where they have a name; each
   at once; in High Contrast every colour fade lands at once (`W5.14`, and every control's fades).
 - **"Yes, keep it"** (21 December 2026): the `Grid` keeps its opt-in rows glide, off by default, which asks the
   model for the rows in view at each of its frames (`W5.5`).
-- **"Yes, verify and fix"** (21 December 2026): the findings of an audit of this branch are verified against the
-  code, and those that hold are corrected in part 2, each with its test (section A, "An audit of this branch").
+- **"Yes, verify and fix"**, then **"fix all that before continuing the plan"** (21 December 2026): the findings
+  of two audits, of this branch and of `main`, are verified against the code, and those that hold are corrected on
+  this branch, each with its test, BEFORE any other item of this plan is started. The two audits are merged in
+  [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md), which holds each finding's status.
 - **Default presentation mode**: still the developer's to decide (`A5` of part 1; `W5.9`–`W5.11`).
 
 ## Order of work
@@ -2663,6 +2665,14 @@ against the code first, and those that hold are corrected in part 2, each with i
 history is NOT part of that decision. Two read-only verifiers gave their verdicts the same day. Nothing was built
 or run for them: no crash below was reproduced. The conductor read four of the places and the failure policy's
 text, which agree. "Old" means that the code is on `main` too.
+
+Later the same day the developer had this audit and a second one, of `main` (eight findings in the manuscript
+page flow, the paper heading, the hidden release of a window, the SVG lengths and the YAML front matter), merged
+in one file, [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md), and decided that all of it is
+corrected before this plan goes on ("fix all that before continuing the plan"). That file holds the audits' texts
+and each finding's status from now on; the list below stays as the record of the first verification. Work of
+this plan already in flight then (the reduced-motion policy's first two slices) finishes and is integrated after
+the corrections.
 
 - [ ] Measurement files: the branch adds 127 files under `Measurements/PerformanceAndMotionPart2_2026-12-13/`
   (700,829 lines; one receipt of 692,108 lines, about 9.6 MB). Counted by the conductor: true. `main` already

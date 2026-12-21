@@ -11,6 +11,8 @@ owner, and a `git show` recovery command.
 
 - **ACTIVE**: [Performance and motion, part 2: motion, compositor layers and scale](PerformanceAndMotionPart2_2026-12-13.md) — everything that remains of the performance and motion plan of 13 November 2026 (now under Done), closed on 13 December 2026 with what was built: the close-out of items built in part (`W5.4`, `W5.5`, `W5.6`, `W5.12`, `W5.13`, `W10.1`, `W10.3`) and the `W0.10` judged scroll run, with the checks owed across them; the rest of compositor layers (`W5.9`) with independent scrolling, compositor animations and the layer cap (`W5.10`, `W5.11`, `W9.8`); and the items not started (`W5.14`, `W5.15`, the conditional `W10.4`) with the `TabControl` tab drag picture. Item numbers are kept from the first plan.
 
+- **ACTIVE**: [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md) — two audits of 21 December 2026, of `main` and of the performance and motion part 2 branch, merged: each finding is verified against the code, then corrected with its test on the part 2 branch, before that plan goes on.
+
 - **HOLD** [RichText proofing and Markdown decoration infrastructure](RichTextProofingSupport_2026-11-24.md) — DX-SPELL-1–7 await the coordinated API. DX-SPELL-8 shipped the connected wave separately. Retain the remaining theme and DPI checks.
 
 - **ACTIVE** [Native diagram routing and rich editing improvements](NativeDiagramRoutingAndRichEditing_2026-12-05.md) — SDK 0.1.2540 delivered grouped routing, Timeline and logical table selection. Track coordinated joins, rapid editing, math metrics, table commands and accessibility.
