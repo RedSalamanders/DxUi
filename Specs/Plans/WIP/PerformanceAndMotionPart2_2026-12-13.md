@@ -498,10 +498,9 @@ source file do not run at the same time.
           the removal; nothing repaints it once the swatch glides away. The same scene fails with a
           `Button` or a `TextField` in place of the picker, passes with a swatch of 40 DIP and passes
           with no swatch (the removed child's picture alone repaints as it must). `main` has the
-          same line. A sixth worker corrects `ColorSwatch::Paint` since the same day (a test of small
-          bounds seen failing first) and measures, without correcting them, which other controls
-          draw beyond their bounds and that margin when laid out at 0, 3 and 7 DIP. The landing case
-          stays as written: it must pass once the swatch is corrected.
+          same line. Corrected on this branch the same day (`718c2b211`; the entry and the measure of
+          the other controls are under "Checks owed across items"). The landing case stays as
+          written: it must pass in the frame verifier once the picker's commits are on this branch.
         - [x] A fourth worker (runs and figures only, no library change) took what was missing, the same
           day, as one more commit on its own branch (its logs read by the conductor for the failing
           line; the rest by its report): the code is formatted; the pixels at rest are equal to the
@@ -2239,6 +2238,35 @@ source file do not run at the same time.
   - the `Slider` touch halo has no test from pixels: the rule is tested where the colour is resolved;
   - in the gallery the rich text view's focus rectangle, quote bar, image outline and table rules follow the
     correction through the focus stroke; its search highlight outline stays in the selection fill.
+- [x] FAULT older than this plan (`main` has the same line), found on 21 December 2026 behind a failing test of
+  the `TagPicker` frame and corrected on this branch (`718c2b211`): a `ColorSwatch` laid out with no height or no
+  width (a `StackPanel` child given no extent, for example) drew its inner swatch at its bounds shrunk by 4 DIP
+  with no guard, so inside out and up to 4 DIP outside its bounds, one DIP beyond the 3 DIP a region frame
+  repaints around a control; when the swatch moved or went, those pixels stayed in the region frames (the frame
+  verifier reported each frame of a glide). The inner swatch is now drawn only where the bounds leave it room.
+  - The worker's figures (its logs read by the conductor): a swatch of 200 x 0 DIP drew 384 pixels beyond its
+    bounds and the reach, one of 0 x 40 drew 64; both draw 0 after. Heights and widths of 2 and 7 DIP never
+    left the reach. The picture of a swatch of 8 DIP or more is the same before and after (three hashes). A
+    `StackPanel` with the layout transition, a `Button` above a swatch of no height, the `Button` taken out: 31
+    frames verified with 31 reports before, 0 after, in Debug; the view equals a whole repaint at the end, in
+    Debug and Release. `NewControls` passes in Debug; the catalog passes.
+  - [ ] Not done: the conductor's own build and runs (the next round); a focused swatch at small bounds.
+  - Seen once by the worker under load, not looked into: the embedded program's frame attribution self-test
+    ("the sampler takes samples inside preparation and composition") failed, then passed alone.
+- [ ] To cost, then to put to the developer: the `ColorSwatch` is not alone. The same worker measured, without
+  correcting them, the controls of the motion catalog laid out at 0 x 0, 3 x 3 and 7 x 7 DIP (a measure that
+  runs by name only, `--test-small-bounds-paint others`): 65 of the (row, size) pairs draw beyond their bounds
+  and the reach, because these controls draw parts of a fixed size whatever their bounds. At 0 x 0, in pixels
+  beyond: `Toggle` 622, `RadioButton` 418, `TabControl` 340, `Checkbox` 298, `Slider` 238, `MenuBar` 169,
+  `PageIndicator` 168, `Tree` 44, `ComboBox` 6 (18 at 3 x 3 for two variants), `ColorPicker` 2,992 (its inner
+  parts keep bounds of their own), `Splitter` 12 at 3 x 3 only. The `NumericStepper`'s figure is the catalog's
+  own bounds, not a fault. What it means: a control given less room than it draws paints over its neighbours
+  today, in a whole frame as in a region frame; in a region frame the part beyond the reach is then not
+  repainted when the control changes, moves or goes. An application that sizes its controls never sees it.
+  Ways, none costed: say in the documentation that nothing is promised below a control's natural size (and keep
+  the Debug verifier as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten
+  extent, changes what such a child shows today); grow the repaint extent of a control to what it draws (no
+  change of picture, needs each control's natural size); or clip such a control to its bounds and reach.
 
 ## B — Compositor
 
