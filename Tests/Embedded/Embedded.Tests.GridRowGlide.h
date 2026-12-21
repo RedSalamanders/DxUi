@@ -48,6 +48,8 @@ public:
     std::vector<uint64_t> ids;
     bool stableIds    = true;
     float columnWidth = 150.0f;
+    size_t groups     = 0u; // 1: one group (stable id 7) holding every row
+    bool collapsed    = false;
     mutable Calls calls;
 
     [[nodiscard]] size_t GetRowCount() const noexcept override
@@ -84,7 +86,12 @@ public:
     [[nodiscard]] size_t GetGroupCount() const noexcept override
     {
         ++calls.other;
-        return 0u;
+        return groups;
+    }
+    [[nodiscard]] DxUi::GridGroupDesc GetGroup(size_t) const override
+    {
+        ++calls.other;
+        return DxUi::GridGroupDesc{.stableId = 7u, .title = L"All rows", .startRowIndex = 0u, .rowCount = ids.size(), .collapsed = collapsed};
     }
     [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
     {
@@ -118,7 +125,13 @@ struct GridView
     UINT width        = 0u;
     UINT height       = 0u;
 
-    GridView(GraphicsFixture& device, Model& gridModel, bool glide, UINT widthPx = 640u, UINT heightPx = 480u, bool paint = true)
+    GridView(GraphicsFixture& device,
+             Model& gridModel,
+             bool glide,
+             UINT widthPx                      = 640u,
+             UINT heightPx                     = 480u,
+             bool paint                        = true,
+             DxUi::EmbeddedCallbacks callbacks = {})
         : gpu(device),
           model(gridModel),
           width(widthPx),
@@ -126,7 +139,7 @@ struct GridView
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "Grid rows glide graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "Grid rows glide attach");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "Grid rows glide attach");
         SetReducedMotion(false);
         auto panel = std::make_unique<DxUi::Panel>();
         panel->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)));
@@ -936,6 +949,224 @@ inline void TestGridGlideCost(GraphicsFixture& gpu)
     }
 }
 
+// ---- 12. The application retires the Grid inside a landing's repaint request ---------------------------------------------
+// An embedded host calls the application's requestPreparation at once from a direct call, and the application may retire the
+// Grid there. Under a glide, each cause that lands it runs with a requestPreparation that takes the Grid out of its parent and
+// destroys it; the view then goes on to rest. A glide frame (the Tick, which checks its lifetime) is the case already guarded.
+// What it proves is seen under the sanitizer: no use after free.
+struct GridDropper
+{
+    DxUi::Panel* root  = nullptr;
+    DxUi::Grid** grid  = nullptr;
+    bool armed         = false;
+    bool dropped       = false;
+    bool glidingAtDrop = false;
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<GridDropper*>(context);
+        if (! self.armed || ! self.root || ! self.grid || ! *self.grid)
+            return;
+        self.armed                           = false;
+        self.glidingAtDrop                   = DxUi::GridRowGlideAccess::IsGliding(**self.grid);
+        *self.grid                           = nullptr;
+        std::unique_ptr<DxUi::Control> taken = self.root->TakeChild(0u);
+        self.dropped                         = taken != nullptr;
+    }
+};
+
+// Collapses the group the application asks for, publishing nothing (the Grid reads the toggle afresh).
+struct GroupToggles final : public DxUi::IGridDelegate
+{
+    Model* model = nullptr;
+    using DxUi::IGridDelegate::OnGridGroupToggled;
+    void OnGridGroupToggled(DxUi::Grid&, uint64_t, bool collapsed) override
+    {
+        model->collapsed = collapsed;
+    }
+};
+
+inline void TestGridGlideLandingsLetTheApplicationRetireTheGrid(GraphicsFixture& gpu)
+{
+    using Step = std::function<void(GridView&)>;
+    struct Case
+    {
+        const char* what = "";
+        Step setup;
+        Step cause;
+        bool grouped = false;
+    };
+    const auto pointer = [](GridView& view, DxUi::PointerAction action)
+    {
+        DxUi::PointerEvent event{};
+        event.xPixels = 200.0f;
+        event.yPixels = 32.0f + 28.0f * 3.5f;
+        event.action  = action;
+        static_cast<void>(view.view.DispatchPointer(event));
+    };
+    const std::vector<Case> cases{
+        {"hidden", {}, [](GridView& view) { view.grid->SetVisible(false); }},
+        {"an ancestor hidden", {}, [](GridView& view) { view.root->SetVisible(false); }},
+        {"disabled", {}, [](GridView& view) { view.grid->SetEnabled(false); }},
+        {"new model", {}, [](GridView& view) { view.grid->SetModel(&view.model); }},
+        {"a data change in reduced motion", [](GridView& view) { view.SetReducedMotion(true); }, [](GridView& view) { view.grid->NotifyDataChanged(); }},
+        {"the host's reset, the Grid captured",
+         [pointer](GridView& view) { pointer(view, DxUi::PointerAction::Down); },
+         [](GridView& view) { view.view.Controls().ResetInteractionState(); }},
+        {"the host's reset, the Grid hovered",
+         [pointer](GridView& view) { pointer(view, DxUi::PointerAction::Move); },
+         [](GridView& view) { view.view.Controls().ResetInteractionState(); }},
+        {"a group toggled by the application",
+         {},
+         [](GridView& view)
+    {
+        const DxUi::GridGroupLayoutEntry collapse[]{{7u, true}};
+        view.grid->ApplyGroupLayout(collapse);
+    },
+         true},
+        {"a glide frame",
+         {},
+         [](GridView& view)
+    {
+        view.clockMs += 16u;
+        static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+    }},
+    };
+    std::vector<std::string> failures;
+    for (const Case& test : cases)
+    {
+        Model model(40u);
+        model.groups = test.grouped ? 1u : 0u;
+        GroupToggles toggles;
+        toggles.model = &model;
+        GridDropper dropper;
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.requestPreparation = &GridDropper::Request;
+        callbacks.context            = &dropper;
+        GridView view(gpu, model, true, 640u, 480u, true, callbacks);
+        dropper.root = view.root;
+        dropper.grid = &view.grid;
+        if (test.grouped)
+            view.grid->SetDelegate(&toggles);
+        view.ChangeData([](std::vector<uint64_t>& ids) { std::reverse(ids.begin(), ids.begin() + 16); });
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+        if (test.setup)
+            test.setup(view);
+        view.Frame(); // the setup's repaint: the next request is the cause's
+        const bool gliding = view.Gliding();
+        dropper.armed      = true;
+        test.cause(view);
+        dropper.armed = false;
+        static_cast<void>(view.root->CompactChildren());
+        view.root->SetVisible(true);
+        view.Frame();
+        const size_t frames = view.Settle();
+        std::cout << "W5.5 Grid test 12 (" << test.what << "): gliding at the cause " << gliding << ", retired " << dropper.dropped << " (still gliding then "
+                  << dropper.glidingAtDrop << "), the view settled after " << frames << " frames\n";
+        if (! gliding || ! dropper.dropped || view.grid)
+            failures.push_back(std::format("{}: the application did not retire the gliding Grid", test.what));
+    }
+    // The same causes with an application that keeps the Grid: a landing asks no repaint itself, so the cause's own must cover
+    // the whole Grid. It is 220 DIP tall in the 640 x 480 view, so a repaint of its body alone would be a smaller region.
+    constexpr float kTallDip   = 220.0f;
+    constexpr uint64_t kGridPx = static_cast<uint64_t>(640.0f * kTallDip);
+    for (const Case& test : cases)
+    {
+        if (std::string_view(test.what) == "a glide frame")
+            continue;
+        Model model(40u);
+        model.groups = test.grouped ? 1u : 0u;
+        GroupToggles toggles;
+        toggles.model = &model;
+        GridView view(gpu, model, true, 640u, 480u, false);
+        view.grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, kTallDip));
+        if (test.grouped)
+            view.grid->SetDelegate(&toggles);
+        view.Frame();
+        view.Settle();
+        view.ChangeData([](std::vector<uint64_t>& ids) { std::reverse(ids.begin(), ids.begin() + 6); });
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+        if (test.setup)
+            test.setup(view);
+        view.Frame();
+        const bool gliding = view.Gliding();
+        test.cause(view);
+        const bool landed = ! view.Gliding();
+        const DxUi::Detail::WorkCounterScope scope;
+        view.Frame();
+        const DxUi::Detail::WorkCounters delta = scope.Delta();
+        const bool whole                       = delta.frame.paintRegionFull != 0u || delta.frame.pixelsPainted >= kGridPx;
+        std::cout << "W5.5 Grid test 12 (" << test.what << ", the Grid kept): gliding at the cause " << gliding << ", landed " << landed
+                  << ", the next frame paints " << delta.frame.pixelsPainted << " pixels (the Grid " << kGridPx << "), whole view "
+                  << delta.frame.paintRegionFull << '\n';
+        if (! gliding || ! landed || ! whole)
+            failures.push_back(std::format("{}: the landing's cause did not repaint the whole Grid", test.what));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 Grid test 12: " << failure << '\n';
+    Check(failures.empty(), "W5.5 Grid test 12: the application retires the Grid inside the request of any landing and the view goes on");
+}
+
+// ---- 13. A second change after region frames ----------------------------------------------------------------------------
+// Test 7 on a Grid 220 DIP tall in a 640 x 480 view, whose glide frames are region paints (the body alone, asserted): a second
+// change while the first glide runs, and one after it landed, start every row from where the frame before drew it.
+inline void TestGridGlideSecondChangeAfterRegionFrames(GraphicsFixture& gpu)
+{
+    constexpr float kTallDip   = 220.0f;
+    constexpr uint64_t kBodyPx = static_cast<uint64_t>(640.0f * (kTallDip - 32.0f));
+    std::vector<std::string> failures;
+    for (const bool landed : {false, true})
+    {
+        const char* const when = landed ? "after the first landed" : "under the first";
+        Model model(40u);
+        GridView view(gpu, model, true, 640u, 480u, false);
+        view.grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, kTallDip));
+        view.Frame();
+        view.Settle();
+        view.ChangeData([](std::vector<uint64_t>& ids) { std::rotate(ids.begin(), ids.begin() + 2, ids.begin() + 16); });
+        view.Frame();
+        size_t regionFrames = 0u, wholeFrames = 0u;
+        const auto frame = [&]
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            view.Advance(16u);
+            const DxUi::Detail::WorkCounters delta = scope.Delta();
+            (delta.frame.paintRegionFull == 0u && delta.frame.pixelsPainted <= kBodyPx ? regionFrames : wholeFrames) += 1u;
+        };
+        for (int step = 0; step < 4; ++step)
+            frame();
+        while (landed && view.TickRequested() && regionFrames + wholeFrames < 300u)
+            frame();
+        const bool gliding = view.Gliding();
+        std::vector<std::pair<uint64_t, float>> drawn;
+        for (const auto& [id, top] : view.RestTops())
+            drawn.emplace_back(id, top + view.Offset(id));
+        view.ChangeData([](std::vector<uint64_t>& ids) { std::reverse(ids.begin(), ids.begin() + 7); });
+        view.Frame();
+        size_t kept = 0u, jumped = 0u;
+        for (const auto& [id, top] : view.RestTops())
+            if (const std::optional<float> was = TopOf(drawn, id))
+                (std::fabs(top + view.Offset(id) - *was) <= 0.01f ? kept : jumped) += 1u;
+        const bool glides   = view.Gliding();
+        const size_t frames = view.Settle();
+        std::cout << "W5.5 Grid test 13 (second change " << when << "): " << regionFrames << " region frames, " << wholeFrames
+                  << " whole; gliding at the change " << gliding << "; " << kept << " rows drawn where they were, " << jumped << " jumped; the second glides "
+                  << glides << ", settled after " << frames << " frames\n";
+        if (wholeFrames != 0u || regionFrames < 4u)
+            failures.push_back(std::format("{}: the glide's frames are not region paints", when));
+        if (gliding == landed)
+            failures.push_back(std::format("{}: the first glide is not where the scene needs it", when));
+        if (kept < 7u || jumped != 0u || ! glides || view.Gliding())
+            failures.push_back(std::format("{}: {} rows jumped at the second change", when, jumped));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.5 Grid test 13: " << failure << '\n';
+    Check(failures.empty(), "W5.5 Grid test 13: after region frames, a second change starts every row from where it is drawn");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestGridGlideOffChangesNothing", &TestGridGlideOffChangesNothing},
     {L"TestGridGlideAfterSort", &TestGridGlideAfterSort},
@@ -948,6 +1179,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestGridGlideAllocatesNothing", &TestGridGlideAllocatesNothing},
     {L"TestGridGlideCost", &TestGridGlideCost},
     {L"TestGridGlideDeclaresItsFrames", &TestGridGlideDeclaresItsFrames},
+    {L"TestGridGlideLandingsLetTheApplicationRetireTheGrid", &TestGridGlideLandingsLetTheApplicationRetireTheGrid},
+    {L"TestGridGlideSecondChangeAfterRegionFrames", &TestGridGlideSecondChangeAfterRegionFrames},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

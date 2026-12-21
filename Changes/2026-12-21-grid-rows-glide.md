@@ -6,6 +6,10 @@
   model, more than 128 rows in view, and a hidden, disabled or detached `Grid` draw the change at once. With the setter
   off nothing changes; `sizeof(Grid)` grew by one pointer.
   - Cost: a glide frame repaints the body only and asks the model for every row in view again; it allocates nothing.
-    A `Grid` with the transition on holds one block of about 6 KB while shown.
+    A `Grid` with the transition on holds one block of about 6 KB while shown. A class derived from `Grid` does not
+    declare its glide frames to UI Automation: while a client listens, each may be followed by a whole publication.
+  - An embedded application may retire the `Grid` in `requestPreparation` while its rows glide, also when hiding or
+    disabling it, or a new model, a data change or a group toggle, ends the glide. A second change starts every row from
+    where it is drawn, also when the glide's frames repainted the body alone.
   - Validation: `DxUi.EmbeddedTests.exe --test-grid-rows-glide all`, and `--test-reset-model-calls` with a glide in
     flight.

@@ -2125,7 +2125,7 @@ struct Grid::RowGlide final
     struct Place final
     {
         uint64_t id = 0u;
-        float top   = 0.0f; // a row's drawn top (Place in `drawn`), or its start offset (in `moving`)
+        float top   = 0.0f; // a row's top at rest (Place in `drawn` and `next`), or its start offset (in `moving`)
     };
     // What a row's place depends on besides the data. The Tick compares it without the group headers in view (which only a paint
     // knows): a group toggle and ApplyGroupLayout land the glide themselves.
@@ -2154,7 +2154,8 @@ struct Grid::RowGlide final
         }
     };
 
-    // The last whole paint's rows, sorted by id, and the geometry they were drawn under.
+    // The last whole paint's rows at rest, sorted by id, and the geometry they were drawn under. Rest tops, not drawn ones: a
+    // glide's frames may be region paints, which record nothing, so a change's "before" adds the glide in flight to them.
     std::array<Place, kRows> drawn{};
     size_t drawnCount = 0u;
     bool drawnValid   = false;
@@ -2191,7 +2192,7 @@ struct Grid::RowGlide final
             return std::nullopt;
         return at->top;
     }
-    // Row `id`'s drawn top in the last whole paint, else nothing.
+    // Row `id`'s recorded top (AddShownOffsets makes it the drawn one), else nothing.
     [[nodiscard]] std::optional<float> DrawnTop(uint64_t id) const noexcept
     {
         const auto end = drawn.begin() + static_cast<std::ptrdiff_t>(drawnCount);
@@ -2199,6 +2200,14 @@ struct Grid::RowGlide final
         if (at == end || at->id != id)
             return std::nullopt;
         return at->top;
+    }
+    // A change's first whole paint, before the glide in flight lands: each recorded row that glide moves becomes the top it is
+    // drawn at, its rest top plus its offset at `shownProgress`, found as Paint finds it (nothing allocated).
+    void AddShownOffsets(float shownProgress, float pixelScale) noexcept
+    {
+        for (size_t row = 0u; row < drawnCount; ++row)
+            if (const std::optional<float> start = MovingStart(drawn[row].id))
+                drawn[row].top += Offset(*start, shownProgress, pixelScale);
     }
     // The progress Paint draws: the panels' frozen test seam when set, else the host's clock.
     [[nodiscard]] float ShownProgress(const ControlHost& host) const noexcept
@@ -2277,20 +2286,15 @@ bool Grid::IsLayoutTransitionEnabled() const noexcept
 
 void Grid::LandRowGlide(bool forgetDrawn) const noexcept
 {
+    // No repaint here: an embedded host's invalidation calls the application at once, which may retire the Grid, and every
+    // caller goes on with it. Each caller's cause repaints the whole Grid after it: SetEnabled, the geometry scope of SetModel
+    // and NotifyDataChanged, the host's ResetInteractionState, and the closing Invalidate of a group toggle.
     if (! _rowGlide)
         return;
-    const bool gliding     = _rowGlide->IsGliding();
-    const D2D1_RECT_F body = _rowGlide->bodyRect;
     _rowGlide->Land();
     _rowGlide->changePending = false;
     if (forgetDrawn)
         _rowGlide->drawnValid = false;
-    // The repaint last (it can run the application's code); drawn only, so declared for an exact Grid.
-    if (ControlHost* const host = GetHost(); gliding && host)
-    {
-        const AttestedInvalidation reported(host, typeid(*this) == typeid(Grid));
-        PaintExtentAccess::InvalidateInk(*host, *this, body);
-    }
 }
 
 bool Grid::AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept
@@ -2393,8 +2397,9 @@ void Grid::OnHidden() noexcept
     // block goes at the next tick.
     if (_motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
-    LandRowGlide(true); // W5.5: and its rows' glide, a change made while hidden being drawn at once; its block goes (the
-    _rowGlide.reset();  // next whole paint makes it again)
+    // W5.5: its rows' glide goes with its block, a change made while hidden being drawn at once (the next whole paint makes the
+    // block again); a hidden Grid needs no repaint, so nothing here can run the application's code.
+    _rowGlide.reset();
     Control::OnHidden();
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
@@ -6044,7 +6049,11 @@ void Grid::Paint(ControlHost& host) const
                 {
                     rowGlide->changePending = false;
                     rowGlideStarts = rowGlide->drawnValid && rowGlide->drawnKey.SamePlaces(key, true) && ! Detail::StateChangeLandsAtOnce(&host, *this);
-                    rowGlide->Land(); // a glide in flight goes on from the places the record holds
+                    // A glide in flight goes on from where its rows are drawn: the record's rest tops plus its offsets now (the
+                    // frame before drew them so, region frames included), read before it lands.
+                    if (rowGlideStarts && rowGlide->IsGliding())
+                        rowGlide->AddShownOffsets(rowGlide->ShownProgress(host), key.pixelScale);
+                    rowGlide->Land();
                     rowGlide->glideKey = key;
                 }
                 if (wholePaint)
@@ -6171,7 +6180,7 @@ void Grid::Paint(ControlHost& host) const
                 if (rowGlideRecord && ! verifierPaint)
                 {
                     if (rowGlide->nextCount < RowGlide::kRows)
-                        rowGlide->next[rowGlide->nextCount++] = RowGlide::Place{rowId, rowRect.top + offset};
+                        rowGlide->next[rowGlide->nextCount++] = RowGlide::Place{rowId, rowRect.top};
                     else
                         rowGlide->nextOverflow = true;
                 }
