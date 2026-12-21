@@ -3536,10 +3536,17 @@ void Tree::InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept
 // clips it: the hover's fill, the focus ring (whose colour follows the fill) and every other colour the hover changes lie inside
 // it, and a row out of view repaints nothing. Laid from the scroll offset, with no row read. During a glide the rows are drawn
 // away from their places, so the whole Tree repaints. Declared: the hovered row is not in the Tree's accessibility record, so
-// the repaint changes nothing a screen reader reads (one attestation covers one invalidation).
+// the repaint changes nothing a screen reader reads (one attestation covers one invalidation). While the host resets its
+// interaction state no row is worked out, since that asks the model, which may already be gone at a detach: the whole Tree
+// repaints, as it did before rows repainted alone. Every landing of a hover fill repaints through here.
 void Tree::InvalidateHoverRows(ControlHost& host, std::optional<size_t> previousRow, std::optional<size_t> row) const noexcept
 {
     const Failure::Scope outerFailureScope;
+    if (ControlModelQueryAccess::IsResettingInteractionState(host))
+    {
+        Invalidate(host);
+        return;
+    }
     if (HasActiveTreeExpansionAnimation())
     {
         const AttestedInvalidation declared(&host);

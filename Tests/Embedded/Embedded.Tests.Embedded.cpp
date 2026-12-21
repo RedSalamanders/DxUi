@@ -120,6 +120,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
 #include "Embedded.Tests.RenderEffects.h"
+#include "Embedded.Tests.ResetModelCalls.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -2795,6 +2796,12 @@ __declspec(noinline) static int RunFunctionalTests()
         PaintRegionTests::RunAll(gpu);
         return 0;
     }
+    // A Tree and a Grid ask their model nothing while their host resets its interaction state.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reset-model-calls")
+    {
+        ResetModelCallTests::RunAll(gpu);
+        return 0;
+    }
     // W10.1 review H2, M1 and M2 alone: the Grid a viewport or the view's edge cuts.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-cut-regions")
     {
@@ -3074,6 +3081,7 @@ __declspec(noinline) static int RunFunctionalTests()
     TextFieldPaintTests::Run(gpu);
     RetainedTextLayoutTests::Run(gpu);
     PaintRegionTests::RunAll(gpu);
+    ResetModelCallTests::RunAll(gpu);
     CaretFlipRegionTests::Run(gpu);
     EmbeddedPointerHit::TestPointerHitFx14AndFx2HitTestOncePerMove();
     EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();

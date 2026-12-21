@@ -2043,6 +2043,9 @@ is handled without a repaint; one that cannot move it (at either end) is unhandl
 Grid borrows its model. After a normal SetModel return the caller may destroy the previous model; subsequent
 geometry and input use the replacement. Unexpected C++ allocation/callback failures use the
 [fatal policy](../Core/Core_FailureHandling.md) and cannot return with an uninstalled replacement.
+A Tree and a Grid call nothing of their model, their delegate or their row availability interface while their host
+resets its interaction state (it detaches, is destroyed, replaces its root, or `ResetInteractionState` runs): a hover
+fill or a selection look in flight lands there with no row worked out, and the whole control repaints.
 ### Tree refresh and input routing
 
 A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus.
