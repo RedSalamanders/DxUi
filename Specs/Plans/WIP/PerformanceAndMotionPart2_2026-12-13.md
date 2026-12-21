@@ -786,7 +786,8 @@ source file do not run at the same time.
           listens, so no frame is left for the test clock. To drive on the test clock.
         - A single selection is compared like a multiple one, over the rows in view, where the `Tree`
           compares its two rows: the same counts result and the specification states the difference.
-      - [ ] FAULT of this branch, found on 21 December 2026 by the sanitizer and not shipped: a `Tree`
+      - [x] FAULT of this branch, found on 21 December 2026 by the sanitizer, not shipped, corrected the
+        same day (`172ecbc8c`): a `Tree`
         calls its model while its host goes away. A row whose hover fill is in flight when the host
         detaches is landed by `Tree::OnMouseLeave`, and the landing repaints the row, whose rectangle
         is worked out from `GetVisibleItemCount` (`Tree::GetVerticalScrollableExtent`). On `main` the
@@ -795,21 +796,83 @@ source file do not run at the same time.
         view: with the sanitizer it stops there (stack-use-after-scope), on this branch since the
         `Tree`'s row hover fade, so nothing after it in that group was covered by the sanitizer. Read
         by the conductor in the code and in the worker's two logs (with and without the `Grid`
-        selection fade: the same report). Whether a `Grid` does the same is not known. A worker
-        corrects it since 21 December 2026: no call of the model, the delegate or the row availability
-        interface from any handler the reset runs, for both controls; tests that fail first in a plain
-        Debug build; the group whole with the sanitizer after it. The test keeps its order.
+        selection fade: the same report). The test keeps its order.
+        - [x] The correction: while the host resets its interaction state (a detach, a host destroyed,
+          a root replaced, `ResetInteractionState`), `Tree::InvalidateHoverRows` works out no row and
+          repaints the whole `Tree`, as `main` does; every landing of a hover fill repaints through
+          it. New tests bring a `Tree` and a `Grid` into seven states (a hovered row at rest, a hover
+          fill in flight, a selection look in flight, a hot scroll bar thumb, the thumb dragged, a
+          tooltip shown from a row, the focus on a row), then count every call of the model, the
+          delegate and the row availability interface over each of the four resets, the model kept
+          alive so that a plain Debug build fails. Before, on the `Tree`: 2 calls with a hover fill in
+          flight and 1 with a tooltip shown from a row, at each reset (`GetVisibleItemCount`), 0 in the
+          five other states; after: 0 everywhere. The `Grid` asked nothing in any state before the
+          correction, and its code is not changed. The specification states the rule for both.
+        - [x] The worker's runs: the new tests failing on the base and passing after, in Debug and in
+          Release; with the sanitizer, the group `unseen-motion` whole (17 tests, no report: it runs
+          past the test where it stopped), `paint-regions`, `control-motion` and the new tests; the
+          suites `Tree`, `Grid`, `Animation`, `Accessibility` and `Embedded` whole in Debug, `Tree`,
+          `Grid` and `Embedded` in Release. Checked by the conductor: the change, read; the kept logs
+          (56 state and reset pairs, 8 with calls before, none after); the quick checks on the merged
+          tip.
+        - [ ] Not done: the conductor's own build and runs (the next round); the same states on the
+          window host; states the tests do not reach: a row drag in progress (the `Tree`'s reorder, a
+          `Grid` column drag or resize), a touch pan in progress.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
-      - [ ] A worker is on the page change since 21 December 2026, on the conductor's choices: the
-        `PageHost`'s mechanism and no second one (the page that leaves drawn from a snapshot inside the
-        page snapshot budget, the page that arrives painted live while it fades, the mode from
-        `ResolvePageTransitionMode`); the state changes at once and only the picture fades; only the page
-        area is repainted, never the header strip; it lands at once where the snapshot does not fit or
-        cannot be made (a hidden page is never painted live); no new public member. It reports what a page
-        holding a `Grid` asks of its model over one fade, which decides whether the arriving page must
-        come from a picture too.
+      - [x] The page change cross-fades under `curve.page` on this branch since 21 December 2026
+        (`e5f135e00`), on the conductor's choices: the `PageHost`'s mechanism and no second one (the
+        page that leaves drawn from a snapshot inside the page snapshot budget, the page that arrives
+        painted live under a layer while it fades, the mode from `ResolvePageTransitionMode`); the
+        selection, the pages' hidden state, the hit test and the events change at once and only the
+        picture fades; no new public member. The picture is made at the change, before the page that
+        leaves is hidden, and released when the fade lands. A second change under a fade pictures what
+        the fade shows, so one picture is held. It lands at once, with no picture, under reduced
+        motion, before the first paint, hidden, disabled, in a window not seen, outside the view, over
+        the budget, or where the picture cannot be made; a fade in flight lands at a structural change,
+        a size, direction or density change, a disable, a hide, a detach, and at a paint under another
+        DPI, theme or device. High Contrast fades, as the `PageHost` does.
+        - [x] Figures (the worker's runs on the embedded host, read in its logs by the conductor): the
+          picture of a 1280 x 688 page area is 3,522,560 bytes at 100% and 10,787,840 at 175% (budget
+          16 MiB); a fade is 9, 16, 37 and 61 frames at 30, 60, 144 and 240 Hz; the page that leaves is
+          painted 0 times over a fade and the page that arrives 16 times; on a 400 x 120 control the
+          39 frames after a change repaint 881,231 pixels where the chrome alone repainted 118,881
+          (while both move, the page area and the header strip make the whole control, never the
+          view); nothing allocated in a frame once warm; `sizeof(TabControl)` grows by 8 bytes (the
+          place of the last paint, at which the picture is made), 872 in Debug and 800 in Release.
+        - [x] The worker's runs: the new tests and the catalog failing on the base; the catalog in
+          Debug, in Release and with the sanitizer; the suites `Control`, `NewControls`, `Animation`,
+          `Rendering`, `Accessibility`, `WindowHost` and `Embedded` whole in Debug, `Animation`,
+          `Rendering`, `Control` and `Embedded` in Release. Assertions changed: the selected tab's
+          change starts two fields (the chrome, then the page area) where it started one, and a
+          disabled control lands two; "frames in flight repaint the header strip only" is checked
+          after the fade's 17 frames, not after one; the catalog row of the chrome expects 2 starts,
+          and a new row "TabControl page change" follows the second start (a new field of the row and
+          a change of the shared row runner); the size constant of the memory test is raised by 8.
+          Checked by the conductor: the library change, read whole; the figures in the kept logs; the
+          quick checks on the merged tip.
+        - [ ] To put to the developer: the page that arrives is painted live at each frame of the fade,
+          so a page holding a `Grid` is asked its cells again at each one: in Release 1,536 cells over
+          one change (16 paints of 96 cells: 4 columns, 1280 x 720) where one paint asks 96. The
+          `PageHost` does the same since part 1. The other way is a second picture for the page that
+          arrives: one paint, twice the memory for 250 ms, and a page that shows no change of its own
+          during the fade. The worker read the Debug figures as "no more than before" (3,648 against
+          3,840): in Debug every frame is checked against a whole reference paint, which asks the
+          cells too; the base was not run in Release.
+        - [ ] Open: a picture made for a fade is kept while the window is hidden, until the window
+          paints again and the first tick lands the fade (a hide within the 250 ms of a fade). The
+          `PageHost`'s picture is kept in the same way. A change in a hidden window makes no picture.
+          To correct for both in the host's release while unseen (`W10.1`), which no control hears of
+          today.
+        - [ ] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity
+          during the fade.
+        - [ ] Not done: the conductor's own build and runs (the next round); the sanitizer beyond the
+          catalog; ClearType on a window host (the embedded host draws grayscale; the arriving
+          page's text is grayscale inside the layer and returns at the landing, as the `PageHost`'s);
+          the time of the frame that makes the picture; a destroy under a fade beyond the detach; an
+          ancestor scrolled between the last paint and the change (the picture is made at the place
+          of the last paint; not checked by the conductor); the frozen pictures in the gallery.
     - `TagPicker` hover, press and selection (`spring.micro`).
     - Popup elevation: the item's text names a cross-fade of two cached nine-slice shadows (`W4.4`), which was closed
       unbuilt (to confirm what replaces it).
