@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <memory>
 #include <new>
 #include <optional>
@@ -1176,8 +1177,21 @@ void PageTransitionAccess::LandUnseenPictures(ControlHost& host)
     Control* const root = host.GetRoot();
     if (! root)
         return;
+    // The list allocates only when a motion holds a picture; the callers do not throw, so a failed allocation is fatal here,
+    // at its site (Core_FailureHandling.md).
     std::vector<UnseenPicture> found;
-    FindUnseenPictures(*root, found);
+    try
+    {
+        FindUnseenPictures(*root, found);
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    catch (const std::exception&)
+    {
+        Failure::FailUnexpected();
+    }
     for (const UnseenPicture& picture : found)
     {
         // A landing before this one may have run application code: a control it destroyed or moved to another host (or a host
