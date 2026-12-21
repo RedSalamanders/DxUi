@@ -8036,7 +8036,7 @@ private:
     Motion& EnsureMotion() noexcept;
     // The rows' glide after a data change (W5.5; SetLayoutTransitionEnabled), defined in src/Controls/DxUi.Grid.cpp: the rows the
     // last whole paint drew (stable id, drawn top) and the rows that glide. Allocated by the first whole paint with the transition
-    // on and released when it is turned off: a Grid with it off holds this empty pointer only.
+    // on and released when it is turned off or the Grid is hidden: a Grid with it off holds this empty pointer only.
     struct RowGlide;
     struct RowGlideDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

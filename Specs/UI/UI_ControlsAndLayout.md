@@ -1063,8 +1063,8 @@ by the user or the application, a resize, a DPI, density, flow direction, row or
 toggled or laid out); each of these lands a glide in flight, as do turning the transition off and a host that resets its
 interaction state while the `Grid` holds the pointer. High Contrast glides (a move is not a colour), as the panels do. A
 `Grid` with the transition on holds one block of 6,400 bytes from its first whole paint (the record, the paint's next
-record and the rows that glide, 128 each), freed when the transition is turned off; a `Grid` with it off holds an empty
-pointer, and `sizeof(Grid)` grew by that pointer's 8 bytes (the flag fills padding).
+record and the rows that glide, 128 each), freed when the transition is turned off or the `Grid` is hidden;
+a `Grid` with it off holds an empty pointer, and `sizeof(Grid)` grew by that pointer's 8 bytes (the flag fills padding).
 
 ## Painted extent
 

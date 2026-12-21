@@ -505,6 +505,9 @@ inline void TestGridGlideLandings(GraphicsFixture& gpu)
             view.Advance(16u);
             const bool before = view.Gliding();
             cause(view);
+            // Hidden, the Grid also frees the glide's block (its next whole paint makes it again).
+            if (std::string_view(what) == "hidden" && DxUi::GridRowGlideAccess::HeldBytes(*view.grid) != 0u)
+                failures.push_back("hidden, the Grid keeps the glide's block");
             view.Advance(16u);
             const bool after = view.Gliding();
             view.Advance(16u);
@@ -816,6 +819,99 @@ inline void TestGridGlideAllocatesNothing(GraphicsFixture& gpu)
     Check(gliding && frames >= 8u && allocatesNothing, "W5.5 Grid test 9: once warm, a glide's frames allocate nothing");
 }
 
+// ---- 11. UI Automation ------------------------------------------------------------------------------------------------------
+// With a UI Automation client, the glide changes nothing it reads: after the change's own paint, no frame of the glide, no
+// landing forced in flight (the setter turned off, the host resetting its interaction state) and no frame after makes an undeclared invalidation or a
+// whole publication.
+inline void TestGridGlideDeclaresItsFrames(GraphicsFixture& gpu)
+{
+    Model model(40u);
+    GridView view(gpu, model, true);
+    AccessibilityBuildCost::Client client(view.view, 0x5C2B56u, view.width, view.height);
+    static_cast<void>(client.Publish());
+    DxUi::PointerEvent over{};
+    over.xPixels        = 200.0f;
+    over.yPixels        = 32.0f + 28.0f * 13.5f;
+    over.action         = DxUi::PointerAction::Move;
+    const auto sort     = [](std::vector<uint64_t>& ids) { std::rotate(ids.begin(), ids.begin() + 2, ids.begin() + 16); };
+    uint64_t undeclared = 0u, wholeBuilds = 0u, publications = 0u;
+    size_t frames         = 0u;
+    size_t steps          = 0u;
+    int round             = 0;
+    bool firstAfterChange = false, inReset = false, afterReset = false;
+    bool glided         = true;
+    bool landed         = true;
+    const auto measured = [&](auto&& step)
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        step();
+        static_cast<void>(client.Publish());
+        const DxUi::Detail::WorkCounters delta = work.Delta();
+        // Counted: every step but the host's reset (its own hover exit is undeclared, as without a glide), and no whole build but
+        // the first publication after a change (the data changed).
+        if (round != 2 || ! inReset)
+            undeclared += delta.accessibility.undeclaredInvalidations;
+        if (! firstAfterChange && ! (round == 2 && afterReset))
+            wholeBuilds += delta.accessibility.snapshotBuilds;
+        firstAfterChange = false;
+        if (inReset)
+            inReset = false;
+        else if (afterReset)
+            afterReset = true;
+        publications += delta.accessibility.incrementalPublications;
+        if (delta.accessibility.undeclaredInvalidations != 0u || delta.accessibility.snapshotBuilds != 0u)
+            std::cout << "W5.5 Grid test 11: step " << steps << ": undeclared " << delta.accessibility.undeclaredInvalidations << ", whole builds "
+                      << delta.accessibility.snapshotBuilds << "\n";
+        ++steps;
+    };
+    // 1. A glide to its landing. 2. The setter turned off in flight. 3. The host resets its
+    // interaction state in flight, the pointer over a row.
+    for (; round < 3; ++round)
+    {
+        if (round == 2)
+        {
+            static_cast<void>(view.view.DispatchPointer(over)); // the Grid is hovered
+            view.Settle();
+            static_cast<void>(client.Publish());
+        }
+        view.ChangeData(sort);
+        view.Frame(); // the change's own paint: the data changed
+        static_cast<void>(client.Publish());
+        glided           = glided && view.Gliding();
+        firstAfterChange = true;
+        if (round == 0)
+            for (; frames < 300u && view.TickRequested(); ++frames)
+                measured([&] { view.Advance(16u); });
+        else
+        {
+            measured([&] { view.Advance(16u); });
+            measured([&]
+            {
+                if (round == 1)
+                    view.grid->SetLayoutTransitionEnabled(false);
+                else
+                {
+                    inReset = true;
+                    view.view.Controls().ResetInteractionState(); // the pointer is over the Grid
+                    afterReset = true;                            // for the steps after it
+                }
+            });
+            landed = landed && ! view.Gliding();
+            measured([&] { view.Advance(16u); });
+            view.grid->SetLayoutTransitionEnabled(true);
+            view.view.MarkDirty();
+            view.Frame();
+            view.Settle();
+            static_cast<void>(client.Publish());
+        }
+    }
+    std::cout << "W5.5 Grid test 11: " << frames << " glide frames and two landings in flight: undeclared invalidations " << undeclared
+              << ", whole publications built " << wholeBuilds << ", incremental publications " << publications << ", glided " << glided << ", landed " << landed
+              << "\n";
+    Check(glided && landed && frames >= 8u && undeclared == 0u && wholeBuilds == 0u,
+          "W5.5 Grid test 11: the glide's frames and landings make no undeclared invalidation and no whole publication");
+}
+
 // ---- 10. Cost of one glide --------------------------------------------------------------------------------------------------
 // A Grid of 4 columns at 1280 x 720 (24 rows in view), the sort with the transition off and on: frames and model calls from
 // the change to rest.
@@ -851,6 +947,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestGridGlideRegionFramesEqualWholeFrames", &TestGridGlideRegionFramesEqualWholeFrames},
     {L"TestGridGlideAllocatesNothing", &TestGridGlideAllocatesNothing},
     {L"TestGridGlideCost", &TestGridGlideCost},
+    {L"TestGridGlideDeclaresItsFrames", &TestGridGlideDeclaresItsFrames},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

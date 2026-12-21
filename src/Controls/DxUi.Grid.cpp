@@ -2262,7 +2262,11 @@ void Grid::SetLayoutTransitionEnabled(bool enabled) noexcept
         const D2D1_RECT_F body = _rowGlide->bodyRect;
         _rowGlide.reset();
         if (ControlHost* const host = GetHost(); gliding && host)
+        {
+            // Drawn only: UI Automation reads the rows at rest already.
+            const AttestedInvalidation reported(host, typeid(*this) == typeid(Grid));
             PaintExtentAccess::InvalidateInk(*host, *this, body);
+        }
     });
 }
 
@@ -2275,13 +2279,18 @@ void Grid::LandRowGlide(bool forgetDrawn) const noexcept
 {
     if (! _rowGlide)
         return;
-    if (_rowGlide->IsGliding())
-        if (ControlHost* const host = GetHost())
-            PaintExtentAccess::InvalidateInk(*host, *this, _rowGlide->bodyRect);
+    const bool gliding     = _rowGlide->IsGliding();
+    const D2D1_RECT_F body = _rowGlide->bodyRect;
     _rowGlide->Land();
     _rowGlide->changePending = false;
     if (forgetDrawn)
         _rowGlide->drawnValid = false;
+    // The repaint last (it can run the application's code); drawn only, so declared for an exact Grid.
+    if (ControlHost* const host = GetHost(); gliding && host)
+    {
+        const AttestedInvalidation reported(host, typeid(*this) == typeid(Grid));
+        PaintExtentAccess::InvalidateInk(*host, *this, body);
+    }
 }
 
 bool Grid::AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept
@@ -2300,10 +2309,17 @@ bool Grid::AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept
     else
         static_cast<void>(glide.progress.Advance(nowUs, Detail::HostMotionPolicy(host)));
     // Each frame, and the landing's, repaints the body alone: the rows' area, never the header.
-    PaintExtentAccess::InvalidateInk(host, *this, glide.bodyRect);
+    // Drawn only: UI Automation reads the rows at rest from the change on, so the repaint is declared. An exact Grid only:
+    // a derived class may draw what UI Automation reads in its own paint (ReportsOwnAccessibilityChanges does not list the Grid).
     if (glide.progress.IsAtRest())
         glide.movingCount = 0u;
-    return glide.IsGliding();
+    const bool gliding     = glide.IsGliding();
+    const D2D1_RECT_F body = glide.bodyRect;
+    const AttestedInvalidation reported(&host, typeid(*this) == typeid(Grid));
+    // The repaint last: an embedded host's invalidation can run the application's code (which may turn the transition off or
+    // hide the Grid, freeing the block).
+    PaintExtentAccess::InvalidateInk(host, *this, body);
+    return gliding;
 }
 
 bool GridRowGlideAccess::IsGliding(const Grid& grid) noexcept
@@ -2377,7 +2393,8 @@ void Grid::OnHidden() noexcept
     // block goes at the next tick.
     if (_motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
-    LandRowGlide(true); // W5.5: and its rows' glide, a change made while hidden being drawn at once
+    LandRowGlide(true); // W5.5: and its rows' glide, a change made while hidden being drawn at once; its block goes (the
+    _rowGlide.reset();  // next whole paint makes it again)
     Control::OnHidden();
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
