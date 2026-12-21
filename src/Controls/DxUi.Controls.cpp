@@ -9462,8 +9462,12 @@ void TagPicker::OnEnabledChanged(bool enabled) noexcept
 
 void TagPicker::OnHidden() noexcept
 {
-    // A hidden picker is not ticked: its frame's hover lands, and no hover check or focus follow stays asked.
+    // A hidden picker is not ticked: its frame's hover lands, and no hover check or focus follow stays asked. It lands at rest:
+    // the host takes the hover of a hidden picker and of its box (on a TabControl page that leaves, after this call), which the
+    // picker, not ticked, would take up only once shown again, its first frames moving away from a stale hover.
     LandFrameMotion();
+    if (std::exchange(_frameHovered, false) && _motion)
+        _motion->hover = Detail::AnimatedFloat(0.0f, Detail::MotionToken::SpringMicro);
     Panel::OnHidden();
 }
 

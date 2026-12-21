@@ -519,7 +519,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     paint of the picker on its own host asks for a tick or a frame: a picture painted outside it (a page's at a `TabControl`
     page change, a removed child's) and a frame verifier's reference paint ask nothing. The landings are the `ComboBox`
     field's: under reduced motion, before the first paint, without a host, disabled or hidden the hover lands at once and
-    asks for no tick (a pending hover change too, drawn at once); hidden, disabled or leaving its host in flight it lands; in
+    asks for no tick (a pending hover change too, drawn at once); hidden, disabled or leaving its host in flight it lands;
+    hidden (itself or its `TabControl` page) it lands not hovered, since the host takes the hidden picker's and box's hover,
+    so shown again its first frame shows the rest look and no stale hover moves away; in
     High Contrast focus lands at once (the box's) and hover moves. While the host resets its interaction state the picker's
     own hover lands; the inner box's hover and focus are the box's, which move at a reset as the `ComboBox` field's do, and the
     frame follows them; a reset calls no callback. The hover's block is held only while it moves. The tags have no hover,

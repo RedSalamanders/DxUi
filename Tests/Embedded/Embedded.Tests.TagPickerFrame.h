@@ -507,30 +507,90 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
     }
     {
         // On a TabControl page that leaves while its frame moves and a hover check is asked: the leaving page's picture is
-        // painted (TabControl::PreparePageChange); nothing stays asked; back on the page, at most one tick.
+        // painted (TabControl::PreparePageChange), then the picker is hidden; back on the page, its frame shows its rest at once.
+        const auto onPage = [](PickerView& scene) -> DxUi::TabControl*
+        {
+            scene.view.Controls().SetRoot({});
+            auto owned  = std::make_unique<DxUi::Panel>();
+            auto* tabs  = owned->AddChild<DxUi::TabControl>();
+            auto* first = tabs->AddTab<DxUi::Panel>(L"One");
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+            tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 480.0f, 240.0f));
+            scene.view.Controls().SetRoot(std::move(owned));
+            scene.Frame();
+            const D2D1_RECT_F page = first->GetBounds();
+            scene.picker           = first->AddChild<DxUi::TagPicker>();
+            scene.picker->SetOptions(L"All", {L"One", L"Two"});
+            scene.picker->SetBounds(D2D1::RectF(page.left + 8.0f, page.top + 8.0f, page.left + 328.0f, page.top + 72.0f));
+            scene.box = scene.picker->DebugGetEmbeddedCombo();
+            scene.Frame();
+            scene.Settle();
+            return tabs;
+        };
+        const auto measure = [](PickerView& scene, const char* what)
+        {
+            const DxUi::Detail::WorkCounterScope counted;
+            int holdFirst = -1, holdLast = -1, holdFrames = 0;
+            for (int frame = 0; frame < 120; ++frame)
+            {
+                scene.Frame();
+                if (scene.Holds(scene.picker) || scene.Holds(scene.box))
+                {
+                    holdFirst = holdFirst < 0 ? frame : holdFirst;
+                    holdLast  = frame;
+                    ++holdFrames;
+                }
+            }
+            const uint64_t ticked = counted.Delta().frame.tickCalls;
+            std::cout << "  [W5.4 measure] " << what << ": " << ticked << " tick(s); picker or box held in " << holdFrames << " frame(s) [" << holdFirst << ".."
+                      << holdLast << "]; picker held " << scene.Holds(scene.picker) << ", box held " << scene.Holds(scene.box) << '\n';
+            return ticked;
+        };
+        // (a) The scene's own cost: the TabControl ticks its page cross-fade and selection indicator, nothing is asked of the picker.
+        uint64_t baseLeave = 0u, baseShow = 0u;
+        {
+            PickerView scene(gpu, CatalogTheme::Light, false);
+            DxUi::TabControl* const tabs = onPage(scene);
+            tabs->SetSelectedIndex(1u);
+            baseLeave = measure(scene, "(a) no pointer move, page leaves");
+            tabs->SetSelectedIndex(0u);
+            baseShow     = measure(scene, "(a) no pointer move, page shown again");
+            scene.picker = nullptr;
+            scene.box    = nullptr;
+        }
+        // (b) As the user moves: onto the picker's padding, then onto its box (a hover check asked), and the page leaves.
         PickerView scene(gpu, CatalogTheme::Light, false);
-        scene.view.Controls().SetRoot({});
-        auto owned  = std::make_unique<DxUi::Panel>();
-        auto* tabs  = owned->AddChild<DxUi::TabControl>();
-        auto* first = tabs->AddTab<DxUi::Panel>(L"One");
-        static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
-        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 480.0f, 240.0f));
-        scene.view.Controls().SetRoot(std::move(owned));
-        scene.Frame();
-        const D2D1_RECT_F page = first->GetBounds();
-        scene.picker           = first->AddChild<DxUi::TagPicker>();
-        scene.picker->SetOptions(L"All", {L"One", L"Two"});
-        scene.picker->SetBounds(D2D1::RectF(page.left + 8.0f, page.top + 8.0f, page.left + 328.0f, page.top + 72.0f));
-        scene.box = scene.picker->DebugGetEmbeddedCombo();
-        scene.Frame();
-        scene.Settle();
+        DxUi::TabControl* const tabs = onPage(scene);
+        const D2D1_RECT_F page       = tabs->GetSelectedPage()->GetBounds();
         scene.PointAt(D2D1::Point2F(page.left + 100.0f, page.top + 16.0f));
         scene.Frame();
         scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect()));
-        tabs->SetSelectedIndex(1u);
-        RequireQuietAfter(scene, 2u, "on a TabControl page that leaves");
-        tabs->SetSelectedIndex(0u);
-        RequireQuietAfter(scene, 2u, "its page shown again");
+        std::cout << "  [W5.4 measure] (c) before the page leaves: picker held " << scene.Holds(scene.picker) << ", box held " << scene.Holds(scene.box)
+                  << ", picker hovered " << scene.picker->IsHovered() << ", box hovered " << scene.box->IsHovered() << '\n';
+        {
+            ProbeScope probe;
+            tabs->SetSelectedIndex(1u);
+            const uint64_t leave = measure(scene, "(b) pointer moves, page leaves");
+            std::cout << "  [W5.4 measure] picker starts " << probe.probe.CountFor(*scene.picker) << " (landings " << probe.probe.CountFor(*scene.picker, true)
+                      << "), box starts " << probe.probe.CountFor(*scene.box) << '\n';
+            // The picker's request asked before its page left is held by the host until it is shown (the library's stated cost).
+            Check(leave <= baseLeave && probe.probe.CountFor(*scene.picker) == 0u && ! scene.Continuous(),
+                  "W5.4: on a TabControl page that leaves: no tick and no start of the picker's own beyond the page change's");
+        }
+        {
+            ProbeScope probe;
+            tabs->SetSelectedIndex(0u);
+            const uint64_t shown = measure(scene, "(b) pointer moves, page shown again");
+            std::cout << "  [W5.4 measure] picker starts " << probe.probe.CountFor(*scene.picker) << " (landings " << probe.probe.CountFor(*scene.picker, true)
+                      << "), box starts " << probe.probe.CountFor(*scene.box) << "; picker hovered " << scene.picker->IsHovered() << ", box hovered "
+                      << scene.box->IsHovered() << '\n';
+            // Its first painted frame shows its states at rest: the hover it had when its page left is gone, no frame moves.
+            Check(! scene.picker->IsHovered() && ! scene.box->IsHovered() && probe.probe.CountFor(*scene.picker) == 0u &&
+                      probe.probe.CountFor(*scene.box) == 0u,
+                  "W5.4: its page shown again: the frame shows its rest at once, no stale hover moves away");
+            Check(shown <= baseShow + 2u && ! scene.Continuous() && ! scene.Holds(scene.picker) && ! scene.Holds(scene.box),
+                  "W5.4: its page shown again: at most the two held requests beyond the page change's ticks");
+        }
         scene.picker = nullptr;
         scene.box    = nullptr;
     }
@@ -551,15 +611,34 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
         const size_t atReset = probe.probe.CountFor(*scene.picker);
         for (int frame = 0; frame < 3; ++frame)
             scene.Frame();
-        const char* const name = hovered == 0 ? "the picker hovered" : (hovered == 1 ? "its box hovered" : "its box focused");
+        const char* const name = hovered == 0 ? "the picker hovered: its frame's hover lands"
+                                              : (hovered == 1 ? "its box hovered: the box's own hover moves and the frame follows it"
+                                                              : "its box focused: the box's own focus moves and the frame follows it");
         std::cout << "  [W5.4 reset] " << name << ": picker starts at the reset " << atReset << ", after three frames " << probe.probe.CountFor(*scene.picker)
                   << " (landings " << probe.probe.CountFor(*scene.picker, true) << "); box starts " << probe.probe.CountFor(*scene.box) << "; callbacks "
                   << scene.callbacks - callbacks << '\n';
         Check(scene.callbacks == callbacks, "W5.4: a reset calls no TagPicker callback");
-        Check(atReset == 0u, "W5.4: nothing of the frame starts while the host resets its interaction state");
+        Check(atReset == 0u, "W5.4: nothing of the picker's own starts during the host's reset call");
         if (hovered == 0)
+        {
             Check(probe.probe.CountFor(*scene.picker) == 0u, "W5.4: the picker hovered at a reset: its frame's hover lands");
-        RequireQuietAfter(scene, 2u, name);
+            RequireQuietAfter(scene, 2u, name);
+            continue;
+        }
+        // The ComboBox moves its own field at a reset (not the picker's to land); the frame follows it and stops with it.
+        const DxUi::Detail::WorkCounterScope counted;
+        int pickerLast = -1, boxLast = -1;
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            scene.Frame();
+            pickerLast = scene.Holds(scene.picker) ? frame : pickerLast;
+            boxLast    = scene.Holds(scene.box) ? frame : boxLast;
+        }
+        std::cout << "  [W5.4 landing] " << name << ": " << counted.Delta().frame.tickCalls << " tick(s); picker held to frame " << pickerLast
+                  << ", box held to frame " << boxLast << ", continuous " << scene.Continuous() << '\n';
+        Check(probe.probe.CountFor(*scene.box) >= 1u && pickerLast <= boxLast + 1 && ! scene.Continuous() && ! scene.Holds(scene.picker) &&
+                  ! scene.Holds(scene.box),
+              name);
     }
     // Last: it fails today on a stale row of the removed child's picture, corrected apart from this file; the cases above do not depend on it.
     {
