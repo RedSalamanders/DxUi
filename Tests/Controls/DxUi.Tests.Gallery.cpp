@@ -955,6 +955,8 @@ struct GalleryScene
     RichTextEditor* svgEditor          = nullptr; // its picture is completed by the harness after the first preparation (W7.7)
     PageHost* pageHost                 = nullptr; // W5.6: captured in a transition frozen at progress 0.5
     StackPanel* glideStack             = nullptr; // W5.5: captured half way through a layout glide (CaptureThemeSection)
+    StackPanel* revealStack            = nullptr; // W5.15: the Expander toggled open and frozen half way (CaptureThemeSection)
+    Expander* revealExpander           = nullptr;
     D2D1_RECT_F pageHostContent{};
     size_t presentationLinkOffset  = 0u;
     size_t presentationMatchOffset = 0u;
@@ -1767,6 +1769,47 @@ void AddComboItems(ComboBox& combo)
         stack->ApplyLayout();
         scene.glideStack = stack;
     }
+    {
+        // W5.15: the same Expander in three tiles, one per point of its reveal: collapsed at rest (0), toggled open and frozen
+        // half way by the capture (0.5, CaptureThemeSection), open at rest (1). Each sits directly in a StackPanel that glides,
+        // with a sibling below it, so the sibling's glide shows at 0.5. The collapsed one shows the leading icon and the
+        // summary. Last on the sheet, so no earlier tile moves.
+        constexpr float kRevealContentDip = 64.0f;
+        const auto addExpanderTile        = [&](std::wstring label, bool expanded, bool decorated) -> StackPanel*
+        {
+            const Tile tile = flow.Next(*scene.root, std::move(label), 1u, 180.0f);
+            auto* stack     = scene.root->AddChild<StackPanel>();
+            stack->SetBounds(tile.content);
+            stack->SetGap(6);
+            stack->SetLayoutTransitionEnabled(true);
+            auto* expander = stack->AddChild<Expander>(L"Section");
+            if (decorated)
+            {
+                expander->SetLeadingIcon(L"\uE713");
+                expander->SetSummary(L"3 items");
+            }
+            Require(SUCCEEDED(expander->SetContentHeight(kRevealContentDip)), "gallery Expander tile takes its content height");
+            auto* content = expander->SetContent<Panel>();
+            Require(content != nullptr, "gallery Expander tile takes its content");
+            const float top = tile.content.top + Expander::kHeaderHeightDip;
+            auto* text      = content->AddChild<Label>(L"Content of the section");
+            text->SetBounds(D2D1::RectF(tile.content.left + 12.0f, top + 2.0f, tile.content.right - 12.0f, top + 22.0f));
+            // The button straddles the content's half height (32 DIP), so the clip at 0.5 cuts through it.
+            auto* apply = content->AddChild<Button>(L"Apply");
+            apply->SetBounds(D2D1::RectF(tile.content.left + 12.0f, top + 24.0f, tile.content.left + 112.0f, top + 54.0f));
+            expander->SetExpanded(expanded);
+            stack->SetChildExtent(expander, expander->GetLayoutHeight());
+            auto* sibling = stack->AddChild<Button>(L"Below");
+            stack->SetChildExtent(sibling, 24);
+            stack->ApplyLayout();
+            if (! expanded && ! decorated)
+                scene.revealExpander = expander;
+            return stack;
+        };
+        static_cast<void>(addExpanderTile(L"Expander / Collapsed", false, true));
+        scene.revealStack = addExpanderTile(L"Expander / Half revealed", false, false);
+        static_cast<void>(addExpanderTile(L"Expander / Expanded", true, false));
+    }
     if (flow.rowHeight > 0.0f)
     {
         flow.NewRow();
@@ -1814,6 +1857,8 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
     // W5.5: the StackPanel tile's pass in its host, which its glide starts from (the scene's own pass ran before the host).
     if (scene.glideStack)
         scene.glideStack->ApplyLayout();
+    if (scene.revealStack) // W5.15: the same for the half revealed Expander's StackPanel
+        scene.revealStack->ApplyLayout();
 
     // A full sheet can take longer than an animation tick under ASAN. Bound queue
     // settling by time; the explicit redraw below establishes the captured frame.
@@ -1906,6 +1951,19 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         static_cast<void>(scene.glideStack->CompactChildren());
         scene.glideStack->ApplyLayout();
         Require(PaintExtentAccess::LayoutGlidePictureBytes(*scene.glideStack) > 0u, "gallery StackPanel tile keeps the removed item's picture");
+    }
+    // W5.15: the half revealed Expander tile is toggled open now and shown at reveal progress 0.5: the content clipped to half its
+    // height and faded to half, the chevron half turned, and the sibling below half way down through its StackPanel's glide
+    // (held at 0.5 by the layout glide seam above). The gallery's themes reduce motion, which lands the reveal at once: the
+    // diagnostics seam paints this Expander's reveal at 0.5 anyway, for this capture only.
+    Detail::SetExpanderRevealFrozenForTest(scene.revealExpander, 0.5f);
+    const auto restoreExpanderReveal = wil::scope_exit([]() noexcept { Detail::SetExpanderRevealFrozenForTest(nullptr, std::nullopt); });
+    if (scene.revealStack && scene.revealExpander)
+    {
+        scene.revealExpander->SetExpanded(true);
+        Require(scene.revealExpander->IsExpanded(), "gallery Expander tile expands");
+        scene.revealStack->SetChildExtent(scene.revealExpander, scene.revealExpander->GetLayoutHeight());
+        scene.revealStack->ApplyLayout();
     }
 
     if (scene.hasPlaceholderTiles)

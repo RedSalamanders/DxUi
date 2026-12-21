@@ -27,7 +27,21 @@ constexpr float kFocusRingReachDip = 3.0f; // PaintFocusRing's outer stroke: 2 D
 {
     return (std::max)(0.0f, rect.right - rect.left);
 }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// Detail::SetExpanderRevealFrozenForTest: the one Expander whose reveal paints at a frozen progress, and that progress.
+thread_local const Expander* t_revealFrozenExpander = nullptr;
+thread_local float t_revealFrozenProgress           = 0.0f;
+#endif
 } // namespace
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void Detail::SetExpanderRevealFrozenForTest(const Expander* expander, std::optional<float> progress) noexcept
+{
+    t_revealFrozenExpander = progress ? expander : nullptr;
+    t_revealFrozenProgress = progress ? std::clamp(*progress, 0.0f, 1.0f) : 0.0f;
+}
+#endif
 
 void PaintExtentAccess::InvalidateOwnInk(ControlHost& host, const Control& control, const D2D1_RECT_F& inkDip) noexcept
 {
@@ -631,7 +645,11 @@ void Expander::Paint(ControlHost& host) const
     if (style.showFocus && keyboardFocus)
         PaintFocusRing(host, header, kHeaderCornerDip, focus);
 
-    const float reveal = MotionProgress(host, MotionField::Reveal);
+    float reveal = MotionProgress(host, MotionField::Reveal);
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_revealFrozenExpander == this)
+        reveal = t_revealFrozenProgress; // a harness capture at a chosen progress (Detail::SetExpanderRevealFrozenForTest)
+#endif
     PaintHeaderRow(host, header, style, reveal);
 
     // The content: at rest expanded it paints as a panel's child; while the reveal moves, clipped to the height shown and faded

@@ -955,6 +955,11 @@ void SetMotionCatchUpDisabledForTest(bool disabled) noexcept;
 // Consulted only when no library class matched. Thread-local; a null type clears it; set by tests alone.
 using MotionStateForTestFn = void (*)(const ControlHost& host, const Control& control, bool& loop, uint64_t& settleTickMs) noexcept;
 void SetMotionStateForTest(const std::type_info* type, MotionStateForTestFn state) noexcept;
+// Test seam (W5.15, the gallery capture): `expander` paints its reveal at `progress` (clamped to [0, 1]: the content clipped
+// to that share of its height and faded by it, the chevron turned by it) whatever its motion, which reduced motion lands at
+// once. Only paint reads it; the state, layout, hit test and ticks are unchanged. Thread-local; the pointer is compared, never
+// read; nullopt clears it. Set by the gallery alone, cleared by a scope exit there.
+void SetExpanderRevealFrozenForTest(const Expander* expander, std::optional<float> progress) noexcept;
 #endif
 // W10.2: a library control's PrepareContent returns this success code while a work item of the host's borrowed scheduler holds
 // its preparation. The host records the control as waiting (Control::ContentPreparationState::Waiting): the pass is not
