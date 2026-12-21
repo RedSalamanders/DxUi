@@ -998,8 +998,21 @@ source file do not run at the same time.
         logs; the quick checks on the merged tip.
       - [ ] Not done: the conductor's own build and runs (the next round); the cost of a scroll frame with
         the change (the prototype's receipt alone: no cost seen); the hardware adapter (the tests run on
-        WARP); the gallery's changed pictures: a worker captures every tile before and after the change at
-        the four scales since 21 December 2026, compares them and looks at those that changed (a receipt).
+        WARP).
+      - [x] The gallery's pictures before and after the change (a worker, 21 December 2026; the receipt
+        `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel-gallery-tiles/`): the 94 tiles
+        in five themes at 100, 125, 150 and 175% on WARP in Release, each commit captured twice with the
+        same pictures (1,880 of 1,880). Ten pictures change, as the measurement predicted: the one
+        `ScrollPanel` tile at 125 and at 175% in each theme (2,160 to 4,902 pixels at 125%, 3,455 to
+        7,301 at 175%, all in the rows; the scroll bar, the border and the caption are the same pixels).
+        Nothing changes at 100 and 150%, nor in any other tile. Seen by the worker and, in two of the
+        six kept comparisons, by the conductor: the rows' text is drawn again with other edge pixels and
+        one row starts one pixel higher; no row cut or blurred, no border doubled, no gap against the
+        scroll bar. Not opened by anyone: the two rainbow themes (figures only).
+      - [ ] Seen once in the five capture runs of that worker and not explained: `gallery.ps1` stopped at
+        "gallery menu popup bitmap capture succeeds" while rendering Dark at 150%, and the same command
+        passed at the next run with nothing changed. Other builds were running on the machine. The log is
+        kept in the worker's folder. Not assigned; to watch at the gallery's republish.
       - [ ] Open, found by the worker: a logical scroll change that leaves the drawn offset where it was (a
         spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels) still repaints the whole panel.
         The pixels are proven unchanged; repainting the scroll bar alone needs a finer invalidation. Not
