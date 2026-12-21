@@ -645,6 +645,39 @@ inline void OpenComboBoxPopupOnItsFirstRow(Scene& scene, bool onRow)
     PointComboBoxPopupFirstRow(scene, onRow);
 }
 
+// A TagPicker with no tag at the catalog's bounds: its inner box lies inside the frame's padding, [14,16)-(166,40). The box is
+// selection-only here, as the ComboBox rows' box: an editable box's caret keeps its own clock and shows at once with focus, and
+// an editable box's own paint allocates at each repaint (the frame's frames repaint it), which the frame's rows do not measure.
+inline DxUi::Control* MakeCatalogTagPicker(DxUi::Panel& parent)
+{
+    auto* const picker = parent.AddChild<DxUi::TagPicker>();
+    picker->SetOptions(L"All", {L"One", L"Two"});
+    picker->DebugGetEmbeddedCombo()->SetEditable(false);
+    return picker;
+}
+
+// The picker's inner box, the picker around it: the catalog places the box at its bounds.
+inline DxUi::Control* MakeCatalogTagPickerBox(DxUi::Panel& parent)
+{
+    auto& picker = static_cast<DxUi::TagPicker&>(*MakeCatalogTagPicker(parent));
+    picker.SetBounds(D2D1::RectF(6.0f, 6.0f, 174.0f, 50.0f));
+    return picker.DebugGetEmbeddedCombo();
+}
+
+// The pointer onto the picker's padding, left of its inner box (`on`), else out of the view. A hover leaving the picker is the
+// frame's at its next tick (it may be the pointer moving onto the inner box): the change includes that frame, 1 ms later.
+inline void HoverTagPickerPadding(Scene& scene, bool on)
+{
+    if (on)
+    {
+        static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, 12.0f, 28.0f}));
+        return;
+    }
+    Pointer(scene, DxUi::PointerAction::Leave);
+    scene.clockMs += 1u;
+    scene.port->Frame(scene.clockMs, "W5.4 catalog TagPicker hover resolved");
+}
+
 // W5.4 review L2: the Selector and Hyperlink variants move as the other variants do.
 constexpr std::array kVariantRows{
     Row{"Selector press", MotionToken::SpringMicro, MakeButton<DxUi::ButtonVariant::Selector>, FocusAndHover, Press},
@@ -968,7 +1001,7 @@ constexpr std::array kRows{
         true},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
-    // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)
+    // scene's centre. The TagPicker's rows follow the ComboBox field's rows.
     Row{"Splitter hover", MotionToken::SpringMicro, MakeSplitter<false>, None, Hover},
     Row{"Splitter press (drag grip)", MotionToken::SpringMicro, MakeSplitter<false>, FocusAndHover, Press},
     Row{"Splitter focus ring", MotionToken::SpringMicro, MakeSplitter<false>, KeyboardModality, Focus},
@@ -1063,6 +1096,27 @@ constexpr std::array kRows{
         PointComboBoxPopupFirstRow,
         0u,
         CatalogTheme::HighContrast},
+    // A TagPicker's frame (its fill and border) moves between its resting looks under spring.micro. Its hover is the picker's
+    // own progress (the pointer over a tag, the padding or the inner box): the row's control is the picker, the pointer on its
+    // padding. Its focus is the inner box's own focus field, which the frame reads: the row's control is the box, the pictures
+    // the picker's frame (the box hides its chrome). The Edit variant the picker draws has no open look: no row, as the
+    // ComboBox Edit field. The out rows run in Dark.
+    Row{"TagPicker frame hover in", MotionToken::SpringMicro, MakeCatalogTagPicker, None, HoverTagPickerPadding},
+    Row{"TagPicker frame hover out",
+        MotionToken::SpringMicro,
+        MakeCatalogTagPicker,
+        [](Scene& scene) { HoverTagPickerPadding(scene, true); },
+        [](Scene& scene, bool on) { HoverTagPickerPadding(scene, ! on); },
+        1u,
+        CatalogTheme::Dark},
+    Row{"TagPicker frame focus in", MotionToken::SpringMicro, MakeCatalogTagPickerBox, None, Focus},
+    Row{"TagPicker frame focus out",
+        MotionToken::SpringMicro,
+        MakeCatalogTagPickerBox,
+        [](Scene& scene) { Focus(scene, true); },
+        [](Scene& scene, bool on) { Focus(scene, ! on); },
+        1u,
+        CatalogTheme::Dark},
 };
 
 constexpr uint32_t kWidth  = 200u;

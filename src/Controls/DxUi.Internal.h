@@ -2433,12 +2433,23 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                              float focusStrength) noexcept;
 [[nodiscard]] ComboBoxVisualStyle ResolveComboBoxVisualStyle(
     const ThemePalette& theme, ComboBoxVariant variant, bool enabled, bool hovered, bool popupOpen, bool focused, bool keyboardFocused) noexcept;
-// The field look a ComboBox shows at the host's clock (W5.4), for a frame drawn around it from its states (the TagPicker's):
-// resolved for `variant` and `enabled`, its colors in between while the box's hover, open or focus moves, the resolved style
-// itself at rest. One source of truth: the frame reads the box's motion and runs none of its own.
+// What a frame drawn around a ComboBox from its states (the TagPicker's, W5.4) reads of the box's motion: the box's focus
+// progress as its own field shows it at the host's clock (its target at rest and in High Contrast, where focus does not fade),
+// and the field while it moves (null at rest), whose frames the frame's control asks for. The frame's focus runs no motion of
+// its own. (The Edit variant the TagPicker draws has no open look, and the frame's hover is the picker's own.)
+namespace Detail
+{
+class AnimatedFloat;
+}
 struct ComboBoxMotionAccess
 {
-    [[nodiscard]] static ComboBoxVisualStyle ShownFieldStyle(const ComboBox& comboBox, const ControlHost& host, ComboBoxVariant variant, bool enabled) noexcept;
+    struct ShownFocus final
+    {
+        float progress                      = 0.0f;
+        float rest                          = 0.0f;
+        const Detail::AnimatedFloat* moving = nullptr;
+    };
+    [[nodiscard]] static ShownFocus Focus(const ComboBox& comboBox, const ControlHost& host) noexcept;
 };
 // W10.3: the placeholder of a cell whose row the model has not got (Pending) or could not get (Failed), derived from the
 // row's opaque fill and its text: a tint in ordinary contrast (the text over the fill at 10 %, 12 % in dark, 25 % on a

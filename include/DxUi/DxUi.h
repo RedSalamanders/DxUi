@@ -5644,6 +5644,25 @@ private:
     [[nodiscard]] std::optional<size_t> FindBestInputMatch(std::wstring_view input) const noexcept;
     void PruneSelectedValues();
 
+    // W5.4: the frame's fill and border move between their resting looks under spring.micro. Its hover is the picker's own
+    // progress for the pointer over a tag, the padding or the inner box (one field, in a block held only while it moves); its
+    // focus is the inner box's own focus field (ComboBoxMotionAccess), whose frames the picker follows.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    void OnHidden() noexcept override;
+    void PropagateHost(ControlHost* host) noexcept override;
+    [[nodiscard]] bool FrameHoverWanted() const noexcept;
+    void MoveFrameHover(bool hovered) noexcept;
+    void LandFrameMotion() noexcept;
+    // A frame of the frame's motion: the picker's bounds and the library's paint reach, one rectangle, the list open or not.
+    void InvalidateFrameMotion(ControlHost& host) const noexcept;
+
     ComboBox* _combo = nullptr;
     std::wstring _allLabel;
     std::vector<std::wstring> _options;
@@ -5652,7 +5671,13 @@ private:
     std::vector<D2D1_RECT_F> _tagRects;
     std::vector<D2D1_RECT_F> _tagRemoveRects;
     std::shared_ptr<const std::function<void(std::span<const std::wstring>)>> _onSelectionChanged;
+    std::unique_ptr<Motion, MotionDeleter> _motion; // W5.4: held only while the frame's hover moves
     bool _syncingCombo = false;
+    bool _frameHovered = false; // W5.4: the frame hover's target
+    // A hover change the picker resolves at its next tick: one leaving the picker may be the pointer moving onto the inner box,
+    // whose hover the host gives it after, and the box's own hover changes reach the picker at its paint.
+    mutable bool _frameHoverCheck   = false;
+    mutable bool _frameFollowsFocus = false; // the picker repaints the frames of the inner box's focus motion
 };
 #pragma warning(pop)
 

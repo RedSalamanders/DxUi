@@ -9188,16 +9188,55 @@ void TagPicker::SetOnSelectionChanged(std::function<void(std::span<const std::ws
     ReplaceControlCallback(_onSelectionChanged, std::move(onSelectionChanged));
 }
 
+// The frame's hover motion (W5.4): one spring.micro progress for the pointer over the picker or its inner box.
+struct TagPicker::Motion final
+{
+    Detail::AnimatedFloat hover{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(hover);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(hover);
+    }
+};
+
 void TagPicker::Paint(ControlHost& host) const
 {
-    const ThemePalette& theme            = host.GetTheme();
-    const bool comboFocused              = _combo && _combo->HasFocus();
-    const bool comboHovered              = _combo && _combo->IsHovered();
-    const bool comboOpen                 = _combo && _combo->IsPopupOpen();
-    const ComboBoxVisualStyle fieldStyle = ResolveComboBoxVisualStyle(
-        theme, ComboBoxVariant::Edit, IsEnabled(), IsHovered() || comboHovered, comboOpen, comboFocused, host.IsKeyboardFocusVisible());
-    const D2D1_RECT_F frameBounds = SnapRectToPixel(host, GetBounds());
-    DrawRoundedRect(host, frameBounds, fieldStyle.fieldFill, fieldStyle.fieldBorder, fieldStyle.cornerRadiusDip);
+    const ThemePalette& theme = host.GetTheme();
+    const bool comboOpen      = _combo && _combo->IsPopupOpen();
+    // W5.4: the frame's fill and border at the frame hover's progress (the picker's own) and the inner box's focus progress (its
+    // own field), each color mixed in the space of its ends at rest; at rest, the Edit style of the frame hover's target and the
+    // box's focus, as before. A hover the picker has not taken up yet (the inner box's, which reaches it here) is resolved at its
+    // next tick, and a focus motion of the box asks the picker's frames.
+    const ComboBoxMotionAccess::ShownFocus focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host) : ComboBoxMotionAccess::ShownFocus{};
+    if (FrameHoverWanted() != _frameHovered && ! std::exchange(_frameHoverCheck, true))
+        MotionScheduleAccess::RequestOnce(host, *this);
+    if (focus.moving && ! std::exchange(_frameFollowsFocus, true))
+        static_cast<void>(Detail::AnimatedAssignmentDetail::RequestWake(host, *this, Detail::AnimationClockUs(host.GetAnimationTickMs()), *focus.moving));
+    const float hoverRest = _frameHovered ? 1.0f : 0.0f;
+    const float hover     = _motion ? Detail::ClampProgress(_motion->hover.Value(host)) : hoverRest;
+    {
+        const TransitionBrushScope transition(host, (_motion && ! _motion->hover.IsAtRest()) || focus.moving != nullptr, TransitionBrushScope::NotedColors{});
+        const auto resolve = [&](bool hovered, bool focused) noexcept
+        { return ResolveComboBoxVisualStyle(theme, ComboBoxVariant::Edit, IsEnabled(), hovered, comboOpen, focused, host.IsKeyboardFocusVisible()); };
+        const auto mix = [](const ComboBoxVisualStyle& from,
+                            const ComboBoxVisualStyle& to,
+                            float t,
+                            const ComboBoxVisualStyle& restFrom,
+                            const ComboBoxVisualStyle& restTo) noexcept
+        {
+            ComboBoxVisualStyle mixed = t < 0.5f ? from : to;
+            mixed.fieldFill           = Detail::MixMotionColor(from.fieldFill, to.fieldFill, t, restFrom.fieldFill, restTo.fieldFill);
+            mixed.fieldBorder         = Detail::MixMotionColor(from.fieldBorder, to.fieldBorder, t, restFrom.fieldBorder, restTo.fieldBorder);
+            return mixed;
+        };
+        const ComboBoxVisualStyle fieldStyle = Detail::ResolveMixed(resolve, resolve, mix, hover, hoverRest, focus.progress);
+        const D2D1_RECT_F frameBounds        = SnapRectToPixel(host, GetBounds());
+        DrawRoundedRect(host, frameBounds, fieldStyle.fieldFill, fieldStyle.fieldBorder, fieldStyle.cornerRadiusDip);
+    }
 
     const D2D1_COLOR_F tagFill     = theme.highContrast ? theme.headerBackground : BlendColor(theme.accent, theme.cardBackground, theme.dark ? 0.78f : 0.86f);
     const D2D1_COLOR_F tagBorder   = theme.highContrast ? theme.borderStrong : BlendColor(theme.accent, theme.borderDefault, theme.dark ? 0.44f : 0.30f);
@@ -9306,6 +9345,169 @@ const ComboBox* TagPicker::DebugGetEmbeddedCombo() const noexcept
     return _combo;
 }
 #endif
+
+void TagPicker::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+bool TagPicker::FrameHoverWanted() const noexcept
+{
+    return IsHovered() || (_combo && _combo->IsHovered());
+}
+
+void TagPicker::MoveFrameHover(bool hovered) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const bool was                      = std::exchange(_frameHovered, hovered);
+    ControlHost* const host             = GetHost();
+    // As the ComboBox field's: at once with no motion without a host, before the first paint on it, hidden, disabled or under
+    // reduced motion, and while the host resets its interaction state.
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host);
+    if (! _motion)
+    {
+        if (was == hovered)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            if (host)
+                InvalidateFrameMotion(*host);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        _motion->hover = Detail::AnimatedFloat(was ? 1.0f : 0.0f, token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    // The frame's start repaints the frame alone (InvalidateFrameMotion), never the open list over the view.
+    if (Detail::MoveAnimated(*this, _motion->hover, hovered ? 1.0f : 0.0f, token, land, Affects::None) && ! lifetime.expired())
+    {
+        if (ControlHost* const current = GetHost())
+            InvalidateFrameMotion(*current);
+    }
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void TagPicker::LandFrameMotion() noexcept
+{
+    _frameHoverCheck   = false;
+    _frameFollowsFocus = false;
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TagPicker::InvalidateFrameMotion(ControlHost& host) const noexcept
+{
+    if (GetHost() != &host)
+    {
+        RequestInvalidate();
+        return;
+    }
+    // As ComboBox::InvalidateOverlayRect: the rectangle mapped to the view as an ink rectangle is, whatever the open list makes
+    // of the picker's painted reach; what the list draws over it repaints inside it. Drawn, never published.
+    const AttestedInvalidation reported(&host);
+    const D2D1_RECT_F bounds = GetBounds();
+    D2D1_RECT_F rect         = D2D1::RectF(
+        bounds.left - kLibraryPaintReachDip, bounds.top - kLibraryPaintReachDip, bounds.right + kLibraryPaintReachDip, bounds.bottom + kLibraryPaintReachDip);
+    RenderEffectsAccess::Apply(*this, false, rect);
+    if (! Detail::PaintRegionsEnabled() || ! PaintExtentAccess::MapToView(host, GetParent(), false, rect))
+    {
+        Invalidate(host);
+        return;
+    }
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    PaintExtentAccess::AddDip(host, rect);
+    PaintExtentAccess::RequestHoverFrame(host);
+}
+
+void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Panel::OnHoverChanged(host, hovered);
+    // A hover arriving is the frame's at once. One leaving may be the pointer moving onto the inner box, whose hover the host
+    // gives it after this call: the next tick resolves it, so that move starts nothing (at once while the host resets).
+    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host))
+    {
+        MoveFrameHover(FrameHoverWanted());
+        return;
+    }
+    if (FrameHoverWanted() != _frameHovered && ! std::exchange(_frameHoverCheck, true))
+        MotionScheduleAccess::RequestOnce(host, *this);
+}
+
+void TagPicker::OnEnabledChanged(bool enabled) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    Panel::OnEnabledChanged(enabled);
+    if (! enabled && ! lifetime.expired())
+        LandFrameMotion();
+}
+
+void TagPicker::OnHidden() noexcept
+{
+    // A hidden picker is not ticked: its frame's hover lands.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Panel::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TagPicker::PropagateHost(ControlHost* host) noexcept
+{
+    // A motion in flight lands where it goes (no host ticks it there); its block goes at the next tick on the new host.
+    if (GetHost() != host)
+    {
+        _frameHoverCheck   = false;
+        _frameFollowsFocus = false;
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    }
+    Panel::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+bool TagPicker::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = Panel::Tick(host, nowTickMs);
+    if (lifetime.expired() || GetHost() != &host)
+        return false;
+    // A hover change left to this tick (OnHoverChanged, Paint): the frame moves only if the union of the picker's hover and
+    // its inner box's changed.
+    if (std::exchange(_frameHoverCheck, false))
+    {
+        MoveFrameHover(FrameHoverWanted());
+        if (lifetime.expired() || GetHost() != &host)
+            return false;
+    }
+    // One repaint of the frame per frame while its hover or the inner box's focus moves, and one at the landing.
+    const uint64_t nowUs               = Detail::AnimationClockUs(nowTickMs);
+    const Detail::AnimatedFloat* focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host).moving : nullptr;
+    if (focus && focus->SettleUs() <= nowUs)
+        focus = nullptr;
+    const bool following  = std::exchange(_frameFollowsFocus, focus != nullptr);
+    const bool hoverMoves = _motion && ! _motion->hover.IsAtRest();
+    if (! hoverMoves && ! following && ! focus)
+    {
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        return more;
+    }
+    if (hoverMoves)
+    {
+        if (_motion->hover.StartsAfter(nowUs))
+            _motion->hover.Land();
+        else
+            static_cast<void>(_motion->hover.Advance(nowUs, Detail::HostMotionPolicy(host)));
+    }
+    const Detail::AnimatedFloat resting{};
+    const bool frame = Detail::AnimatedAssignmentDetail::WakeThenRoute(
+        host, *this, nowUs, [&]() noexcept { InvalidateFrameMotion(host); }, _motion ? _motion->hover : resting, focus ? *focus : resting);
+    if (lifetime.expired())
+        return false;
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return frame || more;
+}
 
 void TagPicker::OnBoundsChanged() noexcept
 {

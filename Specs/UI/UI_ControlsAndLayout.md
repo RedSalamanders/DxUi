@@ -501,9 +501,21 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     repaint as any repaint of the box. The text, caret, selection, placeholder, chevron, the
     text's inset and the popup do not move. In High Contrast focus lands at once; hover and open move. Under reduced motion,
     before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
-    hidden or leaving its host in flight lands. The box's shown field look is read through `ComboBoxMotionAccess` by a frame
-    drawn around it; the `TagPicker`'s frame does not read it yet and still snaps (its inner box hides its chrome, so no
-    in-between frame of its own shows).
+    hidden or leaving its host in flight lands.
+  - `TagPicker` frame: `spring.micro` ("TagPicker frame hover in", "TagPicker frame hover out", "TagPicker frame focus in",
+    "TagPicker frame focus out"). The frame's fill and border move between the Edit field's resting looks; at rest they are
+    the Edit style of the hover and focus as before. Its hover is one progress of the picker's own for the pointer over a tag,
+    the frame's padding or the inner box (the union): a hover arriving at the picker starts at once; one leaving it, which may
+    be the pointer moving onto the inner box, and the inner box's own hover changes (which reach the picker at the paint the host
+    gives it for them) are resolved at the picker's next tick, so a pointer moving from a tag onto the box (or back) starts no
+    motion and the frame repaints nothing. Its focus is the inner box's own focus field, read through `ComboBoxMotionAccess`
+    (no second motion): while it moves the picker asks its own frames. The Edit variant has no open look, so the list opening
+    and closing changes nothing of the frame. Each frame repaints the picker's bounds and the library's paint reach as one
+    rectangle, the list open or not, never the view. The landings are the `ComboBox` field's: under reduced motion, before
+    the first paint, without a host, disabled or hidden the hover lands at once (as it does while the host resets its
+    interaction state, which asks no model and calls no callback); in High Contrast focus lands at once (the box's) and hover
+    moves. The hover's block is held only while it moves. The tags have no hover, press or selection look: nothing of them
+    moves.
   - `ComboBox` popup item highlight: `spring.micro` ("ComboBox popup item highlight in", "ComboBox popup item highlight
     out"). The row that gains the highlight (pointer or keys) fades its fill and text in and the row that loses it fades
     them out, each in one of four slots of the box's motion block with its item, chosen as the `Tree`'s and the `Grid`'s
@@ -1056,7 +1068,8 @@ children, and changes its pixels only through its own invalidation (`Assign`, `I
 `InvalidateMeasure`), and draws those children into the frame's own target. Its `Paint` therefore reads no state of another
 control (a child's hover, focus, press, value or text) that changes without invalidating it; a host-level change (focus,
 focus visibility, the default button) repaints the whole view, and the library's one reader of a child's hover, `TagPicker`
-(its field's frame follows its inner `ComboBox`'s hover), is added to the region with every hover change below it. A declared class that draws a shadow or blur, `PaintTransientSurface` included, adds the effect's
+(its field's frame follows its inner `ComboBox`'s hover, which it takes up at the paint this gives it), is added to the region
+with every hover change below it. A declared class that draws a shadow or blur, `PaintTransientSurface` included, adds the effect's
 sampling reach (its offset plus three standard deviations) to its overhang. Any invalidation of an undeclared control, or of
 a control below one, repaints the whole view; an undeclared control is never culled, and nothing below it is culled
 either (the paint clip is unbounded while its `Paint` runs, and while its `PaintOverlay` runs), because its `Paint` or

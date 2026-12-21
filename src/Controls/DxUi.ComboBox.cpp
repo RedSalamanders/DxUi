@@ -1069,9 +1069,19 @@ void ComboBox::MoveHighlight(ControlHost& host, std::optional<size_t> before) no
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
-ComboBoxVisualStyle ComboBoxMotionAccess::ShownFieldStyle(const ComboBox& comboBox, const ControlHost& host, ComboBoxVariant variant, bool enabled) noexcept
+ComboBoxMotionAccess::ShownFocus ComboBoxMotionAccess::Focus(const ComboBox& comboBox, const ControlHost& host) noexcept
 {
-    return comboBox.ResolveShownStyle(host, variant, enabled);
+    ShownFocus focus{};
+    focus.rest     = comboBox.MotionRestProgress(ComboBox::MotionField::Focus);
+    focus.progress = focus.rest;
+    if (! comboBox._motion)
+        return focus;
+    const Detail::AnimatedFloat& field = comboBox._motion->fields[static_cast<size_t>(ComboBox::MotionField::Focus)];
+    // As ResolveShownStyle reads it: in High Contrast focus is drawn at its target.
+    if (! host.GetTheme().highContrast)
+        focus.progress = Detail::ClampProgress(comboBox.MotionProgress(host, ComboBox::MotionField::Focus));
+    focus.moving = field.IsAtRest() ? nullptr : &field;
+    return focus;
 }
 
 void ComboBox::Paint(ControlHost& host) const
