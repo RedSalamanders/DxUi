@@ -2780,13 +2780,16 @@ source file do not run at the same time.
         through a new field of `ThemePalette` beside `reducedMotion`, not a
         host setter: seven readers have a theme and no host, four of them public. Example: one line where the
         application builds its palette; the system's "show animations" still turns reduction on and off.
-      - [ ] `spring.control` lands under `Reduce` (a `Toggle` knob, a `Slider` thumb): it moves across pixels, and
-        the gate's "ticks only for the fade duration" stays literal.
+      - `spring.control` lands under `Reduce` (a `Toggle` knob, a `Slider` thumb): it moves across pixels, and
+        the gate's "ticks only for the fade duration" stays literal. The conductor reads the decision below
+        as covering it (a knob's slide is a movement with no picture); told to the developer.
       - The `Reduce` page cross-fade lasts `curve.fade`'s 140 ms, not `curve.page`'s 250 ms that the test seam
         uses today: this is the item's own text ("a `curve.fade` cross-fade"), so it is not put as a question.
-      - [ ] A spatial motion with no picture lands at once under `Reduce` (a `Tree` collapse, a `Grid` row move):
+      - [x] Decided by the developer on 21 December 2026 ("Yes, land at once"): a spatial motion with no picture
+        lands at once under `Reduce` (a `Tree` collapse, a `Grid` row move):
         a cross-fade would need a picture of the view (691,200 bytes for a 480 x 360 view, 4.3 MB for 800 x 600
-        at 150%).
+        at 150%). The item's sentence "spatial motion becomes a `curve.fade` cross-fade" therefore holds for
+        the page changes, where both pictures exist; the normative text will say so.
     - [ ] High Contrast, laid out and NOT decided; nothing of it changes in this item until the developer
       chooses. Today the focus ring and tint land, the popup and menu row highlights and the `Grid` and `Tree`
       selection looks land, while the `Grid` and `Tree` row hover, the `MenuBar` item, the buttons' hover and
