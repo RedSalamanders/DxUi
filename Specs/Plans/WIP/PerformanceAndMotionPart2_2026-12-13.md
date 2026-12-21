@@ -573,13 +573,36 @@ source file do not run at the same time.
           catalog in both builds.
         - [ ] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
           (with the developer's agreement).
-      - [ ] The menu popup's row highlight: a worker is on it since 21 December 2026 (the fade from row to
-        row under `spring.micro`, the highlighted item, the submenus, the commands and UI Automation
-        changing at once; whether a fade frame stays the size of its rows in a popup that is a surface of
-        its own, measured). It may not run the suites that take the focus (`Menu`, `MenuResources`,
-        `MenuResourceScaling`, `MenuTextLayoutResources`): it lists each assertion of theirs that a
-        highlight change reaches, for the conductor's run with the developer's agreement. The popup's
-        open and close with motion is not in it: it reports what that needs.
+      - [ ] The menu popup's row highlight: a first worker wrote the fade on 21 December 2026 and stopped
+        past its budget, with the code committed on its own branch and NOT on this one: four slots with
+        their item in a block the popup holds only while a row moves, started where the popup is asked
+        to repaint after a change, ticked by the popup's content control, each fade frame adding its
+        moving rows alone to the frame's region; the change's own repaint stays the whole popup; it
+        lands at once under reduced motion, in High Contrast, in rainbow mode, at a scroll and when the
+        rows are built again. It ran the embedded catalog in Debug and nothing else.
+        - [x] FAULT in that work, found by the conductor in the worker's own log (21 December 2026): the
+          catalog ends with 4 runs failed, which the worker could not name and whose lines it read as
+          passes. They are its two rows in Light and Dark, failing the clause "0 allocations over the
+          row's frames": the fade's frames allocate, in Debug at least. The cause is not known (the
+          popup's paint decodes and parses each row's text; whether a fade frame does so for its rows
+          alone or for every row in view is not known either).
+        - [ ] A second worker is on it since the same day: the count and the call sites in Debug and
+          Release, a fade frame that draws its moving rows alone and allocates nothing, the price of a
+          held key before and after (40 rows and 4,096 rows), the review of the design (the popup's
+          paint writes state; a raw pointer from the popup to its content control; the content control
+          is no longer `final`), the three tests the first worker wrote and never ran, Release and the
+          sanitizer. If the frames cannot be made free without rewriting the popup's paint, it makes the
+          highlight land at once everywhere and reports what the rewrite needs.
+        - [ ] Owed, the conductor's, with the developer's agreement (they take the focus): the suites
+          `Menu`, `MenuResources`, `MenuResourceScaling` and `MenuTextLayoutResources`. The first worker
+          names two places of `Menu` a fade may reach: the key-step test that asserts one popup paint,
+          no deferred paint and no present without credit in each step's pump, and `FX4`'s 100 keyboard
+          steps with its determinism test. The second worker answers from the code whether each passes.
+        - Not built: the popup's open and close with motion. The first worker's reading: a fade of the
+          content alone is possible without the compositor (the first frame drawn at progress 0, the
+          shadow under the same opacity); a fade of the window itself needs W5.9; a close must not wait
+          (the window is destroyed and the command sent at once), so a closing fade needs a surface
+          that outlives the popup; the input and UI Automation never wait.
     - [ ] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
       2026 (`4e8237074`): a change of the hovered row repaints the row that lost the hover and the row that
       gained it, each as `Paint` clips it, and nothing else (it repainted the whole `Tree`). A scrollbar hot
