@@ -2509,6 +2509,10 @@ source file do not run at the same time.
     - [ ] L4: the layers object outlives its last layer.
     - [ ] L5: test switches are compiled into the product.
     - [ ] L6: some tests test only test-only code or can pass on wrong code.
+    - A worker has M3, M4, L1 and L2 since 21 December 2026, each with a test that shows the fault before its
+      correction, and the tests of L6 that those points need. M4 is built as a refusal (the owner's own effects
+      carried on the visual are slice 2). M5 waits for a run at screen level, which needs the developer's
+      agreement. L3, L4, L5 and the rest of L6 follow in the same files, after it.
 
     Then the slices of the design, in order, each in composition mode only, adding no thread, timer or swap chain:
     - [ ] Slice 2: offset, opacity and clip; commit-only frames at the paced compositor time; promotion and demotion.
