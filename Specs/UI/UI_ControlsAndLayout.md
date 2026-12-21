@@ -421,6 +421,11 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the `Grid`'s
     motion block with its stable row id; it snapped before. The rows' allocation clause is checked in Release only, as
     the sort glyph's. The rules are in "Grid data caches".
+  - `Grid` row selection look: `spring.micro`, rows of the catalog ("Grid selection in", "Grid selection out"). Each row
+    in view whose selection changes moves every colour the selection changes by one progress in one of four slots of the
+    `Grid`'s motion block with its stable row id; it snapped before. It lands at once in High Contrast (the catalog's
+    High Contrast run expects one landing and no start) and when more rows change than slots. The rules are in "Grid
+    data caches".
   - `Tree` row hover fill: `spring.micro`, rows of the catalog ("Tree row hover in", "Tree row hover out"). The row
     that gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the
     `Tree`'s motion block with its item; it snapped before. The rules are in "Tree row hover".
@@ -2321,6 +2326,32 @@ they clear (a new model lands them all). At rest the Grid holds no byte more: th
 goes once every field rests. On a Grid of 1280x720 (four columns, rows of 20 DIP), a move from one row to the next
 repaints 50,720 pixels and asks for 8 cells on each of 16 frames over 250 ms (811,520 pixels and 128 cells in all) where
 it did so once; the move itself asks for the hovered cell, as before.
+
+The row selection look moves (W5.4, `spring.micro`, about 220 ms), decided as the Tree's ("Tree row selection"): each row
+in view whose selection changes moves its look in or out, a progress from 0 (unselected) to 1 (selected) in one of four
+slots of the Grid's motion block with the row's stable id, and every colour the selection changes moves with that one
+progress: in the standard look and the folder view, the row's fill, its text and captions, a spinner's glyph, a
+marquee's track and band, an icon glyph, a checkbox's fill, border and check, a swatch's fill and border, a badge's fill
+and text, and the focus ring and the current cell's ring, whose colour depends on the selection. A bitmap
+icon and the separators do not change with the selection. A hovered row that is clicked moves from its look with its
+hover fill where that fill stands, while the fill may still move under it; at 0 and at 1 the row draws exactly its
+resting look, so a selected row at rest shows its selection whatever its hover. The change is compared over the rows in
+view, never over the whole selection, and copies nothing: before it, the Grid records on the change's own stack the rows
+around the view (the rows in view and one more on each side, at most 128), each Ready row's stable id (one
+`GetStableRowId` per row) and whether it was selected; after it, it compares the recorded rows in view at the scroll the
+change made, and the focused row (an arrow key reveals its row after the selection callbacks, where the Tree has already
+scrolled), up to the fifth row that changed. Single and multiple selection are compared the same way (the Tree compares a
+single selection's two rows). A change of more rows than slots (a range, select all, a selection the application sets),
+a view of more rows than the record, High Contrast (system colours, between which no colour lies), rainbow mode, reduced
+motion, before the first paint, without a host, on a Grid disabled or hidden, while the host resets its interaction
+state, a change of selection mode, a new model and a change the model publishes or a group shown or hidden land every look
+at once. A row out of view, a row the scroll brought in from beyond the record and a row that is not Ready (pending or
+failed) take their look at once and are never read for the fade. What a selection change asks the model in cells is
+unchanged; it asks one id more per Ready row around the view (36 on a Grid of 1280x720 with rows of 20 DIP). The first
+frame repaints the whole Grid, as a selection change did before; each later frame repaints the rows whose look moves
+alone and asks the model for those rows' cells, as the hover fade's frames do: a click from one row to the next repaints
+50,720 pixels and asks for 8 cells on each of 15 frames. Its UI Automation selection events are raised at the change,
+never at a frame or at the landing. At rest the Grid holds no byte more.
 
 The header draws in this order: its fill, then each column header's fill, separator and title, then the line along its
 bottom edge (the Grid surface's header border, one hairline of the Grid's hairline width at the header's snapped bottom

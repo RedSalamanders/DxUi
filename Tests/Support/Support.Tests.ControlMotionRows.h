@@ -378,6 +378,17 @@ inline void HoverGridRowAway(Scene& scene, bool on)
     static_cast<void>(scene.port->DispatchPointer({DxUi::PointerAction::Move, (bounds.left + bounds.right) * 0.5f, bounds.bottom - 4.0f}));
 }
 
+// The Grid's selection (W5.4, third slice): the application selects the row (stable id 0), or clears the selection.
+inline void SelectGridRow(Scene& scene, bool on)
+{
+    const std::array<uint64_t, 1u> row{0u};
+    As<DxUi::Grid>(scene).SetSelectedRowIds(on ? std::span<const uint64_t>(row) : std::span<const uint64_t>());
+}
+inline void UnselectGridRow(Scene& scene, bool on)
+{
+    SelectGridRow(scene, ! on);
+}
+
 // The scrollbars' hot colour (W5.4, second slice): a Grid whose one column is wider than the scene, over the whole scene, and a
 // Tree with more rows than it shows. The change puts the pointer on the scrollbar's thumb (its track and its thumb warm: two
 // fields), then takes it away.
@@ -877,6 +888,18 @@ constexpr std::array kRows{
         CatalogTheme::Light,
         0u,
         true},
+    // The Grid's selection look under spring.micro (it snapped before): the application selects the row (its look moves in,
+    // every colour the selection changes with it) and clears the selection (it moves out).
+    Row{"Grid selection in", MotionToken::SpringMicro, MakeCatalogRowGrid, None, SelectGridRow, 1u, CatalogTheme::Light, 0u, true},
+    Row{"Grid selection out",
+        MotionToken::SpringMicro,
+        MakeCatalogRowGrid,
+        [](Scene& scene) { SelectGridRow(scene, true); },
+        UnselectGridRow,
+        1u,
+        CatalogTheme::Light,
+        0u,
+        true},
     // W5.4, the small controls (Splitter, NumericStepper, ColorSwatch, ColorPicker): hover, press and selection on
     // spring.micro, and each one's focus ring by its opacity (spring.micro). The Splitter's separator is placed under the
     // scene's centre. (TagPicker has no rows: its frame is drawn from its inner ComboBox and moves with the ComboBox.)
@@ -953,14 +976,15 @@ constexpr uint32_t kHeight = 60u;
 
 // The row as it runs in `theme` (W5.4 review M3); false if it does not run there. A row set to a theme of its own runs once, in
 // it; every other row runs in Light, Dark and High Contrast, where a focus change lands at once by rule (M6), and so does a
-// Tree's selection (a selected row's system colours have no in-between, W5.4).
+// Tree's or a Grid's selection (a selected row's system colours have no in-between, W5.4).
 [[nodiscard]] inline bool RowInTheme(const Row& row, CatalogTheme theme, Row& themed) noexcept
 {
     themed = row;
     if (row.theme != CatalogTheme::Light)
         return theme == CatalogTheme::Light;
     themed.theme = theme;
-    if (theme == CatalogTheme::HighContrast && (row.apply == &Focus || row.apply == &SelectTreeFirstRow || row.apply == &UnselectTreeFirstRow))
+    if (theme == CatalogTheme::HighContrast && (row.apply == &Focus || row.apply == &SelectTreeFirstRow || row.apply == &UnselectTreeFirstRow ||
+                                                row.apply == &SelectGridRow || row.apply == &UnselectGridRow))
         themed.starts = 0u;
     return true;
 }

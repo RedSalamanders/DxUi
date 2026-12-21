@@ -277,7 +277,9 @@ bars pulse slowly (20 small repaints of those rows a second while they show, non
 shows its failed-state text at once, across the row in the error colour (the row's own text when it is selected), and
 never pulses. A row that is not Ready shows a hover change at once; a Ready row's hover fill fades in and out over about
 220 ms (none under reduced motion), and each frame of the fade reads the content of the fading rows again, as a repaint
-of those rows does.
+of those rows does. A selection change fades the look of each Ready row in view whose selection changed over about 220 ms
+the same way: the change itself reads each Ready row's id around the view once (`GetStableRowId`, no cell, never a
+row that is not Ready), and each frame of the fade reads the content of the fading rows again.
 
 ```cpp
 class FileRows final : public DxUi::IGridModel, public DxUi::IGridRowAvailability

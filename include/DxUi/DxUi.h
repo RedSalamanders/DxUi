@@ -7307,6 +7307,10 @@ public:
     // W5.4: the rows whose hover fill moves, and a row's hover fill (by its stable id) on the host's animation clock while it moves.
     [[nodiscard]] size_t DebugGetFadingHoverRowCount() const noexcept;
     [[nodiscard]] std::optional<float> DebugGetHoverFillProgress(uint64_t rowId) const noexcept;
+    // W5.4: the rows whose selection look moves, and a row's selection look (by its stable id) on the host's animation clock
+    // while it moves (0 unselected, 1 selected).
+    [[nodiscard]] size_t DebugGetFadingSelectionRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetSelectionProgress(uint64_t rowId) const noexcept;
     void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     struct GridDebugTextLayoutStatistics
     {
@@ -7639,6 +7643,29 @@ private:
                        bool land);
     // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
     void LandHoverFills(ControlHost* host, bool fadingInOnly);
+    // W5.4: what a selection change is compared with, held on the change's own stack, never in the Grid: the rows around the
+    // view before it (the visible rows the paint visits and one more on each side, at most kRows), each row's stable id and
+    // whether it was selected (a row that is not Ready is not read and takes no look). MoveSelectionLooks compares the rows in
+    // view after the change: each row whose selection changed moves its look in or out (spring.micro) in a slot of the motion
+    // block with its id, or every row lands at once (more rows than slots, a view taller than the record, or a change of a
+    // Grid that moves nothing). Neither copies the selection: their work is bounded by the rows in view.
+    struct SelectionLooksBefore final
+    {
+        static constexpr size_t kRows = 128u;
+        std::array<uint64_t, kRows> rowIds{};
+        std::array<bool, kRows> wasSelected{};
+        std::array<bool, kRows> read{}; // the row was Ready and its id read
+        size_t firstOrdinal = 0u;       // the visible ordinal of the first row recorded
+        size_t rowCount     = 0u;
+        bool recorded       = false; // the rows around the view are recorded (else the change lands at once)
+    };
+    [[nodiscard]] SelectionLooksBefore CaptureSelectionLooks() const noexcept;
+    void MoveSelectionLooks(const SelectionLooksBefore& before) noexcept;
+    // Lands every moving selection look (the caller repaints the whole Grid).
+    void LandSelectionLooks() noexcept;
+    [[nodiscard]] bool SelectionLooksLandAtOnce() const noexcept;
+    // The latest settle of a moving hover fill or selection look the last paint did not draw (0 if none).
+    [[nodiscard]] uint64_t UnseenMotionSettleMs() const noexcept;
     void RequestMotionTicks(ControlHost& host) const noexcept;
     [[nodiscard]] size_t GetModelColumnIndexForDisplayIndex(size_t displayIndex) const noexcept;
     [[nodiscard]] size_t ResolveHeaderReorderTargetDisplayIndex(float xDip) const noexcept;
@@ -7915,9 +7942,9 @@ private:
     size_t _debugLastHeaderReorderRawTargetDisplayIndex        = 0u;
     size_t _debugLastHeaderReorderNormalizedTargetDisplayIndex = 0u;
     // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, the scrollbars'
-    // hot strengths (spring.micro), the loop of the spinners and marquees (curve.loop) and the rows' moving hover fills
-    // (spring.micro, a few slots), defined in src/Controls/DxUi.Grid.cpp. Allocated by the first change that moves on a host;
-    // released once every field rests.
+    // hot strengths (spring.micro), the loop of the spinners and marquees (curve.loop) and the rows' moving hover fills and
+    // selection looks (spring.micro, a few slots each), defined in src/Controls/DxUi.Grid.cpp. Allocated by the first change
+    // that moves on a host; released once every field rests.
     struct Motion;
     struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {

@@ -2134,6 +2134,7 @@ public:
     mutable size_t cellCalls         = 0u;
     mutable size_t idCalls           = 0u;
     mutable std::array<size_t, kRows + 8u> cellCallsByRow{};
+    size_t rows          = kRows; // the rows of the data, inserted rows aside
     size_t insertedAbove = 0u;
     bool reversed        = false;
     std::optional<size_t> pendingRow;
@@ -2146,7 +2147,7 @@ public:
     }
     [[nodiscard]] size_t GetRowCount() const noexcept override
     {
-        return kRows + insertedAbove;
+        return rows + insertedAbove;
     }
     [[nodiscard]] size_t GetColumnCount() const noexcept override
     {
@@ -2165,7 +2166,7 @@ public:
         if (row < insertedAbove)
             return 10'000u + row;
         const size_t place = row - insertedAbove;
-        return 1'000u + (reversed ? kRows - 1u - place : place);
+        return 1'000u + (reversed ? rows - 1u - place : place);
     }
     [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
     {
@@ -2176,10 +2177,10 @@ public:
     {
         if (id >= 10'000u && id < 10'000u + insertedAbove)
             return static_cast<size_t>(id - 10'000u);
-        if (id < 1'000u || id >= 1'000u + kRows)
+        if (id < 1'000u || id >= 1'000u + rows)
             return std::nullopt;
         const size_t place = static_cast<size_t>(id - 1'000u);
-        return insertedAbove + (reversed ? kRows - 1u - place : place);
+        return insertedAbove + (reversed ? rows - 1u - place : place);
     }
     void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
     {
@@ -2224,8 +2225,10 @@ struct GridHoverFadeView final
     PaintRegionTests::SmallView probe;
     DxUi::Grid* grid = nullptr;
     uint64_t clockMs = 1'000u;
-    GridHoverFadeView(GraphicsFixture& gpu, bool dark, DxUi::GridVisualMode mode, bool reducedMotion = false) : probe(gpu)
+    GridHoverFadeView(GraphicsFixture& gpu, bool dark, DxUi::GridVisualMode mode, bool reducedMotion = false, size_t rows = FadeCountingGridModel::kRows)
+        : probe(gpu)
     {
+        model.rows               = rows;
         probe.width              = 1280u;
         probe.height             = 720u;
         DxUi::ThemePalette theme = IncrementalParity::ParityTheme(dark);
@@ -2247,13 +2250,21 @@ struct GridHoverFadeView final
     GridHoverFadeView(GridHoverFadeView&&)                 = delete;
     GridHoverFadeView& operator=(GridHoverFadeView&&)      = delete;
     ~GridHoverFadeView()                                   = default;
-    void Pointer(DxUi::PointerAction action, D2D1_POINT_2F dip)
+    void Pointer(DxUi::PointerAction action, D2D1_POINT_2F dip, UINT modifiers = 0u)
     {
         DxUi::PointerEvent event{};
-        event.xPixels = std::round(dip.x);
-        event.yPixels = std::round(dip.y);
-        event.action  = action;
+        event.xPixels   = std::round(dip.x);
+        event.yPixels   = std::round(dip.y);
+        event.action    = action;
+        event.modifiers = modifiers;
         static_cast<void>(probe.view.DispatchPointer(event));
+    }
+    // A click on a row's first cell (W5.4: a selection change), with the modifiers held.
+    void Click(size_t row, UINT modifiers = 0u)
+    {
+        const D2D1_POINT_2F at = RowPoint(row);
+        Pointer(DxUi::PointerAction::Down, at, modifiers);
+        Pointer(DxUi::PointerAction::Up, at, modifiers);
     }
     // A row's rectangle in device pixels snapped outward, and its pixel count (0 out of view).
     [[nodiscard]] uint64_t RowPixels(size_t row) const
@@ -2662,6 +2673,592 @@ __declspec(noinline) inline void TestGridHoverFadeUnderSelectionScrollAndModelCh
     std::cout << "PASS W5.4 a Grid hover fade under a selection, a scroll, a model change and a sort (light, dark)\n";
 }
 
+// W5.4: the C++ allocations of one Grid selection change, and those of them the selection fade makes: each block's call stack is
+// read when it is allocated (into storage made before, so the hook allocates nothing) and named after the change; a stack through
+// Grid::CaptureSelectionLooks or Grid::MoveSelectionLooks is the fade's (the motion block aside). The selection's own work (the
+// range it builds, the accessibility refresh) is counted beside it, not as the fade's.
+struct GridSelectionChangeStacks
+{
+    static constexpr size_t kStacks = 256u, kFrames = 24u;
+    std::array<std::array<void*, kFrames>, kStacks> frames{};
+    std::array<USHORT, kStacks> depth{};
+    size_t seen = 0u;
+};
+inline thread_local GridSelectionChangeStacks* g_gridSelectionChangeStacks = nullptr;
+inline void CaptureGridSelectionChangeStack(size_t /*bytes*/)
+{
+    GridSelectionChangeStacks* const stacks = g_gridSelectionChangeStacks;
+    if (! stacks)
+        return;
+    if (stacks->seen < GridSelectionChangeStacks::kStacks)
+        stacks->depth[stacks->seen] =
+            CaptureStackBackTrace(2u, static_cast<DWORD>(GridSelectionChangeStacks::kFrames), stacks->frames[stacks->seen].data(), nullptr);
+    ++stacks->seen;
+}
+struct GridSelectionChangeAllocations
+{
+    size_t count  = 0u; // every C++ allocation of the change
+    size_t bytes  = 0u;
+    size_t fade   = 0u; // those whose stack goes through the selection fade's capture or comparison, the motion block aside
+    size_t unread = 0u; // allocations past the stacks kept (not named)
+};
+template <typename Change> [[nodiscard]] GridSelectionChangeAllocations MeasureGridSelectionChange(Change&& change)
+{
+    const auto stacks = std::make_unique<GridSelectionChangeStacks>();
+    GridSelectionChangeAllocations made;
+    const auto wasObserver      = std::exchange(liveBlockObserver, &CaptureGridSelectionChangeStack);
+    const bool wasLive          = std::exchange(countLiveBytes, true);
+    g_gridSelectionChangeStacks = stacks.get();
+    const size_t countBefore    = allocations;
+    const size_t bytesBefore    = allocationBytes;
+    const bool wasCounting      = std::exchange(countAllocations, true);
+    change();
+    countAllocations              = wasCounting;
+    made.count                    = allocations - countBefore;
+    made.bytes                    = allocationBytes - bytesBefore;
+    g_gridSelectionChangeStacks   = nullptr;
+    countLiveBytes                = wasLive;
+    liveBlockObserver             = wasObserver;
+    static const bool initialized = SymInitialize(GetCurrentProcess(), nullptr, TRUE) != FALSE;
+    static_cast<void>(initialized);
+    made.unread = stacks->seen > GridSelectionChangeStacks::kStacks ? stacks->seen - GridSelectionChangeStacks::kStacks : 0u;
+    for (size_t stack = 0u; stack < (std::min)(stacks->seen, GridSelectionChangeStacks::kStacks); ++stack)
+    {
+        bool fade = false, block = false;
+        for (USHORT index = 0u; index < stacks->depth[stack] && ! fade; ++index)
+        {
+            alignas(SYMBOL_INFO) std::array<char, sizeof(SYMBOL_INFO) + 256u> buffer{};
+            auto* symbol         = reinterpret_cast<SYMBOL_INFO*>(buffer.data());
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+            symbol->MaxNameLen   = 255u;
+            DWORD64 displacement = 0u;
+            if (SymFromAddr(GetCurrentProcess(), reinterpret_cast<DWORD64>(stacks->frames[stack][index]), &displacement, symbol))
+            {
+                const std::string_view name(symbol->Name);
+                block = block || name.find("EnsureMotion") != std::string_view::npos;
+                fade  = name.find("Grid::CaptureSelectionLooks") != std::string_view::npos || name.find("Grid::MoveSelectionLooks") != std::string_view::npos;
+            }
+        }
+        made.fade += fade && ! block ? 1u : 0u;
+    }
+    return made;
+}
+
+// W5.4: a selection change moves the look of each row whose selection changed (spring.micro), every colour the selection changes
+// with it (fill, text, focus ring, checkbox, swatch, badge), in the standard look and the folder view, in the light and the dark
+// theme, with multiple and with single selection. Its first frame repaints the whole Grid, as a selection change did before; every
+// later frame of the fade repaints no more pixels than the rows whose look moves (the pointer rests on the row clicked),
+// asks the model for no more cells than theirs, and equals a fresh whole paint of the same instant; nothing asks a frame after the
+// landing. The click itself asks the model for no more cells than the same click asked before the fade (under reduced motion,
+// where the selection snaps as it did), and for no more ids than then plus one per row around the view (the capture, which reads
+// each Ready row's id once). A pending row clicked shows its selection at once and is never read for the fade.
+// In High Contrast every change lands at once.
+__declspec(noinline) inline void TestGridSelectionFadeRepaintsItsRows(GraphicsFixture& gpu)
+{
+    const PaintRegionTests::RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    // The click from row 10 to row 11 as it was before the fade: the selection snaps under reduced motion.
+    std::array<size_t, 2u> snapCells{}, snapIds{};
+    for (const bool single : {false, true})
+    {
+        GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard, true);
+        if (single)
+            view.grid->SetSelectionMode(DxUi::GridSelectionMode::Single);
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u));
+        view.Click(10u);
+        static_cast<void>(view.probe.Frame());
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(11u)); // the click then moves no hover
+        static_cast<void>(view.probe.Frame());
+        view.model.ResetCounts();
+        view.Click(11u);
+        snapCells[single ? 1u : 0u] = view.model.cellCalls;
+        snapIds[single ? 1u : 0u]   = view.model.idCalls;
+        view.model.ResetCounts();
+        static_cast<void>(view.probe.Frame());
+        size_t later = 0u;
+        view.model.ResetCounts();
+        while (view.Animating() && later < 125u)
+        {
+            static_cast<void>(view.FadeFrame());
+            ++later;
+        }
+        std::cout << "  Grid selection, " << (single ? "single" : "multiple") << ", row 10 to row 11 clicked, reduced motion (no fade): the click asked "
+                  << snapCells[single ? 1u : 0u] << " cells and " << snapIds[single ? 1u : 0u] << " ids; " << later << " later frames, " << view.model.cellCalls
+                  << " cells\n";
+    }
+    for (const DxUi::GridVisualMode mode : {DxUi::GridVisualMode::Standard, DxUi::GridVisualMode::FolderView})
+        for (const bool dark : {false, true})
+            for (const bool single : {false, true})
+            {
+                GridHoverFadeView view(gpu, dark, mode);
+                if (single)
+                    view.grid->SetSelectionMode(DxUi::GridSelectionMode::Single);
+                const size_t columns    = view.grid->GetVisibleColumnCount();
+                const size_t aroundView = view.grid->GetVisibleRowCount() + 2u; // the rows the capture reads, at most
+                const std::string name  = std::format(
+                    "{}, {}, {}", mode == DxUi::GridVisualMode::Standard ? "standard" : "folder view", dark ? "dark" : "light", single ? "single" : "multiple");
+                const auto step = [&](std::string_view what, std::initializer_list<size_t> rows, size_t looks, auto&& change)
+                {
+                    uint64_t fadePixels = 0u;
+                    for (const size_t row : rows)
+                        fadePixels += view.RowPixels(row);
+                    view.model.ResetCounts();
+                    change();
+                    const size_t changeCells = view.model.cellCalls, changeIds = view.model.idCalls;
+                    const size_t idBound = snapIds[single ? 1u : 0u] + aroundView;
+                    if (changeCells > snapCells[single ? 1u : 0u] || changeIds > idBound)
+                        failures.push_back(std::format("{}, {}: the change asks {} cells and {} ids, bound {} and {}",
+                                                       name,
+                                                       what,
+                                                       changeCells,
+                                                       changeIds,
+                                                       snapCells[single ? 1u : 0u],
+                                                       idBound));
+                    const size_t fading = view.grid->DebugGetFadingSelectionRowCount();
+                    if (fading != looks)
+                        failures.push_back(std::format("{}, {}: {} rows' selection looks move, not {}", name, what, fading, looks));
+                    view.model.ResetCounts();
+                    const DxUi::Detail::WorkCounters first = view.probe.Frame();
+                    const size_t firstCells                = view.model.cellCalls;
+                    if (view.ReadSurface() != view.FreshSurface())
+                        failures.push_back(std::format("{}, {}: the first frame differs from a whole fresh paint", name, what));
+                    size_t fadeFrames = 0u, fadeCells = 0u;
+                    uint64_t fadePixelSum = 0u;
+                    while (view.Animating() && fadeFrames < 60u)
+                    {
+                        view.model.ResetCounts();
+                        const DxUi::Detail::WorkCounters fade = view.FadeFrame();
+                        ++fadeFrames;
+                        fadePixelSum += fade.frame.pixelsPainted;
+                        fadeCells += view.model.cellCalls;
+                        if (fade.frame.paintRegionFull != 0u || fade.frame.pixelsPainted > fadePixels)
+                            failures.push_back(std::format("{}, {}, fade frame {}: {} pixels repainted, {} whole frames, bound {}",
+                                                           name,
+                                                           what,
+                                                           fadeFrames,
+                                                           fade.frame.pixelsPainted,
+                                                           fade.frame.paintRegionFull,
+                                                           fadePixels));
+                        if (view.model.cellCalls > rows.size() * columns)
+                            failures.push_back(std::format(
+                                "{}, {}, fade frame {}: {} cells asked, bound {}", name, what, fadeFrames, view.model.cellCalls, rows.size() * columns));
+                        if (view.ReadSurface() != view.FreshSurface())
+                            failures.push_back(std::format("{}, {}, fade frame {}: the frame differs from a whole fresh paint", name, what, fadeFrames));
+                    }
+                    std::cout << "    Grid selection, " << name << ", " << what << ": the change asked " << changeCells << " cells and " << changeIds
+                              << " ids; its frame " << first.frame.pixelsPainted << " pixels and " << firstCells << " cells; then " << fadeFrames
+                              << " fade frames, " << fadePixelSum << " pixels, " << fadeCells << " cells\n";
+                    if (looks != 0u && fadeFrames == 0u)
+                        failures.push_back(std::format("{}, {}: the selection look does not move", name, what));
+                    if (view.Animating() || view.grid->DebugGetFadingSelectionRowCount() != 0u)
+                        failures.push_back(std::format("{}, {}: the Grid still asks frames after its fade", name, what));
+                };
+                // The pointer rests on the row clicked first, so that the click moves no hover.
+                const auto hoverOnto = [&](size_t row)
+                {
+                    view.Pointer(DxUi::PointerAction::Move, view.RowPoint(row));
+                    view.Settle();
+                };
+                hoverOnto(10u);
+                step("row 10 clicked", {10u}, 1u, [&] { view.Click(10u); });
+                hoverOnto(11u);
+                step("row 10 to row 11", {10u, 11u}, 2u, [&] { view.Click(11u); });
+                hoverOnto(30u);
+                step("row 11 to row 30", {11u, 30u}, 2u, [&] { view.Click(30u); });
+                if (! single)
+                    step("row 30 Ctrl+clicked out of the selection", {30u}, 1u, [&] { view.Click(30u, MK_CONTROL); });
+
+                // A pending row clicked: its selection shows at once and it is never read; the row that left fades out.
+                view.Click(12u);
+                view.Settle();
+                view.model.pendingRow = 13u;
+                view.grid->NotifyRowStatesChanged(13u, 1u, view.grid->GetRowRequestGeneration());
+                static_cast<void>(view.probe.Frame());
+                view.LandFades();
+                view.model.ResetCounts();
+                view.Click(13u);
+                if (view.grid->DebugGetSelectionProgress(view.model.IdOf(13u)).has_value() || ! view.grid->DebugGetSelectionProgress(view.model.IdOf(12u)))
+                    failures.push_back(std::format("{}: the pending row's selection shows at once and the Ready row left fades", name));
+                static_cast<void>(view.probe.Frame());
+                for (size_t frame = 0u; frame < 30u; ++frame)
+                    static_cast<void>(view.FadeFrame());
+                if (view.model.cellCallsByRow[13u] != 0u)
+                    failures.push_back(std::format("{}: the pending row is read {} times", name, view.model.cellCallsByRow[13u]));
+                view.model.pendingRow.reset();
+                view.grid->NotifyRowStatesChanged(13u, 1u, view.grid->GetRowRequestGeneration());
+                static_cast<void>(view.probe.Frame());
+                view.Settle();
+            }
+    // High Contrast: a selected row uses system colours, and a colour between two of them is none: the change lands at once.
+    {
+        GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard);
+        DxUi::ThemePalette theme = IncrementalParity::ParityTheme(false);
+        theme.reducedMotion      = false;
+        theme.highContrast       = true;
+        theme.scrollEdgeFadeDip  = 0.0f;
+        view.probe.view.Controls().SetTheme(theme);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        for (const std::optional<uint64_t> rowId : {std::optional<uint64_t>(1'006u), std::optional<uint64_t>(1'007u), std::optional<uint64_t>()})
+        {
+            const std::array<uint64_t, 1u> ids{rowId.value_or(0u)};
+            view.grid->SetSelectedRowIds(rowId ? std::span<const uint64_t>(ids) : std::span<const uint64_t>());
+            if (view.grid->DebugGetFadingSelectionRowCount() != 0u)
+                failures.push_back("high contrast: a selection change moves a look");
+            static_cast<void>(view.probe.Frame());
+            if (view.Animating())
+                failures.push_back("high contrast: the Grid asks a frame after the selection change's frame");
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back("high contrast: the selection change's frame differs from a whole fresh paint");
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(),
+          "W5.4: a Grid selection fade repaints and reads its rows alone after its first frame, as a fresh paint draws them; High Contrast lands at once");
+    std::cout << "PASS W5.4 a Grid selection change moves its rows' looks, each later frame repainting and reading those rows alone, equal to a "
+                 "fresh paint (standard, folder view; light, dark; multiple, single); a pending row snaps unread; High Contrast lands at once\n";
+}
+
+// W5.4: a held arrow key moves the selection one row per repeat. Twelve repeats, one per frame at 60 Hz: no more rows' looks move
+// at once than the Grid's selection slots (four), every frame equals a fresh paint of its instant, and the run ends with every
+// row at its resting look and no tick. The frames allocate nothing once warm in a Release build (a Debug or sanitizer build's Grid
+// paint constructs containers whose checked-iterator proxies allocate).
+__declspec(noinline) inline void TestGridSelectionFadeUnderHeldArrowKey(GraphicsFixture& gpu)
+{
+    const PaintRegionTests::RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    constexpr size_t kSlots  = 4u;
+    GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard);
+    view.probe.view.Controls().SetFocusControl(view.grid, false);
+    const auto hold = [&](bool count, size_t& most, size_t& frameAllocations)
+    {
+        const std::array<uint64_t, 1u> from{view.model.IdOf(5u)};
+        view.grid->SetSelectedRowIds(from);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        for (size_t repeat = 0u; repeat < 12u; ++repeat)
+        {
+            static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true));
+            allocations      = 0u;
+            countAllocations = count;
+            static_cast<void>(view.FadeFrame());
+            countAllocations = false;
+            frameAllocations += allocations;
+            most = (std::max)(most, view.grid->DebugGetFadingSelectionRowCount());
+            Check(view.ReadSurface() == view.FreshSurface(), "W5.4: a frame of the held key equals a fresh paint of its instant");
+        }
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false));
+    };
+    // Warm: one run and its landing (the motion block, the transition brushes, the cells' layouts).
+    size_t most = 0u, frameAllocations = 0u;
+    hold(false, most, frameAllocations);
+    view.Settle();
+    most = 0u;
+    hold(true, most, frameAllocations);
+    std::cout << "  Grid selection under a held arrow key, twelve repeats in twelve frames: at most " << most << " rows' looks moving at once (" << kSlots
+              << " slots), " << frameAllocations << " C++ allocations in the frames\n";
+    const std::span<const uint64_t> selected = view.grid->GetSelectionModel().GetOrderedSelection();
+    Check(selected.size() == 1u && selected.front() == view.model.IdOf(17u), "W5.4: twelve repeats move the selection twelve rows");
+    Check(most >= 2u, "W5.4: the held key leaves rows' looks moving");
+    Check(most <= kSlots, "W5.4: no more rows' looks move at once than the Grid's selection slots");
+#if _ITERATOR_DEBUG_LEVEL == 0 && ! defined(__SANITIZE_ADDRESS__)
+    Check(frameAllocations == 0u, "W5.4: the held key's frames allocate nothing once warm");
+#endif
+    view.Settle();
+    Check(view.grid->DebugGetFadingSelectionRowCount() == 0u, "W5.4: once the held key's looks have landed no row's look moves");
+    Check(view.ReadSurface() == view.FreshSurface(), "W5.4: every row shows its resting look");
+    const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+    for (size_t frame = 0u; frame < 10u; ++frame)
+        static_cast<void>(view.FadeFrame());
+    Check(DxUi::Detail::Work().frame.tickCalls == ticks, "W5.4: nothing ticks once the held key's looks have landed");
+    std::cout << "PASS W5.4 a held arrow key over twelve Grid rows moves at most four rows' looks at once, allocates nothing in its frames "
+                 "(Release) and lands with no tick\n";
+}
+
+// W5.4: a Grid selection change compares the rows in view, never the whole selection, and decides as the Tree does. A hovered row
+// clicked while its hover fill fades in moves both looks; Shift+Down adds one row (one look) and Shift+End a range of more rows
+// than slots (every look lands); select all lands at once with no allocation for the fade; a scroll moves the looks in flight with
+// their rows' ids and a model change lands them. With 100,000 of 200,000 rows selected, a Ctrl+click and a Shift+Down each move
+// exactly one look with no allocation for the fade; ten rows selected out of view replaced by a click move the clicked row's look
+// in; Down at the last row in view (the view scrolls one row) moves the rows that left and joined, single and multiple; a view
+// with more rows around it than the record lands at once. Every frame checked equals a fresh paint of its instant.
+__declspec(noinline) inline void TestGridSelectionChangeComparesTheRowsInView(GraphicsFixture& gpu)
+{
+    const PaintRegionTests::RegionsSwitch regions(true);
+    const bool previousVerify = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerify = wil::scope_exit([previousVerify]() noexcept { DxUi::Detail::SetPaintRegionVerificationForTest(previousVerify); });
+    std::vector<std::string> failures;
+    const auto moving = [](std::optional<float> progress) { return progress.has_value() && *progress > 0.0f && *progress < 1.0f; };
+    const auto print  = [](std::string_view what, const GridSelectionChangeAllocations& made)
+    {
+        std::cout << "  Grid selection, " << what << ": " << made.count << " C++ allocations of " << made.bytes << " bytes at the change, " << made.fade
+                  << " of them the fade's (" << made.unread << " not named)\n";
+    };
+    for (const bool dark : {false, true})
+    {
+        GridHoverFadeView view(gpu, dark, DxUi::GridVisualMode::Standard);
+        const char* const themeName = dark ? "dark" : "light";
+        const auto parity           = [&](std::string_view what)
+        {
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, {}: the frame differs from a whole fresh paint", themeName, what));
+        };
+        const auto frames = [&](std::string_view what, size_t count)
+        {
+            for (size_t frame = 0u; frame < count; ++frame)
+            {
+                static_cast<void>(view.FadeFrame());
+                parity(what);
+            }
+        };
+        const auto settled = [&](std::string_view what)
+        {
+            view.Settle();
+            parity(what);
+            if (view.grid->DebugGetFadingSelectionRowCount() != 0u || view.Animating())
+                failures.push_back(std::format("{}, {}: a look still moves after the landing", themeName, what));
+        };
+        const auto id = [&](size_t row) { return view.model.IdOf(row); };
+
+        // A hovered row clicked while its hover fill fades in: both move, each frame equals a fresh paint, both land.
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(9u));
+        view.Settle();
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u));
+        frames("row 9 to row 10", 2u);
+        view.Click(10u);
+        static_cast<void>(view.probe.Frame());
+        parity("the hovered row 10 clicked");
+        frames("the hovered row 10 clicked", 2u);
+        if (! moving(view.grid->DebugGetHoverFillProgress(id(10u))) || ! moving(view.grid->DebugGetSelectionProgress(id(10u))))
+            failures.push_back(std::format("{}: the clicked row's hover fill and selection look both move", themeName));
+        settled("the clicked row's looks landed");
+
+        // Shift+Down adds one row (one look); Shift+End a range of more rows than slots (every look lands).
+        view.probe.view.Controls().SetFocusControl(view.grid, false);
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true, MK_SHIFT));
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false, MK_SHIFT));
+        if (view.grid->DebugGetFadingSelectionRowCount() != 1u || ! view.grid->GetSelectionModel().IsSelected(id(11u)))
+            failures.push_back(std::format("{}: Shift+Down adds one row, whose look moves", themeName));
+        static_cast<void>(view.probe.Frame());
+        frames("Shift+Down", 2u);
+        settled("Shift+Down landed");
+        static_cast<void>(view.probe.view.DispatchKey(VK_END, true, MK_SHIFT));
+        static_cast<void>(view.probe.view.DispatchKey(VK_END, false, MK_SHIFT));
+        if (view.grid->DebugGetFadingSelectionRowCount() != 0u || view.grid->GetSelectionModel().GetCount() < 10u)
+            failures.push_back(std::format("{}: Shift+End selects many rows at once, every look at rest", themeName));
+        static_cast<void>(view.probe.Frame());
+        if (view.Animating())
+            failures.push_back(std::format("{}: a range of more rows than slots asks a frame after its own", themeName));
+        parity("Shift+End");
+
+        // Select all, the selection holding every row in view but two: lands at once, nothing allocated for the fade.
+        std::vector<uint64_t> allButTwo;
+        for (size_t row = 0u; row < view.model.rows; ++row)
+            if (row != 12u && row != 13u)
+                allButTwo.push_back(id(row));
+        view.grid->SetSelectedRowIds(allButTwo);
+        view.grid->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        const GridSelectionChangeAllocations all = MeasureGridSelectionChange([&] { static_cast<void>(view.probe.view.DispatchKey('A', true, MK_CONTROL)); });
+        static_cast<void>(view.probe.view.DispatchKey('A', false, MK_CONTROL));
+        if (! dark)
+            print("select all, two rows in view joining", all);
+        if (view.grid->GetSelectionModel().GetCount() != view.model.rows)
+            failures.push_back(std::format("{}: Ctrl+A selects every row", themeName));
+        if (view.grid->DebugGetFadingSelectionRowCount() != 0u || all.fade != 0u || all.unread != 0u)
+            failures.push_back(std::format("{}: select all lands every look at once, the fade allocating {} ({} not named)", themeName, all.fade, all.unread));
+        static_cast<void>(view.probe.Frame());
+        if (view.Animating())
+            failures.push_back(std::format("{}: select all asks a frame after its own", themeName));
+        parity("select all");
+
+        // A scroll under looks in flight: the looks go on with their rows' ids.
+        view.Click(13u);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        view.Click(14u);
+        static_cast<void>(view.probe.Frame());
+        frames("row 13 to row 14", 2u);
+        view.grid->DebugSetVerticalScrollOffset(40.0);
+        static_cast<void>(view.probe.Frame());
+        parity("scrolled two rows mid-look");
+        if (! moving(view.grid->DebugGetSelectionProgress(id(13u))) || ! moving(view.grid->DebugGetSelectionProgress(id(14u))))
+            failures.push_back(std::format("{}: a scroll keeps the looks of rows 13 and 14 in flight", themeName));
+        frames("the looks after the scroll", 3u);
+        settled("the scroll's looks landed");
+        view.grid->DebugSetVerticalScrollOffset(0.0);
+        static_cast<void>(view.probe.Frame());
+
+        // A model change under a look in flight: every look lands, the rows show their resting looks at their new places.
+        view.Click(16u);
+        static_cast<void>(view.probe.Frame());
+        frames("row 14 to row 16", 2u);
+        view.model.insertedAbove = 2u;
+        view.grid->NotifyDataChanged();
+        if (view.grid->DebugGetFadingSelectionRowCount() != 0u)
+            failures.push_back(std::format("{}: a model change lands every selection look", themeName));
+        static_cast<void>(view.probe.Frame());
+        parity("two rows inserted above mid-look");
+        settled("the model change's looks landed");
+        view.model.insertedAbove = 0u;
+        view.grid->NotifyDataChanged();
+        static_cast<void>(view.probe.Frame());
+    }
+    {
+        // 200,000 rows; rows 0 to 99,999 selected as one range from the anchor on row 0 (row 0 selected, then a Shift+click on
+        // row 99,999 with the view scrolled so that it stands in its middle).
+        GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard, false, 200'000u);
+        const std::array<uint64_t, 1u> anchor{view.model.IdOf(0u)};
+        view.grid->SetSelectedRowIds(anchor);
+        view.grid->DebugSetVerticalScrollOffset((99'999.0 - 15.0) * 20.0);
+        view.probe.view.Controls().SetFocusControl(view.grid, false);
+        static_cast<void>(view.probe.Frame());
+        view.Click(99'999u, MK_SHIFT);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        Check(view.grid->GetSelectionModel().GetCount() == 100'000u, "W5.4: 100,000 rows are selected");
+        // Warm (the transition brushes, the rows' text): Shift+Down, then Shift+Up, each landed.
+        for (const UINT key : {static_cast<UINT>(VK_DOWN), static_cast<UINT>(VK_UP)})
+        {
+            static_cast<void>(view.probe.view.DispatchKey(key, true, MK_SHIFT));
+            static_cast<void>(view.probe.view.DispatchKey(key, false, MK_SHIFT));
+            static_cast<void>(view.probe.Frame());
+            view.Settle();
+        }
+        // The pointer enters a row first: its hover fade holds the motion block, so what the change allocates is its own.
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(99'992u));
+        const GridSelectionChangeAllocations extend =
+            MeasureGridSelectionChange([&] { static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true, MK_SHIFT)); });
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false, MK_SHIFT));
+        print("Shift+Down adding one row in view to 100,000", extend);
+        if (! view.grid->GetSelectionModel().IsSelected(view.model.IdOf(100'000u)) || view.grid->DebugGetFadingSelectionRowCount() != 1u)
+            failures.push_back(std::format("Shift+Down on 100,000 rows: {} rows' looks move, not 1", view.grid->DebugGetFadingSelectionRowCount()));
+        if (extend.fade != 0u || extend.unread != 0u)
+            failures.push_back(std::format("Shift+Down on 100,000 rows: the fade makes {} allocations ({} not named)", extend.fade, extend.unread));
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FadeFrame());
+        static_cast<void>(view.FadeFrame());
+        if (! moving(view.grid->DebugGetSelectionProgress(view.model.IdOf(100'000u))))
+            failures.push_back("Shift+Down on 100,000 rows: the joining row's look moves in");
+        view.Settle();
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(99'995u));
+        const GridSelectionChangeAllocations toggle = MeasureGridSelectionChange([&] { view.Click(99'995u, MK_CONTROL); });
+        print("Ctrl+click removing one row in view from 100,001", toggle);
+        if (view.grid->GetSelectionModel().IsSelected(view.model.IdOf(99'995u)) || view.grid->DebugGetFadingSelectionRowCount() != 1u)
+            failures.push_back(std::format("Ctrl+click on 100,001 rows: {} rows' looks move, not 1", view.grid->DebugGetFadingSelectionRowCount()));
+        if (toggle.fade != 0u || toggle.unread != 0u)
+            failures.push_back(std::format("Ctrl+click on 100,001 rows: the fade makes {} allocations ({} not named)", toggle.fade, toggle.unread));
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FadeFrame());
+        static_cast<void>(view.FadeFrame());
+        if (! moving(view.grid->DebugGetSelectionProgress(view.model.IdOf(99'995u))))
+            failures.push_back("Ctrl+click on 100,001 rows: the row's look moves out");
+        view.Settle();
+        if (view.ReadSurface() != view.FreshSurface())
+            failures.push_back("100,000 rows: the landed looks differ from a whole fresh paint");
+    }
+    {
+        // Ten rows selected out of view, replaced by a click on row 10 in view.
+        GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard);
+        std::vector<uint64_t> outOfView;
+        for (size_t row = 150u; row < 160u; ++row)
+            outOfView.push_back(view.model.IdOf(row));
+        view.grid->SetSelectedRowIds(outOfView);
+        view.grid->DebugSetVerticalScrollOffset(0.0);
+        view.Pointer(DxUi::PointerAction::Move, view.RowPoint(10u));
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        view.Click(10u);
+        const size_t fading = view.grid->DebugGetFadingSelectionRowCount();
+        std::cout << "  Grid selection, ten rows out of view replaced by a click on a row in view: " << fading << " rows' looks move\n";
+        if (view.grid->GetSelectionModel().GetCount() != 1u || fading != 1u)
+            failures.push_back(std::format("ten rows out of view replaced by a click: {} rows' looks move, not the clicked row's alone", fading));
+        static_cast<void>(view.probe.Frame());
+        static_cast<void>(view.FadeFrame());
+        static_cast<void>(view.FadeFrame());
+        if (! moving(view.grid->DebugGetSelectionProgress(view.model.IdOf(10u))))
+            failures.push_back("ten rows out of view replaced by a click: the clicked row's look moves in");
+        if (view.ReadSurface() != view.FreshSurface())
+            failures.push_back("ten rows out of view replaced by a click: a frame of the fade differs from a whole fresh paint");
+        view.Settle();
+    }
+    for (const bool single : {false, true})
+    {
+        // Down at the last row wholly in view: the view scrolls one row after the selection callbacks.
+        const char* const selection = single ? "single" : "multiple";
+        GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard);
+        if (single)
+            view.grid->SetSelectionMode(DxUi::GridSelectionMode::Single);
+        view.probe.view.Controls().SetFocusControl(view.grid, false);
+        size_t last = 0u;
+        while (view.grid->GetVisibleRowRect(last + 1u).has_value() && view.grid->GetVisibleRowRect(last + 1u)->bottom <= 720.0f)
+            ++last;
+        const std::array<uint64_t, 1u> at{view.model.IdOf(last)};
+        view.grid->SetSelectedRowIds(at);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        for (size_t press = 0u; press < 3u; ++press)
+        {
+            const double scrollBefore = view.grid->DebugGetVerticalScrollOffsetDip();
+            static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true));
+            static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false));
+            const uint64_t joined = view.model.IdOf(last + press + 1u);
+            const size_t fading   = view.grid->DebugGetFadingSelectionRowCount();
+            std::cout << "  Grid selection, " << selection << ", Down at the last row in view (scroll " << scrollBefore << " to "
+                      << view.grid->DebugGetVerticalScrollOffsetDip() << " DIP): " << fading << " rows' looks move\n";
+            if (! view.grid->GetSelectionModel().IsSelected(joined) || view.grid->DebugGetVerticalScrollOffsetDip() <= scrollBefore)
+                failures.push_back(std::format("{}, press {}: Down reveals and selects the next row", selection, press));
+            if (fading != 2u)
+                failures.push_back(std::format("{}, press {}: {} rows' looks move, not the two that changed", selection, press, fading));
+            static_cast<void>(view.probe.Frame());
+            if (view.ReadSurface() != view.FreshSurface())
+                failures.push_back(std::format("{}, press {}: the change's frame differs from a whole fresh paint", selection, press));
+            for (size_t frame = 0u; frame < 3u; ++frame)
+            {
+                static_cast<void>(view.FadeFrame());
+                if (view.ReadSurface() != view.FreshSurface())
+                    failures.push_back(std::format("{}, press {}, fade frame {}: the frame differs from a whole fresh paint", selection, press, frame + 1u));
+            }
+            if (! moving(view.grid->DebugGetSelectionProgress(joined)) || ! moving(view.grid->DebugGetSelectionProgress(joined - 1u)))
+                failures.push_back(std::format("{}, press {}: the joining and the leaving rows' looks both move", selection, press));
+            view.Settle();
+        }
+    }
+    {
+        // A Grid of 140 rows in view: more rows around it than the record holds, so a change lands at once.
+        GridHoverFadeView view(gpu, false, DxUi::GridVisualMode::Standard);
+        view.grid->SetBounds(D2D1::RectF(0.0f, 0.0f, 1280.0f, 2800.0f));
+        static_cast<void>(view.probe.Frame());
+        view.probe.view.Controls().SetFocusControl(view.grid, false);
+        const std::array<uint64_t, 1u> at{view.model.IdOf(5u)};
+        view.grid->SetSelectedRowIds(at);
+        static_cast<void>(view.probe.Frame());
+        view.Settle();
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, true, MK_CONTROL));
+        static_cast<void>(view.probe.view.DispatchKey(VK_DOWN, false, MK_CONTROL));
+        static_cast<void>(view.probe.view.DispatchKey(VK_SPACE, true, MK_CONTROL));
+        static_cast<void>(view.probe.view.DispatchKey(VK_SPACE, false, MK_CONTROL));
+        const size_t fading = view.grid->DebugGetFadingSelectionRowCount();
+        std::cout << "  Grid selection, a Grid of 140 rows, Ctrl+Space: " << fading << " rows' looks move\n";
+        if (! view.grid->GetSelectionModel().IsSelected(view.model.IdOf(6u)) || fading != 0u)
+            failures.push_back("a Grid of 140 rows: Ctrl+Space selects the focused row and lands at once");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  " << failure << '\n';
+    Check(failures.empty(), "W5.4: a Grid selection change compares the rows in view, without an allocation for the fade");
+    std::cout << "PASS W5.4 a Grid selection change compares the rows in view: a hovered row clicked, Shift+Down, a range, select all, a scroll, "
+                 "a model change, one look for one row of 100,000 with none allocated for the fade, a click among a selection out of view, "
+                 "Down at the last row in view (single, multiple); a view taller than the record lands at once\n";
+}
+
 inline void Run(GraphicsFixture& gpu)
 {
     TestHiddenIncomingPageIsNotPaintedInTransition(gpu);
@@ -2673,6 +3270,9 @@ inline void Run(GraphicsFixture& gpu)
     TestGridHoverFadeRepaintsItsRows(gpu);
     TestGridHoverFadeCrossesRowsInSlots(gpu);
     TestGridHoverFadeUnderSelectionScrollAndModelChange(gpu);
+    TestGridSelectionFadeRepaintsItsRows(gpu);
+    TestGridSelectionFadeUnderHeldArrowKey(gpu);
+    TestGridSelectionChangeComparesTheRowsInView(gpu);
     TestPageHostCulling(gpu);
     TestFractionalDpiRegions(gpu);
     TestWholeFramesEqualRegionsOff(gpu);

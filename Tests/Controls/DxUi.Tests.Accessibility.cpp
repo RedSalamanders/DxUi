@@ -11575,6 +11575,80 @@ void TestGridBesideAnotherControlRowAndCellEventsReachAClientSubscribedToTheWind
     ExpectClientHearsGridSelectionEvents(test);
 }
 
+// W5.4: a Grid's selection change moves its rows' looks (spring.micro) after the change; the selection events are raised at the
+// change, as before the fade, and the frames of the fade and its landing raise none. A client subscribed to the window counts
+// them: a click on a row of an empty selection, then a click on another row, then Down. Each change is heard with exactly the
+// events it raised before the fade, its look moving right after it; the host's own frames may run part of the fade while the
+// client waits out the event stream, and the frames left run on the host's test clock, each painted, while the client hears
+// nothing.
+void TestGridSelectionFadeRaisesSelectionEventsAtTheChangeOnly()
+{
+    SelectionGridWindow test(true);
+    DxUi::WindowHost& host = test.window.Host();
+    ShowWindow(test.window.Hwnd(), SW_SHOWNOACTIVATE);
+    test.window.PumpMessages();
+    uint64_t clockMs = 10'000u;
+    host.DebugSetAnimationClockForTest(clockMs);
+    const auto clearClock = wil::scope_exit([&host] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    DxUi::WindowHostBitmapCapture capture;
+    Require(host.DebugCaptureBitmap(capture), "the grid paints once before its selection changes");
+    SingleControlClient walk(test.window, UiaTest::SelectionEventsSubscription());
+    DxUi::Grid& grid     = *test.grid;
+    size_t movedAtChange = 0u;
+    const auto change    = [&](const std::function<void()>& action)
+    {
+        return [&, action]
+        {
+            action();
+            movedAtChange = grid.DebugGetFadingSelectionRowCount();
+            Require(movedAtChange != 0u, "the selection change moves its rows' looks");
+        };
+    };
+    const auto click = [&](size_t number)
+    {
+        const std::optional<size_t> rowIndex  = test.model.FindRowByStableId(NumberedRowsGridModel::IdOf(number));
+        const std::optional<D2D1_RECT_F> cell = rowIndex ? grid.GetVisibleCellRect(rowIndex.value(), 0u) : std::nullopt;
+        Require(cell.has_value(), "the row to click is on screen");
+        SendClick(test.window, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+    };
+    // The fade's frames left at 60 Hz on the test clock, each painted, until no row's look moves (at most two seconds).
+    size_t fadeFrames = 0u;
+    const auto fade   = [&]
+    {
+        for (size_t frame = 0u; frame < 120u && grid.DebugGetFadingSelectionRowCount() != 0u; ++frame)
+        {
+            clockMs += 16u;
+            host.DebugSetAnimationClockForTest(clockMs);
+            static_cast<void>(host.DebugAnimationTickForTest(clockMs));
+            static_cast<void>(host.DebugCaptureBitmap(capture));
+            ++fadeFrames;
+        }
+        Require(grid.DebugGetFadingSelectionRowCount() == 0u, "the selection looks land");
+    };
+    const auto row = [](std::wstring_view what, size_t number) { return std::wstring(what) + L" DataItem 'Ligne " + std::to_wstring(number) + L"'"; };
+    ExpectHeard(walk,
+                UiaTest::HearSelectionEvents(walk.client, 2u, change([&] { click(1u); })),
+                {row(L"Selected", 1u), row(L"IsSelected:true", 1u)},
+                "a click on a row of an empty selection");
+    Require(movedAtChange == 1u, "the first click moves one row's look");
+    ExpectHeard(walk, UiaTest::HearSelectionEvents(walk.client, 0u, fade), {}, "the fade of the first click");
+    ExpectHeard(walk,
+                UiaTest::HearSelectionEvents(walk.client, 3u, change([&] { click(2u); })),
+                {row(L"Selected", 2u), row(L"IsSelected:true", 2u), row(L"IsSelected:false", 1u)},
+                "a click on another row");
+    Require(movedAtChange == 2u, "the second click moves two rows' looks");
+    ExpectHeard(walk, UiaTest::HearSelectionEvents(walk.client, 0u, fade), {}, "the fade of the second click");
+    host.SetFocusControl(&grid);
+    ExpectHeard(walk,
+                UiaTest::HearSelectionEvents(walk.client, 3u, change([&] { SendKey(test.window, VK_DOWN); })),
+                {row(L"Selected", 3u), row(L"IsSelected:true", 3u), row(L"IsSelected:false", 2u)},
+                "Down");
+    Require(movedAtChange == 2u, "Down moves two rows' looks");
+    ExpectHeard(walk, UiaTest::HearSelectionEvents(walk.client, 0u, fade), {}, "the fade of Down");
+    std::cerr << "    [Grid selection fade] three changes, each moving its rows' looks; " << fadeFrames
+              << " fade frames on the test clock after them, no selection event among them\n";
+}
+
 // When the grid whose queued selection events are being raised is hidden or replaced, or its host detached, the raising ends
 // there: the events left are not raised for an element that is gone. Each case adds two rows to a selection, four events.
 void TestQueuedSelectionEventsStopWhenControlLeavesDuringRaise()
@@ -13552,6 +13626,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityPageIndicatorIsAPageSlider);
     DXUI_RUN_TEST(TestSingleGridWindowRowAndCellEventsReachAClientSubscribedToTheWindow);
     DXUI_RUN_TEST(TestGridBesideAnotherControlRowAndCellEventsReachAClientSubscribedToTheWindow);
+    DXUI_RUN_TEST(TestGridSelectionFadeRaisesSelectionEventsAtTheChangeOnly);
     DXUI_RUN_TEST(TestQueuedSelectionEventsStopWhenControlLeavesDuringRaise);
     DXUI_RUN_TEST(TestTreeSelectionPublishReplacementFollowsRequests);
     DXUI_RUN_TEST(TestTreeSelectionPublishReplacementFollowsPointerHandlers);
