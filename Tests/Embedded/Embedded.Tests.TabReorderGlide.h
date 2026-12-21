@@ -37,7 +37,12 @@ struct TabView
     UINT height      = 0u;
     float y          = 0.0f;
 
-    explicit TabView(GraphicsFixture& device, float viewDpi = 96.0f, bool rightToLeft = false, bool reducedMotion = false, size_t hidden = SIZE_MAX)
+    explicit TabView(GraphicsFixture& device,
+                     float viewDpi                     = 96.0f,
+                     bool rightToLeft                  = false,
+                     bool reducedMotion                = false,
+                     size_t hidden                     = SIZE_MAX,
+                     DxUi::EmbeddedCallbacks callbacks = {})
         : gpu(device),
           dpi(viewDpi)
     {
@@ -45,7 +50,7 @@ struct TabView
         height = static_cast<UINT>(std::lround(120.0f * dpi / 96.0f));
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "tab reorder glide graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "tab reorder glide attach");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "tab reorder glide attach");
         SetReducedMotion(reducedMotion);
         auto root = std::make_unique<DxUi::Panel>();
         tabs      = root->AddChild<DxUi::TabControl>();
@@ -579,6 +584,211 @@ inline void TestTabReorderGlideHitTestingReadsRest(GraphicsFixture& gpu)
     static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
 }
 
+// ---- 9. The application acts inside a repaint or tick request -----------------------------------------------------------------
+// An embedded host calls the application's requestPreparation at once from a direct call or a tick, and the application may
+// destroy the TabControl there. Each cause that ends a reorder drag or lands its glide runs with a requestPreparation that does
+// so; the view then goes on to rest. What it proves is seen under the sanitizer: no use after free.
+struct TabDropper
+{
+    TabView* view = nullptr;
+    bool armed    = false;
+    bool dropped  = false;
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<TabDropper*>(context);
+        if (! self.armed || ! self.view || ! self.view->tabs)
+            return;
+        self.armed                           = false;
+        self.view->tabs                      = nullptr;
+        self.view->deep                      = nullptr;
+        std::unique_ptr<DxUi::Control> taken = static_cast<DxUi::Panel*>(self.view->Host().GetRoot())->TakeChild(0u);
+        self.dropped                         = taken != nullptr;
+    }
+    [[nodiscard]] DxUi::EmbeddedCallbacks Callbacks() noexcept
+    {
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.requestPreparation = &TabDropper::Request;
+        callbacks.context            = this;
+        return callbacks;
+    }
+};
+
+// What the strip does when a cause arrives.
+enum class StripState : uint8_t
+{
+    Gliding,       // a drag, its preview shown, the passed tabs moving
+    Previewed,     // the same drag at rest: the view is idle, so the request for one tick alone wakes the application
+    GlidingBack,   // no drag: the passed tabs glide back after Escape
+    SelectionMove, // as GlidingBack, the selection indicator moving too
+};
+struct StripCause
+{
+    const char* what = "";
+    void (*run)(TabView&);
+    bool endsDragOnly = false; // does nothing without a drag
+    bool glidesBack   = false; // the passed tabs glide back instead of landing
+    // The cause's first request is not the strip's: Panel::AddChild asks it while it attaches the page, as for any panel, so an
+    // application that destroys the TabControl there is that call's case and is left out of the first test.
+    bool attachesPage = false;
+};
+inline constexpr std::pair<StripState, const char*> kStripStates[]{
+    {StripState::Gliding, "gliding"},
+    {StripState::Previewed, "a preview at rest"},
+    {StripState::GlidingBack, "gliding back"},
+    {StripState::SelectionMove, "gliding back, the selection moving"},
+};
+inline const StripCause kStripCauses[]{
+    {"disabled", [](TabView& v) { v.tabs->SetEnabled(false); }},
+    {"hidden", [](TabView& v) { v.tabs->SetVisible(false); }},
+    {"a tab retitled", [](TabView& v) { v.tabs->SetTabTitle(1u, L"A longer title"); }},
+    {"a tab made closable", [](TabView& v) { v.tabs->SetTabClosable(1u, true); }},
+    {"a tab hidden", [](TabView& v) { v.tabs->SetTabVisible(2u, false); }},
+    {"new bounds", [](TabView& v) { v.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 399.0f, 120.0f)); }},
+    {"a tab added", [](TabView& v) { static_cast<void>(v.tabs->AddTab<DxUi::Panel>(L"Echo")); }, false, false, true},
+    {"a tab removed", [](TabView& v) { v.tabs->RemoveTab(3u); }},
+    {"the children cleared", [](TabView& v) { v.tabs->ClearChildren(); }},
+    {"right to left", [](TabView& v) { v.tabs->SetFlowDirection(DxUi::FlowDirection::RightToLeft); }},
+    {"compact", [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); }},
+    {"reordering turned off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, true, true},
+    {"the capture lost", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); }, true, true},
+};
+
+// Brings the strip to `state`, its last frame prepared: the next request is the cause's. Returns whether it is there.
+inline bool BringStripTo(TabView& view, StripState state)
+{
+    view.Start(0u);
+    view.Move(view.Past(2u));
+    if (state == StripState::Previewed)
+    {
+        view.Settle();
+        return ! view.TickRequested() && view.Rest(1u) != view.rest[1].left;
+    }
+    for (size_t frame = 0u; frame < 3u; ++frame)
+        view.Advance(16u);
+    if (state != StripState::Gliding)
+        Check(view.tabs->OnKeyDown(view.Host(), VK_ESCAPE, 0u), "tab reorder glide causes: Escape is handled");
+    if (state == StripState::SelectionMove)
+        view.tabs->SetSelectedIndex(1u);
+    view.Advance(16u);
+    return view.Drawn(1u) != view.Rest(1u);
+}
+
+inline void TestTabReorderGlideCausesLetTheApplicationRetireTheTabs(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const auto& [state, stateName] : kStripStates)
+    {
+        const bool dragging = state == StripState::Gliding || state == StripState::Previewed;
+        for (const StripCause& cause : kStripCauses)
+        {
+            if (cause.attachesPage || (cause.endsDragOnly && ! dragging))
+                continue;
+            std::cout << "tab reorder glide causes (" << stateName << "; " << cause.what << "): " << std::flush;
+            TabDropper dropper;
+            TabView view(gpu, 96.0f, false, false, SIZE_MAX, dropper.Callbacks());
+            dropper.view     = &view;
+            const bool there = BringStripTo(view, state);
+            dropper.armed    = true;
+            cause.run(view);
+            dropper.armed = false;
+            view.Frame();
+            const size_t frames = view.Settle();
+            std::cout << "retired " << dropper.dropped << ", the view settled after " << frames << " frames\n";
+            if (! there || ! dropper.dropped || frames >= 300u)
+                failures.push_back(std::format("{}; {}: the application did not retire the TabControl", stateName, cause.what));
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  tab reorder glide causes: " << failure << '\n';
+    Check(failures.empty(), "tab reorder glide: the application retires the TabControl inside the request of any cause and the view goes on");
+}
+
+// The same causes with an application that keeps the TabControl: a landing asks no repaint itself, so the cause's own must cover
+// the whole control. The last case has no cause that repaints: reordering turned off under reduced motion with the slot back
+// home, where nothing but the landing changes the picture.
+inline void TestTabReorderGlideCausesRepaintTheWholeControl(GraphicsFixture& gpu)
+{
+    constexpr uint64_t kControlPixels = 399u * 120u;
+    std::vector<std::string> failures;
+    const auto judge = [&](TabView& view, const char* stateName, const char* what, bool there, bool landed)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        view.Frame();
+        const DxUi::Detail::WorkCounters delta = scope.Delta();
+        const bool whole                       = delta.frame.paintRegionFull != 0u || delta.frame.pixelsPainted >= kControlPixels;
+        std::cout << "tab reorder glide causes (" << stateName << "; " << what << ", the TabControl kept): landed " << landed << ", the next frame paints "
+                  << delta.frame.pixelsPainted << " pixels (the control " << kControlPixels << "), whole view " << delta.frame.paintRegionFull << '\n';
+        const size_t frames = view.Settle();
+        if (! there || ! landed || ! whole || frames >= 300u || view.tabs->DebugHoldsReorderGlide())
+            failures.push_back(std::format("{}; {}: the cause did not land the glide and repaint the whole control", stateName, what));
+    };
+    for (const auto& [state, stateName] : kStripStates)
+    {
+        const bool dragging = state == StripState::Gliding || state == StripState::Previewed;
+        for (const StripCause& cause : kStripCauses)
+        {
+            if (cause.endsDragOnly && ! dragging)
+                continue;
+            TabView view(gpu);
+            const bool there = BringStripTo(view, state);
+            cause.run(view);
+            judge(view, stateName, cause.what, there, cause.glidesBack || ! view.tabs->DebugHoldsReorderGlide());
+        }
+    }
+    {
+        TabView view(gpu);
+        view.Start(0u);
+        view.Move(view.Past(1u));
+        for (size_t frame = 0u; frame < 4u; ++frame)
+            view.Advance(16u);
+        view.Move(view.rest[0].left + 2.0f);
+        view.SetReducedMotion(true);
+        view.Frame();
+        const bool there = view.Drawn(1u) != view.Rest(1u) && view.Rest(1u) == view.rest[1].left;
+        view.tabs->SetTabReorderingEnabled(false);
+        judge(view, "the slot back home", "reordering turned off under reduced motion", there, ! view.tabs->DebugHoldsReorderGlide());
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  tab reorder glide causes: " << failure << '\n';
+    Check(failures.empty(), "tab reorder glide: every cause that lands the glide repaints the whole control");
+}
+
+// ---- 10. The application destroys the TabControl in a frame of a drag's auto-scroll ---------------------------------------------
+// Fourteen tabs, a drag held at the strip's end: each tick scrolls the strip and repaints it, and now and then moves the slot.
+// The application destroys the TabControl in the request of the first, second, ... tick that scrolls (the tick before them only
+// starts the scroll's clock).
+inline void TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)
+{
+    size_t retired = 0u, scrolled = 0u;
+    constexpr size_t kTicks = 6u;
+    for (size_t tick = 0u; tick < kTicks; ++tick)
+    {
+        TabDropper dropper;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, dropper.Callbacks());
+        dropper.view = &view;
+        for (size_t index = 0u; index < 10u; ++index)
+            static_cast<void>(view.tabs->AddTab<DxUi::Panel>(L"Another tab"));
+        view.Frame();
+        view.Settle();
+        view.Start(0u);
+        view.Move(395.0f);
+        view.Frame();
+        // Two ticks: the view's clock baseline after its rest, and the scroll's.
+        for (size_t before = 0u; before < 2u + tick; ++before)
+            view.Advance(16u);
+        scrolled += view.tabs->DebugGetHeaderScrollOffsetDip() > 0.0f ? 1u : 0u;
+        dropper.armed = true;
+        static_cast<void>(view.view.AdvanceAnimation(view.clockMs += 16u));
+        dropper.armed = false;
+        retired += dropper.dropped ? 1u : 0u;
+        view.Frame();
+        view.Settle();
+    }
+    std::cout << "tab reorder auto-scroll: the TabControl retired in " << retired << " of " << kTicks << " ticks; " << scrolled
+              << " began with the strip scrolled\n";
+    Check(retired == kTicks && scrolled >= kTicks - 1u, "tab reorder auto-scroll: the application retires the TabControl inside a scrolling tick");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -588,6 +798,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideRegionFramesMatchWholeFrames", &TestTabReorderGlideRegionFramesMatchWholeFrames},
     {L"TestTabReorderGlideEveryEndLeavesNothing", &TestTabReorderGlideEveryEndLeavesNothing},
     {L"TestTabReorderGlideHitTestingReadsRest", &TestTabReorderGlideHitTestingReadsRest},
+    {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideCausesRepaintTheWholeControl", &TestTabReorderGlideCausesRepaintTheWholeControl},
+    {L"TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs", &TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

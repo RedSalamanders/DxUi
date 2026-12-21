@@ -605,6 +605,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   in flight from where they are drawn; every other end lands every tab at once and leaves no glide state. Under reduced
   motion every tab lands at once and no frame is asked; a window that cannot be seen holds the glide as it holds the
   other control motions.
+  The application may destroy the control inside any request a drag's end, a landing or an auto-scroll tick makes (an
+  embedded host calls `requestPreparation` at once): a landing asks no repaint of its own, the change that caused it
+  repaints the whole control, and nothing of the control is read after a request that can run the application's code.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the

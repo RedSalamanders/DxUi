@@ -51,11 +51,13 @@ struct PickerView
     uint64_t clockMs        = 1'000'000u;
     size_t callbacks        = 0u;
 
-    PickerView(GraphicsFixture& device, CatalogTheme kind, bool tags, bool reducedMotion = false, bool paint = true) : gpu(device), theme(kind)
+    PickerView(GraphicsFixture& device, CatalogTheme kind, bool tags, bool reducedMotion = false, bool paint = true, DxUi::EmbeddedCallbacks requests = {})
+        : gpu(device),
+          theme(kind)
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.4 TagPicker graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.4 TagPicker attach");
+        Hr(view.Attach(std::move(graphics), StoppedTestClock(requests)), "W5.4 TagPicker attach");
         view.Controls().SetTheme(MakeCatalogTheme(theme, reducedMotion));
         view.Controls().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{60'000u, 0u});
         auto owned = std::make_unique<DxUi::Panel>();
@@ -704,6 +706,83 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
     std::cout << "PASS the TagPicker frame's landings\n";
 }
 
+// The application acts inside a landing's request: an embedded host calls its requestPreparation at once from a direct call, and it
+// may destroy the picker there. The pointer has left the picker (at rest hovered, or its hover in flight) and the view is prepared
+// with no tick yet, so the hover check is still asked; then the picker is disabled, or hidden under a plain Panel. What the first
+// pass proves is seen under the sanitizer: no use after free. In the second the application keeps the picker: the landing asks no
+// repaint, so a disable must repaint the whole picker itself, with the frame at rest.
+struct PickerDropper
+{
+    PickerView* scene = nullptr;
+    bool armed        = false;
+    bool dropped      = false;
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<PickerDropper*>(context);
+        if (! self.armed || ! self.scene || ! self.scene->picker)
+            return;
+        self.armed                           = false;
+        self.scene->picker                   = nullptr;
+        self.scene->box                      = nullptr;
+        std::unique_ptr<DxUi::Control> taken = self.scene->root->TakeChild(0u);
+        self.dropped                         = taken != nullptr;
+    }
+};
+inline void TestLandingsLetTheApplicationRetireThePicker(GraphicsFixture& gpu)
+{
+    size_t failures = 0u;
+    for (const bool retire : {true, false})
+        for (const bool inFlight : {false, true})
+            for (const bool hide : {false, true})
+            {
+                std::cout << "  [W5.4 retire] " << (hide ? "hidden" : "disabled") << (inFlight ? ", the hover in flight" : ", at rest hovered") << ": "
+                          << std::flush;
+                PickerDropper dropper;
+                DxUi::EmbeddedCallbacks requests{};
+                requests.requestPreparation = &PickerDropper::Request;
+                requests.context            = &dropper;
+                PickerView scene(gpu, CatalogTheme::Light, false, false, true, requests);
+                dropper.scene = &scene;
+                scene.PointAt(kPadding);
+                if (inFlight)
+                {
+                    scene.Frame();
+                    scene.Frame();
+                }
+                else
+                    scene.Settle();
+                scene.PointAt(kOutside);
+                Hr(scene.view.Prepare(kViewWidth, kViewHeight, 96.0f), "W5.4 TagPicker prepare without a tick");
+                const bool asked = scene.Holds(scene.picker) && ! scene.picker->IsHovered();
+                ProbeScope probe;
+                dropper.armed = retire;
+                if (hide)
+                    scene.picker->SetVisible(false);
+                else
+                    scene.picker->SetEnabled(false);
+                dropper.armed = false;
+                if (retire)
+                {
+                    for (int frame = 0; frame < 8; ++frame)
+                        scene.Frame();
+                    std::cout << "hover check asked " << asked << ", retired " << dropper.dropped << ", continuous after " << scene.Continuous() << '\n';
+                    failures += ! asked || ! dropper.dropped || scene.Continuous() ? 1u : 0u;
+                    continue;
+                }
+                const size_t starts   = probe.probe.CountFor(*scene.picker);
+                const size_t landings = probe.probe.CountFor(*scene.picker, true);
+                const DxUi::Detail::WorkCounterScope counted;
+                Hr(scene.view.Prepare(kViewWidth, kViewHeight, 96.0f), "W5.4 TagPicker prepare after the landing");
+                const auto delta = counted.Delta().frame;
+                const bool whole = delta.paintRegionFull != 0u || delta.pixelsPainted >= uint64_t(320u) * 64u;
+                std::cout << "kept, hover check asked " << asked << ", starts " << starts << ", landings " << landings << ", the next frame paints "
+                          << delta.pixelsPainted << " pixels, whole view " << delta.paintRegionFull << '\n';
+                failures += ! asked || starts != 0u || landings == 0u || ! whole ? 1u : 0u;
+            }
+    Check(failures == 0u, "W5.4: the application retires the TagPicker inside the request of a landing, and one it keeps is repainted whole");
+    std::cout << "PASS the application acts inside the TagPicker frame's landings\n";
+}
+
 // A measurement, not a gate (run it in Release by name): the C++ allocations of one later frame of the frame's hover motion, the
 // inner box editable (the application's picker) and selection-only (the catalog rows' picker), with the call stacks of the
 // editable box's (the Tree data path tests' hook). The pointer is moved onto the padding from outside; the frame measured is
@@ -753,6 +832,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestTagToBoxStartsNothing(gpu);
     TestFrameMotionRepaints(gpu);
     TestFrameLandings(gpu);
+    TestLandingsLetTheApplicationRetireThePicker(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -770,6 +850,8 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestFrameMotionRepaints(gpu);
     else if (name == L"landings")
         TestFrameLandings(gpu);
+    else if (name == L"retire")
+        TestLandingsLetTheApplicationRetireThePicker(gpu);
     else if (name == L"allocations")
         MeasureRepaintAllocations(gpu);
     else
