@@ -11163,6 +11163,18 @@ void TabControl::OnHidden() noexcept
     Panel::OnHidden();
 }
 
+uint64_t PageTransitionAccess::TabPagePictureBytes(const TabControl& tabs) noexcept
+{
+    return tabs._motion ? tabs._motion->pageShot.Bytes() : 0u;
+}
+
+void PageTransitionAccess::LandTabPageFade(TabControl& tabs) noexcept
+{
+    // W10.1: what OnHidden lands of a page change, for a window hidden or minimized around a shown tab control.
+    if (tabs.LandPageFade())
+        Detail::ReleaseMotionAtNextTick(tabs, tabs._motion);
+}
+
 float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
 {
     // In High Contrast the ring does not fade: drawn at its target.

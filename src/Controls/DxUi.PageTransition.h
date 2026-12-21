@@ -101,6 +101,16 @@ struct PageTransitionAccess final
     // A snapshot drawn at `destDip` with DrawBitmap opacity under `clip`: nearest neighbour while its pixels fall on whole device
     // pixels one to one (the exact picture), linear while it is between pixels or scaled.
     static void DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept;
+    // W10.1 (Rendering_Win32Host.md, "Video memory"): a native window hidden or minimized lands every motion of `host`'s tree
+    // that holds a picture made by RenderSnapshot (a PageHost transition, a TabControl page change, a panel's layout glide, a
+    // Tree collapse), each through the landing its control's own OnHidden makes, and nothing else. The holders are found first
+    // by one walk that calls nothing; a landing can run application code (FinishTransition detaches the page that left), so
+    // each holder is landed only while it lives and is still on `host`. Called by the native host's unseen release.
+    static void LandUnseenPictures(ControlHost& host);
+    // A TabControl page change's picture: its pixel bytes (0 at rest), and the landing TabControl::OnHidden makes of its fade
+    // (DxUi.Controls.cpp, beside the fade).
+    [[nodiscard]] static uint64_t TabPagePictureBytes(const TabControl& tabs) noexcept;
+    static void LandTabPageFade(TabControl& tabs) noexcept;
     // The implementation (DxUi.PageTransition.cpp): a member of the friend, so it reads the PageHost's pages and state.
     struct Impl;
 };

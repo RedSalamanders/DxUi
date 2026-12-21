@@ -10,6 +10,8 @@
 #include "Controls.Tests.PerformanceFixtures.h"
 #include "Controls.Tests.PresentedFrame.h"
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.LayoutTransition.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "GraphicsFixture.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
@@ -2853,4 +2855,395 @@ void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware()
         });
     }
     Require(failures == 0u, "a minimized or hidden window holds at most 256 KiB above its device's floor, also after the last shown window closes");
+}
+
+// W10.1 (Rendering_Win32Host.md, "Video memory"): a motion that shows a picture made for it (a TabControl page change, a PageHost
+// transition, a StackPanel's layout glide, a Tree collapse) when its native window is hidden, minimized or has its presentation
+// turned off lands through its control's own landing, so the window holds no picture while unseen; nothing ticks or wakes while
+// it is unseen, and the first frame after the show is the frame of the motion at rest.
+namespace
+{
+enum class PictureHolder : uint8_t
+{
+    TabControl,
+    PageHost,
+    PanelGlide,
+    Tree,
+};
+
+[[nodiscard]] const char* HolderName(PictureHolder holder) noexcept
+{
+    switch (holder)
+    {
+        case PictureHolder::TabControl: return "TabControl page change";
+        case PictureHolder::PageHost: return "PageHost transition";
+        case PictureHolder::PanelGlide: return "StackPanel glide";
+        case PictureHolder::Tree: return "Tree collapse";
+    }
+    return "?";
+}
+
+// One folder of six rows, then two rows; the delegate applies a toggle and publishes it.
+class CollapsingTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return expanded ? 9u : 3u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& outItem) const override
+    {
+        outItem            = DxUi::TreeItemData{};
+        const size_t shown = expanded ? 6u : 0u;
+        if (visibleIndex == 0u)
+        {
+            outItem.id          = 1u;
+            outItem.text        = L"Folder";
+            outItem.hasChildren = true;
+            outItem.expanded    = expanded;
+        }
+        else if (visibleIndex <= shown)
+        {
+            outItem.id       = 100u + visibleIndex;
+            outItem.parentId = 1u;
+            outItem.depth    = 1u;
+            outItem.text     = std::format(L"Row {}", visibleIndex);
+        }
+        else
+        {
+            outItem.id   = 200u + visibleIndex - shown;
+            outItem.text = std::format(L"After {}", visibleIndex - shown);
+        }
+    }
+    void OnTreeToggleExpanded(uint64_t itemId, bool value) override
+    {
+        if (itemId != 1u)
+            return;
+        expanded = value;
+        if (tree)
+            tree->NotifyDataChanged();
+    }
+    bool expanded    = true;
+    DxUi::Tree* tree = nullptr;
+};
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+// A page that runs the application's action when its PageHost lets it go (the transition's landing detaches it).
+class LeavingPage final : public DxUi::Panel
+{
+public:
+    std::function<void()> onDetach;
+    bool detached = false;
+
+protected:
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        DxUi::Panel::PropagateHost(host);
+        if (host)
+            return;
+        detached = true;
+        if (auto action = std::exchange(onDetach, nullptr))
+            action();
+    }
+};
+#pragma warning(pop)
+
+[[nodiscard]] std::unique_ptr<DxUi::Panel> MakeTransitionPage(const wchar_t* text)
+{
+    auto page = std::make_unique<DxUi::Panel>();
+    page->AddChild<DxUi::Button>(text)->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    page->AddChild<DxUi::Label>(text)->SetBounds(D2D1::RectF(20.0f, 70.0f, 300.0f, 94.0f));
+    return page;
+}
+
+// One picture holder on a WARP window of the test's own, motion on, shown off-screen without activation.
+class PictureScene final
+{
+public:
+    explicit PictureScene(PictureHolder holder) : _window(Mode::HwndSwapChain, true), _holder(holder)
+    {
+        auto theme          = _window.Host().GetTheme();
+        theme.reducedMotion = false;
+        _window.Host().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        switch (holder)
+        {
+            case PictureHolder::TabControl:
+                _tabs = root->AddChild<DxUi::TabControl>();
+                for (int index = 0; index < 3; ++index)
+                {
+                    auto* const page = _tabs->AddTab<DxUi::Panel>(std::format(L"Tab {}", index));
+                    page->AddChild<DxUi::Button>(std::format(L"Page {}", index))->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+                }
+                _tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 240.0f));
+                break;
+            case PictureHolder::PageHost:
+                _pageHost = root->AddChild<DxUi::PageHost>();
+                _pageHost->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 240.0f));
+                _pageHost->SetPage(MakeTransitionPage(L"First page"));
+                break;
+            case PictureHolder::PanelGlide:
+                _stack = root->AddChild<DxUi::StackPanel>();
+                _stack->SetBounds(D2D1::RectF(10.0f, 10.0f, 300.0f, 200.0f));
+                _stack->SetGap(6);
+                _stack->SetLayoutTransitionEnabled(true);
+                for (int index = 0; index < 4; ++index)
+                    _stack->SetChildExtent(_stack->AddChild<DxUi::Button>(std::format(L"Item {}", index + 1)), 22);
+                _stack->ApplyLayout();
+                break;
+            case PictureHolder::Tree:
+                _tree = root->AddChild<DxUi::Tree>();
+                _tree->SetModel(&_model);
+                _tree->SetDelegate(&_model);
+                _model.tree = _tree;
+                _tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 300.0f));
+                break;
+        }
+        _window.Host().SetRoot(std::move(root));
+        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(_window.Hwnd(), SIZE{480, 320}), "the picture scene is shown off-screen without activation");
+        _window.PumpMessages();
+        if (_stack)
+        {
+            // The glide pictures a removed child only once its panel was laid out and painted with the glide on, in its host.
+            _stack->ApplyLayout();
+            _window.Host().Invalidate();
+            _window.PumpMessages();
+        }
+    }
+    PictureScene(const PictureScene&)            = delete;
+    PictureScene& operator=(const PictureScene&) = delete;
+    PictureScene(PictureScene&&)                 = delete;
+    PictureScene& operator=(PictureScene&&)      = delete;
+    ~PictureScene()
+    {
+        DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt);
+    }
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return _window.Host();
+    }
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _window.Hwnd();
+    }
+    [[nodiscard]] AttachedHostWindow& Window() noexcept
+    {
+        return _window;
+    }
+    // Starts the motion; its picture is made at once (the change, or the frame painted next, for the PageHost). The PageHost's
+    // transition and the glide are held at half way by their diagnostics seams, so no frame before the hide lands them.
+    void Start()
+    {
+        switch (_holder)
+        {
+            case PictureHolder::TabControl: _tabs->SetSelectedIndex(1u); break;
+            case PictureHolder::PageHost:
+                _pageHost->SetPage(MakeTransitionPage(L"Second page"));
+                _pageHost->DebugFreezeTransitionProgress(0.5f);
+                for (int frame = 0; frame < 20 && Bytes() == 0u; ++frame)
+                    PumpFor(_window, 20u);
+                break;
+            case PictureHolder::PanelGlide:
+                DxUi::Detail::SetLayoutGlideFrozenForTest(0.5f);
+                _stack->TakeChild(0u).reset();
+                static_cast<void>(_stack->CompactChildren());
+                _stack->ApplyLayout();
+                break;
+            case PictureHolder::Tree: static_cast<void>(_tree->RequestExpandedState(0u, false)); break;
+        }
+    }
+    [[nodiscard]] uint64_t Bytes() const noexcept
+    {
+        switch (_holder)
+        {
+            case PictureHolder::TabControl: return DxUi::PageTransitionAccess::TabPagePictureBytes(*_tabs);
+            case PictureHolder::PageHost: return DxUi::PageTransitionAccess::SnapshotBytes(*_pageHost);
+            case PictureHolder::PanelGlide: return DxUi::PaintExtentAccess::LayoutGlidePictureBytes(*_stack);
+            case PictureHolder::Tree: return DxUi::TreeTransitionAccess::GhostBytes(*_tree);
+        }
+        return 0u;
+    }
+    // Lets every motion of the scene land with no seam holding it, and waits until the host asks for no frame.
+    void Settle()
+    {
+        if (_pageHost)
+            _pageHost->DebugUnfreezeTransitionProgress();
+        DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt);
+        if (_stack)
+            _stack->ApplyLayout();
+        for (int step = 0; step < 400 && (Host().DebugHasActiveAnimationSubscription() || Bytes() != 0u || (_pageHost && _pageHost->HasActiveTransition()));
+             ++step)
+            PumpFor(_window, 25u);
+        PumpFor(_window, 50u);
+    }
+    [[nodiscard]] std::vector<uint8_t> WholeFrame()
+    {
+        DxUi::WindowHostBitmapCapture back;
+        Require(Host().DebugCaptureBitmap(back), "a whole frame of the picture scene is captured");
+        _window.PumpMessages();
+        return std::move(back.bgraPixels);
+    }
+
+private:
+    AttachedHostWindow _window;
+    PictureHolder _holder;
+    CollapsingTreeModel _model;
+    DxUi::TabControl* _tabs   = nullptr;
+    DxUi::PageHost* _pageHost = nullptr;
+    DxUi::StackPanel* _stack  = nullptr;
+    DxUi::Tree* _tree         = nullptr;
+};
+
+struct UnseenWay
+{
+    const char* name;
+    std::function<void(PictureScene&)> unseen;
+    std::function<void(PictureScene&)> seen;
+};
+
+[[nodiscard]] std::vector<UnseenWay> UnseenWays()
+{
+    return {
+        {"hide", [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_HIDE); }, [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_SHOWNOACTIVATE); }},
+        {"minimize",
+         [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_SHOWMINNOACTIVE); },
+         [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_SHOWNOACTIVATE); }},
+        {"presentation off",
+         [](PictureScene& scene) { Require(scene.Host().SetNativePresentationVisible(false) == S_OK, "the presentation is turned off"); },
+         [](PictureScene& scene) { Require(scene.Host().SetNativePresentationVisible(true) == S_OK, "the presentation is turned on"); }},
+    };
+}
+} // namespace
+
+void TestVideoMemoryUnseenWindowLandsTransitionPictures()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const UnseenWay& way : UnseenWays())
+        for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost, PictureHolder::PanelGlide, PictureHolder::Tree})
+            OnCleanThread([&]
+            {
+                PictureScene scene(holder);
+                scene.Start();
+                const uint64_t before = scene.Bytes();
+                // Unseen: the release a hide posts, and 600 ms more (a slower machine only waits longer: nothing may come).
+                const WorkCounterScope unseen;
+                way.unseen(scene);
+                scene.Window().PumpMessages();
+                const uint64_t after = scene.Bytes();
+                PumpFor(scene.Window(), 600u);
+                const WorkCounters idle  = unseen.Delta();
+                const uint64_t afterIdle = scene.Bytes();
+                // One WM_PAINT is tolerated (it renders nothing), and one paced frame already posted at the hide, as
+                // TestVideoMemoryIdleWhileUnseen tolerates them.
+                const uint64_t wakes = idle.wakes.animationTimer + idle.wakes.deadlineTimer + idle.wakes.pacerTimer + (idle.wakes.paintMessage > 1u ? 1u : 0u);
+                const bool quiet     = idle.frame.renders == 0u && idle.frame.presents == 0u && idle.frame.tickCalls == 0u && wakes == 0u &&
+                                       idle.wakes.pacedFrame <= 1u && ! scene.Host().DebugHasActiveAnimationSubscription();
+                // Shown again: the first frame is the frame of the scene at rest.
+                way.seen(scene);
+                scene.Window().PumpMessages();
+                const std::vector<uint8_t> shown = scene.WholeFrame();
+                scene.Settle();
+                const std::vector<uint8_t> rest = scene.WholeFrame();
+                const bool sameFrame            = ! shown.empty() && shown == rest;
+                const bool ok                   = before > 0u && after == 0u && afterIdle == 0u && quiet && sameFrame;
+                std::cout << std::format("  [PICTURE] {:<16} {:<22}: held {} B before, {} B after the release, {} B after 600 ms unseen; unseen renders {} "
+                                         "presents {} ticks {} animTimer {} deadline {} pacerTimer {} paced {} paint {}; first frame shown {} the frame "
+                                         "at rest{}\n",
+                                         way.name,
+                                         HolderName(holder),
+                                         before,
+                                         after,
+                                         afterIdle,
+                                         idle.frame.renders,
+                                         idle.frame.presents,
+                                         idle.frame.tickCalls,
+                                         idle.wakes.animationTimer,
+                                         idle.wakes.deadlineTimer,
+                                         idle.wakes.pacerTimer,
+                                         idle.wakes.pacedFrame,
+                                         idle.wakes.paintMessage,
+                                         sameFrame ? "is" : "is NOT",
+                                         ok ? "" : "  FAIL");
+                failures += ok ? 0 : 1;
+            });
+    Require(failures == 0, "a window hidden, minimized or with its presentation off lands its motions' pictures and holds none while unseen");
+}
+
+// The landing at the release can run application code: the PageHost's page that leaves is detached, and its detach takes the
+// host's root away, or destroys another holder found by the same walk. Nothing of a destroyed control is used (Debug heap checks,
+// the sanitizer), and the window is shown again normally.
+void TestVideoMemoryUnseenLandingSurvivesApplicationCode()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const bool takeRoot : {true, false})
+        for (const char* const way : {"hide", "minimize"})
+            OnCleanThread([&]
+            {
+                AttachedHostWindow window(Mode::HwndSwapChain, true);
+                auto theme          = window.Host().GetTheme();
+                theme.reducedMotion = false;
+                window.Host().SetTheme(theme);
+                auto root              = std::make_unique<DxUi::Panel>();
+                DxUi::Panel* const top = root.get();
+                auto* const pageHost   = root->AddChild<DxUi::PageHost>();
+                pageHost->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 150.0f));
+                auto leaving            = std::make_unique<LeavingPage>();
+                LeavingPage* const page = leaving.get();
+                const auto pageLifetime = DxUi::GetControlLifetimeToken(*page);
+                leaving->AddChild<DxUi::Button>(L"Leaving")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+                pageHost->SetPage(std::move(leaving));
+                auto* const tabs = root->AddChild<DxUi::TabControl>();
+                for (int index = 0; index < 2; ++index)
+                    tabs->AddTab<DxUi::Panel>(std::format(L"Tab {}", index))
+                        ->AddChild<DxUi::Button>(L"Page")
+                        ->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+                tabs->SetBounds(D2D1::RectF(0.0f, 160.0f, 400.0f, 300.0f));
+                const auto tabsLifetime = DxUi::GetControlLifetimeToken(*tabs);
+                window.Host().SetRoot(std::move(root));
+                Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{480, 320}), "the scene is shown off-screen without activation");
+                window.PumpMessages();
+                bool ran       = false;
+                page->onDetach = [&]
+                {
+                    ran = true;
+                    if (takeRoot)
+                        window.Host().SetRoot(nullptr);
+                    else
+                        static_cast<void>(top->TakeChild(1u)); // the TabControl, found after the PageHost, is destroyed
+                };
+                pageHost->SetPage(MakeTransitionPage(L"Arriving"));
+                pageHost->DebugFreezeTransitionProgress(0.5f);
+                for (int frame = 0; frame < 20 && DxUi::PageTransitionAccess::SnapshotBytes(*pageHost) == 0u; ++frame)
+                    PumpFor(window, 20u);
+                const bool pageHeld = DxUi::PageTransitionAccess::SnapshotBytes(*pageHost) > 0u;
+                tabs->SetSelectedIndex(1u);
+                const bool tabsHeld = DxUi::PageTransitionAccess::TabPagePictureBytes(*tabs) > 0u;
+                ShowWindow(window.Hwnd(), std::string_view(way) == "hide" ? SW_HIDE : SW_SHOWMINNOACTIVE);
+                window.PumpMessages();
+                const bool ranUnseen = ran;
+                const bool rootGone  = window.Host().GetRoot() == nullptr;
+                const bool tabsGone  = tabsLifetime.expired();
+                ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+                window.PumpMessages();
+                PumpFor(window, 100u);
+                const bool ok = pageHeld && tabsHeld && ranUnseen && pageLifetime.expired() && (takeRoot ? rootGone : (tabsGone && ! rootGone));
+                std::cout << std::format("  [LANDING] {} {:<8}: pictures held before {} / {}, the page's detach ran while unseen {}, root gone {}, tab control "
+                                         "destroyed {}{}\n",
+                                         takeRoot ? "root taken away  " : "sibling destroyed",
+                                         way,
+                                         pageHeld,
+                                         tabsHeld,
+                                         ranUnseen,
+                                         rootGone,
+                                         tabsGone,
+                                         ok ? "" : "  FAIL");
+                failures += ok ? 0 : 1;
+            });
+    Require(failures == 0, "the landing at an unseen release survives application code that changes the tree");
 }

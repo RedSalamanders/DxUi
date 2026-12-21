@@ -2,6 +2,7 @@
 
 #include "DxUi.AnimatedAssignment.h"
 #include "DxUi.Internal.h"
+#include "DxUi.LayoutTransition.h"
 #include "DxUi.ScrollMotion.h"
 #include "Support/CountedCreation.h"
 #include "Support/Diagnostics.h"
@@ -13,6 +14,7 @@
 #include <new>
 #include <optional>
 #include <utility>
+#include <vector>
 
 // PageHost transitions drawn from content (W5.6; Specs/UI/UI_ControlsAndLayout.md, "Page transitions"). At the first painted
 // frame of a transition the outgoing page is rendered into one bitmap at device scale and, when a connected key matched, the
@@ -1125,6 +1127,81 @@ bool PageTransitionAccess::OutgoingFromSnapshot(const PageHost& pageHost) noexce
 bool PageTransitionAccess::ProgressFrozen(const PageHost& pageHost) noexcept
 {
     return pageHost._transitionState && pageHost._transitionState->active && pageHost._transitionState->debugFrozen;
+}
+
+namespace
+{
+enum class UnseenPictureHolder : uint8_t
+{
+    PageHost,
+    TabControl,
+    PanelGlide,
+    Tree,
+};
+struct UnseenPicture final
+{
+    Control* control = nullptr;
+    std::weak_ptr<int> lifetime;
+    UnseenPictureHolder holder = UnseenPictureHolder::PageHost;
+};
+// The walk calls nothing but the tree's own accessors: it reads which controls hold a picture.
+void FindUnseenPictures(Control& control, std::vector<UnseenPicture>& found)
+{
+    const auto add = [&](UnseenPictureHolder holder) { found.push_back(UnseenPicture{&control, GetControlLifetimeToken(control), holder}); };
+    if (const auto* const pageHost = dynamic_cast<const PageHost*>(&control))
+    {
+        if (PageTransitionAccess::SnapshotBytes(*pageHost) != 0u || PageTransitionAccess::HoldsContext(*pageHost))
+            add(UnseenPictureHolder::PageHost);
+    }
+    else if (const auto* const tree = dynamic_cast<const Tree*>(&control))
+    {
+        if (TreeTransitionAccess::GhostBytes(*tree) != 0u)
+            add(UnseenPictureHolder::Tree);
+    }
+    else if (const auto* const panel = dynamic_cast<const Panel*>(&control))
+    {
+        if (const auto* const tabs = dynamic_cast<const TabControl*>(panel); tabs && PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u)
+            add(UnseenPictureHolder::TabControl);
+        if (PaintExtentAccess::LayoutGlidePictureBytes(*panel) != 0u)
+            add(UnseenPictureHolder::PanelGlide);
+    }
+    for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
+        if (Control* const child = control.GetLogicalChild(index))
+            FindUnseenPictures(*child, found);
+}
+} // namespace
+
+void PageTransitionAccess::LandUnseenPictures(ControlHost& host)
+{
+    Control* const root = host.GetRoot();
+    if (! root)
+        return;
+    std::vector<UnseenPicture> found;
+    FindUnseenPictures(*root, found);
+    for (const UnseenPicture& picture : found)
+    {
+        // A landing before this one may have run application code: a control it destroyed or moved to another host (or a host
+        // it destroyed, which detached its tree first) is not landed, and a host that lost its root lands nothing more.
+        if (picture.lifetime.expired() || AssignAccess::Host(*picture.control) != &host)
+            continue;
+        if (! host.GetRoot())
+            return;
+        switch (picture.holder)
+        {
+            case UnseenPictureHolder::PageHost:
+            {
+                auto& pageHost = static_cast<PageHost&>(*picture.control);
+                if (pageHost.HasActiveTransition())
+                    static_cast<void>(pageHost.FinishTransition()); // detaches the page that left: application code
+                else
+                    pageHost.ReleaseTransitionSnapshots();
+                break;
+            }
+            case UnseenPictureHolder::TabControl: LandTabPageFade(static_cast<TabControl&>(*picture.control)); break;
+            case UnseenPictureHolder::PanelGlide: PaintExtentAccess::LandLayoutGlide(static_cast<Panel&>(*picture.control), true); break;
+            case UnseenPictureHolder::Tree: static_cast<Tree&>(*picture.control).ClearTreeExpansionAnimation(); break;
+        }
+    }
 }
 
 void PageHost::SwapHostPaintContext(ControlHost& host, wil::com_ptr_nothrow<ID2D1DeviceContext>& context, bool& clipBounded) noexcept

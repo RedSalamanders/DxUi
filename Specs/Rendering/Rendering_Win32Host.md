@@ -944,6 +944,21 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
    with no `ClearState` and no `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the
    stack itself is kept.
 
+Between steps 2 and 3 (plan item `W10.1`), the motions of the host's tree that hold a picture made for them land: a
+`PageHost` transition (its snapshots and their device context), a `TabControl` page change (the picture of the page that
+left), a panel's layout glide (the pictures of its removed children) and a `Tree` collapse (its ghost). Each lands through
+the landing its control makes when it is itself hidden, and nothing else of the tree changes: a hidden window retires no
+text layout, cell layout or measure for this. So the flush and trim of steps 3 and 4 return the pictures' memory too
+(up to the page snapshot budget, 16 MiB, per transition), and the first frame after the show draws those motions at rest,
+as the first tick after the show would have landed them. The host finds the holders first, by one walk of its tree that
+calls nothing; a landing can then run application code (a `PageHost` detaches the page that left), so each holder is
+landed only while it lives and is still in this host, none once the host has lost its root, and a host destroyed or
+detached meanwhile does nothing more of the release. `SetNativePresentationVisible(false)` lands them the same way, at the
+call. The landing asks for no frame or wake while the window is unseen. A window with no such motion pays the walk alone.
+Not covered: a window whose release does not run (hidden only through an ancestor, a redraw block, a host already released
+in this unseen spell, the test switch that keeps memory) keeps a picture until its show, as before; a motion started while
+the window is unseen makes no picture.
+
 In `CompositionSwapChain` mode these steps may return nothing until the window's next show. DirectComposition may
 still hold the chain after the commit of step 1, so the release, the flush and the trim leave its buffers allocated, and
 they are freed when the next show gives the visual a new chain. One measurement (Release build, AMD Radeon, Windows 11

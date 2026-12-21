@@ -708,9 +708,9 @@ std::span<const RetainedCacheExemption> RetainedCacheAccess::Exemptions() noexce
         {"PageHost._transitionState",
          "A page transition's snapshots (outgoing page, connected source, a retarget's composite) and the device context they are "
          "made on (W5.6): the pictures one transition shows, never rebuilt and never read by a frame at rest. All of it is released "
-         "when the transition ends (it lands, lands at once on a size, DPI or device change, or the PageHost is hidden or leaves "
-         "its host), so a drop between frames has nothing to drop at rest; the oracle compares the transition's frames "
-         "(TestPageTransitionParity)."},
+         "when the transition ends (it lands, lands at once on a size, DPI or device change, the PageHost is hidden or leaves "
+         "its host, or its native window is hidden or minimized or its presentation turned off, W10.1), so a drop between "
+         "frames has nothing to drop at rest; the oracle compares the transition's frames (TestPageTransitionParity)."},
     }};
     return exemptions;
 }

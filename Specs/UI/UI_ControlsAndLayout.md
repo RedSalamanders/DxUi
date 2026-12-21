@@ -841,10 +841,12 @@ the flight ends where the target is drawn at rest.
   the paint that makes its composite (a resize, a DPI or flow direction change there lands the transition; the retired
   page is never drawn at its old bounds). A `PageHost` hidden during a transition (itself or an ancestor) lands it at
   once: its outgoing page is detached and its snapshots and their context are released, so a hidden `PageHost` holds
-  nothing of a transition, and shown again it shows its page at rest. A window occluded or minimised in mid-flight
-  sends its controls no notification: the snapshots are held until the window paints again; that frame draws the
-  transition at the time elapsed since it started (its end, after a long absence) and the tick after it lands the
-  transition.
+  nothing of a transition, and shown again it shows its page at rest. A native window hidden or minimised in mid-flight,
+  or whose presentation is turned off, lands the transition the same way at its unseen release (W10.1,
+  [Rendering_Win32Host.md, "Video memory"](../Rendering/Rendering_Win32Host.md#video-memory)): no snapshot is held while it
+  is unseen, and shown again it shows the page at rest. A window only occluded, or hidden only through an ancestor, sends its
+  controls no notification: the snapshots are held until the window paints again; that frame draws the transition at the
+  time elapsed since it started (its end, after a long absence) and the tick after it lands the transition.
 - **Reduced motion.** The transition takes one of three forms, one parameter of it: remove (`theme.reducedMotion`, today's
   only reduced form) lands at once and makes no snapshot; reduce (a cross-fade in place: no offset and no flight; selected
   by the reduced-motion policy of W5.14, reachable today only through a diagnostics seam) and full (above).
@@ -904,8 +906,10 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
   retitled or reordered, the children cleared), on a size, flow direction or density change, when the control is disabled
   or hidden or leaves its host; on a DPI, device or theme change (High Contrast included), at the frame that paints it,
   which then paints the page at rest. At landing the picture and its device context are released, and the motion block
-  goes at the next tick once the chrome rests too. A window hidden in mid-fade sends no notification to the control: the
-  picture is held until the window paints again, and the first tick then lands the fade (as a `PageHost`'s).
+  goes at the next tick once the chrome rests too. A native window hidden or minimised in mid-fade, or whose presentation
+  is turned off, lands the fade at its unseen release as a hidden control does (W10.1, as a `PageHost`'s): no picture is
+  held while it is unseen, and shown again the page is at rest. A window hidden only through an ancestor sends the control
+  no notification: the picture is held until the window paints again, and the first tick then lands the fade.
 - **A change under a fade.** It starts from what is shown: the new picture is the composite of the interrupted fade's
   picture and its arriving page at the fade's progress, made at the change; the interrupted picture is released in the same
   call, so at most two pictures exist for that call and one otherwise.

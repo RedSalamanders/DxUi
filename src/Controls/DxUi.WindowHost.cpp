@@ -38,6 +38,7 @@
 
 #include "DxUi.FramePacer.h"
 #include "DxUi.GridGlyphRuns.h"
+#include "DxUi.PageTransition.h"
 #include "DxUi.PointerContacts.h"
 #include "DxUi.ScrollMotion.h"
 #include "DxUi.Typography.h"
@@ -2701,6 +2702,15 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
         DropPendingTooltipShowWhileHidden();
         TextLayoutCacheAccess::Release(*this);
         SurfaceBackdropAccess::Release(*this); // nor any overlay backdrop scratch (W5.12, review L1)
+        // W10.1: nor the picture of a motion in flight (a page transition or change, a panel's glide, a Tree collapse): it lands
+        // through its control's own landing. That can run application code: a host it destroyed or detached touches nothing more.
+        {
+            const NativeHostCall hostCall(*this);
+            const uint64_t attachment = _nativeAttachmentRevision;
+            PageTransitionAccess::LandUnseenPictures(*this);
+            if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment || ! _hwnd || _nativePresentationVisible)
+                return S_OK;
+        }
         // It presents no frame now: a deferred geometry-only accessibility publication is published, not held (W8.2).
         SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
         OnFrameScheduleChanged();
@@ -7624,6 +7634,16 @@ void ControlHost::ReleaseUnseenVideoMemoryNow(std::wstring_view reason) noexcept
         DiscardSizeDependentResources(reason);
         ++Detail::Work().memory.swapChainsReleasedUnseen;
     }
+    // W10.1: a motion that holds a picture (a page transition or change, a panel's glide, a Tree collapse) lands now, through its
+    // control's own landing, so the trim below returns the picture's memory too. A landing can run application code (a page
+    // that leaves is detached): a host it destroyed or detached touches nothing more.
+    {
+        const NativeHostCall hostCall(*this);
+        const uint64_t attachment = _nativeAttachmentRevision;
+        PageTransitionAccess::LandUnseenPictures(*this);
+        if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment || ! _hwnd)
+            return;
+    }
     // Direct3D destroys a released object only once its immediate context is flushed, and the flush inside
     // DiscardSizeDependentResources runs before the chain is released. The trim flushes after the release; where it does not run
     // (another host of the thread holds a chain) this flush submits the destruction, so the chain's video memory returns now and
@@ -7678,7 +7698,13 @@ void ControlHost::EndFrameInFlight() noexcept
     const bool releaseWasDeferred = (work & (FrameEndWork::kReleaseHidden | FrameEndWork::kReleaseMinimized)) != 0u;
     const bool stillUnseen        = _hwnd && (IsIconic(_hwnd) != FALSE || IsWindowVisible(_hwnd) == FALSE);
     if (releaseWasDeferred && stillUnseen)
+    {
+        // W10.1: the release lands the motions that hold a picture, which can run application code.
+        const NativeHostCall hostCall(*this);
         ReleaseVideoMemoryWhileUnseen((work & FrameEndWork::kReleaseMinimized) != 0u ? L"minimized" : L"hidden");
+        if (! hostCall.IsAlive())
+            return;
+    }
     if ((work & FrameEndWork::kDiscardSize) != 0u && (_swapChain || _targetBitmap))
         DiscardSizeDependentResources(L"after-frame");
     if ((work & FrameEndWork::kDiscardDevice) != 0u)
@@ -10692,7 +10718,9 @@ try
         const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : (FAILED(hrPresent) ? hrPresent : hrLayers));
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
-        EndFrameInFlight(); // the frame is over: its own discards below run now
+        EndFrameInFlight();       // the frame is over: its own discards below run now
+        if (! hostCall.IsAlive()) // W10.1: an unseen release at the frame's end can run application code
+            return;
         DiscardSizeDependentResources(L"render-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();

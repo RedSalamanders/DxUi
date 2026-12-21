@@ -4045,6 +4045,7 @@ private:
     // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
+    friend struct PageTransitionAccess; // W10.1: a native window's unseen release lands the page change's fade
     // The page change (W5.4): the page area cross-fades under curve.page, from a picture of the page that leaves (made by the
     // PageHost's one snapshot mechanism, in the motion block) to the page that arrives, painted live. PreparePageChange runs
     // before the selection changes, while the page that leaves is still shown, and makes the picture; FinishPageChange runs
@@ -7130,6 +7131,7 @@ private:
     // outside paint, at that place); unset before the first paint or under a transform that is not a translation.
     mutable std::optional<D2D1_POINT_2F> _lastPaintTranslation;
     friend struct TreeTransitionAccess;
+    friend struct PageTransitionAccess; // W10.1: a native window's unseen release lands the collapse's ghost
     // Unseen motion inside the Tree (W3.4): whether the last paint drew a row whose chevron still turns. A chevron of a row
     // collapsed away or scrolled out of the Tree's viewport asks for no frames; the paint that shows it again asks for them.
     mutable bool _paintedTurningChevron = false;

@@ -853,6 +853,18 @@ inline void TestHiddenAndRetargetResizeLand(GraphicsFixture& gpu)
         Check(! view.pages->HasActiveTransition(), "W5.6 F6: shown again, the PageHost shows its page at rest");
     }
     {
+        // W10.1, a guard: a hidden embedded VIEW (not the PageHost) lands it too (EmbeddedHost::SetVisible tells the controls).
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Change(1u, true);
+        view.Advance(16u);
+        Check(DxUi::PageTransitionAccess::SnapshotBytes(*view.pages) > 0u, "W10.1: the transition holds its snapshots before the view is hidden");
+        view.view.SetVisible(false);
+        Check(! view.pages->HasActiveTransition() && DxUi::PageTransitionAccess::SnapshotBytes(*view.pages) == 0u &&
+                  ! DxUi::PageTransitionAccess::HoldsContext(*view.pages) && view.view.GetStatistics().pageSnapshotBytes == 0u,
+              "W10.1: a hidden embedded view lands the PageHost's transition and holds 0 snapshot bytes");
+        view.view.SetVisible(true);
+    }
+    {
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
         view.Change(1u, true);
         view.Advance(16u);

@@ -1404,6 +1404,18 @@ inline bool TestTabControlPageChangeCrossFades(GraphicsFixture& gpu)
     landsUnderFade(0u, true, [&] { tabs.SetEnabled(false); }, "a disabled tab control lands its fade");
     tabs.SetEnabled(true);
     landsUnderFadeThen(1u, true, [&] { tabs.SetVisible(false); }, [&] { tabs.SetVisible(true); }, "a hidden tab control lands its fade");
+    // W10.1, a guard: a hidden embedded VIEW lands it too, and holds no picture.
+    landsUnderFadeThen(0u,
+                       true,
+                       [&]
+    {
+        require(DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) > 0u, "W10.1: the fade holds its picture before the view is hidden");
+        ControlMotionCatalog::View(fade.scene).SetVisible(false);
+        require(DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) == 0u, "W10.1: a hidden embedded view holds 0 bytes of the page change's picture");
+    },
+                       [&] { ControlMotionCatalog::View(fade.scene).SetVisible(true); },
+                       "a hidden embedded view lands the fade");
+    tabs.SetSelectedIndex(1u); // the cases below change from page 1, as before this one
     landsUnderFade(
         0u, true, [&] { tabs.SetBounds(D2D1::RectF(0.0f, 0.0f, fade.controlWidth - 40.0f, fade.controlHeight)); }, "a size change under a fade lands it");
     landsUnderFade(1u, false, [&] { fade.dpi = 144.0f; }, "a DPI change under a fade lands it");
