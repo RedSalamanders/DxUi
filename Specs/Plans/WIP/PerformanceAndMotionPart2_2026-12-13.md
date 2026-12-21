@@ -2770,6 +2770,9 @@ source file do not run at the same time.
       reads outside the `Grid` and the `Tree` routed through the policy; (4) pages under `Reduce` and the tile;
       (5) fades kept under `Reduce`; (6) the `Grid` and the `Tree`; (7) the counter and the gate; (8) the
       normative texts, the tokens and the guideline.
+    - [ ] Slices 1 and 2: a worker has them since 21 December 2026, as two commits, tests first. They touch no
+      file of the `Grid`, the `Tree` or the compositor layers. Until slice 5, `Reduce` shows as `Remove` does.
+    - [ ] Slices 3 to 8: not started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [ ] An application selects `Reduce` through a new field of `ThemePalette` beside `reducedMotion`, not a
         host setter: seven readers have a theme and no host, four of them public. Example: one line where the
