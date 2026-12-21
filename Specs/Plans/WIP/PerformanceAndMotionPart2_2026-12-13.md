@@ -863,20 +863,56 @@ source file do not run at the same time.
           Release; the catalog counts 71 rows in three themes there (211 runs, none failed); under a
           held arrow key at most four looks move and the frames allocate nothing in Release.
         - [ ] Not done: the frozen pictures in the gallery.
-      - [ ] The `Tree`'s reorder drop glide is NOT built: the worker stopped, as asked. A reorder shows a
-        marker and the row never follows the pointer; the drop calls the delegate, and the application's
-        model then publishes a change that the `Tree` cannot tell from any other. A glide needs the drop
-        marked as a reorder, the item's new row, and one row moved across many (a band closing where it
-        left and one opening where it lands), which the rows' glide of `W5.5` cannot express: its bands
-        shift whole ranges below a key. It goes with `W5.5`.
-        - [ ] A worker has it since 21 December 2026, on the conductor's choices, to confirm with the
-          developer when it comes back: no public addition, and a glide only for the data change that
-          answers a drop of the `Tree`'s own reorder drag (the `Tree` marks the drop before it calls
-          the delegate; any other data change paints at once, as today). The way of the `Grid`'s rows:
-          the rows in view are recorded at the drop (stable id and drawn top, at most 128), and after
-          the change each row drawn elsewhere glides from its old place on one progress under
-          `spring.spatial`; drawn live, no bitmap; the state at rest from the change on; the block
-          held from the drop to the landing only.
+      - [ ] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`f7a59c29d`), built
+        by a worker; two faults found in it are with a second worker (below). Before it a reorder showed
+        a marker and the row never followed the pointer; the drop calls the delegate, and the
+        application's model then publishes a change that the `Tree` could not tell from any other. It
+        goes with `W5.5`.
+        - [x] Built on the conductor's choices, to confirm with the developer: no public addition, and a
+          glide only for the data change that answers a drop of the `Tree`'s own reorder drag (the `Tree`
+          marks the drop before it calls the delegate; any other data change paints at once, as
+          before). The way of the `Grid`'s rows: each whole paint of a reorder drag records the rows it
+          draws (stable id and drawn top, at most 128); after the change each row drawn elsewhere
+          glides from its old place on one progress under `spring.spatial`, on whole device pixels;
+          drawn live, no bitmap; the dragged row and its children drawn last, above the rows they
+          cross; the state (hit test, selection, focus, UI Automation rectangle) at rest from the
+          change on.
+          - One departure from the choices: the block (4,288 bytes) comes at the drag's first whole
+            paint, not at the drop: the record must exist at the drop, and reading the rows there would
+            ask the model. It goes at the landing, or at the first whole paint after a drag that no
+            change answered. A `Tree` at rest holds one empty pointer more (1,112 bytes in Release).
+          - Lands at once (each tested, with 0 bytes held and no tick asked a frame later): reduced
+            motion, hidden, disabled, a new model, a change of row height, size, DPI, density or flow
+            direction, a scroll by the application or the user, a change with no drop, a reset of the
+            interaction state, a collapse, the `Tree` taken out of its host. A second drop under a
+            glide starts every row from where it is drawn (18 rows kept their place, 0 jumped). A drop
+            whose delegate publishes nothing glides nothing.
+          - Cost (the worker's logs, read by the conductor; Release, 26 rows in view, a row moved across
+            ten): 38 frames to rest where there were none, each asking the model 9 counts and 28 items
+            (342 and 1,064 in all); the change's first paint asks what it asked before; the drop makes
+            6 model calls from the release to the delegate, as before. The 38 glide frames allocate
+            nothing in Release. Region frames equal whole frames at 96 and 120 DPI (41 frames each, 0
+            differ); no glide frame paints beyond the rows' area.
+          - Tests: nine in `Tests/Embedded/Embedded.Tests.TreeReorderGlide.h` (eight failed on the base,
+            the ninth prints the cost), and the state "rows glide in flight" in the four host resets
+            (0 model calls). The worker's runs: its tests in Debug, in Release and under the sanitizer;
+            the suites `Tree`, `Accessibility`, `Animation` and `Embedded` in Debug; `Tree` in Release.
+        - [x] FAULTS found by the conductor in the code (21 December 2026), the two that the `Grid`'s rows
+          glide had: the glide's repaints (each frame, each landing in flight) are not declared to UI
+          Automation; and in the frame and landing functions the repaint comes before the block is
+          read again, where on an embedded host a repaint request can run the application's code (the
+          `Tree`'s tick checks its lifetime only after the function returns).
+          - [ ] A second worker has both since the same day: the `Grid`'s test with a client listening
+            first, then the declaration and the repaint last.
+        - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
+          (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
+          glide (not tested); a look on screen at rows that cross.
+        - [ ] Open: with several rows selected and dragged, only the dragged row and its children are
+          drawn above; the other selected rows glide in their order. The record, the key and the
+          landing are written twice (the `Grid`'s rows glide and this one): not factored.
+        - [ ] To put to the developer, with the choices above: the scroll anchor at a data change follows
+          the first row of the last paint, as before this work. When that row is the dropped row the
+          view scrolls with it, and the glide runs from the drawn places to the places on screen.
       - [x] The `Grid`'s row hover fades in and out under `spring.micro` on this branch since 20 December
         2026 (`bc44a8f91`), built by a worker on the `Tree`'s model: four slots in the motion block, each
         with the row's stable id, released at rest (no byte more at rest). Only the fill moves, with the
