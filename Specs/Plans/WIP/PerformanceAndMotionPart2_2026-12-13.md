@@ -2287,10 +2287,13 @@ source file do not run at the same time.
         their list at F4 whatever the modifiers (`ComboBox::OnKeyDown`, `Button::OnKeyDown`), the window
         host sends a system key press to the focused control first, and a handled press is not passed on:
         the list opens and the window stays. The correction of the Alt keys above kept "F4" as a drop-down
-        key without asking for Alt up: the conductor's oversight. To correct: F4 opens the list only while
-        Alt is not held (Alt+Down and Alt+Up stay), with a test through the window host that fails first,
-        and the sentence of the rule corrected. Waits for `src/Controls/DxUi.Controls.cpp`, which the
-        `ScrollPanel`'s worker holds.
+        key without asking for Alt up: the conductor's oversight.
+        - [x] Corrected by the conductor on 21 December 2026 (`67923f422`): F4 opens a `Button`'s
+          drop-down, and opens and closes a `ComboBox`'s list (editable or not), only while Alt is not
+          held; Alt+Down and Alt+Up stay. Two tests, each also through the window host as its own
+          system key message; the rule's sentence and the changelog fragment corrected.
+        - [ ] Not built and not run yet: the two tests wait, with the commit that holds them alone on the
+          code before the correction (the local branch `pm2/alt-f4-tests-only`), for the next round.
     - [ ] After it, a third worker builds the gallery tile and its captures and republishes the gallery (the
       count above). The suite `Gallery` takes the focus and is owed for the new tile (with the developer's
       agreement).
