@@ -1999,6 +1999,20 @@ source file do not run at the same time.
   Return/Space once at the retained selection"), the second test of the suite, before any layer test. It passed
   alone and in a second whole run. Not looked at: load, or real keyboard input during the run, is suspected.
   To read in the next rounds.
+- [ ] The conductor's round of 21 December 2026 on `bac958c04` (suites `Grid`, `Accessibility`, `Animation`,
+  `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`, `Embedded`): Debug, all nine pass, so
+  `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` above passed this time. Release, eight pass and
+  `Rendering` FAILED once, in the retained text layouts test ("no string still on screen is released by a
+  region paint beside it"), for a RichTextEditor viewport beside a repainting neighbour on a window host:
+  region releases 0 and re-misses 0, but misses 3 and text layouts created 3 (0 with the region release off),
+  with 290 region frames and 1 whole frame instead of 300 and 0. The machine was at full load (nine workers
+  building); the same suite passed in Release in the round before. Not looked at: load is suspected (a whole
+  frame came in between), not shown. To run again on a quiet machine in the proof round; if it fails again,
+  to look at. The suite stops at its first failure, so the rest of `Rendering` did not run in Release.
+- [ ] `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (suite `EditorControls`, Debug) ran into the 300 s
+  watchdog once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
+  `TestRichTextNativeFileDropInsertion` failed once there too (its child process outlived its wait) and passed
+  alone. Neither is in code that worker changed. To run again on a quiet machine in the proof round.
 - [ ] The tooling test "public v2 boundary runner binds and canonicalizes Default"
   (`Tools/tests/Test-PerformanceProfiling.ps1`, a fixture with a stand-in runner) failed once, in the tooling
   run of the same round (167 of 168), while two workers were building. It passed in the four rounds before on
