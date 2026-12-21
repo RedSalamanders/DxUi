@@ -660,8 +660,9 @@ source file do not run at the same time.
           catalog in both builds.
         - [ ] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
           (with the developer's agreement).
-      - [ ] The menu popup's row highlight: a first worker wrote the fade on 21 December 2026 and stopped
-        past its budget, with the code committed on its own branch and NOT on this one: four slots with
+      - [ ] The menu popup's row highlight is on this branch since 21 December 2026 (`a28c51cd7`,
+        `4d4ca7080`), by two workers; its focus-taking suites are owed (below). A first worker wrote the
+        fade and stopped past its budget, with the code committed on its own branch: four slots with
         their item in a block the popup holds only while a row moves, started where the popup is asked
         to repaint after a change, ticked by the popup's content control, each fade frame adding its
         moving rows alone to the frame's region; the change's own repaint stays the whole popup; it
@@ -673,18 +674,47 @@ source file do not run at the same time.
           row's frames": the fade's frames allocate, in Debug at least. The cause is not known (the
           popup's paint decodes and parses each row's text; whether a fade frame does so for its rows
           alone or for every row in view is not known either).
-        - [ ] A second worker is on it since the same day: the count and the call sites in Debug and
-          Release, a fade frame that draws its moving rows alone and allocates nothing, the price of a
-          held key before and after (40 rows and 4,096 rows), the review of the design (the popup's
-          paint writes state; a raw pointer from the popup to its content control; the content control
-          is no longer `final`), the three tests the first worker wrote and never ran, Release and the
-          sanitizer. If the frames cannot be made free without rewriting the popup's paint, it makes the
-          highlight land at once everywhere and reports what the rewrite needs.
+        - [x] Finished by a second worker the same day (its logs read by the conductor, its change read).
+          - The cause: the popup's paint built a string for each row's label, and every fade frame
+            painted all 11 rows (the content control did not declare where it paints, so no row was
+            skipped). Before, in Release: 11 allocations and 11 rows per frame, 154 allocations over
+            the 14 frames of one change at 60 Hz. Now a label with no `&` is read in place and a marked
+            one is decoded on the stack; the content control declares its painted extent; a row that
+            misses the frame's region is not decoded, styled or drawn.
+          - After, the same in Debug, Release and under the sanitizer: a whole repaint 0 allocations
+            and 11 rows; a fade's 14 frames at 60 Hz 28 rows in all (at most 2 a frame, 11,160 pixels a
+            frame at 100%) and 0 allocations; 27 frames at 120 Hz 54 rows. The catalog: 82 rows, 238
+            runs, 0 failed (4 failed before). The block is 168 bytes, held only while a row moves.
+          - A held Down key in Release (a step each 33 ms, 60 Hz, 11 rows shown): over 40 rows 25
+            frames and 266 rows a second with the fade against 19 and 248 landing at once, 0
+            allocations either way (314 a second before); over 4,096 rows 35 frames and 403 rows
+            against 30 and 385. At most four rows fade. In Debug 4 allocations a second remain, in the
+            text layout cache at the scroll steps' whole repaints, none in a fade frame.
+          - The design points: the paint writes no state any more (the rows shown are noted when the
+            popup is laid out and at each change); the popup and its content control each clear the
+            other's pointer when they go (two tests under the sanitizer: the root's children cleared
+            and the view detached in the middle of a fade); the content control is `final` again; a
+            content disabled in the middle of a fade lands its rows (found by the catalog). The first
+            worker's three tests failed on its code and pass now, with four new ones.
+          - The worker's suites: `Animation`, `Accessibility`, `Control`, `NewControls`,
+            `EditorControls`, `Rendering` and `Embedded` in Debug; `Animation`, `Rendering` and
+            `Embedded` in Release.
+          - [ ] Not done: the conductor's own build and runs (the next round). The change reaches the
+            real popup window too (it now paints region frames and skips rows), which only the
+            focus-taking suites below run.
         - [ ] Owed, the conductor's, with the developer's agreement (they take the focus): the suites
           `Menu`, `MenuResources`, `MenuResourceScaling` and `MenuTextLayoutResources`. The first worker
           names two places of `Menu` a fade may reach: the key-step test that asserts one popup paint,
           no deferred paint and no present without credit in each step's pump, and `FX4`'s 100 keyboard
           steps with its determinism test. The second worker answers from the code whether each passes.
+          - Its answer, read and not run: the key-step test should pass (the fade's frame message
+            comes after the step's pump and is dropped as stale at the next step), with a race left
+            (a frame that retires before the pump's last look). `TestPerformanceFixtureFx4IsDeterministic`
+            is at risk: the stale frame message can land in the next step's pump or not, so
+            `frame.pacerStaleFrames` can differ between two runs, and the test compares every counter.
+            If it fails, to choose after the run: the fade lands while the keys step faster than it
+            settles, or `FX4` runs with the highlight landing at once, or that counter leaves the
+            comparison.
         - Not built: the popup's open and close with motion. The first worker's reading: a fade of the
           content alone is possible without the compositor (the first frame drawn at progress 0, the
           shadow under the same opacity); a fade of the window itself needs W5.9; a close must not wait
