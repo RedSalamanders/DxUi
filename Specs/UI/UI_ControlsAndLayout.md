@@ -3483,9 +3483,12 @@ accepted declaration is hidden only in semantic presentation. A matching exact,
 case-sensitive standalone ASCII word gets a source-owned abbreviation element,
 its authored expansion as UIA HelpText and the ordinary read-only/Ctrl hover title.
 Code, transformed tokens and words adjacent to Unicode or Markdown delimiters
-are left ordinary. Duplicate, malformed or over-capacity declarations remain
+are left ordinary. Paper text matches citations and figure references first, and an
+abbreviation beside them in the same text is recognized like any other; a reference key
+is never one. Duplicate, malformed or over-capacity declarations remain
 visible as ordinary Markdown. Accepted hidden declarations retain F2 source
-editing. Declaration collection and text matching yield cooperatively. Changing
+editing. Declaration collection and text matching, that of citations and figure references
+included, yield cooperatively. Changing
 the extension mask preserves same-source in-flight image requests. No source,
 selection, history, or network behavior
 changes, and CommonMark/GFM cannot enable these two flags.

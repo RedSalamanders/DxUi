@@ -1269,7 +1269,8 @@ HTML, cross-line owners and forms exceeding per-line or aggregate capacity
 remain ordinary Markdown. A top-level single-line `*[HTML]: Hyper Text Markup Language`
 defines an exact case-sensitive ASCII word and its authored hover/UIA help. Up to
 128 declarations are recognized; duplicate, malformed and oversized forms stay
-ordinary Markdown. Hidden declarations retain F2 source editing, and changing
+ordinary Markdown. In a manuscript the word is also recognized in text that holds a
+citation or a figure reference. Hidden declarations retain F2 source editing, and changing
 the mask preserves same-source in-flight image requests. These bounded projections retain the complete raw source and
 history; they are not a general definition-list or abbreviation grammar.
 Switching profile resets an explicit editor extension mask.
