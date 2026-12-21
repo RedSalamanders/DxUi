@@ -965,13 +965,47 @@ source file do not run at the same time.
       today's figures: it asserts the rigidity at 100% only, and adds about 25 s to the suite `Embedded`.
     - [x] Decided by the developer on 20 December 2026: "Yes, widen". A `ScrollPanel` draws its scrolled content
       under an offset rounded to whole device pixels, through the device-scale paint.
-    - [ ] Not built: a worker is on it since 20 December 2026, launched once the tooltip fade, which edits the
-      same source file (`src/Controls/DxUi.Controls.cpp`), was on this branch. With it, from the measurement
-      above: the overlay pass, hit testing and the anchors of popups and of UI Automation on the same rounded
-      offset; a nested `ScrollPanel`; the upgrade
-      guide's text for application paint code under a scrolled ancestor; the report-only test turned into an
-      assertion at every scale, with its named rest; the gallery's changed pictures captured again. The
-      prototype of the measurement is kept outside the repository as a starting point.
+    - [x] Built by a worker and on this branch since 21 December 2026 (`dcd51a8c9`).
+      - One drawn offset: the logical offset rounded to whole device pixels with the host's paint scale
+        (unrounded without a host). The paint and the overlay pass draw under it through the paint at device
+        scale; nothing is pushed at offset 0. Hit testing, the pointer mapping, the paint regions of a scroll
+        and, through the readers that already took the drawn offset, the `ComboBox`'s popup, the context
+        menu, the tooltip, the caret and input method anchors and the UI Automation rectangles on both hosts
+        take the same offset. `GetScrollOffset`, the scroll callback and the thumb stay logical.
+      - Seen failing first on the library before the change (the worker's kept logs, read by the conductor):
+        a panel between device pixels drew its content, a `ComboBox` popup and overlay content off the
+        rounded offset (1,543, 3,355 and 941 pixels at 100% for an offset of 10.6 pixels); a pointer on a
+        scrolled `Button`'s first drawn row missed it; nested panels did not move rigidly (1,522 and 414
+        pixels at 100%, up to 2,634 at 175%; none after, inside a translated ancestor too).
+      - `TestEmbeddedScrollPanelRigidScroll` is an assertion at every scale: before, 58 cases failed (111 of
+        131 offsets differed at 125%, 117 at 150%, 130 at 175%). After, none differs at 100%; at the other
+        scales only colour emoji (at most 4 levels) and a named rest differ: the `Toggle`'s stroke (3 pixels
+        by 8 levels at 125%, 4 by 20 at 150%, 7 by 16 at 175%) and two pixels of the `TabControl` at 150%.
+      - Three older tests changed on purpose, each made stricter: the scrolled card keeps its text rows at
+        every scale (it was asserted at 100% only, and failed at 6 of 8 offsets at 125% and 3 of 8 at 150%);
+        the text no longer jumps against its border when a render transform switches on in scrolled content
+        (it jumped one row at 125% and at 175%); a `Grid` scrolled 0.4 pixel past a whole pixel has its
+        border whole on its own row, the row above being the background.
+      - A script of 16 scroll steps at four scales gives the same frames with paint regions as without, on
+        both hosts. It passed on the library before the change too: it guards, it shows no fault.
+      - The texts: the specification, the rendering specification's sentence on layers (a promoted control
+        in scrolled content at 125, 150 and 175% stays in the main surface), the upgrade guide with the
+        example of application paint code under a scrolled ancestor, the controls page, one fragment.
+      - The worker's runs: `Embedded`, `Rendering`, `Control`, `NewControls`, `Accessibility`, `Animation`
+        and `WindowHost` whole in Debug; `Embedded` and `Rendering` whole in Release; its four new tests,
+        the crisp geometry group and the native parity test with the sanitizer.
+      - Checked by the conductor: the library change, read whole; the changed assertions; the worker's kept
+        logs; the quick checks on the merged tip.
+      - [ ] Not done: the conductor's own build and runs (the next round); the cost of a scroll frame with
+        the change (the prototype's receipt alone: no cost seen); the hardware adapter (the tests run on
+        WARP); the gallery's changed pictures (the `ScrollPanel` tile at 125 and 175%), which go with the
+        gallery worker.
+      - [ ] Open, found by the worker: a logical scroll change that leaves the drawn offset where it was (a
+        spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels) still repaints the whole panel.
+        The pixels are proven unchanged; repainting the scroll bar alone needs a finer invalidation. Not
+        assigned.
+      - [ ] Open: the named rest above (the `Toggle`'s stroke and two pixels of the `TabControl` do not move
+        rigidly at 125, 150 and 175%). Not explained; not assigned.
   - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
     reading): a test comment said the
     two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
