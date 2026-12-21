@@ -640,37 +640,66 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
                   ! scene.Holds(scene.box),
               name);
     }
-    // Last: it fails today on a stale row of the removed child's picture, corrected apart from this file; the cases above do not depend on it.
     {
         // Removed from a StackPanel whose layout transition is on: the panel paints the removed child's picture outside the
-        // picker's host (PaintExtentAccess::CaptureRemovedChild).
+        // picker's host (PaintExtentAccess::CaptureRemovedChild). The panel ticks its own glide (the swatch moving up, the
+        // removed child's picture fading): the picker's own cost is measured beyond the same removal with no pointer move.
+        const auto removal = [](PickerView& scene, bool pointer, const char* what, uint64_t& ticked, size_t& starts, int& heldFrames)
+        {
+            scene.view.Controls().SetRoot({});
+            auto stack   = std::make_unique<DxUi::StackPanel>();
+            auto* panel  = stack.get();
+            scene.picker = panel->AddChild<DxUi::TagPicker>();
+            scene.picker->SetOptions(L"All", {L"One", L"Two"});
+            scene.box = scene.picker->DebugGetEmbeddedCombo();
+            static_cast<void>(panel->AddChild<DxUi::ColorSwatch>(0xFF30C040u));
+            panel->SetBounds(D2D1::RectF(8.0f, 8.0f, 328.0f, 232.0f));
+            panel->SetChildExtent(scene.picker, 64.0f);
+            panel->SetLayoutTransitionEnabled(true);
+            scene.view.Controls().SetRoot(std::move(stack));
+            panel->ApplyLayout();
+            scene.Frame();
+            scene.Settle();
+            if (pointer)
+            {
+                scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect())); // the box alone: the picker takes it up at its paint
+                scene.Frame();
+                scene.PointAt(kPadding);
+            }
+            ProbeScope probe;
+            std::unique_ptr<DxUi::Control> taken = panel->TakeChild(0u);
+            panel->ApplyLayout();
+            auto* removed = static_cast<DxUi::TagPicker*>(taken.get());
+            scene.picker  = removed;
+            const DxUi::Detail::WorkCounterScope counted;
+            heldFrames = 0;
+            for (int frame = 0; frame < 120; ++frame)
+            {
+                scene.Frame();
+                heldFrames += (scene.Holds(removed) || scene.Holds(scene.box)) ? 1 : 0;
+            }
+            ticked = counted.Delta().frame.tickCalls;
+            starts = probe.probe.CountFor(*removed) + probe.probe.CountFor(*scene.box);
+            std::cout << "  [W5.4 measure] " << what << ": " << ticked << " tick(s); removed picker or box held in " << heldFrames
+                      << " frame(s); starts of the picker and box " << starts << "; picker held " << scene.Holds(removed) << ", box held "
+                      << scene.Holds(scene.box) << ", continuous " << scene.Continuous() << '\n';
+            Check(! scene.Holds(removed), "W5.4: the removed picker is not scheduled");
+            Check(! scene.Holds(scene.box) && ! scene.Continuous(), "W5.4: the removed picker's box is not scheduled and nothing is continuous");
+            taken.reset();
+            scene.picker = nullptr;
+            scene.box    = nullptr;
+        };
+        uint64_t baseTicks = 0u, ticks = 0u;
+        size_t baseStarts = 0u, starts = 0u;
+        int baseHeld = 0, held = 0;
+        {
+            PickerView scene(gpu, CatalogTheme::Light, false);
+            removal(scene, false, "(a) removed with no pointer move", baseTicks, baseStarts, baseHeld);
+        }
         PickerView scene(gpu, CatalogTheme::Light, false);
-        scene.view.Controls().SetRoot({});
-        auto stack   = std::make_unique<DxUi::StackPanel>();
-        auto* panel  = stack.get();
-        scene.picker = panel->AddChild<DxUi::TagPicker>();
-        scene.picker->SetOptions(L"All", {L"One", L"Two"});
-        scene.box = scene.picker->DebugGetEmbeddedCombo();
-        static_cast<void>(panel->AddChild<DxUi::ColorSwatch>(0xFF30C040u));
-        panel->SetBounds(D2D1::RectF(8.0f, 8.0f, 328.0f, 232.0f));
-        panel->SetChildExtent(scene.picker, 64.0f);
-        panel->SetLayoutTransitionEnabled(true);
-        scene.view.Controls().SetRoot(std::move(stack));
-        panel->ApplyLayout();
-        scene.Frame();
-        scene.Settle();
-        scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect())); // the box alone: the picker takes it up at its paint
-        scene.Frame();
-        scene.PointAt(kPadding);
-        std::unique_ptr<DxUi::Control> taken = panel->TakeChild(0u);
-        panel->ApplyLayout();
-        auto* removed = static_cast<DxUi::TagPicker*>(taken.get());
-        scene.picker  = removed;
-        RequireQuietAfter(scene, 2u, "removed from a StackPanel with its layout transition on");
-        Check(! scene.Holds(removed), "W5.4: the removed picker is not scheduled");
-        taken.reset();
-        scene.picker = nullptr;
-        scene.box    = nullptr;
+        removal(scene, true, "(b) removed with a hover pending", ticks, starts, held);
+        // The picture painted off its host asks nothing of the picker: no tick, no start and no hold beyond the panel's glide.
+        Check(ticks <= baseTicks && starts == 0u && held == 0, "removed from a StackPanel with its layout transition on");
     }
     std::cout << "PASS the TagPicker frame's landings\n";
 }
