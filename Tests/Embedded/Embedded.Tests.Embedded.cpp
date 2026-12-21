@@ -144,6 +144,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.TextHistory.h"
 #include "Embedded.Tests.TraceProvider.h"
 #include "Embedded.Tests.TreeDataPaths.h"
+#include "Embedded.Tests.TreeReorderGlide.h"
 #include "Embedded.Tests.UiaTextProvider.h"
 #include "Embedded.Tests.UnseenMotion.h"
 #include "Embedded.Tests.WorkCounters.h"
@@ -2530,6 +2531,13 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "Grid rows glide WARP device");
         return GridRowGlideTests::Run(gpu, __wargv[2]);
     }
+    // W5.5: a Tree's rows glide after a reorder drop, one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tree-reorder-glide")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "Tree reorder glide WARP device");
+        return TreeReorderGlideTests::Run(gpu, __wargv[2]);
+    }
     // W10.3: the FX9 asynchronous rows gate alone.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-fx9-async-rows")
     {
@@ -3083,6 +3091,7 @@ __declspec(noinline) static int RunFunctionalTests()
     GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
     GridDataPathTests::TestFx9AsyncRowsGate();
     GridRowGlideTests::RunAll(gpu);
+    TreeReorderGlideTests::RunAll(gpu);
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();

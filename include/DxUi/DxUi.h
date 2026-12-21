@@ -7127,6 +7127,21 @@ private:
     uint64_t _lastTypeaheadTickMs = 0u;
     // W5.5: the rows' glide (recorder, toggled item, collapse ghost), held only while it moves; null at rest.
     std::unique_ptr<Detail::TreeLayoutTransition, Detail::TreeLayoutTransitionDeleter> _layoutTransition;
+    // W5.5: the rows' glide after a reorder drop, defined in src/Controls/DxUi.Tree.cpp: the rows the paints of a reorder drag
+    // drew (item id, drawn top), the drop's mark and the rows that glide. Held from a reorder drag's first whole paint to the
+    // glide's landing (or the first whole paint after a drop that no data change answered): a Tree at rest holds this pointer only.
+    struct ReorderGlide;
+    struct ReorderGlideDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(ReorderGlide* glide) const noexcept;
+    };
+    mutable std::unique_ptr<ReorderGlide, ReorderGlideDeleter> _reorderGlide;
+    [[nodiscard]] bool IsReorderGliding() const noexcept;
+    // Every row at rest at once (a glide in flight repaints the rows' area), the mark and the record forgotten, the block released
+    // unless a reorder drag still records into it.
+    void LandReorderGlide() const noexcept;
+    // The glide's frame: lands it where it must land, else advances it and repaints the rows' area. Returns whether it still moves.
+    [[nodiscard]] bool AdvanceReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
     // The translation of the world transform the Tree was last painted under (a collapse's ghost is rendered at the change,
     // outside paint, at that place); unset before the first paint or under a transform that is not a translation.
     mutable std::optional<D2D1_POINT_2F> _lastPaintTranslation;

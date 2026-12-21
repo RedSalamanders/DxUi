@@ -1011,7 +1011,8 @@ after 884 ms instead of 1,334 ms.
 Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
 form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
 glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the `Grid`
-glides its rows after a data change with a record of its own ("Grid rows" below).
+glides its rows after a data change with a record of its own ("Grid rows" below), and the `Tree` its rows after a
+reorder drop ("Tree reorder drop" below).
 
 **Panels.** A panel glides its children through one block it shares with every panel (`DxUi.PanelLayoutGlide.h`): the
 recorder, one entry per shown child (its address, its lifetime token and a stable id) and the last pass's bounds, pixel
@@ -1093,6 +1094,34 @@ interaction state while the `Grid` holds the pointer. High Contrast glides (a mo
 `Grid` with the transition on holds one block of 6,400 bytes from its first whole paint (the record, the paint's next
 record and the rows that glide, 128 each), freed when the transition is turned off or the `Grid` is hidden;
 a `Grid` with it off holds an empty pointer, and `sizeof(Grid)` grew by that pointer's 8 bytes (the flag fills padding).
+
+**Tree reorder drop.** A `Tree` glides its rows in view after the data change that answers a drop of its own reorder drag
+([Tree row drag](#tree-row-drag)), always (no setter, as its expand and collapse) and for that change only; any other
+change is drawn at once, as before. The `Grid` rows' rule applies, with its own record: every whole paint of a reorder
+drag records the Ready rows it draws, each by its item id with the top it was drawn at and whether it belongs to the
+dragged row's subtree, at most 128 rows (more rows in view: no record, the drop is drawn at once), with the geometry it
+was drawn under (the bounds, the scroll offset, the row height, the pixel scale, the density, the flow direction and the
+model binding). The record is read from those paints and never from the model: a drop asks the model nothing more than
+before. The drop marks the record just before `OnTreeReorder`; the first `NotifyDataChanged` after it (in the callback or
+later) takes the mark when the scroll offset is still the one the drag drew under, and the first whole paint after the
+drop drops a mark no change took. The first whole paint after that change starts the glide: each Ready row in view that
+the record holds at another place starts there and moves to its place on one `spring.spatial` progress, on whole device
+pixels. The rows between the drop's ends shift by the dragged rows' height, the dragged row's visible children travel
+with it, and the dragged rows are drawn last, above the rows they cross, on the tree's background. A row that was not in
+view appears at its place, a row that leaves the view (a drop `Inside` a collapsed target hides its row) disappears, and a
+row that is not Ready takes its place, at once. Only the picture moves, and it is drawn live (no picture is made): the hit
+test, the hover, the selection, the focus, the keyboard, the scroll offset and UI Automation use the rows at rest from the
+change on; a hover fill or a selection look in flight moves with its row, and the chevrons and spinners go on. A second
+drop under a glide starts every row from where it is drawn. Each glide frame repaints the rows' area (the content
+rectangle, never the frame or the scroll bar) and reads every row in view from the model, as a whole paint does; no glide
+frame allocates. Nothing glides under reduced motion, while the `Tree` is hidden, disabled, out of view or not painted, or
+when the geometry changed between the drag's paint and the change; a glide in flight lands at once at those causes, at a
+new model, a size, DPI, density, row height or flow direction change, a scroll by the user or the application, any other
+data change, an expand or a collapse (the reorder glide lands, then the expansion glides as before), a host that resets
+its interaction state (with no model call) and when the `Tree` leaves its host. High Contrast glides. The block (the
+record and the rows that glide, 128 each) is 4,288 bytes, allocated by the drag's first whole paint and released when
+the glide lands, when the drag ends without a drop that a change answered, or at the landings above: a `Tree` at rest
+holds an empty pointer, and `sizeof(Tree)` grew by its 8 bytes.
 
 ## Painted extent
 
@@ -2224,10 +2253,12 @@ itself or the index is current. `SetFocusedItemId` looks its item up once.
 at least 4 DIP, the tree draws an insertion line on the top or bottom half of the row under the pointer, or highlights
 the row when the pointer is in its middle and that row has children. Release calls `ITreeDelegate::OnTreeReorder`
 once with the source id, the target id and `TreeDropPlace` (`Before`, `After` or `Inside`). The tree does not change
-the model. The dragged row's own visible descendants (the deeper rows that follow it) are never targets, so a drop
-cannot make a row its own ancestor. Escape and capture loss cancel and do not call the delegate; so do disabling or
-hiding the tree or an ancestor, and `SetModel`. `NotifyDataChanged` during a drag re-resolves the dragged row by id
-and clears the target until the next pointer move; a removed row ends the drag. A wheel scroll during the drag
+the model; the change the application publishes for the drop glides the rows in view to their new places
+([Layout transitions](#layout-transitions), "Tree reorder drop"). The dragged row's own visible descendants (the
+deeper rows that follow it) are never targets, so a drop cannot make a row its own ancestor. Escape and capture loss
+cancel and do not call the delegate; so do disabling or hiding the tree or an ancestor, and `SetModel`.
+`NotifyDataChanged` during a drag re-resolves the dragged row by id and clears the target until the next pointer move;
+a removed row ends the drag. A wheel scroll during the drag
 retargets the row now under the pointer, and moving within one drop zone repaints nothing. The release point
 decides the drop, a second (right) button cancels, and model id 0 is an ordinary row. A click that does not travel
 4 DIP selects as before, does not reorder and reports its release unhandled. Row drag is pointer-only: consumers

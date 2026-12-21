@@ -6,8 +6,8 @@
 //
 // - TestTreeResetAsksNothing, TestGridResetAsksNothing: each control is brought, with motion on, into each of these states: a
 //   hovered row at rest, a hover fill in flight, a selection look in flight, a hot scroll bar part, the scroll bar's thumb being
-//   dragged, a tooltip shown from a row, the focus inside it with a focused row, and (the Grid, its layout transition on) its
-//   rows gliding after a sort. From then on every call into its model,
+//   dragged, a tooltip shown from a row, the focus inside it with a focused row, and its rows gliding (the Grid, its layout
+//   transition on, after a sort; the Tree after a reorder drop). From then on every call into its model,
 //   delegate or row availability interface is a fault; each reset runs; the calls made are printed per state and must be 0.
 //   The model is not destroyed: the test fails in a plain build, not only under the sanitizer.
 #include "Controls/DxUi.LayoutTransition.h"
@@ -59,14 +59,14 @@ public:
     {
         _log.Note("ITreeModel::GetVisibleItem");
         item             = DxUi::TreeItemData{};
-        item.id          = 1u + visibleIndex;
-        item.text        = L"Row " + std::to_wstring(visibleIndex);
+        item.id          = 1u + Order(visibleIndex);
+        item.text        = L"Row " + std::to_wstring(Order(visibleIndex));
         item.tooltipText = L"Row tooltip";
     }
     [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t itemId) const noexcept override
     {
         _log.Note("ITreeModel::FindVisibleItemById");
-        return itemId >= 1u && itemId <= kRows ? std::optional<size_t>(static_cast<size_t>(itemId - 1u)) : std::nullopt;
+        return itemId >= 1u && itemId <= kRows ? std::optional<size_t>(Place(static_cast<size_t>(itemId - 1u))) : std::nullopt;
     }
     [[nodiscard]] std::shared_ptr<const DxUi::IPreparedTreeAccessibilityRows> CapturePreparedAccessibilityRows() const noexcept override
     {
@@ -105,6 +105,20 @@ public:
     void OnTreeReorder(const DxUi::TreeDrop&) override
     {
         _log.Note("ITreeDelegate::OnTreeReorder");
+        moved = true; // W5.5: the row moves and the move is published
+        if (tree)
+            tree->NotifyDataChanged();
+    }
+    // W5.5: a reorder drop of row 2 after row 10 (rows 3 to 10 move up one).
+    bool moved       = false;
+    DxUi::Tree* tree = nullptr;
+    [[nodiscard]] size_t Order(size_t row) const noexcept
+    {
+        return ! moved || row < 2u || row > 10u ? row : (row == 10u ? 2u : row + 1u);
+    }
+    [[nodiscard]] size_t Place(size_t order) const noexcept
+    {
+        return ! moved || order < 2u || order > 10u ? order : (order == 2u ? 10u : order - 1u);
     }
     void OnTreeSelectionSetChanged(std::span<const uint64_t>) override
     {
@@ -492,6 +506,27 @@ struct TreeSubject
     [[nodiscard]] bool FocusedRow() const
     {
         return control->GetFocusedItemId().has_value();
+    }
+    // W5.5: reordering on, row 2 dragged after row 10 (a whole paint of the drag records the rows), the drop published in the
+    // delegate, and the glide one frame in.
+    [[nodiscard]] bool StartRowsGlide(Scene& scene)
+    {
+        model.tree = control;
+        control->SetReorderEnabled(true);
+        const D2D1_POINT_2F press               = RowPoint(2u);
+        const std::optional<D2D1_RECT_F> target = control->GetVisibleItemHitRect(10u);
+        if (! target)
+            return false;
+        const D2D1_POINT_2F release = D2D1::Point2F(press.x, target->top + (target->bottom - target->top) * 0.9f);
+        scene.Pointer(DxUi::PointerAction::Move, press);
+        scene.Pointer(DxUi::PointerAction::Down, press);
+        scene.Step(16u);
+        scene.Pointer(DxUi::PointerAction::Move, release);
+        scene.Step(16u);
+        scene.Pointer(DxUi::PointerAction::Up, release);
+        scene.Frame();
+        scene.Step(16u);
+        return DxUi::TreeTransitionAccess::IsReorderGliding(*control);
     }
 };
 

@@ -608,7 +608,9 @@ public:
         const std::vector<uint64_t> selection = _tree->GetSelectedItemIds();
         const bool wholeSelection             = std::ranges::contains(selection, drop.sourceId);
         MoveLayers(wholeSelection ? selection : std::vector<uint64_t>{drop.sourceId}, drop.targetId, drop.place);
-        _tree->NotifyDataChanged(); // The selection follows the ids, in their new order.
+        // The selection follows the ids, in their new order. Published here (or before the next frame), the move glides the
+        // rows in view to their new places; published later, it is drawn at once.
+        _tree->NotifyDataChanged();
     }
     // ...
 };

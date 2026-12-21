@@ -331,6 +331,15 @@ struct TreeTransitionAccess final
     // Row `index`'s offset and velocity along the vertical axis at nowUs (DIPs, DIPs per second); 0 at rest.
     [[nodiscard]] static Detail::MotionSample RowMotion(const Tree& tree, uint64_t index, uint64_t nowUs) noexcept;
     [[nodiscard]] static size_t BandCount(const Tree& tree) noexcept;
+    // The rows' glide after a reorder drop (Tree::ReorderGlide): whether rows glide now, how many (at most the record's 128),
+    // whether a drop waits for its data change, the bytes the glide holds on the heap (0 without its block), and where the row of
+    // item `itemId` is drawn relative to its place at rest at the host's clock (DIPs, whole device pixels; 0 for a row that does
+    // not glide).
+    [[nodiscard]] static bool IsReorderGliding(const Tree& tree) noexcept;
+    [[nodiscard]] static size_t ReorderMovingRows(const Tree& tree) noexcept;
+    [[nodiscard]] static bool IsReorderDropMarked(const Tree& tree) noexcept;
+    [[nodiscard]] static size_t ReorderHeldBytes(const Tree& tree) noexcept;
+    [[nodiscard]] static float ReorderRowOffset(const Tree& tree, uint64_t itemId) noexcept;
 };
 
 class Grid;

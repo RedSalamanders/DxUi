@@ -260,6 +260,7 @@
   "Tests/Embedded/Embedded.Tests.ResetModelCalls.h",
   "Tests/Embedded/Embedded.Tests.SmallBoundsPaint.h",
   "Tests/Embedded/Embedded.Tests.GridRowGlide.h",
+  "Tests/Embedded/Embedded.Tests.TreeReorderGlide.h",
   "Tests/Embedded/Embedded.Tests.PanelGlide.h",
   "Tests/Embedded/Embedded.Tests.Expander.h",
   "Tests/Embedded/Embedded.Tests.TagPickerFrame.h",
