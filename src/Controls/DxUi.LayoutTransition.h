@@ -332,4 +332,22 @@ struct TreeTransitionAccess final
     [[nodiscard]] static Detail::MotionSample RowMotion(const Tree& tree, uint64_t index, uint64_t nowUs) noexcept;
     [[nodiscard]] static size_t BandCount(const Tree& tree) noexcept;
 };
+
+class Grid;
+class ControlHost;
+// The Grid's rows' glide (W5.5, Grid::SetLayoutTransitionEnabled) as tests and statistics read it (src/Controls/DxUi.Grid.cpp).
+struct GridRowGlideAccess final
+{
+    // Whether rows glide now.
+    [[nodiscard]] static bool IsGliding(const Grid& grid) noexcept;
+    // How many rows glide (at most the record's 128).
+    [[nodiscard]] static size_t MovingRows(const Grid& grid) noexcept;
+    // Where the row of stable id `rowId` is drawn relative to its place at rest at the host's clock (DIPs, whole device pixels):
+    // 0 for a row that does not glide.
+    [[nodiscard]] static float RowOffset(const Grid& grid, const ControlHost& host, uint64_t rowId) noexcept;
+    // The bytes the glide holds on the heap: its block (0 without one).
+    [[nodiscard]] static size_t HeldBytes(const Grid& grid) noexcept;
+    // How many rows the last whole paint recorded (0 when the record is not valid: none, too many rows, forgotten).
+    [[nodiscard]] static size_t RecordedRows(const Grid& grid) noexcept;
+};
 } // namespace DxUi

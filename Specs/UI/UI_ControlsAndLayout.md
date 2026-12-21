@@ -427,6 +427,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     `Grid`'s motion block with its stable row id; it snapped before. It lands at once in High Contrast (the catalog's
     High Contrast run expects one landing and no start) and when more rows change than slots. The rules are in "Grid
     data caches".
+  - `Grid` rows after a data change (`W5.5`, opt-in with `Grid::SetLayoutTransitionEnabled`): `spring.spatial`, one
+    progress for every row in view that the last paint drew elsewhere, in a block of its own (not the motion block, not a
+    catalog row: the setter is off in the catalog's scenes). The rules are in "Layout transitions", "Grid rows".
   - `Tree` row hover fill: `spring.micro`, rows of the catalog ("Tree row hover in", "Tree row hover out"). The row
     that gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the
     `Tree`'s motion block with its item; it snapped before. The rules are in "Tree row hover".
@@ -975,8 +978,8 @@ at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the tok
 after 884 ms instead of 1,334 ms.
 Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
 form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
-glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the other
-panels and the `Grid` rows are later slices of `W5.5`.
+glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the `Grid`
+glides its rows after a data change with a record of its own ("Grid rows" below).
 
 **Panels.** A panel glides its children through one block it shares with every panel (`DxUi.PanelLayoutGlide.h`): the
 recorder, one entry per shown child (its address, its lifetime token and a stable id) and the last pass's bounds, pixel
@@ -1031,6 +1034,33 @@ turned off) and at the next frame after the host's device changes; the context g
 allocates the picture's bitmap, the context when none is held, and the picture list's growth past its capacity;
 no frame of the fade allocates and no frame is asked after it. `ClearChildren` is not a removal of this kind: its
 children go at once.
+
+**Grid rows.** A `Grid` glides its rows in view after a data change (`NotifyDataChanged`: a sort, an insert, a removal)
+when `Grid::SetLayoutTransitionEnabled(true)` (off by default, the same words as the panels'). It does not use the recorder:
+its rows appear and leave at once, and its "after" is known only to the paint that draws it. The record of "before" is the
+last whole paint's, never the model's (at `NotifyDataChanged` the model has already changed): every whole paint with the
+transition on records the Ready rows it draws, each by its stable id (`GetStableRowId`, which the paint asks anyway) with
+the top it was drawn at (its place plus its glide offset then), at most 128 rows (more rows in view: no record, the next
+change is drawn at once), with the geometry it was drawn under (the bounds, the scroll offsets, the row, group header and
+header heights, the pixel scale, the density, the flow direction, the model assignment, the columns' widths and order,
+and the group headers in view). The first whole paint after the change looks each Ready row it draws up in that record: a
+row drawn elsewhere starts there, and every such row moves to its place on one `spring.spatial` progress from 0 to 1 (the
+panels' token), its offset its start times one minus the progress, on whole device pixels. A row that was not in view
+appears at its place, a row that leaves the view disappears (no picture, no search of the model for it), and a row that
+is not Ready takes its place, at once; with the default ids (the row indices) nothing moves. Only the picture moves: the
+hit test, the hover, the selection, the focus, the keyboard, the scroll offset and UI Automation use the rows at rest from
+the change on. A hover fill or a selection look in flight is drawn on its row and moves with it; the spinners and marquees
+of busy cells go on. A second change under a glide starts every row from where it is drawn (the record holds the drawn
+places). Each glide frame repaints the body (the rows' area), never the header, and asks the model for every row in view
+again (its cells, its id and its style), as a whole paint of the body does; a glide frame allocates nothing. Nothing
+glides, the change being drawn at once, under reduced motion, before the first paint, while the `Grid` is hidden,
+disabled, out of view or in no host, after a new model, or when the geometry the record was drawn under changed (a scroll
+by the user or the application, a resize, a DPI, density, flow direction, row or header height or column change, a group
+toggled or laid out); each of these lands a glide in flight, as do turning the transition off and a host that resets its
+interaction state while the `Grid` holds the pointer. High Contrast glides (a move is not a colour), as the panels do. A
+`Grid` with the transition on holds one block of 6,400 bytes from its first whole paint (the record, the paint's next
+record and the rows that glide, 128 each), freed when the transition is turned off; a `Grid` with it off holds an empty
+pointer, and `sizeof(Grid)` grew by that pointer's 8 bytes (the flag fills padding).
 
 ## Painted extent
 

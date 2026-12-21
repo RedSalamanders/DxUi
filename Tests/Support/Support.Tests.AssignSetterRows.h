@@ -323,6 +323,7 @@ inline const std::array kRows{
     Row{"Grid::SetHeaderBusy", P, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetHeaderBusy(b); }},
     Row{"Grid::SetHeaderBusyColumn", P, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetHeaderBusyColumn(b ? 2u : 1u); }},
     Row{"Grid::SetSortSpec", P, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetSortSpec(DxUi::GridSortSpec{.columnIndex = b ? 2u : 1u, .direction = DxUi::SortDirection::Ascending}); }},
+    Row{"Grid::SetLayoutTransitionEnabled", Non, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetLayoutTransitionEnabled(b); }},
 };
 // clang-format on
 

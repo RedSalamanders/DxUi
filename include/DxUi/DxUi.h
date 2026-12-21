@@ -7254,6 +7254,18 @@ public:
     void ApplyGroupLayout(std::span<const GridGroupLayoutEntry> layout) noexcept;
     [[nodiscard]] std::vector<GridGroupLayoutEntry> CaptureGroupLayout() const;
     void NotifyDataChanged();
+    // Layout transition (off by default). The same contract as StackPanel::SetLayoutTransitionEnabled, for the rows: when on,
+    // after NotifyDataChanged (a sort, an insert, a removal) each Ready row that the last paint drew and that the next paint draws
+    // at another place glides from where it was drawn to its new place on the design system's spatial spring. Only the drawing
+    // moves: the hit test, the hover, the selection, the focus, the keyboard, the scroll offset and UI Automation use the rows at
+    // rest from the change on. A row that was not in view appears at its place, a row that leaves the view disappears, and a row
+    // that is not Ready takes its place, at once; rows are known by GetStableRowId only (the default ids are the row indices, so
+    // nothing glides). Nothing glides, the change being drawn at once, before the first paint, under reduced motion, while the Grid
+    // is hidden, disabled, out of view or in no host, after a new model, a change of the columns, the groups, the row or header
+    // heights, the size, the DPI, the density, the flow direction or the scroll offset since the last paint, or with more than 128
+    // rows in view; each of these, and turning it off, also lands a glide in flight. With it off the Grid holds nothing for it.
+    void SetLayoutTransitionEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
     [[nodiscard]] IGridModel* GetModel() const noexcept
     {
         return _model;
@@ -7905,7 +7917,8 @@ private:
     std::optional<size_t> _hoveredColumn;
     std::optional<size_t> _activeColumn;
     // The keyboard chose the current column (Ctrl+Left/Right, or RequestFocusCell): the focused row then outlines its cell.
-    bool _showCurrentCell = false;
+    bool _showCurrentCell         = false;
+    bool _layoutTransitionEnabled = false; // fills padding after _showCurrentCell: sizeof(Grid) does not grow for it
     struct GridPointerGesture
     {
         enum class Kind : uint8_t
@@ -8019,6 +8032,20 @@ private:
     };
     std::unique_ptr<Motion, MotionDeleter> _motion;
     Motion& EnsureMotion() noexcept;
+    // The rows' glide after a data change (W5.5; SetLayoutTransitionEnabled), defined in src/Controls/DxUi.Grid.cpp: the rows the
+    // last whole paint drew (stable id, drawn top) and the rows that glide. Allocated by the first whole paint with the transition
+    // on and released when it is turned off: a Grid with it off holds this empty pointer only.
+    struct RowGlide;
+    struct RowGlideDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(RowGlide* glide) const noexcept;
+    };
+    mutable std::unique_ptr<RowGlide, RowGlideDeleter> _rowGlide;
+    friend struct GridRowGlideAccess;
+    // Every row at rest at once; `forgetDrawn` also forgets the last paint's rows (the next change then lands at once).
+    void LandRowGlide(bool forgetDrawn) const noexcept;
+    // The glide's frame: lands it where it must land, else advances it and repaints the body. Returns whether it still moves.
+    bool AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
 };
 #pragma warning(pop)
 

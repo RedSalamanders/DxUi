@@ -121,6 +121,8 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.PaintRegions.h"
 #include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.ResetModelCalls.h"
+// W5.5: a Grid's rows glide after a data change (after the accessibility build cost tests, whose client it uses).
+#include "Embedded.Tests.GridRowGlide.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -2518,6 +2520,15 @@ __declspec(noinline) static int RunFunctionalTests()
         GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
         return 0;
     }
+    // W5.5: a Grid's rows glide after a data change, one test by name or "all" (WARP, no window); a trailing --setter-off runs
+    // them with the layout transition left off.
+    if ((__argc == 3 || (__argc == 4 && std::wstring_view(__wargv[3]) == L"--setter-off")) && std::wstring_view(__wargv[1]) == L"--test-grid-rows-glide")
+    {
+        GridRowGlideTests::g_setterOff = __argc == 4;
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "Grid rows glide WARP device");
+        return GridRowGlideTests::Run(gpu, __wargv[2]);
+    }
     // W10.3: the FX9 asynchronous rows gate alone.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-fx9-async-rows")
     {
@@ -3062,6 +3073,7 @@ __declspec(noinline) static int RunFunctionalTests()
     GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
     GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
     GridDataPathTests::TestFx9AsyncRowsGate();
+    GridRowGlideTests::RunAll(gpu);
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();

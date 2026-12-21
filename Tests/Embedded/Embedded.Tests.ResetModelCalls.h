@@ -6,9 +6,12 @@
 //
 // - TestTreeResetAsksNothing, TestGridResetAsksNothing: each control is brought, with motion on, into each of these states: a
 //   hovered row at rest, a hover fill in flight, a selection look in flight, a hot scroll bar part, the scroll bar's thumb being
-//   dragged, a tooltip shown from a row, and the focus inside it with a focused row. From then on every call into its model,
+//   dragged, a tooltip shown from a row, the focus inside it with a focused row, and (the Grid, its layout transition on) its
+//   rows gliding after a sort. From then on every call into its model,
 //   delegate or row availability interface is a fault; each reset runs; the calls made are printed per state and must be 0.
 //   The model is not destroyed: the test fails in a plain build, not only under the sanitizer.
+#include "Controls/DxUi.LayoutTransition.h"
+
 #include <iostream>
 #include <optional>
 
@@ -167,12 +170,18 @@ public:
     [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
     {
         _log.Note("IGridModel::GetStableRowId");
-        return 1'000u + row;
+        return 1'000u + Order(row);
     }
     [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
     {
         _log.Note("IGridModel::FindRowByStableId");
-        return id >= 1'000u && id < 1'000u + kRows ? std::optional<size_t>(static_cast<size_t>(id - 1'000u)) : std::nullopt;
+        return id >= 1'000u && id < 1'000u + kRows ? std::optional<size_t>(Order(static_cast<size_t>(id - 1'000u))) : std::nullopt;
+    }
+    // A sort of the rows in view (W5.5): the first 16 rows in reverse order; its own inverse.
+    bool reversed = false;
+    [[nodiscard]] size_t Order(size_t row) const noexcept
+    {
+        return reversed && row < 16u ? 15u - row : row;
     }
     [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept override
     {
@@ -270,6 +279,7 @@ enum class State
     ThumbDragged,
     RowTooltip,
     FocusedRow,
+    RowsGlideInFlight, // W5.5: a subject that glides its rows (the Grid with its layout transition on)
 };
 
 [[nodiscard]] inline const char* StateName(State state) noexcept
@@ -283,6 +293,7 @@ enum class State
         case State::ThumbDragged: return "thumb dragged";
         case State::RowTooltip: return "tooltip from a row";
         case State::FocusedRow: return "focus inside, focused row";
+        case State::RowsGlideInFlight: return "rows glide in flight";
     }
     return "?";
 }
@@ -415,6 +426,11 @@ template <typename Subject> [[nodiscard]] bool Enter(Scene& scene, Subject& subj
             scene.Pointer(DxUi::PointerAction::Move, kOutside);
             scene.Settle();
             return scene.Host().GetFocusControl() == subject.control && subject.FocusedRow();
+        case State::RowsGlideInFlight:
+            if constexpr (requires { subject.StartRowsGlide(scene); })
+                return subject.StartRowsGlide(scene);
+            else
+                return false;
     }
     return false;
 }
@@ -537,24 +553,40 @@ struct GridSubject
     {
         return control->GetFocusedRowId().has_value();
     }
+    // W5.5: the layout transition on, the rows in view sorted, and the glide one frame in.
+    [[nodiscard]] bool StartRowsGlide(Scene& scene)
+    {
+        control->SetLayoutTransitionEnabled(true);
+        scene.view->MarkDirty(); // the record comes from a whole paint
+        scene.Step(16u);
+        model.reversed = true;
+        control->NotifyDataChanged();
+        scene.Frame();
+        scene.Step(16u);
+        return DxUi::GridRowGlideAccess::IsGliding(*control);
+    }
 };
 
 // Prints every state and reset with the calls it made; returns the failures.
 template <typename Subject> [[nodiscard]] inline std::vector<std::string> RunResetAsksNothing(GraphicsFixture& gpu, const char* name)
 {
-    constexpr std::array<State, 7u> kStates{State::HoveredAtRest,
+    constexpr std::array<State, 8u> kStates{State::HoveredAtRest,
                                             State::HoverFillInFlight,
                                             State::SelectionLookInFlight,
                                             State::HotScrollbarPart,
                                             State::ThumbDragged,
                                             State::RowTooltip,
-                                            State::FocusedRow};
+                                            State::FocusedRow,
+                                            State::RowsGlideInFlight};
     constexpr std::array<Caller, 4u> kCallers{Caller::Detach, Caller::Destroy, Caller::ReplaceRoot, Caller::Reset};
     std::vector<std::string> failures;
     for (const State state : kStates)
         for (const Caller caller : kCallers)
         {
-            Subject subject; // outlives the scene
+            if constexpr (! requires(Subject& subject, Scene& scene) { subject.StartRowsGlide(scene); })
+                if (state == State::RowsGlideInFlight)
+                    continue; // a subject that glides no rows
+            Subject subject;  // outlives the scene
             Scene scene(gpu.device.get());
             subject.Add(scene);
             scene.Frame();

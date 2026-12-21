@@ -7,6 +7,7 @@
 #include "DxUi.ControlMotion.h"
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
+#include "DxUi.LayoutTransition.h"
 #include "DxUi.ScrollMotion.h"
 #include "Support/Diagnostics.h"
 #include "Support/ListExtents.h"
@@ -1765,6 +1766,7 @@ void Grid::SetModel(IGridModel* model) noexcept
     _hoveredColumn.reset();
     LandHoverFills(nullptr, false); // W5.4: the old model's rows' hover fills land (the whole Grid repaints)
     LandSelectionLooks();           // and their selection looks
+    LandRowGlide(true);             // W5.5: and their glide; the old model's rows are no "before" for the new one
     _activeColumn.reset();
     _showCurrentCell = false;
     CancelPointerGesture();
@@ -1983,6 +1985,7 @@ bool Grid::IsCachedGroupLayout(std::span<const GridGroupDesc> groups) const noex
 void Grid::InvalidateGroupLayout() noexcept
 {
     _groupLayoutCache.valid = false;
+    LandRowGlide(false); // W5.5: a group toggled or laid out again moves rows without a data change: no glide shows it
 }
 
 void Grid::ReleaseDataCaches() noexcept
@@ -2108,6 +2111,229 @@ Grid::Motion& Grid::EnsureMotion() noexcept
     return *_motion;
 }
 
+// W5.5: the rows' glide after a data change (Grid::SetLayoutTransitionEnabled). Every whole paint with the transition on records
+// the Ready rows it drew (stable id, drawn top: the place at rest plus the glide's offset then), sorted by id, at most kRows; the
+// record is what "before" means at the next data change, read from the paint and never from the model (at NotifyDataChanged the
+// model has already changed). The first whole paint after the change looks each Ready row it draws up in that record: a row drawn
+// elsewhere before starts at its drawn place, and all of them move to their places on one progress from 0 to 1 under
+// spring.spatial (the panels' glide token): a row's offset is its start times one minus the progress, on whole device pixels.
+// The record is valid only for the geometry it was drawn under (the key); any other geometry draws the change at once.
+struct Grid::RowGlide final
+{
+    static constexpr size_t kRows = 128u; // as the selection's record (SelectionLooksBefore::kRows)
+
+    struct Place final
+    {
+        uint64_t id = 0u;
+        float top   = 0.0f; // a row's drawn top (Place in `drawn`), or its start offset (in `moving`)
+    };
+    // What a row's place depends on besides the data. The Tick compares it without the group headers in view (which only a paint
+    // knows): a group toggle and ApplyGroupLayout land the glide themselves.
+    struct Key final
+    {
+        D2D1_RECT_F bounds{};
+        double verticalScrollDip  = 0.0;
+        float horizontalScrollDip = 0.0f;
+        float rowHeightDip        = 0.0f;
+        float groupHeaderDip      = 0.0f;
+        float headerHeightDip     = 0.0f;
+        float pixelScale          = 0.0f;
+        uint64_t modelAssignment  = 0u;
+        uint64_t columns          = 0u; // the columns' widths and display order, hashed
+        uint64_t groupHeaders     = 0u; // the group headers in view (index and top), hashed; a paint's only
+        Density density           = Density::Standard;
+        bool rightToLeft          = false;
+
+        [[nodiscard]] bool SamePlaces(const Key& other, bool withGroupHeaders) const noexcept
+        {
+            return bounds.left == other.bounds.left && bounds.top == other.bounds.top && bounds.right == other.bounds.right &&
+                   bounds.bottom == other.bounds.bottom && verticalScrollDip == other.verticalScrollDip && horizontalScrollDip == other.horizontalScrollDip &&
+                   rowHeightDip == other.rowHeightDip && groupHeaderDip == other.groupHeaderDip && headerHeightDip == other.headerHeightDip &&
+                   pixelScale == other.pixelScale && modelAssignment == other.modelAssignment && columns == other.columns &&
+                   (! withGroupHeaders || groupHeaders == other.groupHeaders) && density == other.density && rightToLeft == other.rightToLeft;
+        }
+    };
+
+    // The last whole paint's rows, sorted by id, and the geometry they were drawn under.
+    std::array<Place, kRows> drawn{};
+    size_t drawnCount = 0u;
+    bool drawnValid   = false;
+    Key drawnKey{};
+    // The rows a whole paint records (swapped into `drawn` at its end) and whether it met more than kRows of them.
+    std::array<Place, kRows> next{};
+    size_t nextCount  = 0u;
+    bool nextOverflow = false;
+    // The rows that glide, sorted by id, with their start offsets; the progress; the geometry the glide was started under; the
+    // body rectangle its frames repaint (the last paint's).
+    std::array<Place, kRows> moving{};
+    size_t movingCount = 0u;
+    Detail::AnimatedFloat progress{1.0f, Detail::MotionToken::SpringSpatial};
+    Key glideKey{};
+    D2D1_RECT_F bodyRect{};
+    // A data change waits for its first whole paint.
+    bool changePending = false;
+
+    [[nodiscard]] bool IsGliding() const noexcept
+    {
+        return movingCount != 0u;
+    }
+    void Land() noexcept
+    {
+        movingCount = 0u;
+        progress.Land();
+    }
+    // The start offset of row `id` while it glides, else nothing.
+    [[nodiscard]] std::optional<float> MovingStart(uint64_t id) const noexcept
+    {
+        const auto end = moving.begin() + static_cast<std::ptrdiff_t>(movingCount);
+        const auto at  = std::lower_bound(moving.begin(), end, id, [](const Place& place, uint64_t key) noexcept { return place.id < key; });
+        if (at == end || at->id != id)
+            return std::nullopt;
+        return at->top;
+    }
+    // Row `id`'s drawn top in the last whole paint, else nothing.
+    [[nodiscard]] std::optional<float> DrawnTop(uint64_t id) const noexcept
+    {
+        const auto end = drawn.begin() + static_cast<std::ptrdiff_t>(drawnCount);
+        const auto at  = std::lower_bound(drawn.begin(), end, id, [](const Place& place, uint64_t key) noexcept { return place.id < key; });
+        if (at == end || at->id != id)
+            return std::nullopt;
+        return at->top;
+    }
+    // The progress Paint draws: the panels' frozen test seam when set, else the host's clock.
+    [[nodiscard]] float ShownProgress(const ControlHost& host) const noexcept
+    {
+        const float frozen = Detail::LayoutGlideFrozenProgress();
+        if (frozen >= 0.0f && IsGliding())
+            return frozen;
+        return Detail::ShownValue(&host, progress);
+    }
+    // A start offset at `shownProgress`, on whole device pixels.
+    [[nodiscard]] static float Offset(float start, float shownProgress, float pixelScale) noexcept
+    {
+        const float dip = start * (1.0f - shownProgress);
+        return pixelScale > 0.0f ? std::round(dip * pixelScale) / pixelScale : std::round(dip);
+    }
+    [[nodiscard]] static Key MakeKey(const Grid& grid, const ControlHost& host) noexcept
+    {
+        Key key;
+        key.bounds              = grid.GetBounds();
+        key.verticalScrollDip   = grid._verticalScrollDip;
+        key.horizontalScrollDip = grid._horizontalScrollDip;
+        key.rowHeightDip        = grid._rowHeightDip;
+        key.groupHeaderDip      = grid._groupHeaderHeightDip;
+        key.headerHeightDip     = grid._headerHeightDip;
+        key.pixelScale          = PaintExtentAccess::PixelScale(host);
+        key.modelAssignment     = grid._modelAssignment;
+        key.density             = grid.GetDensity();
+        key.rightToLeft         = grid.IsRightToLeft();
+        uint64_t hash           = 1469598103934665603ull;
+        const auto mix          = [&hash](uint64_t value) noexcept
+        {
+            hash ^= value;
+            hash *= 1099511628211ull;
+        };
+        for (const float width : grid._columnWidths)
+            mix(std::bit_cast<uint32_t>(width));
+        for (const size_t index : grid._columnDisplayOrder)
+            mix(static_cast<uint64_t>(index) + 0x9E3779B97F4A7C15ull);
+        key.columns = hash;
+        return key;
+    }
+};
+
+void Grid::RowGlideDeleter::operator()(RowGlide* glide) const noexcept
+{
+    delete glide;
+}
+
+void Grid::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    // Read by the paints, never painted itself: Affects::None. Turned off, the block goes (a glide in flight lands: its rows are
+    // repainted at rest).
+    Assign(_layoutTransitionEnabled,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (enabled || ! _rowGlide)
+            return;
+        const bool gliding     = _rowGlide->IsGliding();
+        const D2D1_RECT_F body = _rowGlide->bodyRect;
+        _rowGlide.reset();
+        if (ControlHost* const host = GetHost(); gliding && host)
+            PaintExtentAccess::InvalidateInk(*host, *this, body);
+    });
+}
+
+bool Grid::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
+}
+
+void Grid::LandRowGlide(bool forgetDrawn) const noexcept
+{
+    if (! _rowGlide)
+        return;
+    if (_rowGlide->IsGliding())
+        if (ControlHost* const host = GetHost())
+            PaintExtentAccess::InvalidateInk(*host, *this, _rowGlide->bodyRect);
+    _rowGlide->Land();
+    _rowGlide->changePending = false;
+    if (forgetDrawn)
+        _rowGlide->drawnValid = false;
+}
+
+bool Grid::AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! _rowGlide || ! _rowGlide->IsGliding())
+        return false;
+    RowGlide& glide = *_rowGlide;
+    // The panels' frozen test seam: the glide neither advances, lands nor asks for frames.
+    if (Detail::LayoutGlideFrozenProgress() >= 0.0f)
+        return false;
+    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+    const bool lands     = Detail::MotionLandsAtOnce(&host, *this) || ! MotionScheduleAccess::IsSeen(host, *this) ||
+                           ! glide.glideKey.SamePlaces(RowGlide::MakeKey(*this, host), false) || glide.progress.StartsAfter(nowUs);
+    if (lands)
+        glide.progress.Land();
+    else
+        static_cast<void>(glide.progress.Advance(nowUs, Detail::HostMotionPolicy(host)));
+    // Each frame, and the landing's, repaints the body alone: the rows' area, never the header.
+    PaintExtentAccess::InvalidateInk(host, *this, glide.bodyRect);
+    if (glide.progress.IsAtRest())
+        glide.movingCount = 0u;
+    return glide.IsGliding();
+}
+
+bool GridRowGlideAccess::IsGliding(const Grid& grid) noexcept
+{
+    return grid._rowGlide && grid._rowGlide->IsGliding();
+}
+
+size_t GridRowGlideAccess::MovingRows(const Grid& grid) noexcept
+{
+    return grid._rowGlide ? grid._rowGlide->movingCount : 0u;
+}
+
+float GridRowGlideAccess::RowOffset(const Grid& grid, const ControlHost& host, uint64_t rowId) noexcept
+{
+    if (! grid._rowGlide || ! grid._rowGlide->IsGliding())
+        return 0.0f;
+    const std::optional<float> start = grid._rowGlide->MovingStart(rowId);
+    return start ? Grid::RowGlide::Offset(*start, grid._rowGlide->ShownProgress(host), PaintExtentAccess::PixelScale(host)) : 0.0f;
+}
+
+size_t GridRowGlideAccess::HeldBytes(const Grid& grid) noexcept
+{
+    return grid._rowGlide ? sizeof(Grid::RowGlide) : 0u;
+}
+
+size_t GridRowGlideAccess::RecordedRows(const Grid& grid) noexcept
+{
+    return grid._rowGlide && grid._rowGlide->drawnValid ? grid._rowGlide->drawnCount : 0u;
+}
+
 void Grid::PropagateHost(ControlHost* host) noexcept
 {
     // The layouts and the ellipsis belong to the host whose text formats built them: a grid removed from it, or moved to
@@ -2129,6 +2355,13 @@ void Grid::PropagateHost(ControlHost* host) noexcept
         // W5.4: a motion in flight lands where it goes (no host ticks it there); its block goes at the next tick.
         if (_motion)
             _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        // W5.5: the rows' glide lands, and the rows drawn on the old host are no "before" on the new one.
+        if (_rowGlide)
+        {
+            _rowGlide->Land();
+            _rowGlide->changePending = false;
+            _rowGlide->drawnValid    = false;
+        }
     }
     Control::PropagateHost(host);
     Detail::ReleaseMotionAtNextTick(*this, _motion);
@@ -2144,6 +2377,7 @@ void Grid::OnHidden() noexcept
     // block goes at the next tick.
     if (_motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    LandRowGlide(true); // W5.5: and its rows' glide, a change made while hidden being drawn at once
     Control::OnHidden();
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
@@ -2155,6 +2389,8 @@ void Grid::OnEnabledChanged(bool enabled) noexcept
     // spinners and marquees show their still picture), and the block goes at the next tick.
     if (! enabled && _motion)
         _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    if (! enabled)
+        LandRowGlide(false); // W5.5: the rows' glide too
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
@@ -2782,6 +3018,17 @@ void Grid::NotifyDataChanged()
         // selection look lands (the selection is reconciled with the new rows, as the Tree's looks land at a model change).
         LandHoverFills(nullptr, true);
         LandSelectionLooks();
+        // W5.5: with the layout transition on, the first whole paint after the change glides the rows the last paint drew from
+        // their drawn places (it asks the model nothing here). A Grid that moves nothing now (reduced motion, before its first
+        // paint, no host, disabled, hidden, out of view) draws the change at once and lands a glide in flight.
+        if (_rowGlide)
+        {
+            const ControlHost* const host = GetHost();
+            if (Detail::StateChangeLandsAtOnce(host, *this) || ! MotionScheduleAccess::IsSeen(*host, *this))
+                LandRowGlide(false);
+            else
+                _rowGlide->changePending = true;
+        }
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         IGridModel* const model           = _model;
         GridModelQueryGuard guard(*this, lifetime, model);
@@ -5749,18 +5996,64 @@ void Grid::Paint(ControlHost& host) const
             }
             return rest;
         };
+        // W5.5: the rows' glide, only with the layout transition on (a Grid with it off reads nothing here). The paint draws each
+        // gliding row at its offset; a whole paint records the Ready rows it draws (the next change's "before") and, the first
+        // after a data change, starts the glide: each row it draws that the record holds at another place starts there. The
+        // frame verifier's paints draw the same and change nothing.
+        if (_layoutTransitionEnabled && wholePaint && ! _rowGlide)
+            static_cast<void>(Detail::EnsureMotionBlock(_rowGlide));
+        RowGlide* const rowGlide  = _layoutTransitionEnabled ? _rowGlide.get() : nullptr;
+        bool rowGlideStarts       = false;
+        size_t rowGlideStarted    = 0u;
+        float rowGlideShown       = 1.0f;
+        float rowGlidePixelScale  = 1.0f;
+        const bool rowGlideRecord = rowGlide && wholePaint;
+        if (rowGlide)
+        {
+            RowGlide::Key key = RowGlide::MakeKey(*this, host);
+            uint64_t headers  = 1469598103934665603ull;
+            for (const VisibleBodyItem& item : visibleBodyItems)
+                if (item.kind == VisibleBodyItem::Kind::GroupHeader)
+                    headers = (headers ^ ((static_cast<uint64_t>(item.groupIndex) << 32u) | std::bit_cast<uint32_t>(item.rectDip.top))) * 1099511628211ull;
+            key.groupHeaders   = headers;
+            rowGlidePixelScale = key.pixelScale;
+            if (! verifierPaint)
+            {
+                rowGlide->bodyRect = bodyRect;
+                // A glide drawn under another geometry than its start's lands (a scroll, a resize, a DPI or column change).
+                if (rowGlide->IsGliding() && ! rowGlide->glideKey.SamePlaces(key, true))
+                    rowGlide->Land();
+                if (wholePaint && rowGlide->changePending)
+                {
+                    rowGlide->changePending = false;
+                    rowGlideStarts = rowGlide->drawnValid && rowGlide->drawnKey.SamePlaces(key, true) && ! Detail::StateChangeLandsAtOnce(&host, *this);
+                    rowGlide->Land(); // a glide in flight goes on from the places the record holds
+                    rowGlide->glideKey = key;
+                }
+                if (wholePaint)
+                {
+                    rowGlide->drawnValid   = false; // until this paint ends: one cut short leaves no record
+                    rowGlide->drawnKey     = key;
+                    rowGlide->nextCount    = 0u;
+                    rowGlide->nextOverflow = false;
+                }
+            }
+            const float frozen = Detail::LayoutGlideFrozenProgress();
+            rowGlideShown      = rowGlideStarts ? (frozen >= 0.0f ? frozen : 0.0f) : rowGlide->ShownProgress(host);
+        }
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
         for (const VisibleBodyItem& item : visibleBodyItems)
         {
-            const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
+            D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
             if (! IsNonEmptyRect(visibleItemRect))
             {
                 continue;
             }
             // W10.1 slice E: everything an item draws lies inside visibleItemRect (InvalidateHoverRows), so an item the region
-            // paint's clip misses is skipped before any model call for it.
-            if (regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
+            // paint's clip misses is skipped before any model call for it. While rows glide a row may be drawn away from that
+            // rectangle (W5.5): none is skipped.
+            if (regionPaint && ! (rowGlide && rowGlide->IsGliding()) && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
                 continue;
             }
@@ -5839,7 +6132,41 @@ void Grid::Paint(ControlHost& host) const
             {
                 return;
             }
-            const D2D1_RECT_F rowRect = item.rectDip;
+            D2D1_RECT_F rowRect = item.rectDip;
+            // W5.5: a Ready row's glide offset (a row that is not Ready takes its place at once), and its record.
+            if (rowGlide && rowReady)
+            {
+                float offset = 0.0f;
+                if (rowGlideStarts)
+                {
+                    const std::optional<float> drawnTop = rowGlide->DrawnTop(rowId);
+                    if (drawnTop && *drawnTop != rowRect.top && rowGlideStarted < RowGlide::kRows)
+                    {
+                        rowGlide->moving[rowGlideStarted++] = RowGlide::Place{rowId, *drawnTop - rowRect.top};
+                        offset                              = RowGlide::Offset(*drawnTop - rowRect.top, rowGlideShown, rowGlidePixelScale);
+                    }
+                }
+                else if (rowGlide->IsGliding())
+                {
+                    if (const std::optional<float> start = rowGlide->MovingStart(rowId))
+                        offset = RowGlide::Offset(*start, rowGlideShown, rowGlidePixelScale);
+                }
+                if (rowGlideRecord && ! verifierPaint)
+                {
+                    if (rowGlide->nextCount < RowGlide::kRows)
+                        rowGlide->next[rowGlide->nextCount++] = RowGlide::Place{rowId, rowRect.top + offset};
+                    else
+                        rowGlide->nextOverflow = true;
+                }
+                if (offset != 0.0f)
+                {
+                    rowRect.top += offset;
+                    rowRect.bottom += offset;
+                    visibleItemRect = ClipRectToRect(rowRect, bodyRect);
+                    if (! IsNonEmptyRect(visibleItemRect))
+                        continue;
+                }
+            }
             // W5.4: the row's selection look in flight (a Ready row only): every colour the selection changes moves from the
             // row's unselected look to its selected look with the same progress, noted in the row's own transition brush scope.
             const float rowSelection  = rowReady ? selectionOf(rowId, rowIndex, rowSelected) : (rowSelected ? 1.0f : 0.0f);
@@ -6298,6 +6625,30 @@ void Grid::Paint(ControlHost& host) const
         }
         dc->PopAxisAlignedClip();
         popBodyClip.release();
+        // W5.5: the record becomes the last paint's rows (more than it holds: none, so the next change lands at once), and the
+        // glide this paint started moves its rows to their places from the paint's instant.
+        if (rowGlide && ! verifierPaint)
+        {
+            const auto byId = [](const RowGlide::Place& a, const RowGlide::Place& b) noexcept { return a.id < b.id; };
+            if (rowGlideRecord)
+            {
+                std::sort(rowGlide->next.begin(), rowGlide->next.begin() + static_cast<std::ptrdiff_t>(rowGlide->nextCount), byId);
+                std::copy_n(rowGlide->next.begin(), rowGlide->nextCount, rowGlide->drawn.begin());
+                rowGlide->drawnCount = rowGlide->nextCount;
+                rowGlide->drawnValid = ! rowGlide->nextOverflow;
+            }
+            if (rowGlideStarted != 0u)
+            {
+                std::sort(rowGlide->moving.begin(), rowGlide->moving.begin() + static_cast<std::ptrdiff_t>(rowGlideStarted), byId);
+                rowGlide->movingCount = rowGlideStarted;
+                rowGlide->progress.Snap(0.0f);
+                rowGlide->progress.Retarget(
+                    1.0f, Detail::MotionToken::SpringSpatial, Detail::AnimationClockUs(host.GetAnimationTickMs()), Detail::HostMotionPolicy(host));
+                RequestMotionTicks(host);
+                if (! guard.IsCurrent())
+                    return;
+            }
+        }
         // W5.4: a moving hover fill or selection look shown again (its row scrolled back into view or unselected) asks for the
         // ticks it went without.
         const auto anyPainted = [](const auto& painted) noexcept { return std::ranges::any_of(painted, [](bool drawn) noexcept { return drawn; }); };
@@ -6690,6 +7041,9 @@ void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
         for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
             if (_motion->selectionPainted[slot])
                 Detail::StateAnimatedMotion(loop, settleTickMs, _motion->selection[slot]);
+    // W5.5: the rows' glide (spring.spatial) while rows glide.
+    if (_rowGlide && _rowGlide->IsGliding())
+        Detail::StateAnimatedMotion(loop, settleTickMs, _rowGlide->progress);
     if (host.GetTheme().reducedMotion)
         return;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
@@ -6802,9 +7156,11 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     const bool loopFrames = AdvanceLoop(host, nowTickMs, loopShown, marqueeShown);
     if (! guard.IsCurrent())
         return false;
+    // W5.5: the rows' glide repaints the body on each frame it moves and once more at its landing.
+    const bool rowsGliding = AdvanceRowGlide(host, nowTickMs);
     // Once every field rests the block goes.
     static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
-    return scrollMoving || fieldsMoving || loopFrames || hoverFading;
+    return scrollMoving || fieldsMoving || loopFrames || hoverFading || rowsGliding;
 }
 
 bool Grid::AdvanceLoop(ControlHost& host, uint64_t nowTickMs, bool shown, bool frames) noexcept
@@ -7537,6 +7893,12 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
     // Each row as Paint clips it to the body: its fill, separator, checkbox cells and focus ring all lie inside that rectangle
     // (the fill snapped to device pixels, which the region snaps outward to). A row out of view repaints nothing.
     const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+    // W5.5: while rows glide a row is drawn away from its place: the body repaints (each glide frame repaints it anyway).
+    if (_rowGlide && _rowGlide->IsGliding())
+    {
+        PaintExtentAccess::InvalidateInk(host, *this, bodyRect);
+        return;
+    }
     VisitVisibleBodyItems(groups,
                           bodyRect,
                           rowCount,
@@ -7956,6 +8318,9 @@ void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t coun
 bool Grid::OnMouseLeave(ControlHost& host)
 {
     const Failure::Scope outerFailureScope;
+    // W5.5: a host that resets its interaction state lands the rows' glide (asking the model nothing).
+    if (ControlModelQueryAccess::IsResettingInteractionState(host))
+        LandRowGlide(false);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const GridModelQueryGuard guard(*this, lifetime, _model);
     const bool hadHoverOrHotState = _hoveredRow.has_value() || _hoveredColumn.has_value() || _verticalScrollbarHotPart != ScrollbarHotPart::None ||
@@ -8306,6 +8671,8 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
 void Grid::OnCaptureLost(ControlHost& host)
 {
+    if (ControlModelQueryAccess::IsResettingInteractionState(host))
+        LandRowGlide(false); // W5.5, as OnMouseLeave
     // A cancelled contact: no tap, and a pan springs back from any overscroll without a fling.
     static_cast<void>(FinishScrollPan(host, false));
     const bool hadDrag = _pointerGesture.IsActive();
