@@ -711,13 +711,59 @@ source file do not run at the same time.
         - [ ] Not done: the suites that hover a `Grid` row and were not run by name
           (`GridMultilineRendering`, `GridVirtualRows`, `ScrollFeel`); the sanitizer on the merged tip; the
           frozen pictures in the gallery.
-      - [ ] The `Grid`'s selection highlight: not built by the hover's worker, whose budget was spent. A
-        second worker wrote it on 20 December 2026, on the `Tree`'s selection compare over the rows in
-        view, so that the two controls decide a change the same way and neither copies its selection; a
-        reboot stopped it with the change written, passing its test groups in Debug, and not committed. A
-        third worker finishes it since 21 December 2026: it reads the change whole, runs it in Release and
-        with the sanitizer, commits it, and reports what one selection change asks of the model (row ids
-        and cells), before and after.
+      - [x] The `Grid`'s selection highlight fades in and out under `spring.micro` on this branch since
+        21 December 2026 (`d84ee4b43`), written by a second worker on 20 December and proven and
+        committed by a third. A change records, on its own stack, the rows around the view before it
+        (the rows in view and one on each side, at most 128, each Ready row by its stable id) and
+        compares them after it, up to the fifth row that changed: never the whole selection, and no
+        copy of it. Up to four looks move at once, in the motion block, beside the hover fills. Every
+        colour that depends on the selection moves with the one progress, in both visual modes: the row
+        fill, the text, the busy glyph, the progress bar, the icon glyph, the checkbox, the swatch, the
+        badge, the focus ring and the current cell ring. A change of more than four rows in view,
+        select all, a new model, a change of selection mode, a data change, more than 128 rows around
+        the view, reduced motion, High Contrast, rainbow mode and a host that resets its interaction
+        state land at once; a row out of view or not Ready takes its look at once. No new public
+        member; a `Grid` at rest holds no byte more.
+        - [x] Figures (the worker's Debug run on the embedded host, 1280 x 720, four columns, rows of
+          20 DIP, read in its logs by the conductor): a click from one row to the next asks 2 cells and
+          41 row ids at the change, where the same click with reduced motion asks 2 cells and 5 ids
+          (36 more: the rows around the view, asked again); its frame repaints the whole `Grid`
+          (921,600 pixels, 140 cells), as before this work; then 15 fade frames repaint 760,800 pixels
+          and ask 120 cells (one row alone: 380,400 and 60). In Release a held arrow key moves at most
+          four looks and allocates nothing in its frames; with 100,000 rows selected, adding or
+          removing one row in view allocates nothing for the fade.
+        - [x] The worker's runs: the embedded groups of the `Grid`, the catalog (rows "Grid selection
+          in" and "out" at 30, 60, 144 and 240 Hz) and the UI Automation test in Debug, in Release and
+          with the sanitizer; the suites `Grid`, `Accessibility`, `Animation` and `Embedded` whole in
+          Debug and in Release. Selection events are raised at the change and none over the fade. One
+          existing assertion changed: the catalog expects no start in High Contrast for the two new
+          rows, as for the `Tree`'s. Checked by the conductor: the capture and the compare, read whole;
+          the figures in the kept logs; the quick checks on the merged tip.
+        - [ ] Not done: the conductor's own build and runs (the next round); the suites whole with the
+          sanitizer; the final UI Automation test was never seen failing on the base (an earlier
+          version of it was); the allocations at a change before this work (the "before" run stopped
+          at its first new test); the frozen pictures in the gallery.
+        - [ ] Open: the record asks the model again for the id of every Ready row around the view (36
+          ids more at each change in the figures above), where the last paint asked for the same ids.
+          The specification and the changelog state it. To reuse the ids of the last paint, or to keep.
+        - [ ] Open: the test that hears the UI Automation events proves "none over the fade" only by
+          its exact counts: the fade runs on the real clock inside the window in which the client
+          listens, so no frame is left for the test clock. To drive on the test clock.
+        - A single selection is compared like a multiple one, over the rows in view, where the `Tree`
+          compares its two rows: the same counts result and the specification states the difference.
+      - [ ] FAULT of this branch, found on 21 December 2026 by the sanitizer and not shipped: a `Tree`
+        calls its model while its host goes away. A row whose hover fill is in flight when the host
+        detaches is landed by `Tree::OnMouseLeave`, and the landing repaints the row, whose rectangle
+        is worked out from `GetVisibleItemCount` (`Tree::GetVerticalScrollableExtent`). On `main` the
+        same handler invalidates the whole `Tree` and calls nothing of the model. The existing test
+        `TestScrollbarRetargetStartsFromTheClock` (group `unseen-motion`) destroys its model before its
+        view: with the sanitizer it stops there (stack-use-after-scope), on this branch since the
+        `Tree`'s row hover fade, so nothing after it in that group was covered by the sanitizer. Read
+        by the conductor in the code and in the worker's two logs (with and without the `Grid`
+        selection fade: the same report). Whether a `Grid` does the same is not known. A worker
+        corrects it since 21 December 2026: no call of the model, the delegate or the row availability
+        interface from any handler the reset runs, for both controls; tests that fail first in a plain
+        Debug build; the group whole with the sanitizer after it. The test keeps its order.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
