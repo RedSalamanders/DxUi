@@ -2651,8 +2651,11 @@ source file do not run at the same time.
       - The worker ran the four tests and the whole suite `WindowHost` in Debug: pass. The conductor's quick
         checks pass on the commit.
       - [ ] Not done: `WindowHost` in Release (the next round); the layer tests under the sanitizer.
-    - M5 waits for a run at screen level, which needs the developer's agreement. L3, L4, L5 and the rest of L6
-      follow in the same files.
+    - M5 waits for a run at screen level, which needs the developer's agreement. A second worker has L4, L3, the
+      pixel 49 levels off, the rest of L6 and L5, in that order, since 21 December 2026. The conductor's
+      choices for it: the wait at a promotion and its test stay until M5 is settled (the wait is the way back
+      from the next-frame rule); the count of layer bytes made only grows by its definition (work done), so
+      only the bytes held are corrected; L5 is a marking, since diagnostics are compiled into every build.
 
     Then the slices of the design, in order, each in composition mode only, adding no thread, timer or swap chain:
     - [ ] Slice 2: offset, opacity and clip; commit-only frames at the paced compositor time; promotion and demotion.
