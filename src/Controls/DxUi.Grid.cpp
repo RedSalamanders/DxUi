@@ -7175,6 +7175,8 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     // W5.5: the rows' glide repaints the body on each frame it moves and once more at its landing.
     const bool rowsGliding = AdvanceRowGlide(host, nowTickMs);
+    if (! guard.IsCurrent()) // its repaint can run the application's code on an embedded host
+        return false;
     // Once every field rests the block goes.
     static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     return scrollMoving || fieldsMoving || loopFrames || hoverFading || rowsGliding;
