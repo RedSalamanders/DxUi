@@ -1247,6 +1247,26 @@ struct ShownHost final
     PaceProbe* probe = nullptr;
 };
 
+// A shown, never activated parent window for a child host, off every monitor.
+[[nodiscard]] wil::unique_hwnd ShownParent()
+{
+    wil::unique_hwnd parent(CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                            L"STATIC",
+                                            L"DxUiTestsParent",
+                                            WS_POPUP,
+                                            -32000,
+                                            -32000,
+                                            400,
+                                            300,
+                                            nullptr,
+                                            nullptr,
+                                            GetModuleHandleW(nullptr),
+                                            nullptr));
+    Require(parent != nullptr, "the parent window is created");
+    ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+    return parent;
+}
+
 // Dispatches the WindowHost.HiddenRelease messages queued for the window and returns how many there were.
 size_t DispatchHiddenReleases(HWND hwnd)
 {
@@ -1362,9 +1382,10 @@ void TestFramePacingDestroyWindowReleasesWithoutShrink()
 }
 
 // The hidden release at the next message: a hide then a destroy without a message between (nothing shrinks, and the posted work
-// never runs), a hide then a detach (the message reaches no host), a hide then a show (nothing released), two hides in one
-// unseen spell (one message), a child host whose parent is destroyed, and a hide from inside a frame (the frame's end posts the
-// release; it runs at that message). Both modes, WARP and the default hardware adapter.
+// never runs), a hide then a detach (the message reaches no host), a hide then a show (nothing released), two hides with no
+// show between (one message), a hide, a show and a hide (one release), a redraw block on the hidden window (it still releases),
+// a hide then a show minimized (the minimize releases), a child host whose parent is destroyed, and a hide from inside a frame
+// (the frame's end posts the release; it runs at that message). Both modes, WARP and the default hardware adapter.
 void TestFramePacingHiddenReleaseAtNextMessage()
 {
     OnEachAdapter("hidden release at the next message",
@@ -1414,28 +1435,47 @@ void TestFramePacingHiddenReleaseAtNextMessage()
                 const HWND hwnd = window.Hwnd();
                 const WorkCounterScope scope;
                 ShowWindow(hwnd, SW_HIDE);
+                SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                Require(DispatchHiddenReleases(hwnd) == 1u, "two hides with no show between them post one release");
+                Require(scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0, "that release ran once");
+            }
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 ShowWindow(hwnd, SW_HIDE);
-                SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                Require(DispatchHiddenReleases(hwnd) == 1u, "two hides in one unseen spell post one release");
-                Require(scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0, "that release ran once");
+                Require(DispatchHiddenReleases(hwnd) == 2u, "each of two hides with a show between them posts its release");
+                Require(scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0,
+                        "the show cancelled the first release; the second ran once");
+            }
+            {
+                // A guard, not a corrected fault: a redraw block on a window already hidden must not cancel its release.
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
+                SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
+                Require(DispatchHiddenReleases(hwnd) == 1u, "the hide posted one release");
+                Require(scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0,
+                        "a hidden window blocked before its message still releases");
+            }
+            {
+                // A guard as well: this show cancels the hide's release, and its own minimize releases at once.
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
+                ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+                Require(IsIconic(hwnd) != FALSE && scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0,
+                        "a hidden window shown minimized releases inside the minimize");
+                Require(DispatchHiddenReleases(hwnd) == 1u && scope.Delta().memory.swapChainsReleasedUnseen == 1u,
+                        "the message its hide posted then does nothing");
             }
             for (const bool armed : {true, false})
             {
-                wil::unique_hwnd parent(CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                                                        L"STATIC",
-                                                        L"DxUiTestsParent",
-                                                        WS_POPUP,
-                                                        -32000,
-                                                        -32000,
-                                                        400,
-                                                        300,
-                                                        nullptr,
-                                                        nullptr,
-                                                        GetModuleHandleW(nullptr),
-                                                        nullptr));
-                Require(parent != nullptr, "the parent window is created");
-                ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+                wil::unique_hwnd parent = ShownParent();
                 ShownHost child(mode, forceWarp, parent.get());
                 const HWND hwnd     = child.Hwnd();
                 const auto failures = child.Host().DebugGetResizeFailureCount();
@@ -1468,6 +1508,113 @@ void TestFramePacingHiddenReleaseAtNextMessage()
             }
         }
     });
+}
+
+// A show cancels the release its hide posted, whatever makes the window read as not visible when the message arrives: a redraw
+// block on the window, or a redraw block or a hide on its parent. None of these three releases a chain by itself, so the window
+// keeps the one it had. Every case is reported before the verdict. Both modes, WARP and the default hardware adapter.
+void TestFramePacingShowCancelsHiddenRelease()
+{
+    size_t lost = 0u;
+    OnEachAdapter("a show cancels the hidden release",
+                  [&lost](bool forceWarp)
+    {
+        enum class After
+        {
+            Block,
+            ParentBlock,
+            ParentHide
+        };
+        for (const HostMode mode : {HostMode::HwndSwapChain, HostMode::CompositionSwapChain})
+            for (const After after : {After::Block, After::ParentBlock, After::ParentHide})
+            {
+                const wil::unique_hwnd parent = after == After::Block ? wil::unique_hwnd{} : ShownParent();
+                ShownHost window(mode, forceWarp, parent.get());
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                Require(IsWindowVisible(hwnd) != FALSE, "the window is shown again before the message");
+                if (after == After::ParentHide)
+                    ShowWindow(parent.get(), SW_HIDE);
+                else
+                    SendMessageW(after == After::Block ? hwnd : parent.get(), WM_SETREDRAW, FALSE, 0);
+                Require(IsWindowVisible(hwnd) == FALSE, "the window reads as not visible when the message arrives");
+                Require(DispatchHiddenReleases(hwnd) == 1u, "the hide posted one release");
+                const uint64_t released = scope.Delta().memory.swapChainsReleasedUnseen;
+                const bool kept         = released == 0u && window.ChainWidth() > 0;
+                std::cout << "      hide, show, "
+                          << (after == After::Block         ? "redraw block"
+                              : after == After::ParentBlock ? "redraw block on the parent"
+                                                            : "hide of the parent")
+                          << ", message (" << (mode == HostMode::HwndSwapChain ? "HWND" : "composition") << " chain): " << released
+                          << " chains released, chain width " << window.ChainWidth() << (kept ? "\n" : "  <- LOST\n");
+                lost += kept ? 0u : 1u;
+                if (after == After::ParentHide)
+                    ShowWindow(parent.get(), SW_SHOWNOACTIVATE);
+                else
+                    SendMessageW(after == After::Block ? hwnd : parent.get(), WM_SETREDRAW, TRUE, 0);
+                PumpFor(50u);
+                if (! kept)
+                    continue;
+                Require(window.ChainWidth() > 0 && scope.Delta().memory.swapChainsReleasedUnseen == 0u, "the window presents through the chain it kept");
+                // The next hide is a spell of its own: it releases.
+                ShowWindow(hwnd, SW_HIDE);
+                Require(DispatchHiddenReleases(hwnd) == 1u && scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0,
+                        "a later hide releases the chain");
+            }
+    });
+    Require(lost == 0u, "a window shown again before the message keeps its chain, whatever hides it from view afterwards");
+}
+
+// A frame RenderInitialFrameForShow presents while the window is still hidden cancels the release the hide posted: the message
+// arrives, the frame is still ready, and the show paints nothing. A hide after that releases as any hide does, and so does a
+// hide made by a control's Paint inside that render. Both modes, WARP and the default hardware adapter.
+void TestFramePacingFrameForShowCancelsHiddenRelease()
+{
+    size_t lost = 0u;
+    OnEachAdapter("a frame rendered for a show cancels the hidden release",
+                  [&lost](bool forceWarp)
+    {
+        for (const HostMode mode : {HostMode::HwndSwapChain, HostMode::CompositionSwapChain})
+        {
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                ShowWindow(hwnd, SW_HIDE);
+                Require(window.Host().RenderInitialFrameForShow() && window.Host().DebugIsFrameReadyForShowForTest(),
+                        "the hidden host presents the frame of its next show");
+                Require(DispatchHiddenReleases(hwnd) == 1u, "the hide posted one release");
+                const uint64_t released = scope.Delta().memory.swapChainsReleasedUnseen;
+                const bool ready        = window.Host().DebugIsFrameReadyForShowForTest();
+                const LONG width        = window.ChainWidth();
+                const WorkCounterScope show;
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                PumpFor(50u);
+                const uint64_t renders = show.Delta().frame.renders;
+                const bool kept        = released == 0u && ready && width > 0 && renders == 0u;
+                std::cout << "      hide, frame for the show, message (" << (mode == HostMode::HwndSwapChain ? "HWND" : "composition")
+                          << " chain): " << released << " chains released, frame ready " << ready << ", chain width " << width << "; the show renders "
+                          << renders << (kept ? "\n" : "  <- LOST\n");
+                lost += kept ? 0u : 1u;
+                ShowWindow(hwnd, SW_HIDE);
+                Require(DispatchHiddenReleases(hwnd) == 1u && scope.Delta().memory.swapChainsReleasedUnseen == released + 1u && window.ChainWidth() == 0,
+                        "a later hide releases the chain");
+            }
+            {
+                ShownHost window(mode, forceWarp);
+                const HWND hwnd = window.Hwnd();
+                const WorkCounterScope scope;
+                window.probe->onPaint = [&] { ShowWindow(hwnd, SW_HIDE); };
+                static_cast<void>(window.Host().RenderInitialFrameForShow());
+                Require(IsWindowVisible(hwnd) == FALSE, "the render's own Paint hid the window");
+                Require(DispatchHiddenReleases(hwnd) == 1u && scope.Delta().memory.swapChainsReleasedUnseen == 1u && window.ChainWidth() == 0,
+                        "a hide made inside the render releases at its message");
+            }
+        }
+    });
+    Require(lost == 0u, "the frame presented for the show is still ready after the message, and the show renders nothing");
 }
 
 // Hardware only: FX11's transitions animate through paced frames on the default hardware adapter, and every paced frame's

@@ -2768,8 +2768,13 @@ bool ControlHost::RenderInitialFrameForShow() noexcept
     // W2.4: read before the render, so an invalidation the render itself raises leaves the frame not current.
     const uint64_t invalidationEpoch = _frameInvalidationEpoch;
     const uint64_t presentsBefore    = _presentsSucceeded;
+    const uint64_t hiddenRelease     = _hiddenReleaseRequest;
     Render(nullptr, true);
     const bool current = _nativeAttachmentRevision == attachment && _nativePresentationVisible && _nativePresentationRevision == presentationRevision;
+    // W9.2: the release a hide posted before this render would discard the frame just presented for the show. A hide made
+    // during the render keeps its own request.
+    if (current && _presentsSucceeded != presentsBefore && _hiddenReleaseRequest == hiddenRelease)
+        _hiddenReleaseRequest = 0u;
     // A whole frame presented (S_OK, so it spent the credit and is what the window will show): the show needs no other.
     if (current && _presentsSucceeded != presentsBefore && _swapChain && _compositionContent == CompositionContent::None)
         _frameReadyForShow = {true, invalidationEpoch, _swapChain.get(), _widthPx, _heightPx, _dpi};
@@ -5459,7 +5464,8 @@ try
     if (WndMsg::WindowHostHiddenRelease().Matches(msg))
     {
         // W9.2: the release a hide posted. Only the request still pending releases, and only while the window is still hidden:
-        // a show in between keeps the chain, a minimize meanwhile has released already, a detach or WM_DESTROY cancelled it.
+        // a show in between, or a frame presented for one, cancelled it, as did a detach or WM_DESTROY; a minimize meanwhile has
+        // released already.
         handled = true;
         if (wp == 0u || static_cast<uint64_t>(wp) != _hiddenReleaseRequest || _hwnd != hwnd)
             return 0;
@@ -5614,6 +5620,10 @@ try
     switch (msg)
     {
         case WM_WINDOWPOSCHANGED:
+            // W9.2: a show cancels the release its hide posted, before anything is asked about visibility: a redraw block or an
+            // ancestor's hide after this show makes the window read as not visible at the message, and releases nothing.
+            if (const auto* shown = reinterpret_cast<const WINDOWPOS*>(lp); shown && (shown->flags & SWP_SHOWWINDOW) != 0u)
+                _hiddenReleaseRequest = 0u;
             // Shown (also through SetWindowPos alone): a hidden-host latch is re-examined at the next wake.
             if (const auto* position = reinterpret_cast<const WINDOWPOS*>(lp);
                 position && (position->flags & SWP_SHOWWINDOW) != 0u && IsHostWindowEffectivelyVisible(hwnd))

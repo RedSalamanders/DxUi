@@ -8368,6 +8368,8 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestFramePacingDetachFuzz);
     DXUI_RUN_TEST(TestFramePacingDestroyWindowReleasesWithoutShrink);
     DXUI_RUN_TEST(TestFramePacingHiddenReleaseAtNextMessage);
+    DXUI_RUN_TEST(TestFramePacingShowCancelsHiddenRelease);
+    DXUI_RUN_TEST(TestFramePacingFrameForShowCancelsHiddenRelease);
     DXUI_RUN_TEST(TestFramePacingFailedPresentKeepsTheCredit);
     DXUI_RUN_TEST(TestFramePacingSuccessStatusKeepsTheCredit);
     DXUI_RUN_TEST(TestFramePacingOutOfRangeTargetDoesNotFreezeTime);

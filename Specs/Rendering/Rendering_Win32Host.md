@@ -1010,10 +1010,17 @@ it, if the host is still attached to that window and the window is still hidden.
 before `WM_DESTROY`, and DXGI ends the process with a fast fail inside `ResizeBuffers` on an `HwndSwapChain` whose window
 is being destroyed (seen on Windows 11, on WARP and on hardware adapters). A destroyed window never receives the message,
 and `WM_DESTROY` and a detach cancel it, so a window destroyed while shown, or hidden and destroyed before its next
-message, releases its chain at its detach (`WM_NCDESTROY` included), without the shrink. A show before the message keeps
-the chain; a minimize meanwhile releases at once and the message then does nothing; the hides of one unseen spell post
-one message; a hide made inside a frame is posted when that frame ends (below). The price: a hidden window's chain stays
-allocated until its thread dispatches that message. DxUi installs no hook on the application's thread for this.
+message, releases its chain at its detach (`WM_NCDESTROY` included), without the shrink. A show before the message
+(`WM_WINDOWPOSCHANGED` with `SWP_SHOWWINDOW`) cancels the release and keeps the chain, even if a redraw block on the
+window, or a hide or redraw block of an ancestor, makes the window read as not visible when the message arrives; the next
+hide posts a release of its own. A frame that `RenderInitialFrameForShow` presents while the window is still hidden
+cancels it too, so that frame is still ready at the show; a window whose show then never comes keeps its chain until its
+next hide, as it does when the frame is rendered after the release. A minimize meanwhile releases at once and the message
+then does nothing; the hides of one unseen spell post one message; a hide made inside a frame is posted when that frame
+ends (below). The price: a hidden window's chain stays allocated until its thread dispatches that message. DxUi installs
+no hook on the application's thread for this. Two shows cancel nothing: a child window shown under a hidden parent, which
+gets no `SWP_SHOWWINDOW`, and a show made inside the same frame as the hide, whose release is posted only when the frame
+ends. There the window's visibility, at the message and at the frame's end, decides as before.
 
 What is left: the message still reaches a window being destroyed when a handler pumps messages (a modal dialog, a
 message box, a menu or drag loop, any `PeekMessage` with `PM_REMOVE`) after the hide `DestroyWindow` sends and before
