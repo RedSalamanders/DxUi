@@ -1764,9 +1764,14 @@ void Grid::SetModel(IGridModel* model) noexcept
     _columnDisplayIndexByModel.clear();
     _hoveredRow.reset();
     _hoveredColumn.reset();
+    // A landing asks the host for the tick that frees the motion block, and the application may destroy the Grid there.
     LandHoverFills(nullptr, false); // W5.4: the old model's rows' hover fills land (the whole Grid repaints)
-    LandSelectionLooks();           // and their selection looks
-    LandRowGlide(true);             // W5.5: and their glide; the old model's rows are no "before" for the new one
+    if (lifetime.expired())
+        return;
+    LandSelectionLooks(); // and their selection looks
+    if (lifetime.expired())
+        return;
+    LandRowGlide(true); // W5.5: and their glide; the old model's rows are no "before" for the new one
     _activeColumn.reset();
     _showCurrentCell = false;
     CancelPointerGesture();
@@ -2564,6 +2569,8 @@ void Grid::SetSelectionMode(GridSelectionMode mode) noexcept
     const std::optional<uint64_t> previousFocus = _currentRowId;
     _selectionMode                              = mode;
     LandSelectionLooks(); // W5.4: a change of mode lands every selection look (the whole Grid repaints)
+    if (lifetime.expired())
+        return; // destroyed by the application inside the landing's request
     if (_selectionMode == GridSelectionMode::Single && _selectionModel.GetCount() > 1u)
     {
         const auto selection = _selectionModel.GetOrderedSelection();
@@ -2974,6 +2981,8 @@ void Grid::ApplyGroupLayout(std::span<const GridGroupLayoutEntry> layout) noexce
         }
         _hoveredRow.reset();
         LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+        if (lifetime.expired())
+            return;
         _hoveredColumn.reset();
         ClampScrollOffsets();
         if (! guard.IsCurrent())
@@ -3038,8 +3047,13 @@ void Grid::NotifyDataChanged()
         // W5.4: the hovered row is kept by its index, which may now show another row: the fill fading in lands. The fills fading
         // out go on with their rows' stable ids, at the rows the next paint finds them on (the whole Grid repaints). Every
         // selection look lands (the selection is reconciled with the new rows, as the Tree's looks land at a model change).
+        const std::weak_ptr<int> lifetime = GetLifetimeToken(); // a landing's request may let the application destroy the Grid
         LandHoverFills(nullptr, true);
+        if (lifetime.expired())
+            return;
         LandSelectionLooks();
+        if (lifetime.expired())
+            return;
         // W5.5: with the layout transition on, the first whole paint after the change glides the rows the last paint drew from
         // their drawn places (it asks the model nothing here). A Grid that moves nothing now (reduced motion, before its first
         // paint, no host, disabled, hidden, out of view) draws the change at once and lands a glide in flight.
@@ -3051,8 +3065,7 @@ void Grid::NotifyDataChanged()
             else
                 _rowGlide->changePending = true;
         }
-        const std::weak_ptr<int> lifetime = GetLifetimeToken();
-        IGridModel* const model           = _model;
+        IGridModel* const model = _model;
         GridModelQueryGuard guard(*this, lifetime, model);
         _animatedVisibleCells.reset();
         const bool hasGroups = model && model->GetGroupCount() > 0u;
@@ -7944,7 +7957,7 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
             const AttestedInvalidation reported(&host, declaresRepaint);
             PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
         }
-        return true;
+        return guard.IsCurrent(); // the repaint request may have let the application destroy the Grid
     });
 }
 
@@ -8509,6 +8522,8 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                     }
                     _hoveredRow.reset();
                     LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+                    if (lifetime.expired())
+                        return true;
                     _hoveredColumn.reset();
                     host.ClearTooltip();
                     if (! guard.IsCurrent())
@@ -9301,6 +9316,8 @@ bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
         const bool hadHover = _hoveredRow.has_value() || _hoveredColumn.has_value();
         _hoveredRow.reset();
         LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+        if (lifetime.expired())
+            return true;
         _hoveredColumn.reset();
         const bool tooltipChanged = host.ClearTooltip();
         if (lifetime.expired())
@@ -9434,6 +9451,8 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 
         _hoveredRow.reset();
         LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+        if (lifetime.expired())
+            return true;
         _hoveredColumn.reset();
         host.ClearTooltip();
         if (! guard.IsCurrent())
@@ -9862,8 +9881,10 @@ bool Grid::OnSelectAll(ControlHost& host)
         // once, one landing, and no row is compared.
         if (previousSelection.epoch != _selectionModel.GetEpoch())
         {
-            LandSelectionLooks();
             Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            LandSelectionLooks();
+            if (lifetime.expired())
+                return true;
         }
         const std::optional<uint64_t> previousFocus = _currentRowId;
         _currentRowId                               = allRows.back();
@@ -10686,8 +10707,10 @@ void Grid::ReconcileSelectionForVisibleRows(std::span<const GridGroupDesc> group
     IGridModel* const model           = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
     // W5.4: the rows change under the looks (a model change, a group shown or hidden): every selection look lands, and the
-    // caller repaints the whole Grid.
+    // caller repaints the whole Grid (and checks its guard: the application may destroy the Grid in the landing's request).
     LandSelectionLooks();
+    if (lifetime.expired())
+        return;
     if (! model)
     {
         _selectionModel.Clear();

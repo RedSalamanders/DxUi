@@ -352,19 +352,33 @@ struct FadingListScene final
     DxUi::ComboBox* combo = nullptr;
     uint64_t nowMs        = 1'000u;
     uint64_t step         = 0u;
+    bool dropOnRequest    = false; // the next request the application hears of destroys the box
+    bool dropped          = false;
+    DxUi::Panel* panel    = nullptr;
 
     static uint64_t Now(void* context) noexcept
     {
         auto& scene = *static_cast<FadingListScene*>(context);
         return scene.nowMs += scene.step;
     }
+    static void Request(void* context) noexcept
+    {
+        auto& scene = *static_cast<FadingListScene*>(context);
+        if (! scene.dropOnRequest)
+            return;
+        scene.dropOnRequest                       = false;
+        scene.combo                               = nullptr;
+        const std::unique_ptr<DxUi::Control> gone = scene.panel->TakeChild(0u);
+        scene.dropped                             = gone != nullptr;
+    }
     explicit FadingListScene(GraphicsFixture& gpu)
     {
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "fading list graphics");
-        Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{this, nullptr, &Now}), "fading list view");
+        Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{this, &Request, &Now}), "fading list view");
         view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
         auto root = std::make_unique<DxUi::Panel>();
+        panel     = root.get();
         combo     = root->AddChild<DxUi::ComboBox>();
         std::vector<DxUi::ComboBox::Item> items;
         for (int index = 0; index < 24; ++index)

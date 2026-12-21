@@ -124,6 +124,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.ResetModelCalls.h"
 // W5.5: a Grid's rows glide after a data change (after the accessibility build cost tests, whose client it uses).
 #include "Embedded.Tests.GridRowGlide.h"
+#include "Embedded.Tests.LandingDrops.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -2532,6 +2533,16 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "Grid rows glide WARP device");
         return GridRowGlideTests::Run(gpu, __wargv[2]);
     }
+    // The application destroys a Grid or a ComboBox inside a landing, one case by name, "grid", "combo", "all" or "list" (WARP).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-landing-drops")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "landing drops WARP device");
+        std::string name;
+        for (const wchar_t* at = __wargv[2]; *at; ++at)
+            name.push_back(static_cast<char>(*at));
+        return LandingDropTests::Run(gpu, name);
+    }
     // W5.5: a Tree's rows glide after a reorder drop, one test by name or "all" (WARP, no window).
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tree-reorder-glide")
     {
@@ -3108,6 +3119,8 @@ __declspec(noinline) static int RunFunctionalTests()
     GridDataPathTests::TestFx9AsyncRowsGate();
     GridRowGlideTests::RunAll(gpu);
     TreeReorderGlideTests::RunAll(gpu);
+    static_cast<void>(LandingDropTests::Run(gpu, "grid"));
+    static_cast<void>(LandingDropTests::Run(gpu, "combo"));
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();

@@ -302,7 +302,10 @@ void ComboBox::SettlePreview(const ControlHost* host) noexcept
     // The preview the composition left is now the text: filter and select by it.
     _committedText.reset();
     SyncEditableSelectionFromText();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RebuildPopupItems(host);
+    if (lifetime.expired())
+        return;
     EnsurePopupSelectionVisible(host);
     RequestInvalidate();
 }
@@ -422,8 +425,9 @@ void ComboBox::SetMinimumPopupItemHeight(float heightDip) noexcept
                          Affects::Paint | Affects::Hit,
                          [this]() noexcept
     {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         ResetPopupLayout();
-        if (_open)
+        if (! lifetime.expired() && _open)
         {
             _hoveredPopupIndex.reset();
             _dragPopupScrollbar = false;
@@ -494,8 +498,11 @@ void ComboBox::SetItems(std::vector<Item> items)
     {
         _popupScrollIndex = 0u;
         // New items: their widths are measured again at the next placement of the open popup.
-        _popupItemWidthCache.valid = false;
+        _popupItemWidthCache.valid        = false;
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         RebuildPopupItems();
+        if (lifetime.expired())
+            return;
         if (_editable)
         {
             SyncEditableSelectionFromText();
@@ -594,6 +601,8 @@ void ComboBox::SetText(std::wstring text)
     {
         SyncEditableSelectionFromText();
         RebuildPopupItems();
+        if (lifetime.expired())
+            return;
         EnsurePopupSelectionVisible();
     }
     if (_editable)
@@ -996,6 +1005,8 @@ void ComboBox::MoveHighlight(ControlHost& host, std::optional<size_t> before) no
     if (HighlightLandsAtOnce(host))
     {
         LandHighlights();
+        if (lifetime.expired())
+            return;
         // Under the core's rule (reduced motion, hidden, disabled, before the first paint) one landing per row the change moves,
         // as each would have started; a landing by the popup's own rule (High Contrast, rainbow mode, a blurred material, a popup
         // not yet painted) is one landing for the change, as the catalog's "lands at once by rule: one landing" asks of a row
@@ -1423,7 +1434,8 @@ bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
                 ResetEditableCaretBlink(host);
             }
             ClosePopup();
-            Invalidate(host);
+            if (! lifetime.expired())
+                Invalidate(host);
             return true;
         }
 
@@ -1459,6 +1471,8 @@ bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
         else
         {
             ClosePopup();
+            if (lifetime.expired())
+                return true;
         }
     }
     else
@@ -1538,8 +1552,10 @@ bool ComboBox::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifi
         UpdatePopupLayout(&host);
         DragPopupScrollbarThumb(point);
         _hoveredPopupIndex.reset();
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         LandHighlights(); // a drag scrolls the list: the whole view repaints, nothing fades
-        Invalidate(host);
+        if (! lifetime.expired())
+            Invalidate(host);
         return true;
     }
 
@@ -1717,7 +1733,10 @@ bool ComboBox::OnMouseLeave(ControlHost& host)
         const std::optional<size_t> highlightedPopupIndexBefore = GetHighlightedPopupIndex();
         _hoveredPopupIndex.reset();
         // W5.4: the highlight fades back to the keyboard's row; the two rows repaint alone.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         MoveHighlight(host, highlightedPopupIndexBefore);
+        if (lifetime.expired())
+            return true;
     }
     return _open;
 }
@@ -1733,7 +1752,8 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     if (virtualKey == VK_ESCAPE && _open)
     {
         ClosePopup();
-        Invalidate(host);
+        if (! lifetime.expired())
+            Invalidate(host);
         return true;
     }
 
@@ -2000,6 +2020,8 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         if (_open)
         {
             ClosePopup();
+            if (lifetime.expired())
+                return true;
         }
         else
         {
@@ -2028,7 +2050,8 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     if (ModifiersContainAlt(modifiers) && virtualKey == VK_UP && _open)
     {
         ClosePopup();
-        Invalidate(host);
+        if (! lifetime.expired())
+            Invalidate(host);
         return true;
     }
 
@@ -2327,8 +2350,12 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
     InvalidateSingleLineLayoutCache();
     SyncEditableSelectionFromText();
     RebuildPopupItems(&host);
+    if (lifetime.expired())
+        return true;
     EnsurePopupSelectionVisible(&host);
     MaybeAutoOpenPopup(host);
+    if (lifetime.expired())
+        return true;
     if (! NotifyTextChanged())
     {
         return true;
@@ -2660,6 +2687,8 @@ bool ComboBox::ImportTextInputText(ControlHost& host, std::shared_ptr<const std:
     {
         SyncEditableSelectionFromText();
         RebuildPopupItems(&host);
+        if (lifetime.expired())
+            return false;
         EnsurePopupSelectionVisible(&host);
     }
     ResetEditableCaretBlink(host);
@@ -2752,7 +2781,10 @@ void ComboBox::RefreshEditableTextAfterMutation(ControlHost& host)
 {
     InvalidateSingleLineLayoutCache();
     SyncEditableSelectionFromText();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RebuildPopupItems(&host);
+    if (lifetime.expired())
+        return;
     EnsurePopupSelectionVisible(&host);
     if (! NotifyTextChanged())
     {
@@ -2887,8 +2919,10 @@ bool ComboBox::DismissOverlayOnPointerDown(ControlHost& host, D2D1_POINT_2F poin
         return false;
     }
 
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ClosePopup();
-    Invalidate(host);
+    if (! lifetime.expired())
+        Invalidate(host);
     return true;
 }
 
@@ -2960,8 +2994,11 @@ void ComboBox::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
     // Nothing keeps moving on a disabled box (W5.4): its hover, open and focus motion lands.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (! enabled)
         LandMotion();
+    if (lifetime.expired())
+        return;
     // A focused editable box disabled or enabled again: its caret stops blinking, or blinks again from now.
     if (ControlHost* const host = GetHost(); host && _editable && HasFocus())
         ResetEditableCaretBlink(*host);
@@ -2990,8 +3027,13 @@ void ComboBox::OnFocusChanged(ControlHost& host, bool focused)
     }
     if (! focused && _open)
     {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         ClosePopup();
+        if (lifetime.expired())
+            return;
         Invalidate(host);
+        if (lifetime.expired())
+            return;
     }
     // The field's border and focus accent move toward the new focus look (W5.4), after the caret and popup work above, in their
     // order. It moves toward the focus the box has now: a handler that focused it again already moved it there.
@@ -3000,8 +3042,9 @@ void ComboBox::OnFocusChanged(ControlHost& host, bool focused)
 
 void ComboBox::OnBoundsChanged() noexcept
 {
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ResetPopupLayout();
-    if (! _editable)
+    if (lifetime.expired() || ! _editable)
     {
         return;
     }
@@ -3066,7 +3109,10 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
         return;
     }
 
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RebuildPopupItems(&host);
+    if (lifetime.expired())
+        return;
     _open                = true;
     _popupPainted        = false; // W5.4: a highlight change before the popup's first paint lands at once
     _popupWheelRemainder = 0.0f;
@@ -3099,7 +3145,7 @@ bool ComboBox::RequestPopup(ControlHost& host)
     }
 
     OpenPopup(host);
-    return _open;
+    return ! lifetime.expired() && _open;
 }
 
 void ComboBox::ClosePopup() noexcept
@@ -3111,12 +3157,17 @@ void ComboBox::ClosePopup() noexcept
         if (ControlHost* const host = GetHost())
             PaintExtentAccess::MarkFull(*host);
     }
-    _open         = false;
-    _popupPainted = false;
+    // The landing of the highlights and the start of the open look ask the host for ticks, in which the application may destroy
+    // the box: every caller checks its lifetime.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    _open                             = false;
+    _popupPainted                     = false;
     PaintExtentAccess::ExtentChanged(*this);
     _activePopupIndex.reset();
     _hoveredPopupIndex.reset();
     ResetPopupLayout();
+    if (lifetime.expired())
+        return;
     // The field's open look moves out under spring.micro (W5.4); the popup itself goes at once.
     MoveMotion(MotionField::Open, false);
 }
@@ -3379,7 +3430,11 @@ void ComboBox::RebuildPopupItems(const ControlHost* host) noexcept
 {
     ++Detail::Work().popups.comboBoxPopupRebuilds;
     // W5.4: the rows change (new items, a new filter): a fading highlight lands (the whole popup repaints).
+    // The landing asks the host for a tick, in which the application may destroy the box: every caller checks its lifetime.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     LandHighlights();
+    if (lifetime.expired())
+        return;
     _popupItemWidthCache.filteredValid = false;                 // the maximum over the filtered items follows the new filter
     NoteHitTestChange(*this, HitRevisionSite::ComboBoxRebuild); // the filtered rows size the popup, which GetHitBounds and HitTestOverlay read
     _popupItemIndices.clear();
@@ -3474,6 +3529,8 @@ void ComboBox::CommitSelection(ControlHost& host, size_t itemIndex, bool closePo
     if (closePopup)
     {
         ClosePopup();
+        if (lifetime.expired())
+            return;
     }
     // Snapshot the state the rest of this method needs before notifying: the
     // selection-changed callback may re-enter and mutate this control (e.g.
