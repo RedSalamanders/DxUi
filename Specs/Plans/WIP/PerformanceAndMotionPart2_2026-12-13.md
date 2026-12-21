@@ -57,6 +57,10 @@ The developer's decisions, in the developer's words where they have a name; each
 - **"Yes, theme field"**, **"Yes, land at once"** and **"Yes, all land"** (21 December 2026): an application
   selects `Reduce` through a field of `ThemePalette`; under `Reduce` a movement with no picture to fade from lands
   at once; in High Contrast every colour fade lands at once (`W5.14`, and every control's fades).
+- **"Yes, keep it"** (21 December 2026): the `Grid` keeps its opt-in rows glide, off by default, which asks the
+  model for the rows in view at each of its frames (`W5.5`).
+- **"Yes, verify and fix"** (21 December 2026): the findings of an audit of this branch are verified against the
+  code, and those that hold are corrected in part 2, each with its test (section A, "An audit of this branch").
 - **Default presentation mode**: still the developer's to decide (`A5` of part 1; `W5.9`–`W5.11`).
 
 ## Order of work
@@ -1383,10 +1387,13 @@ source file do not run at the same time.
           - [ ] The same shape in part 1's code, on `main` too: the panels' `LandLayoutGlide` asks for its
             frame and then writes the glide and may release it (`src/Controls/DxUi.PanelLayoutGlide.cpp`
             near line 514), and its callers go on. Not assigned yet; after the two workers.
-        - [ ] To put to the developer: the setter itself; the model asked for every row in view at each
-          glide frame (the same kind of cost as the hover fade's, accepted on 20 December 2026); a
-          `Grid` that fills more than half of its window repaints the whole view at each glide frame
-          (the host repaints whole above half the view, `src/Controls/DxUi.cpp` near line 3585).
+        - [x] Decided by the developer on 21 December 2026 ("Yes, keep it"): the `Grid` keeps its opt-in
+          rows glide. The setter stays, off by default; with it on, the model is asked for every row in
+          view at each glide frame (the same kind of cost as the hover fade's, accepted on 20 December
+          2026), and a `Grid` that fills more than half of its window repaints the whole view at each
+          glide frame (the host repaints whole above half the view, `src/Controls/DxUi.cpp` near line
+          3585). The specification had the first cost only and the controls guide neither: both state the
+          two since the same day, and the changelog fragment no longer says "the body only".
     - [x] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
       (two commits), on this branch the same day: one animated scalar under `spring.spatial`
       per tab, held only during a drag and its glide; the value is the tab's drawn leading edge and its target
