@@ -2156,6 +2156,10 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
                 return;
             }
             _outgoingPage.reset();
+            if (ownerLifetime.expired())
+            {
+                return;
+            }
             expectedOutgoing = nullptr;
             expectedOutgoingLifetime.reset();
         }
@@ -2176,8 +2180,8 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         {
             return;
         }
-        _currentPage = std::move(page);
-        if (! FinishTransition())
+        _currentPage = std::move(page); // destroys the page it replaces
+        if (ownerLifetime.expired() || ! FinishTransition())
         {
             return;
         }
@@ -3593,6 +3597,8 @@ void ControlHost::PublishPreparedContent() noexcept
     NotifyTextInputLayoutChanged(_nativeTextInputControl);
 }
 
+// A page's destructor is application code, as its detach is: after one has run, `this` is read only once the lifetime token said
+// that the PageHost still exists. So both pages are destroyed before the answer is read, which says exactly that to the callers.
 bool PageHost::FinishTransition() noexcept
 {
     const bool wasActive = HasActiveTransition();
@@ -3627,6 +3633,8 @@ bool PageHost::FinishTransition() noexcept
     {
         retired->PropagateHost(nullptr);
     }
+    retired.reset();
+    outgoing.reset();
     return ! ownerLifetime.expired();
 }
 

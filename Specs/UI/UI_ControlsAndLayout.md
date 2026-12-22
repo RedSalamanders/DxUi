@@ -803,8 +803,10 @@ the flight ends where the target is drawn at rest.
   `PageHost` no longer walks it, but a control in it that asked the host for frames (a spinner, a caret, its own
   transition) is still ticked through the host's frame schedule until the page is detached at landing, and what it
   changes is not shown; no existing call stops a subtree's requests without detaching it. The page
-  object is kept, and detached and destroyed once, at the end as before. The snapshots are released when the transition
-  ends, when the `PageHost` leaves its host and when the device they were made on is lost or replaced.
+  object is kept, and detached and destroyed once, at the end as before. Its detach and its destructor are application
+  code, which may destroy the `PageHost`: nothing of the `PageHost` is read after either unless it still exists. The
+  snapshots are released when the transition ends, when the `PageHost` leaves its host and when the device they were
+  made on is lost or replaced.
 - **The first frame equals the live one.** At progress 0 the picture drawn from the snapshots equals, on WARP, the live
   paint it replaces within 1 level per channel on every pixel, and the pixels that differ at all are partially covered
   ones (antialiased shape edges and glyph edges); a fully covered pixel is identical. The tolerance comes from the

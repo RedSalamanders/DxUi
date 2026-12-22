@@ -990,6 +990,78 @@ inline void TestEarlyLandingRunsApplicationCode(GraphicsFixture& gpu, LandingAct
     std::cout << "PASS W5.14 application code inside the early landing (" << static_cast<int>(what) << (atDestruction ? ", destructor" : ", detach") << ")\n";
 }
 
+enum class LeavingPage : uint8_t
+{
+    ReplacedAtOnce, // the page shown, changed under Remove
+    LandedAtOnce,   // the page leaving a slide, at a change under Remove
+    LandedByATick,  // the page leaving a slide, at the tick that ends it
+    Retired,        // the page a retarget kept for its composite, at the tick after that paint
+    Hidden,         // the page leaving a slide, its PageHost hidden
+};
+
+// A page whose destructor destroys the PageHost it leaves: after it, nothing of the PageHost is read (proven under the address
+// sanitizer).
+inline void TestLeavingPageDestroysThePageHost(GraphicsFixture& gpu, LeavingPage how)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    if (how == LeavingPage::Retired)
+        DxUi::Detail::SetPageSnapshotBudgetForTest(1000u); // the leaving page is painted live
+    const auto budget      = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    auto first             = std::make_unique<ActingPage>();
+    first->atDestruction   = true;
+    ActingPage* const acts = first.get();
+    first->AddChild<DxUi::Button>(L"First")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    view.pages->SetPage(std::move(first));
+    static_cast<void>(MsToLanding(view));
+    Check(! view.pages->HasActiveTransition(), "leaving page: the first page is at rest");
+
+    const std::weak_ptr<int> hostLifetime  = DxUi::GetControlLifetimeToken(*view.pages);
+    const std::weak_ptr<int> firstLifetime = DxUi::GetControlLifetimeToken(*acts);
+    size_t runs                            = 0u;
+    acts->action                           = [&]
+    {
+        ++runs;
+        for (size_t index = 0u; index < view.root->GetChildren().size(); ++index)
+            if (view.root->GetChildren()[index].get() == view.pages)
+            {
+                static_cast<void>(view.root->TakeChild(index));
+                break;
+            }
+    };
+    if (how != LeavingPage::ReplacedAtOnce)
+    {
+        view.Change(1u, false);
+        view.Advance(16u);
+        view.Advance(32u);
+        Check(view.pages->HasActiveTransition() && view.State().incomingOffsetXDip != 0.0f && runs == 0u, "leaving page: a painted slide is in flight");
+    }
+    switch (how)
+    {
+        case LeavingPage::ReplacedAtOnce:
+        case LeavingPage::LandedAtOnce:
+            SetMotionTheme(view, true, DxUi::MotionMode::Remove);
+            view.Change(2u, false);
+            break;
+        case LeavingPage::LandedByATick:
+            for (size_t frame = 0u; frame < 100u && ! hostLifetime.expired(); ++frame)
+                view.Advance(16u);
+            break;
+        case LeavingPage::Retired:
+            view.Change(2u, false);
+            view.Frame();
+            Check(runs == 0u && ! firstLifetime.expired(), "leaving page: the retarget keeps the page for its composite");
+            view.Advance(16u);
+            break;
+        case LeavingPage::Hidden: view.pages->SetVisible(false); break;
+    }
+    Check(runs == 1u && firstLifetime.expired() && hostLifetime.expired(), "leaving page: its destructor ran once and the PageHost is gone");
+    view.pages = nullptr;
+    view.Advance(16u);
+    view.Advance(16u);
+    Check(! AsksForATick(view) && view.view.GetStatistics().pageSnapshotBytes == 0u, "leaving page: no tick is asked and no picture is held");
+    std::cout << "PASS W5.6 a page whose destructor destroys its PageHost (" << static_cast<int>(how) << ")\n";
+}
+
 // High Contrast under Reduce: the same cross-fade in place.
 inline void TestReduceCrossFadesInHighContrast(GraphicsFixture& gpu)
 {
@@ -2114,6 +2186,12 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestThemeFormTurnsUnderAPageChange", [&] { TestThemeFormTurnsUnderAPageChange(gpu); });
     run("TestPageChangeAfterATurnToReduce", [&] { TestPageChangeAfterATurnToReduce(gpu); });
     run("TestEarlyLandingDestroysAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::DestroyPageHost, false); });
+    run("TestEarlyLandingDestroysAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::DestroyPageHost, true); });
+    run("TestLeavingPageReplacedAtOnce", [&] { TestLeavingPageDestroysThePageHost(gpu, LeavingPage::ReplacedAtOnce); });
+    run("TestLeavingPageLandedAtOnce", [&] { TestLeavingPageDestroysThePageHost(gpu, LeavingPage::LandedAtOnce); });
+    run("TestLeavingPageLandedByATick", [&] { TestLeavingPageDestroysThePageHost(gpu, LeavingPage::LandedByATick); });
+    run("TestLeavingPageRetired", [&] { TestLeavingPageDestroysThePageHost(gpu, LeavingPage::Retired); });
+    run("TestLeavingPageHidden", [&] { TestLeavingPageDestroysThePageHost(gpu, LeavingPage::Hidden); });
     run("TestEarlyLandingRemovesAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, false); });
     run("TestEarlyLandingRemovesAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, true); });
     run("TestEarlyLandingChangesPageAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, false); });

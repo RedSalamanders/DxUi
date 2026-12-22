@@ -1297,6 +1297,7 @@ bool PageHost::ReleaseRetiredPage() noexcept
     {
         retired->_parent = nullptr; // the page outlives a PageHost its leaving destroys
         retired->PropagateHost(nullptr);
+        retired.reset(); // its destructor is application code: before the answer is read
     }
     return ! ownerLifetime.expired();
 }
