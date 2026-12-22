@@ -74,12 +74,17 @@ The developer's decisions, in the developer's words where they have a name; each
   [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md), which holds each finding's status.
   Done on 22 December 2026: the corrections are on this branch and proven on the merged tip (that file's last
   section). Left there, each with its reason: the prepared rows (the developer's decision), the `Expander`'s stale
-  visibility, the `ComboBox` accent's width at tiny sizes, and the audits' simplifications (none started). The
-  measurement files left the branch on 22 December 2026 (the developer's decision). The plan goes on from there.
+  visibility and the `ComboBox` accent's width at tiny sizes. The measurement files left the branch on 22 December
+  2026, and the audits' simplifications went to a high-priority plan of their own the same day (the developer's
+  decisions). The plan goes on from there.
 - **"Yes, remove them"** and **"Yes, keep them out"** (22 December 2026): the measurement files of this plan left the
   branch and its history, and a receipt made later stays out of git too (see "Measurements" above).
 - **"Yes, split B"** (22 December 2026): the compositor section moved to its own plan; this plan closes on its sections
   A and C.
+- **"yes later BUT this must not be forgotten"** (22 December 2026): the audits' seven simplifications wait for this
+  branch to merge and are logged as the HIGH PRIORITY plan [audit simplifications](AuditSimplifications_2026-12-22.md),
+  the next to run. That plan is committed on this branch, so that it merges with the code. The developer's words on the
+  close: "archive with all this code when it will be merge" (see "Checks owed across items").
 
 ## Order of work
 
@@ -2717,6 +2722,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
   picture only once it has been painted (`PaintExtentAccess::CaptureRemovedChild` in
   `src/Controls/DxUi.PanelLayoutGlide.cpp`). A worker proves the cause first, with a probe, and corrects the test only
   if that is the cause. Until it passes, the tests after it in `Rendering` are unproven under the sanitizer.
+- [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
+  developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
+  move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
+  stays (the audit simplifications plan, the compositor plan, the remaining work ledger). The audit simplifications
+  plan stays under WIP and merges with this code, as the next to run.
 
 ### An audit of this branch (21 December 2026)
 
@@ -2806,10 +2816,12 @@ the corrections.
     4; the `ComboBox`'s accent is inverted in height (its width is the open small-bounds point above).
   - [x] Does not hold: the snapshot's byte count (a wrapped count cannot pass the size check) and the menu
     slider's thumb at its first move (a dead branch: the thumb is always set first).
-- [ ] The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows
-  glide for the `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the
-  Windows includes of the public headers): to assess after the faults; none started. The shared rows glide is
-  the "not factored" point already open under `W5.5`.
+- The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows glide for the
+  `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the Windows includes of the
+  public headers) are not part of this plan: none is started. The developer decided on 22 December 2026 that they wait
+  and must not be forgotten: they are, with the three on `main`, the HIGH PRIORITY plan
+  [audit simplifications](AuditSimplifications_2026-12-22.md), the next to run after this branch merges. The shared
+  rows glide is the "not factored" point under `W5.5`, which goes with it.
 - [x] The proof of the corrections on the merged tip (22 December 2026, no worker building). Round a on `b8b32e3aa`:
   `Foundation`, `Grid`, `Accessibility`, `Animation`, `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`,
   `ComboBox`, `TextField` and `EditorControls` pass in Debug and in Release; `Control`, `NewControls`, `WindowHost`,

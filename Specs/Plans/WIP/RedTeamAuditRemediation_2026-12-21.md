@@ -271,6 +271,8 @@ Non-normative execution record. Two red-team audits of 21 December 2026 are merg
 
 ## Simplifications and structural improvements
 
+Moved on 22 December 2026 to a plan of their own, [audit simplifications](AuditSimplifications_2026-12-22.md), HIGH PRIORITY and the next to run after the part 2 pull request merges, on the developer's decision: "yes later BUT this must not be forgotten and log as a high prio next spec in spec folder and of course archive with all this code when it will be merge". The text below is kept as the audits and the verifiers wrote it; that plan is where the work is tracked.
+
 None is started. The three on `main` were read by the verifiers (21 December 2026): all three are refactorings, none a fault in disguise. Comparing a `PaperHeading` by value (1) must not guard the resets of `DX-MAIN-03` (see its verification); if wanted later, `TrySetAppearance` reuses the previous pointer when the values are equal. Splitting the page flow out of its header (2) is not needed for testing (a test can include the header today) and edits the functions `DX-MAIN-01` and `DX-MAIN-04` correct: after them, in a commit of its own, if still wanted. The gap clamping of `ForFlow` (3): recommended not to do. The four on the part 2 branch are assessed after the faults.
 
 ### On `main`
