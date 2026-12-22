@@ -208,7 +208,7 @@ bool PaintExtentAccess::LayoutGlideShows(const Panel& panel, const Control& chil
 const PaintExtentAccess::LayoutGlide* PaintExtentAccess::PaintedLayoutGlide(const ControlHost& host, const Panel& panel) noexcept
 {
     const LayoutGlide* const glide = panel._sideState ? panel._sideState->layoutGlide.get() : nullptr;
-    if (! glide || glide->recorder.IsAtRest() || ! GlidePolicy(host).ShouldAnimate())
+    if (! glide || glide->recorder.IsAtRest() || ! GlidePolicy(host).Allows(MotionClass::Spatial))
         return nullptr;
     return glide;
 }
@@ -245,7 +245,7 @@ void PaintExtentAccess::CaptureRemovedChild(Panel& panel, const Control& child) 
     // Only a child the last pass showed, of a panel laid out and painted with the glide on, while motion is allowed: otherwise
     // it disappears at once, as before.
     if (! glide || ! host || ! glide->laidOut || ! glide->painted || ! panel._visible || ! LayoutGlideShows(panel, child) ||
-        ! GlidePolicy(*host).ShouldAnimate())
+        ! GlidePolicy(*host).Allows(MotionClass::Spatial))
         return;
     const LayoutGlide::Entry* const entry = glide->Find(child);
     ID2D1DeviceContext* const dc          = host->GetDeviceContext();
@@ -396,7 +396,7 @@ bool PaintExtentAccess::BeginLayoutGlide(Panel& panel, bool enabled) noexcept
     const bool sameSize       = glide.laidOut && bounds.right - bounds.left == glide.bounds.right - glide.bounds.left &&
                                 bounds.bottom - bounds.top == glide.bounds.bottom - glide.bounds.top;
     glide.animate = sameSize && glide.pixelScale == PixelScale(*host) && glide.rightToLeft == panel.IsRightToLeft() && glide.density == panel.GetDensity() &&
-                    GlidePolicy(*host).ShouldAnimate();
+                    GlidePolicy(*host).Allows(MotionClass::Spatial);
     if (! glide.animate)
     {
         glide.recorder.Land(); // a change that does not glide leaves nothing moving at a stale place

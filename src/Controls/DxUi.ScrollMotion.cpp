@@ -334,7 +334,8 @@ void ScrollAxisMotion::Stop(uint64_t nowUs) noexcept
 
 void ScrollAxisMotion::StartSpring(double anchor, double from, double velocity, double target, uint64_t nowUs, const MotionPolicy& policy, Phase phase) noexcept
 {
-    if (! policy.ShouldAnimate() || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target) || (from == target && velocity == 0.0))
+    if (! policy.Allows(MotionClass::Spatial) || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target) ||
+        (from == target && velocity == 0.0))
     {
         Land(target);
         return;
@@ -391,7 +392,7 @@ bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs,
     const double next = Clamp(base + distanceDip);
     if (next == base)
         return false; // at the edge: the wheel stops there and an enclosing scroller may take it
-    if (! policy.ShouldAnimate())
+    if (! policy.Allows(MotionClass::Spatial))
     {
         Land(next);
         return true;
@@ -505,7 +506,7 @@ void ScrollAxisMotion::EndPan(uint64_t releaseUs, uint64_t nowUs, const MotionPo
         return;
     }
     const double velocity = (std::clamp)(_releaseVelocity, -kScrollFlingMaximumVelocity, kScrollFlingMaximumVelocity);
-    if (! fling || ! policy.ShouldAnimate() || std::fabs(velocity) < kScrollFlingMinimumVelocity)
+    if (! fling || ! policy.Allows(MotionClass::Spatial) || std::fabs(velocity) < kScrollFlingMinimumVelocity)
     {
         Land(value);
         return;
@@ -543,7 +544,7 @@ bool ScrollAxisMotion::Advance(uint64_t nowUs, const MotionPolicy& policy) noexc
 {
     if (! IsMoving())
         return false;
-    if (nowUs < _startUs || ! policy.ShouldAnimate())
+    if (nowUs < _startUs || ! policy.Allows(MotionClass::Spatial))
     {
         // A clock that went back (the control moved to another host), or reduced motion turned on: it lands now. The wheel
         // lands on its target, a fling stops where it was last drawn (on a clock that went back its value there would be its

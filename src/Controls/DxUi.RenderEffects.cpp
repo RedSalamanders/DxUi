@@ -96,10 +96,16 @@ void RenderEffectsAccess::NoteShownExtent(Control& control, Control::RenderEffec
 // One render-effect assignment (UI_ControlsAndLayout.md, "Render effects"). An equal target is Detail::AssignAnimated's no-op
 // (no invalidation; a motion in flight keeps its velocity). Otherwise the pixels the subtree shows now (its extent under the
 // effects of the frame on screen) join the region first, then the value moves: at once (PropertyMotion::Immediate, or no
-// host) with `affects` routed once, or through AssignAnimated under the token, whose routing adds the new extent.
+// host) with `affects` routed once, or through AssignAnimated under the token, whose routing adds the new extent. `moved` is
+// the class of the effect (MotionClass::Fade for the opacity, Spatial for the transform and the clip).
 template <typename Field, typename Target>
-void RenderEffectsAccess::Assign(
-    Control& control, Control::RenderEffects& effects, Field& field, const Target& target, PropertyMotion motion, Control::Affects affects) noexcept
+void RenderEffectsAccess::Assign(Control& control,
+                                 Control::RenderEffects& effects,
+                                 Field& field,
+                                 const Target& target,
+                                 PropertyMotion motion,
+                                 MotionClass moved,
+                                 Control::Affects affects) noexcept
 {
     if (AssignEquality::Same(field.Target(), target))
     {
@@ -119,8 +125,10 @@ void RenderEffectsAccess::Assign(
     }
     else
     {
-        // A motion named by the application moves also on a control not painted yet (W5.4 review L3 is for state changes).
-        static_cast<void>(Detail::AssignAnimated(control, field, target, TokenOf(motion), affects, Detail::BeforeFirstPaint::Moves));
+        // A motion named by the application moves also on a control not painted yet (W5.4 review L3 is for state changes). Judged
+        // by what it moves, whatever token the application named: an opacity fades, a transform or a clip moves geometry.
+        const MotionPolicy judged = Detail::PolicyOfClass(Detail::HostMotionPolicy(*host), moved);
+        static_cast<void>(Detail::AssignAnimated(control, field, target, TokenOf(motion), affects, Detail::BeforeFirstPaint::Moves, &judged));
     }
     if (hoverMarked && ! alive.expired() && control._host == host)
         host->AskEffectHoverWake();
@@ -135,7 +143,7 @@ void Control::SetRenderTransform(const D2D1_MATRIX_3X2_F& transform, PropertyMot
     if (! RenderEffectsAccess::Has(*this) && target == MatrixValues(D2D1::Matrix3x2F::Identity()))
         return;
     RenderEffects& effects = RenderEffectsAccess::Ensure(*this);
-    RenderEffectsAccess::Assign(*this, effects, effects.transform, target, motion, Affects::Paint | Affects::Hit);
+    RenderEffectsAccess::Assign(*this, effects, effects.transform, target, motion, MotionClass::Spatial, Affects::Paint | Affects::Hit);
 }
 
 D2D1_MATRIX_3X2_F Control::GetRenderTransform() const noexcept
@@ -156,7 +164,7 @@ void Control::SetOpacity(float opacity, PropertyMotion motion) noexcept
         return;
     RenderEffects& effects = RenderEffectsAccess::Ensure(*this);
     // Opacity changes pixels only: hit testing ignores it, and no geometry moves.
-    RenderEffectsAccess::Assign(*this, effects, effects.opacity, opacity, motion, Affects::Paint);
+    RenderEffectsAccess::Assign(*this, effects, effects.opacity, opacity, motion, MotionClass::Fade, Affects::Paint);
 }
 
 float Control::GetOpacity() const noexcept
@@ -190,7 +198,7 @@ void Control::ApplyClip(const D2D1_ROUNDED_RECT& clip, PropertyMotion motion) no
             host->AskEffectHoverWake();
         return;
     }
-    RenderEffectsAccess::Assign(*this, effects, effects.clip, target, motion, Affects::Paint | Affects::Hit);
+    RenderEffectsAccess::Assign(*this, effects, effects.clip, target, motion, MotionClass::Spatial, Affects::Paint | Affects::Hit);
 }
 
 void Control::ClearClip() noexcept
@@ -380,13 +388,11 @@ bool RenderEffectsAccess::Tick(Control& control, ControlHost& host, uint64_t now
     const bool geometry = ! effects.transform.IsAtRest() || (effects.hasClip && ! effects.clip.IsAtRest());
     if (geometry)
         static_cast<void>(host.MarkEffectHoverDue()); // read after the due ticks of this wake (RunScheduledTicks); no wake asked
-    const bool moving = Detail::AdvanceAnimatedRouting(control,
-                                                       host,
-                                                       nowTickMs,
-                                                       geometry ? Control::Affects::Paint | Control::Affects::Hit : Control::Affects::Paint,
-                                                       effects.transform,
-                                                       effects.opacity,
-                                                       effects.clip);
+    Detail::MovedAs transform(effects.transform, MotionClass::Spatial);
+    Detail::MovedAs opacity(effects.opacity, MotionClass::Fade);
+    Detail::MovedAs clip(effects.clip, MotionClass::Spatial);
+    const bool moving = Detail::AdvanceAnimatedRouting(
+        control, host, nowTickMs, geometry ? Control::Affects::Paint | Control::Affects::Hit : Control::Affects::Paint, transform, opacity, clip);
     return moving || again;
 }
 } // namespace DxUi

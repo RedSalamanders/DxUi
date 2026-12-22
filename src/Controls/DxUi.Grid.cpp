@@ -2311,7 +2311,7 @@ bool Grid::AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept
     if (Detail::LayoutGlideFrozenProgress() >= 0.0f)
         return false;
     const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
-    const bool lands     = Detail::MotionLandsAtOnce(&host, *this) || ! MotionScheduleAccess::IsSeen(host, *this) ||
+    const bool lands     = Detail::MotionLandsAtOnce(&host, *this, MotionClass::Spatial) || ! MotionScheduleAccess::IsSeen(host, *this) ||
                            ! glide.glideKey.SamePlaces(RowGlide::MakeKey(*this, host), false) || glide.progress.StartsAfter(nowUs);
     if (lands)
         glide.progress.Land();
@@ -2700,7 +2700,7 @@ void Grid::SetSortSpec(const GridSortSpec& sortSpec) noexcept
             Detail::ReleaseMotionAtNextTick(*this, _motion);
             return;
         }
-        const bool land = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+        const bool land = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade);
         if (land && ! _motion)
         {
             Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
@@ -3060,7 +3060,7 @@ void Grid::NotifyDataChanged()
         if (_rowGlide)
         {
             const ControlHost* const host = GetHost();
-            if (Detail::StateChangeLandsAtOnce(host, *this) || ! MotionScheduleAccess::IsSeen(*host, *this))
+            if (Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial) || ! MotionScheduleAccess::IsSeen(*host, *this))
                 LandRowGlide(false);
             else
                 _rowGlide->changePending = true;
@@ -5801,7 +5801,7 @@ void Grid::Paint(ControlHost& host) const
         }
         // W5.4: the spinners and marquees move with the loop (curve.loop) while motion is allowed (not reduced, the Grid
         // enabled); otherwise they show their still picture.
-        const bool loopsMove                         = ! Detail::MotionLandsAtOnce(&host, *this);
+        const bool loopsMove                         = ! Detail::MotionLandsAtOnce(&host, *this, MotionClass::Loop);
         const float loopPhase                        = GetShownLoopPhase(host);
         const float sortGlyphProgress                = GetShownSortGlyphProgress(host); // W5.4: its own wake, no frame request
         bool needsAnimation                          = false;
@@ -6063,7 +6063,8 @@ void Grid::Paint(ControlHost& host) const
                 if (wholePaint && rowGlide->changePending)
                 {
                     rowGlide->changePending = false;
-                    rowGlideStarts = rowGlide->drawnValid && rowGlide->drawnKey.SamePlaces(key, true) && ! Detail::StateChangeLandsAtOnce(&host, *this);
+                    rowGlideStarts          = rowGlide->drawnValid && rowGlide->drawnKey.SamePlaces(key, true) &&
+                                              ! Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Spatial);
                     // A glide in flight goes on from where its rows are drawn: the record's rest tops plus its offsets now (the
                     // frame before drew them so, region frames included), read before it lands.
                     if (rowGlideStarts && rowGlide->IsGliding())
@@ -7175,7 +7176,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     // the Grid enabled, on its host); the cells in view come from the last whole paint, or from the model when unknown.
     bool loopShown    = false;
     bool marqueeShown = false;
-    if (! Detail::MotionLandsAtOnce(GetHost(), *this))
+    if (! Detail::MotionLandsAtOnce(GetHost(), *this, MotionClass::Loop))
     {
         const bool known                = _animatedVisibleCells.has_value();
         const bool animatedVisibleCells = known ? *_animatedVisibleCells : HasAnimatedVisibleCells();
@@ -7479,7 +7480,7 @@ void Grid::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
         return;
     _verticalScrollbarHotRest   = {vertical.track, vertical.thumb};
     _horizontalScrollbarHotRest = {horizontal.track, horizontal.thumb};
-    const bool land             = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land             = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade);
     if (land && ! _motion)
     {
         NoteScrollbarHotLandings(*this, verticalFrom, vertical);
@@ -7969,7 +7970,7 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
 bool Grid::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();
-    return Detail::StateChangeLandsAtOnce(&host, *this) || (theme.rainbowMode && ! theme.highContrast) ||
+    return Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade) || (theme.rainbowMode && ! theme.highContrast) ||
            ControlModelQueryAccess::IsResettingInteractionState(host);
 }
 
@@ -8106,7 +8107,7 @@ uint64_t Grid::UnseenMotionSettleMs() const noexcept
 bool Grid::SelectionLooksLandAtOnce() const noexcept
 {
     const ControlHost* const host = GetHost();
-    return ! host || Detail::StateChangeLandsAtOnce(host, *this) || SelectionLooksLand(host->GetTheme()) ||
+    return ! host || Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || SelectionLooksLand(host->GetTheme()) ||
            ControlModelQueryAccess::IsResettingInteractionState(*host);
 }
 
@@ -9355,7 +9356,7 @@ int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
                                  nowUs,
                                  policy,
                                  lifted && state == Detail::ScrollPan::State::Panning,
-                                 policy.ShouldAnimate());
+                                 policy.Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, nowUs);
     return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
 }

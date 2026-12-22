@@ -2026,7 +2026,7 @@ void TextField::MoveMotion(MotionField field, bool on) noexcept
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
     // Focus lands in High Contrast, where its border and accent bar do not fade (Paint draws them at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {

@@ -1804,7 +1804,7 @@ void SyncMenuRowHighlight(MenuPopup& popup) noexcept
     Control* const content              = popup.content;
     ControlHost* const host             = content ? AssignAccess::Host(*content) : nullptr;
     constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
-    const bool coreLands                = ! content || Detail::StateChangeLandsAtOnce(host, *content);
+    const bool coreLands                = ! content || Detail::StateChangeLandsAtOnce(host, *content, MotionClass::Fade);
     if (coreLands || scrolled || MenuHighlightLandsByRule(MenuPopupTheme(popup, *host)))
     {
         // Every highlight shows its row's state at once. Under the core's rule one landing per row the change moves, as each would

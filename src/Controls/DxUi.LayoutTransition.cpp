@@ -114,7 +114,7 @@ void LayoutTransitionRecorder::NoteSettle(const MotionValue& motion) noexcept
 void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options) noexcept
 {
     _appearScaleFrom = options.appearScaleFrom;
-    if (! policy.ShouldAnimate())
+    if (! policy.Allows(MotionClass::Spatial))
     {
         _moving.clear();
         _ghosts.clear();
@@ -311,7 +311,7 @@ void LayoutTransitionRecorder::NoteBandSettle() noexcept
 
 bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
-    if (! policy.ShouldAnimate() || ! std::isfinite(change.extent) || ! std::isfinite(change.shift))
+    if (! policy.Allows(MotionClass::Spatial) || ! std::isfinite(change.extent) || ! std::isfinite(change.shift))
     {
         _bandCount    = 0u;
         _bandSettleUs = 0u;
@@ -511,7 +511,7 @@ bool LayoutTransitionRecorder::Advance(uint64_t nowUs, const MotionPolicy& polic
 {
     if (IsAtRest())
         return false;
-    if (! policy.ShouldAnimate() || nowUs >= _settleUs)
+    if (! policy.Allows(MotionClass::Spatial) || nowUs >= _settleUs)
     {
         Land();
         return false;

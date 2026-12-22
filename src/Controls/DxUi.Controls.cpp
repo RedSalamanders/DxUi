@@ -4017,7 +4017,8 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
     // and tint do not fade (ResolveFocusAnimationProgress).
     // (the shared rule, Detail::StateChangeLandsAtOnce).
-    const bool land    = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land    = Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(kButtonMotionTokens[index])) ||
+                         (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest        = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     const float target = on ? 1.0f : 0.0f;
     if (! _motion)
@@ -6212,7 +6213,7 @@ struct ProgressTrack
 
 [[nodiscard]] float ResolveIndeterminatePhase(const MotionPolicy& policy, float animationPhase) noexcept
 {
-    return policy.ShouldAnimate() ? animationPhase : kReducedMotionIndeterminatePhase;
+    return policy.Allows(MotionClass::Loop) ? animationPhase : kReducedMotionIndeterminatePhase;
 }
 
 [[nodiscard]] D2D1_RECT_F ComputeIndeterminateSegmentRect(const D2D1_RECT_F& track, float phase) noexcept
@@ -6288,7 +6289,8 @@ bool ProgressBar::ShouldSweep() const noexcept
 {
     // An empty bar has nothing to sweep: it asks for no frames until it has bounds again.
     const D2D1_RECT_F bounds = GetBounds();
-    return _indeterminate && ! _animationPaused && ! Detail::MotionLandsAtOnce(GetHost(), *this) && bounds.right > bounds.left && bounds.bottom > bounds.top;
+    return _indeterminate && ! _animationPaused && ! Detail::MotionLandsAtOnce(GetHost(), *this, MotionClass::Loop) && bounds.right > bounds.left &&
+           bounds.bottom > bounds.top;
 }
 
 void ProgressBar::SyncSweep() noexcept
@@ -6315,7 +6317,7 @@ void ProgressBar::SyncSweep() noexcept
 void ProgressBar::MoveFraction(double from) noexcept
 {
     const auto target = static_cast<float>(GetRestFraction());
-    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the bar shows its fraction already. A change that lands needs none.
@@ -6696,7 +6698,7 @@ float PageIndicator::GetShownSelectionPosition() const noexcept
 void PageIndicator::MoveSelectionPosition(float from) noexcept
 {
     const auto target = static_cast<float>(_selectedIndex);
-    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the dots show _selectedIndex already. A change that lands needs none; the first motion allocates it, the
@@ -6745,7 +6747,7 @@ void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
     if (was == focused)
         return;
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this, MotionClass::Fade) || current->GetTheme().highContrast;
     if (! _motion)
     {
         if (land)
@@ -7526,7 +7528,7 @@ double ThroughputGraph::GetDebugShownValue(bool latest) const noexcept
 void ThroughputGraph::MoveValue(bool latest, double previousTarget, bool land) noexcept
 {
     const double target = latest ? _targetLatestValue : _targetCurrentValue;
-    land                = land || Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    land                = land || Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the graph shows its targets already. A change that lands needs none.
@@ -7647,7 +7649,7 @@ ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
 void ThroughputGraph::Paint(ControlHost& host) const
 {
     const ThemePalette& palette = host.GetTheme();
-    _lastReducedMotion          = ! Detail::ThemeMotionPolicy(palette).ShouldAnimate();
+    _lastReducedMotion          = ! Detail::ThemeMotionPolicy(palette).ShouldAnimate(); // reported: whether any class of motion is reduced
     _lastHighContrast           = palette.highContrast;
     _lastBandPaintMetrics       = {};
 
@@ -8172,8 +8174,10 @@ void Slider::MoveMotion(MotionField field, float target) noexcept
 {
     // The Thumb level and the Focus ring move here; Position moves in SetValueInternal. Focus is moved before the control's focus
     // changes (OnFocusChanged), so its rest is still the focus before the change. In High Contrast the ring does not fade.
+    // The Thumb level is the thumb's size: a movement, though on spring.micro. The ring fades.
+    const MotionClass moved = field == MotionField::Focus ? MotionClass::Fade : MotionClass::Spatial;
     ControlHost* const host = GetHost();
-    const bool land         = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land         = Detail::StateChangeLandsAtOnce(host, *this, moved) || (field == MotionField::Focus && host->GetTheme().highContrast);
     const float rest        = MotionRest(field);
     const float shown       = MotionValueOf(field);
     if (field == MotionField::Thumb)
@@ -8303,7 +8307,7 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     // a retarget per move would trail the pointer for the whole drag), as SetValue does (by contract) and any change that lands
     // (no host, reduced motion, a hidden or disabled slider): a jump still in flight lands there.
     const bool travelling = _motion && ! _motion->fields[position].IsAtRest();
-    const bool lands      = ! host || Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool lands      = ! host || Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     const bool animate    = ! lands && animatePosition;
     if (animate)
         static_cast<void>(EnsureMotion()); // before the value changes: the position starts where the thumb shows
@@ -8658,9 +8662,13 @@ bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
     // Every animated field (W5.4) advances in one call, which repaints while any moved and asks for its next wake.
     if (! _motion)
         return false;
+    // The Thumb level is the thumb's size: a movement on a fade token.
     _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    auto& fields                      = _motion->fields;
+    Detail::MovedAs thumb(fields[static_cast<size_t>(MotionField::Thumb)], MotionClass::Spatial);
+    const bool more = Detail::AdvanceAnimated(
+        *this, host, nowTickMs, thumb, fields[static_cast<size_t>(MotionField::Position)], fields[static_cast<size_t>(MotionField::Focus)]);
     // Once every field has landed the block is released: _motionRest and the value hold each field's target.
     if (! lifetime.expired())
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
@@ -9264,7 +9272,8 @@ void TagPicker::Paint(ControlHost& host) const
     }
     // A pending hover that would land (reduced motion, hidden, disabled, before the first paint) is drawn at once, as before; one
     // that moves is drawn from where it was until the tick starts it.
-    const bool hoverLands = hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::StateChangeLandsAtOnce(&host, *this));
+    const bool hoverLands =
+        hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade));
     const float hoverRest = (hoverLands ? FrameHoverWanted() : _frameHovered) ? 1.0f : 0.0f;
     const float hover     = _motion && ! hoverLands ? Detail::ClampProgress(_motion->hover.Value(host)) : hoverRest;
     {
@@ -9413,8 +9422,8 @@ void TagPicker::MoveFrameHover(bool hovered) noexcept
     // As the ComboBox field's: at once with no motion without a host, before the first paint on it, hidden, disabled or under
     // reduced motion, and while the host resets its interaction state. Also with the inner box's list open: the frame's region
     // meets the open list, so each frame of a motion would repaint the whole view (measured on a 480 x 240 view).
-    const bool land =
-        Detail::StateChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host) || (_combo && _combo->IsPopupOpen());
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || ControlModelQueryAccess::IsResettingInteractionState(*host) ||
+                      (_combo && _combo->IsPopupOpen());
     if (! _motion)
     {
         if (was == hovered)
@@ -9448,7 +9457,7 @@ void TagPicker::LandFrameMotion() noexcept
     // A hover change left to a tick (the check just cleared) lands on the union as it is now: nothing stays pending. No repaint
     // here: an embedded host's request calls the application at once, which may destroy the picker. SetEnabled repaints the whole
     // picker after this, and a hidden one needs none.
-    if (const bool hovered = FrameHoverWanted(); hovered != _frameHovered && Detail::StateChangeLandsAtOnce(GetHost(), *this))
+    if (const bool hovered = FrameHoverWanted(); hovered != _frameHovered && Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade))
     {
         _frameHovered = hovered;
         if (_motion)
@@ -9491,7 +9500,7 @@ void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
     // gives it after this call: the next tick resolves it, so that move starts nothing. A change that lands is taken at once (while
     // the host resets, or the picker hidden, disabled or under reduced motion): it asks for no tick, which a hidden picker would
     // not get.
-    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::StateChangeLandsAtOnce(&host, *this))
+    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade))
     {
         MoveFrameHover(FrameHoverWanted());
         return;
@@ -9935,7 +9944,7 @@ void MenuBar::SyncHighlightMotion() noexcept
     _highlightRestIndex     = index;
     _highlightRestPressed   = pressed;
     ControlHost* const host = GetHost();
-    const bool land         = Detail::StateChangeLandsAtOnce(host, *this);
+    const bool land         = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade);
     if (land && ! _motion)
     {
         if (index == fromIndex)
@@ -10925,7 +10934,7 @@ void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
         return;
     }
     const auto target = static_cast<float>(_selectedIndex.value());
-    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the chrome shows on the selected tab already. A change that lands needs none; the first motion allocates
@@ -11272,7 +11281,7 @@ void TabControl::OnFocusChanged(ControlHost& host, bool focused)
     if (was == focused)
         return;
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this, MotionClass::Fade) || current->GetTheme().highContrast;
     if (! _motion)
     {
         if (land)
@@ -12535,7 +12544,7 @@ void TabControl::ReserveReorderGlide() noexcept
 {
     // A reorder drag's start: one allocation at most for the block and one for its fields, none in any later move or frame. No
     // glide where a state change lands at once (reduced motion, no host, a hidden, disabled or not yet painted control).
-    if (Detail::StateChangeLandsAtOnce(GetHost(), *this))
+    if (Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial))
         return;
     if (! _motion)
     {
@@ -12568,7 +12577,7 @@ namespace
 void TabControl::GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget) noexcept
 {
     ControlHost* const host = GetHost();
-    if (! _motion || _motion->glide.size() != _tabs.size() || ! host || Detail::StateChangeLandsAtOnce(host, *this))
+    if (! _motion || _motion->glide.size() != _tabs.size() || ! host || Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial))
     {
         // Reduced motion and the other cases that land at once: every tab is at its place at rest in the next frame.
         LandReorderGlide();
@@ -13955,7 +13964,7 @@ void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
     // Focus lands in High Contrast, where its border and ring do not fade (Paint draws them at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
@@ -15942,7 +15951,7 @@ bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noex
     pan.lastX          = point.x;
     pan.lastY          = point.y;
     Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, static_cast<double>(_scrollOffsetDip), static_cast<double>(GetScrollableExtent()), viewportDip);
-    feel.vertical.PanBy(-delta, details.timeUs, ScrollMotionPolicy(host).ShouldAnimate());
+    feel.vertical.PanBy(-delta, details.timeUs, ScrollMotionPolicy(host).Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, ScrollClockUs(host));
     return true;
 }
@@ -15965,7 +15974,7 @@ bool ScrollPanel::FinishScrollPan(ControlHost& host, bool lifted) noexcept
                          ScrollClockUs(host),
                          policy,
                          lifted && state == Detail::ScrollPan::State::Panning,
-                         policy.ShouldAnimate());
+                         policy.Allows(MotionClass::Spatial));
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (lifted && host.GetCapturedControl() == this)
         host.ReleaseMouseCapture();
@@ -16001,7 +16010,7 @@ void TooltipLayer::FadeDeleter::operator()(Fade* fade) const noexcept
 bool TooltipLayer::FadeAnimates() const noexcept
 {
     // A host that presents no frame (hidden, minimized, its presentation off, not attached) shows no fade: it lands.
-    return _fadeOwner && Detail::HostMotionPolicy(*_fadeOwner).ShouldAnimate() && ! HostPresentsNoFrame(*_fadeOwner);
+    return _fadeOwner && Detail::HostMotionPolicy(*_fadeOwner).Allows(MotionClass::Fade) && ! HostPresentsNoFrame(*_fadeOwner);
 }
 
 bool TooltipLayer::KeepLeavingPicture() noexcept

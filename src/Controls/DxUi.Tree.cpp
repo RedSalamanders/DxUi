@@ -2528,8 +2528,8 @@ void Tree::Paint(ControlHost& host) const
                 reorder->changePending = false;
                 reorder->marked        = false;
                 // The drop's change may have anchored the scroll offset: the rows glide from the places drawn to those on screen now.
-                reorderStarts =
-                    reorder->drawnValid && reorder->drawnKey.SamePlaces(key, false) && ! Detail::StateChangeLandsAtOnce(&host, *this) && ! animateTreeExpansion;
+                reorderStarts = reorder->drawnValid && reorder->drawnKey.SamePlaces(key, false) &&
+                                ! Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Spatial) && ! animateTreeExpansion;
                 reorder->Land();             // a glide in flight goes on from the places the record holds
                 reorder->drawnValid = false; // used: a later drop needs its own drag's paint
                 reorder->glideKey   = key;
@@ -2971,14 +2971,9 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     // W5.4: the motion block's scrollbar fields (the hot colour).
     if (_motion)
         _motion->ApplyScrollbar([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
-    // Mixed: chevrons, row glides and scroll (MotionClass::Spatial), hover fills and selection looks (MotionClass::Fade).
-    if (! Detail::HostMotionPolicy(host).ShouldAnimate())
-        return;
-    // W5.4: the chevrons' fields (spring.control), while the last paint drew one turning.
-    if (_paintedTurningChevron && _motion)
-        Detail::StateAnimatedMotion(loop, settleTickMs, _motion->chevron[0], _motion->chevron[1], _motion->chevron[2], _motion->chevron[3]);
+    const MotionPolicy policy = Detail::HostMotionPolicy(host);
     // W5.4: the hover fills (spring.micro) the last paint drew moving, outside rainbow mode (where the hover lands at once).
-    if (_motion && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
+    if (_motion && policy.Allows(MotionClass::Fade) && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
         for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
             if (_motion->hoverPainted[slot])
                 Detail::StateAnimatedMotion(loop, settleTickMs, _motion->hover[slot]);
@@ -2987,6 +2982,12 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
         for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
             if (_motion->selectionPainted[slot])
                 Detail::StateAnimatedMotion(loop, settleTickMs, _motion->selection[slot]);
+    // The rest moves geometry: the chevrons, the rows' glides and the scroll.
+    if (! policy.Allows(MotionClass::Spatial))
+        return;
+    // W5.4: the chevrons' fields (spring.control), while the last paint drew one turning.
+    if (_paintedTurningChevron && _motion)
+        Detail::StateAnimatedMotion(loop, settleTickMs, _motion->chevron[0], _motion->chevron[1], _motion->chevron[2], _motion->chevron[3]);
     // W5.5: the rows' glide after a reorder drop (spring.spatial).
     if (IsReorderGliding())
         Detail::StateAnimatedMotion(loop, settleTickMs, _reorderGlide->progress);
@@ -3809,7 +3810,7 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
             if (_reorderGlide)
             {
                 _reorderGlide->marked = _reorderGlide->drawnValid && _reorderGlide->drawnKey.SamePlaces(ReorderGlide::MakeKey(*this, host), true) &&
-                                        ! Detail::StateChangeLandsAtOnce(&host, *this);
+                                        ! Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Spatial);
                 // Not for a drop whose predecessor's change waits for its paint: the record holds the drawn places already.
                 if (_reorderGlide->marked && ! _reorderGlide->changePending)
                     _reorderGlide->AddShownOffsets(host);
@@ -3967,7 +3968,7 @@ void Tree::InvalidateHoverRows(ControlHost& host, std::optional<size_t> previous
 bool Tree::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();
-    return Detail::StateChangeLandsAtOnce(&host, *this) || (theme.rainbowMode && ! theme.highContrast) ||
+    return Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade) || (theme.rainbowMode && ! theme.highContrast) ||
            ControlModelQueryAccess::IsResettingInteractionState(host);
 }
 
@@ -4192,7 +4193,8 @@ void Tree::MoveSelectionLooks(const SelectionBefore& before) noexcept
     if (changed == 0u && ! landsAll)
         return;
     ControlHost* const host = GetHost();
-    if (landsAll || ! host || Detail::StateChangeLandsAtOnce(host, *this) || TreeSelectionLooksLand(host->GetTheme()) || changed > Motion::kSelectionSlots)
+    if (landsAll || ! host || Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || TreeSelectionLooksLand(host->GetTheme()) ||
+        changed > Motion::kSelectionSlots)
     {
         const size_t landings = landsAll ? 1u : changed;
         for (size_t row = 0u; row < landings; ++row)
@@ -4473,7 +4475,7 @@ int Tree::FinishScrollPan(ControlHost& host, bool lifted) noexcept
                                  nowUs,
                                  policy,
                                  lifted && state == Detail::ScrollPan::State::Panning,
-                                 policy.ShouldAnimate());
+                                 policy.Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, nowUs);
     return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
 }
@@ -5364,7 +5366,7 @@ void Tree::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
     if (SameScrollbarTargets(from, targets))
         return;
     _verticalScrollbarHotRest = {targets.track, targets.thumb};
-    const bool land           = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land           = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade);
     if (land && ! _motion)
     {
         NoteScrollbarHotLandings(*this, from, targets);
@@ -6056,7 +6058,7 @@ void Tree::StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExp
     // The chevron turns on its host's animation clock under spring.control (W5.4). With no host, before the Tree's first paint
     // or on a Tree disabled or hidden, it shows its state at once (one landing, no tick).
     ControlHost* const host = GetHost();
-    if (Detail::StateChangeLandsAtOnce(host, *this))
+    if (Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial))
     {
         LandExpanderTurn(itemId, true);
         return;
@@ -6555,7 +6557,7 @@ bool Tree::AdvanceReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept
     if (Detail::LayoutGlideFrozenProgress() >= 0.0f)
         return false;
     const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
-    const bool lands     = Detail::MotionLandsAtOnce(&host, *this) || ! MotionScheduleAccess::IsSeen(host, *this) ||
+    const bool lands     = Detail::MotionLandsAtOnce(&host, *this, MotionClass::Spatial) || ! MotionScheduleAccess::IsSeen(host, *this) ||
                            ! glide.glideKey.SamePlaces(ReorderGlide::MakeKey(*this, host), true) || glide.progress.StartsAfter(nowUs);
     if (lands)
         glide.progress.Land();

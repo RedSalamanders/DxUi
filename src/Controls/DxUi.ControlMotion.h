@@ -118,19 +118,21 @@ void ReleaseMotionAtNextTick(const Control& control, const std::weak_ptr<int>& l
 // The helpers of the controls that keep their own motion block outside the Button family (W5.4: ProgressBar, ThroughputGraph,
 // Slider, PageIndicator, TabControl).
 //
-// Whether `control` moves nothing now: no host, disabled, its own visibility flag off, or the host's motion policy (reduced
-// motion). A loop (the ProgressBar sweep) runs only while this is false. A control under a hidden ancestor still starts its
+// Whether `control` moves nothing of class `moved` now: no host, disabled, its own visibility flag off, or the host's motion
+// policy, which does not play that class. The caller names the class of what it is about to move (MotionClass: a color or an
+// opacity in place, a place or a size, a loop), once per class where one state change moves fields of two: the class of what
+// moves, whatever the field's token. A loop (the ProgressBar sweep) runs only while this is false. A control under a hidden ancestor still starts its
 // motion: the host holds it unseen and it shows where the host's clock puts it once shown (W3.4,
 // TestButtonDisclosureChevronAnimatesAfterAHiddenChange).
-[[nodiscard]] inline bool MotionLandsAtOnce(const ControlHost* host, const Control& control) noexcept
+[[nodiscard]] inline bool MotionLandsAtOnce(const ControlHost* host, const Control& control, MotionClass moved) noexcept
 {
-    return ! host || ! control.IsEnabled() || ! control.IsVisible() || ! HostMotionPolicy(*host).ShouldAnimate();
+    return ! host || ! control.IsEnabled() || ! control.IsVisible() || ! HostMotionPolicy(*host).Allows(moved);
 }
 // Whether a state change of `control` lands at once with no motion: MotionLandsAtOnce, or a control not yet painted on its host
 // (W5.4 review L3: a state set before the first frame shows at once, as AssignAnimated lands it).
-[[nodiscard]] inline bool StateChangeLandsAtOnce(const ControlHost* host, const Control& control) noexcept
+[[nodiscard]] inline bool StateChangeLandsAtOnce(const ControlHost* host, const Control& control, MotionClass moved) noexcept
 {
-    return MotionLandsAtOnce(host, control) || ! PaintExtentAccess::HasPainted(control);
+    return MotionLandsAtOnce(host, control, moved) || ! PaintExtentAccess::HasPainted(control);
 }
 // A changed target that landed without a motion block: a landing on the installed probe, if any (a diagnostics seam, W5.4
 // review L5: nothing without DXUI_ENABLE_DIAGNOSTICS).

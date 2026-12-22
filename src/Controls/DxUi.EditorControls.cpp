@@ -377,7 +377,7 @@ void Splitter::MoveMotion(MotionField field, bool on) noexcept
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
     // Focus lands in High Contrast, where the ring does not fade (Paint draws it at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
@@ -2148,7 +2148,7 @@ void ColorPicker::OnFocusChanged(ControlHost& host, bool focused)
     // Lands at once without a host, before the first paint on it, when hidden or disabled, under reduced motion, and in High
     // Contrast, where the ring does not fade.
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    const bool land            = Detail::StateChangeLandsAtOnce(current, *this, MotionClass::Fade) || current->GetTheme().highContrast;
     if (! _motion)
     {
         if (land)

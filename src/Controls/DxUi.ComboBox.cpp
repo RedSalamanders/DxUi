@@ -758,7 +758,7 @@ void ComboBox::MoveMotion(MotionField field, bool on) noexcept
     ControlHost* const host             = GetHost();
     // Focus lands in High Contrast, where its border and accent do not fade (the paint draws them at its target there), and the
     // Edit variant draws no open look.
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast) ||
+    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast) ||
                       (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
@@ -943,7 +943,8 @@ namespace
 bool ComboBox::HighlightLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();
-    return Detail::StateChangeLandsAtOnce(&host, *this) || ! _open || ! _popupPainted || theme.highContrast || theme.rainbowMode || PopupMaterialBlurs(theme);
+    return Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade) || ! _open || ! _popupPainted || theme.highContrast || theme.rainbowMode ||
+           PopupMaterialBlurs(theme);
 }
 
 void ComboBox::LandHighlights() noexcept
@@ -1011,7 +1012,7 @@ void ComboBox::MoveHighlight(ControlHost& host, std::optional<size_t> before) no
         // as each would have started; a landing by the popup's own rule (High Contrast, rainbow mode, a blurred material, a popup
         // not yet painted) is one landing for the change, as the catalog's "lands at once by rule: one landing" asks of a row
         // that never starts ("ComboBox popup item highlight in High Contrast (no fade)").
-        if (Detail::StateChangeLandsAtOnce(&host, *this))
+        if (Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade))
         {
             for (const std::optional<size_t>& changed : {before, after})
                 if (changed)

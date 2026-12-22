@@ -1129,8 +1129,13 @@ struct RenderEffectsAccess final
     [[nodiscard]] static Control::RenderEffects& Ensure(Control& control) noexcept;
     static void NoteShownExtent(Control& control, Control::RenderEffects& effects) noexcept;
     template <typename Field, typename Target>
-    static void Assign(
-        Control& control, Control::RenderEffects& effects, Field& field, const Target& target, PropertyMotion motion, Control::Affects affects) noexcept;
+    static void Assign(Control& control,
+                       Control::RenderEffects& effects,
+                       Field& field,
+                       const Target& target,
+                       PropertyMotion motion,
+                       MotionClass moved,
+                       Control::Affects affects) noexcept;
 };
 
 struct PaintExtentAccess final

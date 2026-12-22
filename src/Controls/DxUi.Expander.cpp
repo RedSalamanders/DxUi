@@ -354,8 +354,9 @@ void Expander::MoveMotion(MotionField field, bool on, bool landAtOnce) noexcept
     ControlHost* const host         = GetHost();
     // The focus ring lands in High Contrast, where it does not fade (Paint draws it at its target there). The reveal is a
     // spatial motion: it moves in High Contrast too.
-    const bool land = landAtOnce || Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const bool land =
+        landAtOnce || Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(token)) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    _motionRest = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
         if (wasOn == on)
