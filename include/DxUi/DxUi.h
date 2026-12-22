@@ -4024,8 +4024,10 @@ private:
     void MoveSelectedTabByKey(ControlHost& host, bool later) noexcept;
     // Sizes the glide and takes each resting tab's place, before a move by key changes the model.
     void HoldReorderGlidePlaces() noexcept;
-    // The selected tab's rectangle as drawn: its place at rest moved by its glide (in whole device pixels when `pixelScale`).
-    [[nodiscard]] D2D1_RECT_F GetSelectedTabDrawnRect(float pixelScale) const noexcept;
+    // Tab `index` as drawn: its place at rest moved by its glide (in whole device pixels when `pixelScale`).
+    [[nodiscard]] D2D1_RECT_F GetDrawnTabRect(size_t index, float pixelScale) const noexcept;
+    // Whether a tab of the strip glides now.
+    [[nodiscard]] bool IsReorderGlideInFlight() const noexcept;
     // W5.9: repaints the header strip alone (with its attach fill and focus-ring reach), declared, never the page.
     void InvalidateHeaderBand(ControlHost& host) noexcept;
     // W5.9: the auto-scroll of a reorder drag whose pointer rests at `x`: the signed change of the header scroll offset per
@@ -4063,8 +4065,9 @@ private:
     // The position Paint draws: the field at the host's animation clock while it moves, else _selectedIndex (none without a
     // selection).
     [[nodiscard]] std::optional<float> GetShownSelectionPosition() const noexcept;
-    // The selected tab chrome's rectangle at `position`: the interpolation of the visible tabs on either side of it.
-    [[nodiscard]] D2D1_RECT_F GetSelectionIndicatorRect(float position) const noexcept;
+    // The selected tab chrome's rectangle at `position`: the interpolation of the visible tabs on either side of it, each where
+    // it is drawn (GetDrawnTabRect).
+    [[nodiscard]] D2D1_RECT_F GetSelectionIndicatorRect(float position, float pixelScale) const noexcept;
     // Moves the position from `from` toward _selectedIndex; at once with no motion without a host, on a hidden or disabled
     // tab control, under reduced motion, and from or to no selection.
     void MoveSelectionPosition(std::optional<float> from) noexcept;

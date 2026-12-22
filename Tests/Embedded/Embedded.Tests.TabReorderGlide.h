@@ -13,6 +13,7 @@
 #include "Support/WorkCounters.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <iostream>
@@ -843,6 +844,247 @@ inline void TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs(GraphicsFi
           "tab reorder glide key move: the application retires the TabControl inside the glide's request");
 }
 
+// ---- 12. The selected chrome goes with its tab ---------------------------------------------------------------------------------
+inline constexpr UINT kTabMoveKeys = MK_CONTROL | MK_SHIFT;
+
+// Runs `operation` with fresh preparation and paint regions off: whole frames, to compare region frames with.
+template <typename Operation> void PaintedWhole(Operation&& operation)
+{
+    const bool regions = DxUi::Detail::PaintRegionsEnabled();
+    DxUi::Detail::SetFreshPreparationForTest(true);
+    DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+    operation();
+    DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+    DxUi::Detail::SetFreshPreparationForTest(false);
+}
+
+// A plain arrow during a key move's glide: the chrome starts for the other tab from where it is drawn (between the two tabs' drawn
+// places, not their places at rest), and lands on the tab selected.
+inline void TestTabReorderGlideChromeKeepsItsPlaceWhenTheSelectionMoves(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+    {
+        TabView view(gpu, 96.0f, rtl);
+        const UINT later = rtl ? VK_LEFT : VK_RIGHT;
+        const UINT back  = rtl ? VK_RIGHT : VK_LEFT;
+        Check(view.tabs->OnKeyDown(view.Host(), later, kTabMoveKeys), "tab reorder glide chrome: the chord moves Alpha");
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            view.Advance(16u);
+        const float left   = view.Rest(1u) - view.Drawn(1u);
+        const float before = view.tabs->DebugGetSelectionIndicatorRect().left;
+        Check(std::fabs(left) > 5.0f && std::fabs(before - view.Drawn(1u)) <= 0.01f, "tab reorder glide chrome: in mid-glide the chrome is with its tab");
+        Check(view.tabs->OnKeyDown(view.Host(), back, 0u) && view.tabs->GetSelectedIndex() == 0u, "tab reorder glide chrome: a plain arrow selects Bravo");
+        const float after = view.tabs->DebugGetSelectionIndicatorRect().left;
+        std::cout << "tab reorder glide chrome (" << (rtl ? "right to left" : "left to right") << "): drawn at " << before << " before the selection changes, "
+                  << after << " after; " << std::fabs(left) << " DIP of the glide were left\n";
+        Check(std::fabs(after - before) <= 0.01f, "tab reorder glide chrome: a selection change in mid-glide does not move the chrome");
+        Check(view.Settle() < 300u && view.tabs->DebugGetSelectionIndicatorRect().left == view.Rest(0u) && ! view.tabs->DebugHoldsReorderGlide(),
+              "tab reorder glide chrome: it lands on the tab selected");
+    }
+}
+
+// The pixels of the rectangle (DIPs; whole device pixels at the view's DPI).
+[[nodiscard]] inline std::vector<uint8_t> Crop(
+    const TabView& view, const std::vector<uint8_t>& pixels, float leftDip, float topDip, float rightDip, float bottomDip)
+{
+    const float scale = view.dpi / 96.0f;
+    const auto px     = [scale](float dip, UINT limit) { return static_cast<size_t>(std::clamp(std::lround(dip * scale), 0l, static_cast<long>(limit))); };
+    const size_t left = px(leftDip, view.width), right = px(rightDip, view.width);
+    std::vector<uint8_t> crop;
+    for (size_t row = px(topDip, view.height); row < px(bottomDip, view.height); ++row)
+        crop.insert(crop.end(),
+                    pixels.begin() + static_cast<ptrdiff_t>((row * view.width + left) * 4u),
+                    pixels.begin() + static_cast<ptrdiff_t>((row * view.width + right) * 4u));
+    return crop;
+}
+
+// In either direction the moved tab passes over its neighbour: in every frame of the glide its card holds its own title alone, the
+// same pixels as once it has landed.
+inline void TestTabReorderGlideKeyMovePaintsTheSelectedTabLast(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 144.0f})
+        for (const bool later : {true, false})
+        {
+            TabView view(gpu, dpi);
+            view.tabs->SetSelectedIndex(1u);
+            view.Settle();
+            const size_t to = later ? 2u : 0u;
+            Check(view.tabs->OnKeyDown(view.Host(), later ? VK_RIGHT : VK_LEFT, kTabMoveKeys) && view.tabs->GetSelectedIndex() == to,
+                  "tab reorder glide paint order: the chord moves Bravo");
+            // The card without its rounded corners and its border.
+            const auto card = [&]
+            {
+                const float scale    = dpi / 96.0f;
+                const D2D1_RECT_F at = view.tabs->DebugGetTabRect(to);
+                const float offset   = std::round((view.Drawn(to) - view.Rest(to)) * scale) / scale;
+                return Crop(view, view.Pixels(), at.left + offset + 10.0f, at.top + 2.0f, at.right + offset - 10.0f, at.bottom - 2.0f);
+            };
+            std::vector<std::vector<uint8_t>> frames;
+            view.Frame();
+            for (size_t frame = 0u; frame < 300u && view.TickRequested(); ++frame)
+            {
+                frames.push_back(card());
+                view.Advance(16u);
+            }
+            const std::vector<uint8_t> landed = card();
+            const auto differing              = std::count_if(frames.begin(), frames.end(), [&](const std::vector<uint8_t>& frame) { return frame != landed; });
+            std::cout << "tab reorder glide paint order (" << dpi << " DPI, toward the " << (later ? "end" : "start") << "): " << frames.size() << " frames, "
+                      << differing << " with something else over the moved tab\n";
+            if (frames.size() < 6u || differing != 0)
+                failures.push_back(std::format("{} DPI toward the {}: {} of {} frames", dpi, later ? "end" : "start", differing, frames.size()));
+        }
+    for (const std::string& failure : failures)
+        std::cerr << "  tab reorder glide paint order: " << failure << '\n';
+    Check(failures.empty(), "tab reorder glide: a tab moved by key passes over its neighbour, whatever the direction");
+}
+
+// A move by key in two views, one painted by regions and one whole, at 96 and 144 DPI: the same pixels at each tick, a plain arrow
+// in mid-glide included. In mid-glide the card and the focus ring are painted where the tab glides: a point only the gliding card
+// covers has the card's colour and one only the card at rest would cover has not; the strip's background shows beside the place at
+// rest, where a ring left there would be, and not beside the gliding card.
+inline void TestTabReorderGlideKeyMoveRegionFramesMatchWholeFrames(GraphicsFixture& gpu)
+{
+    struct Scenario
+    {
+        const char* what = "";
+        size_t selected  = 0u;
+        bool later       = true;
+        bool rtl         = false;
+        bool arrow       = false; // a plain arrow back at the fourth frame
+    };
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 144.0f})
+        for (const Scenario& scenario : {Scenario{"toward the end", 0u, true},
+                                         Scenario{"toward the start", 1u, false},
+                                         Scenario{"right to left", 0u, true, true},
+                                         Scenario{"a plain arrow in mid-glide", 0u, true, false, true}})
+        {
+            TabView regions(gpu, dpi, scenario.rtl);
+            std::optional<TabView> full;
+            PaintedWhole([&] { full.emplace(gpu, dpi, scenario.rtl); });
+            const auto key = [&](TabView& view, bool later, UINT modifiers)
+            {
+                // Through the view: the keyboard cue shows, so the focus ring is in the frames.
+                static_cast<void>(view.view.DispatchKey((later != scenario.rtl) ? VK_RIGHT : VK_LEFT, true, modifiers));
+            };
+            const auto both = [&](auto&& operation)
+            {
+                operation(regions);
+                PaintedWhole([&] { operation(*full); });
+            };
+            both([&](TabView& view)
+            {
+                view.Host().SetFocusControl(view.tabs);
+                view.tabs->SetSelectedIndex(scenario.selected);
+                view.Settle();
+                key(view, scenario.later, kTabMoveKeys);
+            });
+            const size_t to        = scenario.later ? scenario.selected + 1u : scenario.selected - 1u;
+            const float scale      = dpi / 96.0f;
+            const std::string name = std::format("{} DPI, {}", dpi, scenario.what);
+            size_t frames = 0u, differing = 0u, sampled = 0u;
+            bool moving = true;
+            for (size_t step = 0u; step < 200u && (moving || step < 2u); ++step)
+            {
+                moving = regions.TickRequested();
+                if (scenario.arrow && step == 4u)
+                    both([&](TabView& view) { key(view, ! scenario.later, 0u); });
+                both([&](TabView& view)
+                {
+                    if (step == 0u)
+                        view.Frame();
+                    else
+                        view.Advance(16u);
+                });
+                const std::vector<uint8_t> pixels = regions.Pixels();
+                ++frames;
+                if (pixels != full->Pixels())
+                {
+                    ++differing;
+                    failures.push_back(std::format("{}: frame {} painted by regions differs from the whole frame", name, step));
+                }
+                // The place the card is painted at, read 3 DIP under the tab's top, above the titles.
+                const D2D1_RECT_F rest = regions.tabs->DebugGetTabRect(to);
+                const float offset     = regions.Drawn(to) - rest.left;
+                if (scenario.arrow || std::fabs(offset) < 24.0f)
+                    continue;
+                const auto at = [&](float x, float y)
+                {
+                    const auto column = static_cast<size_t>(std::lround(x * scale));
+                    const auto row    = static_cast<size_t>(std::lround(y * scale));
+                    const size_t byte = (row * regions.width + column) * 4u;
+                    return std::array<uint8_t, 3u>{pixels[byte], pixels[byte + 1u], pixels[byte + 2u]};
+                };
+                const auto color = [](const D2D1_COLOR_F& value)
+                {
+                    const auto channel = [](float part) { return static_cast<uint8_t>(std::lround(part * 255.0f)); };
+                    return std::array<uint8_t, 3u>{channel(value.b), channel(value.g), channel(value.r)};
+                };
+                const auto cardColor  = color(regions.Host().GetTheme().cardBackground);
+                const auto background = color(regions.Host().GetTheme().windowBackground);
+                const float top       = rest.top + 3.0f;
+                const float middle    = (rest.top + rest.bottom) * 0.5f;
+                const bool lefter     = offset < 0.0f;
+                const float onlyGlide = lefter ? rest.left + offset + 12.0f : rest.right + offset - 12.0f;
+                const float onlyRest  = lefter ? rest.right - 10.0f : rest.left + 10.0f;
+                // The ring lies 1 to 3 DIP outside the tab: on the side the tab comes from, and on the side it goes to.
+                const float ringGlide = lefter ? rest.left + offset - 2.0f : rest.right + offset + 2.0f;
+                const float ringRest  = lefter ? rest.right + 2.0f : rest.left - 2.0f;
+                ++sampled;
+                if (at(ringGlide, middle) == background || at(ringRest, middle) != background)
+                    failures.push_back(std::format("{}: frame {}: the ring is not painted {} DIP from its place at rest", name, step, offset));
+                if (at(onlyGlide, top) != cardColor || at(onlyRest, top) == cardColor)
+                    failures.push_back(std::format("{}: frame {}: the card is not painted {} DIP from its place at rest", name, step, offset));
+            }
+            std::cout << "tab reorder glide key move frames (" << name << "): " << frames << " compared, " << differing << " differ; the card's place read in "
+                      << sampled << '\n';
+            if (frames < 6u || (! scenario.arrow && sampled < 2u))
+                failures.push_back(std::format("{}: too few frames of a glide", name));
+        }
+    for (const std::string& failure : failures)
+        std::cerr << "  tab reorder glide key move frames: " << failure << '\n';
+    Check(failures.empty(), "tab reorder glide: a key move's region frames equal whole frames, and the card is painted where its tab glides");
+}
+
+// A selected tab the wheel left partly outside an overflowing strip glides back in by a move by key: its focus ring is cut at the
+// strip's viewport and never drawn over the scroll button.
+inline void TestTabReorderGlideKeyMoveRingStaysInTheStrip(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    for (size_t index = 0u; index < 10u; ++index)
+        static_cast<void>(view.tabs->AddTab<DxUi::Panel>(L"Another tab"));
+    view.Host().SetFocusControl(view.tabs);
+    // A key through the view shows the keyboard cue.
+    static_cast<void>(view.view.DispatchKey(VK_HOME, true));
+    view.tabs->SetSelectedIndex(8u);
+    view.Frame();
+    view.Settle();
+    const D2D1_RECT_F button = view.tabs->DebugGetForwardButtonRect();
+    Check(view.tabs->OnMouseWheel(view.Host(), view.At(200.0f), 120.0f, 0u), "tab reorder glide ring: the wheel scrolls the strip");
+    view.Frame();
+    view.Settle();
+    const D2D1_RECT_F cut = view.tabs->DebugGetTabRect(8u);
+    Check(view.Host().IsKeyboardFocusVisible() && cut.left < button.left && cut.right > button.left,
+          "tab reorder glide ring: the selected tab is cut by the strip's edge");
+    // The button's border and glyph without the strip: another tab selected, so no ring is near. The scroll offset is put back.
+    const float offset = view.tabs->DebugGetHeaderScrollOffsetDip();
+    Check(view.tabs->OnKeyDown(view.Host(), VK_LEFT, kTabMoveKeys) && view.tabs->DebugGetHeaderScrollOffsetDip() == offset && view.Drawn(7u) != view.Rest(7u),
+          "tab reorder glide ring: the tab glides back into the strip, which does not scroll");
+    std::vector<std::vector<uint8_t>> frames;
+    const auto overButton = [&] { return Crop(view, view.Pixels(), button.left, 0.0f, button.right, button.bottom + 3.0f); };
+    view.Frame();
+    for (size_t frame = 0u; frame < 300u && view.TickRequested(); ++frame)
+    {
+        frames.push_back(overButton());
+        view.Advance(16u);
+    }
+    const std::vector<uint8_t> landed = overButton();
+    const auto differing              = std::count_if(frames.begin(), frames.end(), [&](const std::vector<uint8_t>& frame) { return frame != landed; });
+    std::cout << "tab reorder glide ring: " << differing << " of " << frames.size() << " frames draw over the forward button\n";
+    Check(frames.size() >= 6u && differing == 0, "tab reorder glide: the ring of a tab gliding in from the strip's edge is not drawn over the scroll button");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -857,6 +1099,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs", &TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs},
     {L"TestTabReorderGlideKeyMoveGlidesAndLands", &TestTabReorderGlideKeyMoveGlidesAndLands},
     {L"TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs", &TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideChromeKeepsItsPlaceWhenTheSelectionMoves", &TestTabReorderGlideChromeKeepsItsPlaceWhenTheSelectionMoves},
+    {L"TestTabReorderGlideKeyMovePaintsTheSelectedTabLast", &TestTabReorderGlideKeyMovePaintsTheSelectedTabLast},
+    {L"TestTabReorderGlideKeyMoveRegionFramesMatchWholeFrames", &TestTabReorderGlideKeyMoveRegionFramesMatchWholeFrames},
+    {L"TestTabReorderGlideKeyMoveRingStaysInTheStrip", &TestTabReorderGlideKeyMoveRingStaysInTheStrip},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

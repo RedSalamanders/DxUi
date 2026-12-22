@@ -11014,10 +11014,11 @@ std::optional<float> TabControl::GetShownSelectionPosition() const noexcept
     return Detail::ShownValue(GetHost(), _motion->position);
 }
 
-D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position) const noexcept
+D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position, float pixelScale) const noexcept
 {
     // Between the visible tabs on either side of the position (a hidden tab has no rectangle), by the position's share of the
-    // way from one to the other: the left edge, the right edge and so the width move together. Held on the row of tabs.
+    // way from one to the other: the left edge, the right edge and so the width move together. Held on the row of tabs. Each of
+    // the two is taken where it is drawn, so a selection change while the tabs glide starts from the chrome's drawn place.
     const std::vector<D2D1_RECT_F>& rects = EnsureTabHeaderLayoutCache().tabRects;
     if (rects.empty())
         return D2D1::RectF();
@@ -11033,11 +11034,11 @@ D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position) const noexcept
         lower = upper;
     if (! shown(upper))
         upper = lower;
+    const D2D1_RECT_F from = GetDrawnTabRect(lower, pixelScale);
     if (lower == upper)
-        return rects[lower];
-    const float t          = Detail::ClampProgress((clamped - static_cast<float>(lower)) / static_cast<float>(upper - lower));
-    const D2D1_RECT_F from = rects[lower];
-    const D2D1_RECT_F to   = rects[upper];
+        return from;
+    const float t        = Detail::ClampProgress((clamped - static_cast<float>(lower)) / static_cast<float>(upper - lower));
+    const D2D1_RECT_F to = GetDrawnTabRect(upper, pixelScale);
     return D2D1::RectF(
         std::lerp(from.left, to.left, t), std::lerp(from.top, to.top, t), std::lerp(from.right, to.right, t), std::lerp(from.bottom, to.bottom, t));
 }
@@ -11307,12 +11308,13 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
             _motion->focus.Land();
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
-        const auto strip                  = [this, nowUs]() noexcept
+        const float glideScale            = PaintExtentAccess::PixelScale(host);
+        const auto strip                  = [this, nowUs, glideScale]() noexcept
         {
             const Detail::AnimatedFloat& field = _motion->position;
             const float shown                  = field.IsAtRest() ? field.Target() : field.Sample(nowUs).value;
-            const D2D1_RECT_F was              = GetSelectionIndicatorRect(_motion->painted);
-            const D2D1_RECT_F is               = GetSelectionIndicatorRect(shown);
+            const D2D1_RECT_F was              = GetSelectionIndicatorRect(_motion->painted, glideScale);
+            const D2D1_RECT_F is               = GetSelectionIndicatorRect(shown, glideScale);
             constexpr float reach              = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
             return D2D1::RectF((std::min)(was.left, is.left) - reach,
                                (std::min)(was.top, is.top) - reach,
@@ -12559,8 +12561,7 @@ void TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
     // W5.5: Escape and reordering turned off put the passed tabs back by a glide, from where the strip draws them. Asking the
     // glide's frames, or the tick that releases the block, can run the application's code.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const bool wasGliding =
-        _motion && std::any_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return ! field.IsAtRest(); });
+    const bool wasGliding             = IsReorderGlideInFlight();
     if (IsTabReorderPreviewShown())
         GlideReorderedTabs(_headerGesture.index.value(), _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
@@ -12685,17 +12686,22 @@ void TabControl::ReserveReorderGlide() noexcept
     }
 }
 
-D2D1_RECT_F TabControl::GetSelectedTabDrawnRect(float pixelScale) const noexcept
+D2D1_RECT_F TabControl::GetDrawnTabRect(size_t index, float pixelScale) const noexcept
 {
     // The selected tab glides after a move by key: its chrome, the gap it opens in the separators and its ring go with it,
     // by the same whole device pixels as its title.
-    D2D1_RECT_F rect = GetTabRect(_selectedIndex.value());
-    float offset     = GetReorderGlideOffsetDip(_selectedIndex.value());
+    D2D1_RECT_F rect = GetTabRect(index);
+    float offset     = GetReorderGlideOffsetDip(index);
     if (pixelScale > 0.0f && std::isfinite(pixelScale))
         offset = std::round(offset * pixelScale) / pixelScale;
     rect.left += offset;
     rect.right += offset;
     return rect;
+}
+
+bool TabControl::IsReorderGlideInFlight() const noexcept
+{
+    return _motion && std::any_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return ! field.IsAtRest(); });
 }
 
 namespace
@@ -13034,8 +13040,9 @@ void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
         // The divider opens under the chrome where it is drawn (W5.4): between two tabs while the selection position moves.
         const std::optional<float> shownPosition = GetShownSelectionPosition();
         const bool indicatorMoving               = shownPosition && _motion && ! _motion->position.IsAtRest();
+        const float glideScale                   = PaintExtentAccess::PixelScale(host);
         const D2D1_RECT_F selectedTabRect =
-            indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetSelectedTabDrawnRect(PaintExtentAccess::PixelScale(host));
+            indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
         drawSegment(dividerRect.left, selectedTabRect.left);
         drawSegment(selectedTabRect.right, dividerRect.right);
         return;
@@ -13075,12 +13082,15 @@ void TabControl::Paint(ControlHost& host) const
     // (W5.4): on the selected tab at rest, between two tabs while it moves.
     const std::optional<float> shownPosition = GetShownSelectionPosition();
     const bool indicatorMoving               = shownPosition && _motion && ! _motion->position.IsAtRest();
+    const float glideScale                   = PaintExtentAccess::PixelScale(host);
     std::optional<D2D1_RECT_F> indicator;
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
-        indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetSelectedTabDrawnRect(PaintExtentAccess::PixelScale(host));
+        indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
     // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
     // prepares nothing (a preparation repaints the whole control, the page under the strip included).
     const bool dragChrome = ! indicatorMoving && indicator && IsTabReorderPreviewShown();
+    // While tabs glide past it, the selected tab is painted last: its card covers the titles it passes, in either direction.
+    const bool selectedLast = indicator && IsReorderGlideInFlight();
     // Where this paint draws the chrome: the next motion frame repaints from there (a paint the Tick did not sample, such as a
     // capture at a frozen progress, is still covered).
     if (indicatorMoving)
@@ -13099,7 +13109,9 @@ void TabControl::Paint(ControlHost& host) const
                    geometry.sourceRect.bottom == at.bottom;
         };
         const float shown = shownPosition.value();
-        if (shown == std::floor(shown) && shown >= 0.0f && static_cast<size_t>(shown) < _tabs.size())
+        // A tab that glides is drawn under its own translation: no prepared chrome, whose place is a place at rest, stands for it.
+        if (shown == std::floor(shown) && shown >= 0.0f && static_cast<size_t>(shown) < _tabs.size() &&
+            GetReorderGlideOffsetDip(static_cast<size_t>(shown)) == 0.0f)
         {
             if (current(_selectedHeaderGeometry))
                 restChrome = &_selectedHeaderGeometry;
@@ -13170,7 +13182,7 @@ void TabControl::Paint(ControlHost& host) const
     // W5.13: the clip's edges on whole device pixels, as the tab's snapped border: a clip between pixels would cut part of it.
     const D2D1_RECT_F clipRect = SnapRectToPixel(host, D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom));
     dc->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    if ((indicatorMoving || dragChrome) && indicator && ! restChrome)
+    const auto paintFloatingChrome = [&]() noexcept
     {
         // In flight the chrome has no prepared geometry (it is prepared for the selected tab): the same top-rounded card and
         // border, drawn as a rounded rectangle whose lower corners a clip cuts off, which creates nothing per frame.
@@ -13198,7 +13210,10 @@ void TabControl::Paint(ControlHost& host) const
                     hairline.widthDip);
             dc->PopAxisAlignedClip();
         }
-    }
+    };
+    // A chrome between two tabs lies under every title; a dragged tab's lies over the tabs that glide past it, painted with it.
+    if (indicatorMoving ? indicator && ! restChrome : dragChrome && ! selectedLast)
+        paintFloatingChrome();
     // W5.5: a tab gliding after a reorder drag's slot change is drawn as at rest under a translation, snapped to whole device
     // pixels (W5.13: its edges and its text keep their pixel rows; it lands exactly on its place at rest). Nothing is laid out,
     // measured or built for it.
@@ -13206,12 +13221,18 @@ void TabControl::Paint(ControlHost& host) const
     D2D1_MATRIX_3X2_F stripTransform{};
     if (pixelScale > 0.0f)
         dc->GetTransform(&stripTransform);
-    for (size_t index = 0u; index < _tabs.size(); ++index)
+    for (size_t step = 0u; step < _tabs.size(); ++step)
     {
+        // The model's order, the selected tab taken out of it and put last while tabs glide.
+        size_t index = step;
+        if (selectedLast && step >= _selectedIndex.value())
+            index = step + 1u < _tabs.size() ? step + 1u : _selectedIndex.value();
         if (! _tabs[index].visible)
         {
             continue;
         }
+        if (dragChrome && selectedLast && _selectedIndex == index)
+            paintFloatingChrome();
         const float glideOffset = pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(GetReorderGlideOffsetDip(index) * pixelScale) / pixelScale : 0.0f;
         if (glideOffset != 0.0f)
             dc->SetTransform(D2D1::Matrix3x2F::Translation(glideOffset, 0.0f) * *D2D1::Matrix3x2F::ReinterpretBaseType(&stripTransform));
@@ -13290,8 +13311,21 @@ void TabControl::Paint(ControlHost& host) const
         if (clip)
             dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host, transform, InflateRect(control, kLibraryPaintReachDip, kLibraryPaintReachDip)),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
+        // A tab gliding in from the edge of an overflowing strip is cut at the viewport, and so is its ring: the viewport and the
+        // ring's reach, which ends in the gap before each scroll button. At rest the ring is drawn as before.
+        const bool clipGlide = selectedLast && NeedsOverflowButtons() && transform._12 == 0.0f && transform._21 == 0.0f;
+        if (clipGlide)
+            dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host,
+                                                                   transform,
+                                                                   D2D1::RectF(GetHeaderViewportLeft() - kLibraryPaintReachDip,
+                                                                               headerRect.top - kLibraryPaintReachDip,
+                                                                               GetHeaderViewportRight() + kLibraryPaintReachDip,
+                                                                               headerRect.bottom + kLibraryPaintReachDip)),
+                                    D2D1_ANTIALIAS_MODE_ALIASED);
         const TransitionBrushScope transition(host, _motion && ! _motion->focus.IsAtRest(), TransitionBrushScope::NotedColors{});
         PaintFocusRing(host, tab, 6.0f, focus);
+        if (clipGlide)
+            dc->PopAxisAlignedClip();
         if (clip)
             dc->PopAxisAlignedClip();
     }
@@ -13825,7 +13859,7 @@ D2D1_RECT_F TabControl::DebugGetSelectionIndicatorRect() const noexcept
     const std::optional<float> position = GetShownSelectionPosition();
     if (! position)
         return D2D1::RectF();
-    return _motion && ! _motion->position.IsAtRest() ? GetSelectionIndicatorRect(position.value()) : GetSelectedTabDrawnRect(0.0f);
+    return _motion && ! _motion->position.IsAtRest() ? GetSelectionIndicatorRect(position.value(), 0.0f) : GetDrawnTabRect(_selectedIndex.value(), 0.0f);
 }
 #endif
 
