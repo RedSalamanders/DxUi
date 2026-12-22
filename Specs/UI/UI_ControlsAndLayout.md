@@ -612,6 +612,16 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   The application may destroy the control inside any request a drag's end, a landing or an auto-scroll tick makes (an
   embedded host calls `requestPreparation` at once): a landing asks no repaint of its own, the change that caused it
   repaints the whole control, and nothing of the control is read after a request that can run the application's code.
+  The keyboard reorders too, only while reordering is enabled: Ctrl+Shift+Left and Ctrl+Shift+Right (Alt not held) move
+  the selected tab to the place of the nearest visible tab on that side of the strip, mirrored in right-to-left, passing
+  over hidden tabs and never wrapping. At the strip's end, with one visible tab, and while a drag shows its preview, the
+  key is handled and does nothing. One press, repeated presses included, is one drop: one `ReorderTab`, one layout, one
+  `SetOnTabReordered` callback with the starting and final index, and what a drop publishes to UI Automation; the moved
+  tab stays selected, the focus stays, and an overflowing strip brings the tab into view. A pointer press still held
+  without a preview ends with the move. The passed tab and the moved tab, with its selected chrome, glide to their places
+  from where they are drawn; under reduced motion, either form, both are there at once and no frame is asked for them.
+  The callback is not called when the application destroys the control in a request made before it. With reordering off,
+  and with any other modifiers, the arrows select as before.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the

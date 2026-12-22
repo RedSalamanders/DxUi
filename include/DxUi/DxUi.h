@@ -3860,6 +3860,8 @@ public:
     [[nodiscard]] bool IsTabClosable(size_t index) const noexcept;
     void SetTabVisible(size_t index, bool visible) noexcept;
     [[nodiscard]] bool IsTabVisible(size_t index) const noexcept;
+    // Lets the user reorder tabs: by a pointer drag, and with Ctrl+Shift+Left and Right, which move the selected tab one
+    // visible place (mirrored in right-to-left, no wrap). Each drop or press calls SetOnTabReordered once.
     void SetTabReorderingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsTabReorderingEnabled() const noexcept;
     [[nodiscard]] size_t GetTabCount() const noexcept;
