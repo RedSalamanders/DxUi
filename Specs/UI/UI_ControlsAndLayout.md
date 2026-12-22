@@ -618,10 +618,25 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   key is handled and does nothing. One press, repeated presses included, is one drop: one `ReorderTab`, one layout, one
   `SetOnTabReordered` callback with the starting and final index, and what a drop publishes to UI Automation; the moved
   tab stays selected, the focus stays, and an overflowing strip brings the tab into view. A pointer press still held
-  without a preview ends with the move. The passed tab and the moved tab, with its selected chrome, glide to their places
-  from where they are drawn; under reduced motion, either form, both are there at once and no frame is asked for them.
-  The callback is not called when the application destroys the control in a request made before it. With reordering off,
-  and with any other modifiers, the arrows select as before.
+  without a preview ends with the move; the application can see its capture go, so the setting, the selection and the
+  neighbour are read again after it, and nothing moves when reordering went off or no place is left. At the strip's end
+  the press goes on. The passed tab and the moved tab glide to their places from where they are drawn, and no other tab
+  starts a glide. The selected chrome, the gaps it opens in the separators and the focus ring glide with the moved tab; a
+  selection change still in flight at the press lands first, its chrome at once on the selected tab. A move that must
+  scroll the strip to show the moved tab lands at once, with any glide in flight, and asks no frame: the places tabs glide
+  from are held along the strip's content, so the tab would first be drawn going back by the scroll. Under reduced motion,
+  either form, both tabs are there at once and no frame is asked for them.
+  While tabs glide, a drag's included, the selected tab is painted last, so its card covers the titles it passes in either
+  direction, and the ring is clipped to the strip's viewport and the ring's own reach. A selection change during a glide
+  moves the chrome between the two tabs' drawn places, so it starts where it was drawn; between two tabs the chrome lies
+  under the titles, as in any selection change.
+  The hover names a place: after a move by key the hovered tab is the one now under the resting mouse, its close button
+  with it, and a click there without a move acts on that tab. When the host knows no resting mouse the hovered index
+  stays. A tooltip shown or pending for a tab starts its hide delay, as at a drag's start.
+  The callback runs last, once per press, and may change anything: removing the moved tab or destroying the control ends
+  the matter; turning reordering off leaves the move done, and the next chord selects; a move from inside the callback is a
+  move of its own, with its own callback. It is not called when the application destroys the control in a request made
+  before it. With reordering off, with no selected tab and with any other modifiers, the arrows select as before.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the

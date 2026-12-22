@@ -12656,7 +12656,8 @@ void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
 
 // --- TabControl reorder glide (W5.5) ---
 //
-// One spring.spatial field per tab (Motion::glide, in the model's order), sized at a reorder drag's start. A field's value is
+// One spring.spatial field per tab (Motion::glide, in the model's order), sized at a reorder drag's start or at a move by key
+// that glides, which first takes each resting tab's place (HoldReorderGlidePlaces). A field's value is
 // where the strip draws the tab's leading edge, its target the tab's place at rest, both along the strip's content: the
 // rectangle's left edge plus the header scroll offset in left-to-right, minus it in right-to-left, so an auto-scroll, which moves
 // the cached rectangles and never the content, moves neither. Paint draws a tab at its place at rest translated by the field's
@@ -12666,7 +12667,7 @@ void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
 
 void TabControl::ReserveReorderGlide() noexcept
 {
-    // A reorder drag's start: one allocation at most for the block and one for its fields, none in any later move or frame. No
+    // A reorder drag's start or a move by key: one allocation at most for the block and one for its fields, none in any later move or frame. No
     // glide where a state change lands at once (reduced motion, no host, a hidden, disabled or not yet painted control).
     if (Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial))
         return;
