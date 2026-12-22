@@ -4018,10 +4018,13 @@ private:
     void ReorderTab(size_t fromIndex, size_t toIndex) noexcept;
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     // W5.9: the drop of a reorder drag: one ReorderTab, one SyncLayout and one onTabReordered(fromIndex, final index).
-    // A move by key is the same drop with `glide`: its tabs glide from their places, where a drag's already stand in theirs.
-    void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool glide) noexcept;
+    // A move by key is the same drop with `byKey`: its tabs glide from their places, where a drag's already stand in theirs, or
+    // land at once when the strip scrolls to show the moved tab.
+    void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool byKey) noexcept;
     // Ctrl+Shift+Left or Right: the selected tab to the place of the nearest visible tab after (`later`) or before it.
     void MoveSelectedTabByKey(ControlHost& host, bool later) noexcept;
+    // After a move by key: a hovered place is the tab now under the resting mouse, or keeps its index when the host knows none.
+    void ResolveHoverAfterMove(const ControlHost& host) noexcept;
     // Sizes the glide and takes each resting tab's place, before a move by key changes the model.
     void HoldReorderGlidePlaces() noexcept;
     // Tab `index` as drawn: its place at rest moved by its glide (in whole device pixels when `pixelScale`).

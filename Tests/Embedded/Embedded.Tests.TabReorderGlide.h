@@ -19,6 +19,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1085,6 +1086,229 @@ inline void TestTabReorderGlideKeyMoveRingStaysInTheStrip(GraphicsFixture& gpu)
     Check(frames.size() >= 6u && differing == 0, "tab reorder glide: the ring of a tab gliding in from the strip's edge is not drawn over the scroll button");
 }
 
+// ---- 13. What a move by key does besides its glide --------------------------------------------------------------------------------
+// A strip that overflows: a move whose tab must be scrolled into view lands at once, a glide already in flight included; the tab is
+// whole inside the strip's viewport and no tick is asked. A move inside the viewport glides.
+inline void TestTabReorderGlideKeyMoveThatScrollsLandsAtOnce(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+    {
+        TabView view(gpu, 96.0f, rtl);
+        const UINT later = rtl ? VK_LEFT : VK_RIGHT;
+        const UINT back  = rtl ? VK_RIGHT : VK_LEFT;
+        for (size_t index = 0u; index < 10u; ++index)
+            static_cast<void>(view.tabs->AddTab<DxUi::Panel>(L"Another tab"));
+        view.tabs->SetSelectedIndex(6u); // scrolled into view: it stands at the viewport's far edge
+        view.Frame();
+        view.Settle();
+        constexpr float kEdge = 0.01f;
+        const auto inView     = [&](size_t index)
+        {
+            // The viewport ends one gap (4 DIP) before each scroll button.
+            const D2D1_RECT_F tab     = view.tabs->DebugGetTabRect(index);
+            const D2D1_RECT_F back_   = view.tabs->DebugGetBackButtonRect();
+            const D2D1_RECT_F forward = view.tabs->DebugGetForwardButtonRect();
+            return tab.left >= (std::min)(back_.right, forward.right) + 4.0f - kEdge && tab.right <= (std::max)(back_.left, forward.left) - 4.0f + kEdge;
+        };
+        const auto atRest = [&]
+        {
+            for (size_t index = 0u; index < view.tabs->GetTabCount(); ++index)
+                if (view.Drawn(index) != view.Rest(index))
+                    return false;
+            return ! view.tabs->DebugHoldsReorderGlide();
+        };
+        Check(inView(6u) && ! view.TickRequested(), "tab reorder glide key move scroll: the selected tab is in view");
+        for (size_t press = 0u; press < 3u; ++press)
+        {
+            const float before = view.tabs->DebugGetHeaderScrollOffsetDip();
+            Check(view.tabs->OnKeyDown(view.Host(), later, kTabMoveKeys) && view.tabs->GetSelectedIndex() == 7u + press &&
+                      view.tabs->DebugGetHeaderScrollOffsetDip() > before + 1.0f,
+                  "tab reorder glide key move scroll: the press moves the tab and scrolls the strip");
+            Check(atRest(), "tab reorder glide key move scroll: a move that scrolls the strip lands at once");
+            Check(inView(7u + press), "tab reorder glide key move scroll: the moved tab is whole inside the viewport");
+            Check(! view.TickRequested(), "tab reorder glide key move scroll: no tick is asked");
+            view.Frame();
+        }
+        // Back: inside the viewport it glides; then forward twice in mid-glide: the second press scrolls, and all of it lands.
+        const float offset = view.tabs->DebugGetHeaderScrollOffsetDip();
+        Check(view.tabs->OnKeyDown(view.Host(), back, kTabMoveKeys) && view.tabs->DebugGetHeaderScrollOffsetDip() == offset && ! atRest(),
+              "tab reorder glide key move scroll: a move inside the viewport glides");
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            view.Advance(16u);
+        Check(view.tabs->OnKeyDown(view.Host(), later, kTabMoveKeys) && ! atRest(), "tab reorder glide key move scroll: it turns round to the viewport's edge");
+        view.Advance(16u);
+        Check(view.tabs->OnKeyDown(view.Host(), later, kTabMoveKeys) && view.tabs->DebugGetHeaderScrollOffsetDip() > offset + 1.0f && atRest() && inView(10u),
+              "tab reorder glide key move scroll: a glide in flight lands with the move that scrolls");
+        Check(view.Settle() < 300u && atRest(), "tab reorder glide key move scroll: the view settles");
+    }
+}
+
+// Only the two tabs that change places start a spring, wherever the strip is scrolled and whatever its tabs' widths: a tab whose
+// place comes out of the new order's sums a rounding away from the old one does not move.
+inline void TestTabReorderGlideKeyMoveStartsTwoSprings(GraphicsFixture& gpu)
+{
+    size_t moves = 0u, wrong = 0u;
+    for (const auto& [dpi, rtl, origin] : {std::tuple{96.0f, false, 0.1f},
+                                           std::tuple{96.0f, false, 0.3f},
+                                           std::tuple{96.0f, false, 0.7f},
+                                           std::tuple{96.0f, true, 0.3f},
+                                           std::tuple{144.0f, false, 0.6f},
+                                           std::tuple{144.0f, true, 0.9f}})
+    {
+        TabView view(gpu, dpi, rtl);
+        for (const wchar_t* title : {L"First quarter", L"Second quarter", L"Annual report", L"Minutes, May", L"Budget 2026", L"Our suppliers"})
+            static_cast<void>(view.tabs->AddTab<DxUi::Panel>(title));
+        // An origin between two DIPs, so that the places are sums that round.
+        view.tabs->SetBounds(D2D1::RectF(origin, 0.0f, 400.0f, 120.0f));
+        view.Frame();
+        view.Settle();
+        for (const bool later : {true, false})
+            for (size_t press = 0u; press + 1u < view.tabs->GetTabCount(); ++press)
+            {
+                DxUi::Detail::MotionProbe probe;
+                DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+                const float offset                        = view.tabs->DebugGetHeaderScrollOffsetDip();
+                Check(view.tabs->OnKeyDown(view.Host(), later != rtl ? VK_RIGHT : VK_LEFT, kTabMoveKeys), "tab reorder glide springs: the chord is handled");
+                DxUi::Detail::InstallMotionProbe(previous);
+                const bool scrolled = std::fabs(view.tabs->DebugGetHeaderScrollOffsetDip() - offset) * dpi / 96.0f >= 0.5f;
+                ++moves;
+                if (probe.CountFor(*view.tabs) != (scrolled ? 0u : 2u))
+                {
+                    ++wrong;
+                    std::cerr << "  tab reorder glide springs (" << dpi << " DPI, rtl " << rtl << ", later " << later << ", press " << press << ", scrolled "
+                              << scrolled << "): " << probe.CountFor(*view.tabs) << " starts\n";
+                }
+                view.Settle();
+            }
+    }
+    std::cout << "tab reorder glide springs: " << moves << " moves, " << wrong << " with springs for other tabs than the two that move\n";
+    Check(wrong == 0u, "tab reorder glide: a move by key starts springs for the two tabs that change places only");
+}
+
+// The same glide in either flow direction, with a hidden tab between the two places, at 96 and 144 DPI (a guard).
+inline void TestTabReorderGlideKeyMoveEveryStrip(GraphicsFixture& gpu)
+{
+    for (const float dpi : {96.0f, 144.0f})
+        for (const bool rtl : {false, true})
+            for (const size_t hidden : {SIZE_MAX, size_t{1u}})
+            {
+                const std::string name = std::format("tab reorder glide key move ({} DPI, {}, {}): ",
+                                                     dpi,
+                                                     rtl ? "right to left" : "left to right",
+                                                     hidden == SIZE_MAX ? "every tab shown" : "a hidden tab between");
+                TabView view(gpu, dpi, rtl, false, hidden);
+                const size_t to     = hidden == SIZE_MAX ? 1u : 2u; // Alpha's new index, the passed tab's old one
+                const size_t passed = to - 1u;                      // the passed tab's new index
+                Check(view.tabs->OnKeyDown(view.Host(), rtl ? VK_LEFT : VK_RIGHT, kTabMoveKeys) && view.tabs->GetTabTitle(to) == L"Alpha",
+                      (name + "Alpha moves past the next visible tab").c_str());
+                // The places along the strip are sums of the tabs' widths: compared within a hundredth of a DIP.
+                Check(std::fabs(view.Drawn(to) - view.rest[0].left) <= 0.01f && std::fabs(view.Drawn(passed) - view.rest[to].left) <= 0.01f,
+                      (name + "both are drawn where they stood").c_str());
+                for (size_t frame = 0u; frame < 3u; ++frame)
+                    view.Advance(16u);
+                const auto between = [&](size_t index, float from)
+                {
+                    const float share = (view.Drawn(index) - from) / (view.Rest(index) - from);
+                    return share > 0.05f && share < 0.95f;
+                };
+                Check(between(to, view.rest[0].left) && between(passed, view.rest[to].left), (name + "both glide").c_str());
+                if (hidden != SIZE_MAX)
+                    Check(! view.tabs->IsTabVisible(0u) && view.tabs->DebugGetDrawnTabRect(0u).right <= view.tabs->DebugGetDrawnTabRect(0u).left,
+                          (name + "the hidden tab has no place").c_str());
+                Check(view.Settle() < 300u && view.Drawn(to) == view.Rest(to) && view.Drawn(passed) == view.Rest(passed) &&
+                          ! view.tabs->DebugHoldsReorderGlide(),
+                      (name + "both land").c_str());
+            }
+}
+
+// A move by key while the tabs a drop passed still glide: no tab steps, and all of them land (a guard).
+inline void TestTabReorderGlideKeyMoveDuringADropsGlide(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    for (size_t frame = 0u; frame < 3u; ++frame)
+        view.Advance(16u);
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+    Check(view.Model() == L"Bravo,Alpha,Charlie,Delta" && view.Drawn(0u) != view.Rest(0u), "tab reorder glide key after a drop: Bravo still glides");
+    const float bravo = view.Drawn(0u), alpha = view.Drawn(1u), charlie = view.Drawn(2u);
+    Check(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, kTabMoveKeys) && view.Model() == L"Bravo,Charlie,Alpha,Delta",
+          "tab reorder glide key after a drop: the chord moves the dropped tab on");
+    Check(std::fabs(view.Drawn(0u) - bravo) <= 0.01f && std::fabs(view.Drawn(2u) - alpha) <= 0.01f && std::fabs(view.Drawn(1u) - charlie) <= 0.01f,
+          "tab reorder glide key after a drop: every tab goes on from where it is drawn");
+    bool landed = view.Settle() < 300u && ! view.tabs->DebugHoldsReorderGlide();
+    for (size_t index = 0u; index < 4u; ++index)
+        landed = landed && view.Drawn(index) == view.Rest(index);
+    Check(landed, "tab reorder glide key after a drop: every tab lands");
+}
+
+// The hover names a place. The mouse rests on the strip while a key moves a tab under it: the tab now under the mouse is hovered, its
+// close button shows, and a click there without a move closes that tab. A tooltip pending for a tab ends. Without a position kept by
+// the host (events given to the control alone) the hovered index stays.
+inline void TestTabReorderGlideKeyMoveKeepsTheHover(GraphicsFixture& gpu)
+{
+    const auto scene = [](TabView& view)
+    {
+        view.tabs->SetTabTitle(1u, L"Bravo, longer");
+        view.tabs->RemoveTab(2u);
+        for (size_t index = 0u; index < 3u; ++index)
+        {
+            view.tabs->SetTabClosable(index, true);
+            view.tabs->SetTabTooltip(index, L"A tab's help");
+        }
+        view.Frame();
+        view.Settle();
+    };
+    const auto shown = [](const TabView& view)
+    {
+        std::string closes;
+        for (size_t index = 0u; index < view.tabs->GetTabCount(); ++index)
+            closes += view.tabs->DebugIsCloseButtonVisible(index) ? 'x' : '-';
+        return closes;
+    };
+    {
+        // The mouse on Delta's close button, away from the two tabs that move.
+        TabView view(gpu);
+        scene(view);
+        std::vector<size_t> closed;
+        view.tabs->SetOnTabClosed([&](size_t index) { closed.push_back(index); });
+        const D2D1_RECT_F close = view.tabs->DebugGetCloseButtonRect(2u);
+        const float x = (close.left + close.right) * 0.5f, y = (close.top + close.bottom) * 0.5f;
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Move, x, y}));
+        Check(shown(view) == "x-x" && ! view.Host().DebugGetPendingTooltipText().empty(), "tab reorder key hover: Delta is hovered, its tooltip pending");
+        Check(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, kTabMoveKeys), "tab reorder key hover: the chord moves Alpha");
+        std::cout << "tab reorder key hover: close buttons after the move " << shown(view) << '\n';
+        Check(shown(view) == "-xx", "tab reorder key hover: the tab under the resting mouse keeps its hover and its close button");
+        Check(view.Host().DebugGetPendingTooltipText().empty(), "tab reorder key hover: a tooltip pending for a tab ends");
+        view.Frame(); // the user clicks what a frame shows
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Down, x, y}));
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Up, x, y}));
+        Check(closed == std::vector<size_t>{2u} && view.Model() == L"Bravo, longer,Alpha",
+              "tab reorder key hover: a click without a move closes the tab under the mouse");
+        view.Settle();
+    }
+    {
+        // The mouse near Bravo's leading edge: the longer Bravo goes to the first place and still is under the mouse, at index 0.
+        TabView view(gpu);
+        scene(view);
+        const D2D1_RECT_F bravo = view.tabs->DebugGetTabRect(1u);
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Move, bravo.left + 4.0f, view.y}));
+        Check(shown(view) == "xx-", "tab reorder key hover: Bravo is hovered");
+        Check(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, kTabMoveKeys) && view.tabs->DebugGetTabRect(0u).right > bravo.left + 4.0f && shown(view) == "xx-",
+              "tab reorder key hover: the hover is the tab now under the mouse");
+        view.Settle();
+    }
+    {
+        // No position kept by the host: the index stays.
+        TabView view(gpu);
+        scene(view);
+        const D2D1_RECT_F delta = view.tabs->DebugGetTabRect(2u);
+        static_cast<void>(view.tabs->OnMouseMove(view.Host(), view.At((delta.left + delta.right) * 0.5f), 0u));
+        Check(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, kTabMoveKeys) && shown(view) == "-xx", "tab reorder key hover: the hovered index stays");
+        view.Settle();
+    }
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -1103,6 +1327,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideKeyMovePaintsTheSelectedTabLast", &TestTabReorderGlideKeyMovePaintsTheSelectedTabLast},
     {L"TestTabReorderGlideKeyMoveRegionFramesMatchWholeFrames", &TestTabReorderGlideKeyMoveRegionFramesMatchWholeFrames},
     {L"TestTabReorderGlideKeyMoveRingStaysInTheStrip", &TestTabReorderGlideKeyMoveRingStaysInTheStrip},
+    {L"TestTabReorderGlideKeyMoveThatScrollsLandsAtOnce", &TestTabReorderGlideKeyMoveThatScrollsLandsAtOnce},
+    {L"TestTabReorderGlideKeyMoveStartsTwoSprings", &TestTabReorderGlideKeyMoveStartsTwoSprings},
+    {L"TestTabReorderGlideKeyMoveEveryStrip", &TestTabReorderGlideKeyMoveEveryStrip},
+    {L"TestTabReorderGlideKeyMoveDuringADropsGlide", &TestTabReorderGlideKeyMoveDuringADropsGlide},
+    {L"TestTabReorderGlideKeyMoveKeepsTheHover", &TestTabReorderGlideKeyMoveKeepsTheHover},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

@@ -12737,6 +12737,7 @@ void TabControl::GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTa
     const bool rtl            = IsRightToLeft();
     const uint64_t nowUs      = Detail::AnimationClockUs(host->GetAnimationTickMs());
     const MotionPolicy policy = Detail::HostMotionPolicy(*host);
+    const float scale         = PaintExtentAccess::PixelScale(*host);
     bool moving               = false;
     for (size_t index = 0u; index < _tabs.size(); ++index)
     {
@@ -12753,8 +12754,9 @@ void TabControl::GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTa
         if (field.IsAtRest())
         {
             // Held: the field already is at the place the tab had before the model changed.
+            // Under half a device pixel nothing would move: the new order's sums can round a place another way.
             const float start = held ? field.Target() : ReorderGlideCoordinate(was, _headerScrollOffsetDip, rtl);
-            if (target == start)
+            if (std::fabs(target - start) * scale < 0.5f)
             {
                 field.Snap(target);
                 continue;
@@ -12938,37 +12940,70 @@ bool TabControl::TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexc
 
 void TabControl::MoveSelectedTabByKey(ControlHost& host, bool later) noexcept
 {
-    // One reorder gesture at a time: while a pointer drag shows its preview the key does nothing.
-    if (IsTabReorderPreviewShown() || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
-        return;
-    // The nearest visible tab after (or before) the selected one; none at the strip's end, which does not wrap.
-    const size_t from = _selectedIndex.value();
-    std::optional<size_t> to;
-    if (later)
+    // The place the selected tab moves to: that of the nearest visible tab after (or before) it. None at the strip's end, which
+    // does not wrap, and none while a pointer drag shows its preview: one reorder gesture at a time.
+    const auto place = [this, later]() noexcept -> std::optional<size_t>
     {
-        for (size_t index = from + 1u; index < _tabs.size() && ! to; ++index)
-            if (_tabs[index].visible)
-                to = index;
-    }
-    else
-    {
-        for (size_t index = from; index-- > 0u && ! to;)
-            if (_tabs[index].visible)
-                to = index;
-    }
+        if (IsTabReorderPreviewShown() || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
+            return std::nullopt;
+        if (later)
+        {
+            for (size_t index = _selectedIndex.value() + 1u; index < _tabs.size(); ++index)
+                if (_tabs[index].visible)
+                    return index;
+        }
+        else
+        {
+            for (size_t index = _selectedIndex.value(); index-- > 0u;)
+                if (_tabs[index].visible)
+                    return index;
+        }
+        return std::nullopt;
+    };
+    std::optional<size_t> to = place();
     if (! to)
         return;
-    // A press still held would name another tab after the move: it ends, as at any other change of the tabs.
-    const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    if (_headerGesture.IsActive())
-        CancelPointerGesture(&host);
-    if (lifetime.expired())
-        return;
-    _hoveredTabIndex.reset();
-    DropDraggedTab(host, from, to.value(), true);
+    if (_headerGesture.IsActive() || _hoveredTabIndex)
+    {
+        // A press still held would name another tab after the move: it ends, as at any other change of the tabs. A tooltip shown
+        // or pending for a tab ends as a drag's start ends it. Either can run the application's code (a window is told that its
+        // capture went, an embedded host asks for a frame), so the tabs are read again after them.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        if (_headerGesture.IsActive())
+            CancelPointerGesture(&host);
+        if (lifetime.expired())
+            return;
+        if (_hoveredTabIndex)
+            static_cast<void>(host.BeginTooltipHideDelay());
+        if (lifetime.expired() || ! _tabReorderingEnabled || GetHost() != &host)
+            return;
+        to = place();
+        if (! to)
+            return;
+    }
+    DropDraggedTab(host, _selectedIndex.value(), to.value(), true);
 }
 
-void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool glide) noexcept
+void TabControl::ResolveHoverAfterMove(const ControlHost& host) noexcept
+{
+    if (! _hoveredTabIndex)
+        return;
+    const std::optional<size_t> before = _hoveredTabIndex;
+    if (host._restingMouse != ControlHost::RestingMouse::Away)
+    {
+        const std::optional<D2D1_POINT_2F> point = RenderEffectsAccess::TryMapPointIn(*this, host._restingMousePointDip);
+        const HeaderHitInfo hit                  = point ? HitTestHeader(point.value()) : HeaderHitInfo{};
+        _hoveredTabIndex = hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton ? std::optional<size_t>{hit.index} : std::nullopt;
+    }
+    else if (before.value() >= _tabs.size() || ! _tabs[before.value()].visible)
+    {
+        _hoveredTabIndex.reset();
+    }
+    if (_hoveredTabIndex != before)
+        RequestVisualContentPreparation(false);
+}
+
+void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool byKey) noexcept
 {
     const auto& children = AccessChildren();
     if (fromIndex >= _tabs.size() || toIndex >= _tabs.size() || fromIndex >= children.size() || ! children[fromIndex])
@@ -12981,8 +13016,20 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
     const std::weak_ptr<int> movedPageLifetime = GetControlLifetimeToken(*movedPage);
     const std::weak_ptr<int> ownerLifetime     = GetLifetimeToken();
     // A move by key has no drag preview: its tabs glide from where the strip draws them now (a drop's are already in place).
-    if (glide)
-        HoldReorderGlidePlaces();
+    // Where the strip must scroll to show the moved tab, the whole strip moves at once: a glide from the places held along its
+    // content would show the tab going back first. That move lands, with any glide in flight, and allocates and asks nothing.
+    const float scale      = PaintExtentAccess::PixelScale(host);
+    const float heldOffset = _headerScrollOffsetDip;
+    bool glide             = false;
+    if (byKey)
+    {
+        const D2D1_RECT_F place = GetTabRectForSlot(fromIndex, fromIndex, toIndex);
+        glide                   = (GetHeaderViewportLeft() - place.left) * scale < 0.5f && (place.right - GetHeaderViewportRight()) * scale < 0.5f;
+        if (glide)
+            HoldReorderGlidePlaces();
+        else
+            LandReorderGlide();
+    }
     ReorderTab(fromIndex, toIndex);
     // Landing the selection asks a repaint, which can run the application's code.
     if (ownerLifetime.expired() || ! SyncLayout() || ownerLifetime.expired())
@@ -12990,12 +13037,16 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
         return;
     }
     // Asking the glide's frames can run the application's code (an embedded host's wake callback).
-    if (glide)
+    if (glide && std::fabs(_headerScrollOffsetDip - heldOffset) * scale < 0.5f)
         GlideReorderedTabs(std::nullopt, 0u, std::nullopt, 0u, true);
+    else if (byKey)
+        LandReorderGlide();
     if (ownerLifetime.expired())
     {
         return;
     }
+    if (byKey)
+        ResolveHoverAfterMove(host);
     const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
     if (! currentIndex)
     {
