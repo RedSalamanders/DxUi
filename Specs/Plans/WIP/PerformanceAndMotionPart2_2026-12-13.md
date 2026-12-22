@@ -3030,8 +3030,36 @@ the corrections.
       - The scan: kind `R` of the motion core's tooling test, 11 of 18 before its code and 18 of 18 after. On the
         merged tip it finds 43 functions and 60 places, exactly its allow list: the audit corrections added no direct
         read of reduced motion.
-      - [ ] Owed: an independent review of the public addition (started on 22 December 2026, read only), and the suites
-        on the merged tip in the three configurations, with the next round.
+      - The independent review (22 December 2026, read only; the conductor checked its first two faults and its first
+        weakness in the code). Its verdict: changes are needed first.
+        - [ ] Fault, new: `Reduce` does not show as `Remove`. The motion core now asks the class of a motion's token,
+          so a path with no outer gate plays under a `Reduce` theme: an application's `SetOpacity` with a fade token
+          fades, and its `SetRenderTransform` with a fade token or the micro spring moves the control. A fade already
+          running when the theme turns to `Reduce` plays to its end, where `Remove` lands it at the next tick. The
+          fragment and the public `PropertyMotion` comment say otherwise. Being corrected: a policy built from a theme
+          takes the `Remove` form until the controls follow the form, with tests on both hosts that fail first.
+        - [ ] Fault, new: the scan allows a function by name and never compares the number of its reads: the reviewer
+          added two reads to `Grid::Tick` and got 0 findings, removed one and got 0 too. Being corrected: a count per
+          allowed function, compared exactly, so the list can only shrink; a function template gets its own name;
+          `reducedMotionForm` becomes an identifier of the scan; the shape of the list's file is checked.
+        - [ ] Owed before any pull request, with the normative texts of this item: the documentation of the public
+          addition (`docs/upgrade.md` for the additive surface and the structure that grew, the consumer fixture of the
+          API revision, `docs/controls.md` for the `PropertyMotion` sentence, the theme and the controls
+          specifications, the motion note of the tokens).
+        - [ ] Weakness: the new field sat before `rainbowMode`, where `docs/upgrade.md` says that grown public
+          structures gain fields at their end. It moves to the end with the first correction.
+        - For the change that makes the controls follow `Reduce`: the class must come from the call, not only from the
+          token (a render transform is a movement whatever its token; the `Slider`'s thumb grows on `spring.micro`); a
+          movement running when the theme turns to `Reduce` lands at the next tick while a fade goes on;
+          `MotionPolicy::ResolveProgress` lands under `Reduce` even for a fade.
+        - Left as remarks: `include/DxUi/DxUi.h` now includes all of `include/DxUi/FrameRuntime.h` (one of its names
+          could clash in an application that writes `using namespace DxUi`); a function that takes over an allowed
+          function's name in the same file inherits its allowance; the scan cannot see a read through a qualified name,
+          a macro, a structured binding or a member pointer.
+        - Holds, by the review: the theme change detection may ignore the form (loops land under both forms and a theme
+          change always invalidates); no comparison or hash of a palette exists; the token table is complete; both
+          hosts get the same policy.
+      - [ ] Owed: the suites on the merged tip in the three configurations, with the next round.
     - [ ] Slices 3 to 8: not started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
