@@ -89,6 +89,7 @@ struct MotionPolicy
     [[nodiscard]] bool Allows(MotionClass motion) const noexcept;
     // True only under MotionMode::Full: a caller that does not name a motion class lands under Reduce and Remove.
     [[nodiscard]] bool ShouldAnimate() const noexcept;
+    // targetProgress whenever reducedMotion is on, also under Reduce for a fade that Allows permits; else animatedProgress.
     [[nodiscard]] float ResolveProgress(float animatedProgress, float targetProgress) const noexcept;
 };
 

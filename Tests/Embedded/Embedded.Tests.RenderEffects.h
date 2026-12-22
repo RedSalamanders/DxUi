@@ -460,6 +460,44 @@ inline void TestReducedMotionLandsAtOnce(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 effects land at once under reduced motion\n";
 }
 
+// MotionMode::Reduce shows as Remove does until the controls follow it: an effect moved by a token the motion core counts as a
+// fade is at its target at once, and a control never shows between two places.
+inline void TestReduceFormLandsAtOnce(GraphicsFixture& gpu)
+{
+    struct Case
+    {
+        const char* name;
+        bool opacity;
+        PropertyMotion motion;
+    };
+    bool landed = true;
+    for (const Case& entry : {Case{"opacity under curve.fade", true, PropertyMotion::CurveFade},
+                              Case{"transform under curve.fade", false, PropertyMotion::CurveFade},
+                              Case{"transform under spring.micro", false, PropertyMotion::SpringMicro}})
+    {
+        EffectsView view(gpu, true);
+        DxUi::ThemePalette theme = view.Host().GetTheme();
+        theme.reducedMotionForm  = DxUi::MotionMode::Reduce;
+        view.Host().SetTheme(theme);
+        auto* button = view.root->AddChild<DxUi::Button>(L"Reduced");
+        button->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 60.0f));
+        view.Frame();
+        view.Advance(16u);
+        Check(! AnimationRequested(view.view.GetAnimationRequest()), "W5.14: the view is at rest");
+        if (entry.opacity)
+            button->SetOpacity(0.5f, entry.motion);
+        else
+            button->SetRenderTransform(D2D1::Matrix3x2F::Translation(40.0f, 0.0f), entry.motion);
+        const auto sample    = DxUi::RenderEffectsAccess::Current(*button);
+        const float shown    = entry.opacity ? sample.opacity : sample.matrix._31;
+        const float target   = entry.opacity ? 0.5f : 40.0f;
+        const bool requested = AnimationRequested(view.view.GetAnimationRequest());
+        std::cout << "W5.14 " << entry.name << " with the reduce form: shown " << shown << ", target " << target << ", frame asked " << requested << "\n";
+        landed = landed && shown == target && ! requested;
+    }
+    Check(landed, "W5.14: with the reduce form the effects land at once and nothing is requested");
+    std::cout << "PASS W5.14 effects land at once with the reduce form\n";
+}
 inline void TestNoOpAssignmentMakesNoInvalidation(GraphicsFixture& gpu)
 {
     EffectsView view(gpu);
@@ -1614,6 +1652,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestHitTestingAndUiaBoundsUnderRotationAndScale", &TestHitTestingAndUiaBoundsUnderRotationAndScale},
         {"TestNoOpAssignmentMakesNoInvalidation", &TestNoOpAssignmentMakesNoInvalidation},
         {"TestReducedMotionLandsAtOnce", &TestReducedMotionLandsAtOnce},
+        {"TestReduceFormLandsAtOnce", &TestReduceFormLandsAtOnce},
         {"TestRoundedClipGeometryIsKept", &TestRoundedClipGeometryIsKept},
         {"TestUnseenEffectsLand", &TestUnseenEffectsLand},
         {"TestFx5TenAnimatedOpacities", &TestFx5TenAnimatedOpacities},

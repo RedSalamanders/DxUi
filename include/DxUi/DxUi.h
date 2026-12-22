@@ -975,17 +975,12 @@ struct TreeItemLayoutMetrics
 struct ThemePalette
 {
     // ── Environment ──────────────────────────────────────────────────
-    bool dark          = false;
-    bool highContrast  = false;
-    bool reducedMotion = false;
-    // What reducedMotion selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
-    // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
-    // fades, turns a page change into a cross-fade and lands every other movement. Full is read as Remove. Set it
-    // each time the palette is rebuilt, before ControlHost::SetTheme.
-    MotionMode reducedMotionForm = MotionMode::Remove;
-    bool rainbowMode             = false;
-    Density density              = Density::Standard;
-    D2D1_COLOR_F accent          = D2D1::ColorF(0.0f, 0.47f, 0.84f, 1.0f);
+    bool dark           = false;
+    bool highContrast   = false;
+    bool reducedMotion  = false;
+    bool rainbowMode    = false;
+    Density density     = Density::Standard;
+    D2D1_COLOR_F accent = D2D1::ColorF(0.0f, 0.47f, 0.84f, 1.0f);
 
     // ── Surfaces ─────────────────────────────────────────────────────
     D2D1_COLOR_F windowBackground   = D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
@@ -1063,11 +1058,19 @@ struct ThemePalette
     D2D1_COLOR_F captionClosePressedFill = D2D1::ColorF(0xA32418);
     D2D1_COLOR_F captionCloseText        = D2D1::ColorF(D2D1::ColorF::White);
 
-    // ── Scrolling (last: a field added in the middle breaks positional initialisation) ─────
+    // ── Scrolling ────────────────────────────────────────────────────
     // The depth of the fade a scrolling list (Grid, Tree) paints at its top and bottom edges over content scrolled past them,
     // in the list's background colour (W5.7). 0 paints none. None is painted in High Contrast (highContrast), whatever this
     // depth: the content's edge stays solid.
     float scrollEdgeFadeDip = 16.0f;
+
+    // ── Reduced motion (last: a field added in the middle breaks positional initialisation) ─
+    // What reducedMotion (above) selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
+    // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
+    // fades, turns a page change into a cross-fade and lands every other movement. Full is read as Remove. Until the
+    // controls follow it, Reduce shows as Remove does. Set it each time the palette is rebuilt, before
+    // ControlHost::SetTheme.
+    MotionMode reducedMotionForm = MotionMode::Remove;
 };
 
 struct ButtonVisualStyle

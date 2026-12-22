@@ -906,7 +906,8 @@ void TestMotionValueAsksNoTickUnderReducedMotion()
     std::cout << "PASS a motion value asks for no tick under reduced motion\n";
 }
 
-// The policy's three modes and what each allows, the class of every token, and the policy a theme gives.
+// The policy's three modes and what each allows, the class of every token, and the policy a theme gives (MotionMode::Remove
+// whatever the theme's form, until the controls follow it).
 void TestMotionPolicyModesAndClasses()
 {
     struct Row
@@ -941,7 +942,7 @@ void TestMotionPolicyModesAndClasses()
         DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
         theme.reducedMotion      = row.reducedMotion;
         theme.reducedMotionForm  = row.form;
-        follows(DxUi::Detail::ThemeMotionPolicy(theme), row, "the policy a theme gives");
+        follows(DxUi::Detail::ThemeMotionPolicy(theme), row.reducedMotion ? kRows.back() : kRows.front(), "the policy a theme gives");
     }
     Require(MotionPolicy{true}.Mode() == MotionMode::Remove && MotionPolicy{false}.Mode() == MotionMode::Full && MotionPolicy{}.Mode() == MotionMode::Full,
             "a policy built from one flag removes every motion or none");

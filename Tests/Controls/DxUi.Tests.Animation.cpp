@@ -823,6 +823,129 @@ void TestButtonHoverLandsAtOnceUnderReduce()
     host.DebugSetAnimationClockForTest(std::nullopt);
 }
 
+// MotionMode::Reduce shows as Remove does until the controls follow it: the cases below have no gate of their own before the
+// motion core (render effects, and a motion that already runs when the form is selected).
+[[nodiscard]] DxUi::ThemePalette MakeReducedThemeForTest(DxUi::MotionMode form)
+{
+    DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(true);
+    theme.reducedMotion      = true;
+    theme.reducedMotionForm  = form;
+    return theme;
+}
+
+// A Button on a windowless host at a held clock, painted, its discovery tick done: nothing is asked of the host.
+struct ReduceFormScene final
+{
+    static constexpr uint64_t kStartMs = 1'000'000u;
+    DxUi::WindowHost host;
+    ExposedButton* button = nullptr;
+
+    explicit ReduceFormScene(const DxUi::ThemePalette& theme)
+    {
+        host.SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        button    = root->AddChild<ExposedButton>(L"Apply");
+        button->SetBounds(D2D1::RectF(0.0f, 0.0f, 96.0f, 32.0f));
+        host.SetRoot(std::move(root));
+        MarkPaintedForTest(*button);
+        host.DebugSetAnimationClockForTest(kStartMs);
+        static_cast<void>(host.DebugAnimationTickForTest(kStartMs));
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "the scene is at rest");
+    }
+    ReduceFormScene(const ReduceFormScene&)            = delete;
+    ReduceFormScene& operator=(const ReduceFormScene&) = delete;
+    ReduceFormScene(ReduceFormScene&&)                 = delete;
+    ReduceFormScene& operator=(ReduceFormScene&&)      = delete;
+    ~ReduceFormScene()
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    }
+};
+
+void TestOpacityLandsAtOnceUnderReduce()
+{
+    using namespace DxUi;
+    ReduceFormScene scene(MakeReducedThemeForTest(MotionMode::Reduce));
+    scene.button->SetOpacity(0.5f, PropertyMotion::CurveFade);
+    const float shown   = RenderEffectsAccess::Current(*scene.button).opacity;
+    const auto wakeKind = scene.host.DebugGetFrameScheduleWakeForTest().kind;
+    std::cout << "  opacity 1 to 0.5 under curve.fade: shown " << shown << ", wake kind " << static_cast<unsigned>(wakeKind) << '\n';
+    Require(shown == 0.5f, "an opacity set under reduce is at its target at once");
+    Require(wakeKind == 0u, "an opacity set under reduce asks for no frame");
+}
+
+void TestRenderTransformLandsAtOnceUnderReduce()
+{
+    using namespace DxUi;
+    bool landed = true;
+    for (const PropertyMotion motion : {PropertyMotion::CurveFade, PropertyMotion::SpringMicro})
+    {
+        ReduceFormScene scene(MakeReducedThemeForTest(MotionMode::Reduce));
+        scene.button->SetRenderTransform(D2D1::Matrix3x2F::Translation(40.0f, 0.0f), motion);
+        const float shown   = RenderEffectsAccess::Current(*scene.button).matrix._31;
+        const auto wakeKind = scene.host.DebugGetFrameScheduleWakeForTest().kind;
+        std::cout << "  translation 0 to 40 under " << (motion == PropertyMotion::CurveFade ? "curve.fade" : "spring.micro") << ": shown " << shown
+                  << ", wake kind " << static_cast<unsigned>(wakeKind) << '\n';
+        landed = landed && shown == 40.0f && wakeKind == 0u;
+    }
+    Require(landed, "a transform set under reduce is at its target at once and asks for no frame");
+}
+
+// A hover in flight when the theme turns reduced motion on: the next tick lands it, and every step shows the same under both
+// forms.
+void TestButtonHoverInFlightLandsUnderReduceAsUnderRemove()
+{
+    using namespace DxUi;
+    struct Steps final
+    {
+        float inFlight                      = 0.0f; // 40 ms after the hover, with full motion
+        float afterTheme                    = 0.0f; // the theme set, the clock unchanged
+        unsigned themeWakeKind              = 0u;
+        float afterTick                     = 0.0f; // the next tick, 8 ms later
+        bool tickAsksMore                   = false;
+        unsigned tickWakeKind               = 0u;
+        uint64_t tickInvalidations          = 0u;
+        float afterNextTick                 = 0.0f; // one more tick
+        uint64_t nextInvalidations          = 0u;
+        bool operator==(const Steps&) const = default;
+    };
+    const auto run = [](MotionMode form)
+    {
+        ReduceFormScene scene(MakeAnimatedTestThemePalette(true));
+        const auto tick = [&](uint64_t offsetMs, uint64_t& invalidations)
+        {
+            const Detail::WorkCounterScope work;
+            scene.host.DebugSetAnimationClockForTest(ReduceFormScene::kStartMs + offsetMs);
+            const bool more = scene.host.DebugAnimationTickForTest(ReduceFormScene::kStartMs + offsetMs);
+            invalidations   = work.Delta().frame.invalidations;
+            return more;
+        };
+        const auto wakeKind = [&] { return static_cast<unsigned>(scene.host.DebugGetFrameScheduleWakeForTest().kind); };
+        Steps steps;
+        uint64_t ignored = 0u;
+        scene.button->OnHoverChanged(scene.host, true);
+        static_cast<void>(tick(40u, ignored));
+        steps.inFlight = scene.button->DebugGetHoverAnimationProgress();
+        scene.host.SetTheme(MakeReducedThemeForTest(form));
+        steps.afterTheme    = scene.button->DebugGetHoverAnimationProgress();
+        steps.themeWakeKind = wakeKind();
+        steps.tickAsksMore  = tick(48u, steps.tickInvalidations);
+        steps.afterTick     = scene.button->DebugGetHoverAnimationProgress();
+        steps.tickWakeKind  = wakeKind();
+        static_cast<void>(tick(56u, steps.nextInvalidations));
+        steps.afterNextTick = scene.button->DebugGetHoverAnimationProgress();
+        std::cout << "  hover under " << (form == MotionMode::Reduce ? "Reduce" : "Remove") << ": in flight " << steps.inFlight << ", theme set "
+                  << steps.afterTheme << " (wake " << steps.themeWakeKind << "), next tick " << steps.afterTick << " (more " << steps.tickAsksMore << ", wake "
+                  << steps.tickWakeKind << ", invalidations " << steps.tickInvalidations << "), one more " << steps.afterNextTick << " (invalidations "
+                  << steps.nextInvalidations << ")\n";
+        return steps;
+    };
+    const Steps remove = run(MotionMode::Remove);
+    const Steps reduce = run(MotionMode::Reduce);
+    Require(remove.inFlight > 0.0f && remove.inFlight < 1.0f, "the hover is in flight when the theme changes");
+    Require(remove.afterTick == 1.0f && ! remove.tickAsksMore && remove.tickWakeKind == 0u, "under remove the next tick lands the hover");
+    Require(reduce == remove, "a hover in flight shows the same under reduce as under remove at every step");
+}
 void TestSliderHoverAndPressAnimationRequestsTicksUntilSettled()
 {
     using namespace DxUi;
@@ -2428,6 +2551,9 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestMotionPolicyModesAndClasses);
     DXUI_RUN_TEST(TestMotionValuesUnderReduceFollowTheirClass);
     DXUI_RUN_TEST(TestButtonHoverLandsAtOnceUnderReduce);
+    DXUI_RUN_TEST(TestOpacityLandsAtOnceUnderReduce);
+    DXUI_RUN_TEST(TestRenderTransformLandsAtOnceUnderReduce);
+    DXUI_RUN_TEST(TestButtonHoverInFlightLandsUnderReduceAsUnderRemove);
     DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);
     DXUI_RUN_TEST(TestLayoutTransitionInsertedItemFadesAndScalesIn);
     DXUI_RUN_TEST(TestLayoutTransitionRemovedItemBecomesAGhost);
