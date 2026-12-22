@@ -3854,6 +3854,30 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         `NumericStepper` and `ColorSwatch` hover and press, the scrollbars' hot colour. The catalog rows run in
         the High Contrast theme then expect a landing; the design system's sentence on High Contrast and the
         controls' normative text are rewritten with it.
+        - [ ] A worker builds it since 22 December 2026, in four commits (the state colours land; the colours a
+          movement carries are painted at their end; the catalog's rows; the texts), on the tip that holds the
+          follow-up on the `Slider` and the checked colours.
+        - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
+          changed):
+          - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
+            WITH the small sizes its field carries (the `Toggle`'s knob diameter, the `RadioButton`'s dot, a pressed
+            `Button`'s text offset). A size may land with its colour; a colour between two system colours may not show.
+          - A travel still moves under full motion, with its colours at their end: a field that carries a place (the
+            `Toggle`'s knob, a chevron's turn, a mark being drawn, an indicator's, a tab's, a row's or a panel's glide,
+            a page's slide, scrolling) follows the form of motion as today, and every colour it also carries is painted
+            at its end from the first frame. A `Toggle` turned on under full motion shows its knob sliding over a track
+            already in its final colour.
+          - Pictures are not concerned: a page or connected element cross-fade, the tooltip's fade, a child added to a
+            panel, an opacity set with `SetOpacity`, a drag picture mix a whole picture with what is under it, as a
+            window that appears does. The question that classes a fade: is one shape drawn in a colour between its two
+            state colours? The worker lists every classing.
+          - The `Slider`'s level is unchanged there (a size and no colour); rainbow mode's own terms stay; under
+            `Reduce` in High Contrast the colour fades that `Reduce` keeps elsewhere land, and pictures still fade.
+          - No public addition: `MotionPolicy::Allows(MotionClass::Fade)` stays true in High Contrast, because pictures
+            still fade there; the rule sits beside `Detail::StateChangeLandsAtOnce`, in one place, and every existing
+            High Contrast term of a control is folded into it.
+          - Owed to the conductor's focus-taking run: the `MenuBar` item and the menus in High Contrast (the worker
+            cannot run the `Menu` suite).
     - What was put to the developer: High Contrast, laid out; nothing of it changed in this item until the
       choice. Today the focus ring and tint land, the popup and menu row highlights and the `Grid` and `Tree`
       selection looks land, while the `Grid` and `Tree` row hover, the `MenuBar` item, the buttons' hover and
