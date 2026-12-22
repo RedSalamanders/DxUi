@@ -1862,6 +1862,9 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
 
     // A full sheet can take longer than an animation tick under ASAN. Bound queue
     // settling by time; the explicit redraw below establishes the captured frame.
+    // The first frame is a condition, not a duration: the pump's time can run out before the sheet was ever painted, and the
+    // later steps need that paint (the StackPanel tile keeps a removed item's picture only of a panel painted with its glide
+    // on, W5.5; the placeholders' waiting starts at it, W10.3). The test watchdog is the only limit.
     // W10.3: the placeholder tiles take their grace from a stopped clock: the first paint at 1,000 ms starts the waiting, the
     // capture is at 1,150 ms (the first instant the bars show; the gallery's themes reduce motion, so they do not pulse and
     // have the full opacity the pulse starts from). No wall clock enters the picture.
@@ -1872,6 +1875,11 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         window.Host().DebugSetAnimationClockForTest(kPlaceholderFirstPaintMs);
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
     window.PumpMessages(100u);
+    while (window.Host().DebugGetRenderCount() == 0u)
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    }
 
     if (scene.hoverButton)
     {
