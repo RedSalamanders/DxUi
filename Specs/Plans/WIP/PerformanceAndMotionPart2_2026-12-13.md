@@ -3007,9 +3007,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           `Control` whole in Debug failed once, at `TestButtonPreparedIconTextLayoutMatchesDrawTextW` ("the hovered
           capture, its fade landed, contains the underline pixels"), in code this change does not touch and with other
           builds running; the test passes alone and the suite passed whole at the next run. To watch in the next round.
-        - [ ] Not done when this was written: the conductor's Release build of the merged tip (the compiler's internal
-          error may come back with these new callers of the policy), with `Grid`, `Tree`, `Animation` and `ComboBox` in
-          Release. It was running.
+        - [x] The conductor's Release build of the merged tip (`af5a499f4`, 22 December 2026, in its own checkout): it
+          completes with 0 warnings and 0 errors, and the compiler's internal error does not come back with the
+          routing's new callers of the policy. `Grid`, `Tree`, `Animation` and `ComboBox` pass whole in Release there.
+          The other routing change (the reads outside the two controls) is not in yet: the same build is owed once it
+          is.
         - [ ] Not run: the sanitizer, `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost`,
           the whole `Embedded` program. With the next round.
       - [ ] Slice 3 (the reads outside the `Grid` and the `Tree`): a worker is on it.
