@@ -1606,9 +1606,10 @@ inline void TestPageChangeAfterAReattach(GraphicsFixture& gpu)
         view.pages->SetBounds(view.bounds);
         view.pages->SetPage(MakePage(view.bounds, 0u));
         view.view.Controls().SetRoot(std::move(panel));
+        view.Change(1u, false); // before any Prepare of the new attachment, which would say itself that the view is shown
+        Check(view.pages->HasActiveTransition(), "reattach: a page change in the view attached again animates");
         view.Frame();
-        view.Change(1u, false);
-        Check(view.pages->HasActiveTransition() && AsksForATick(view), "reattach: a page change in the view attached again animates");
+        Check(view.pages->HasActiveTransition() && AsksForATick(view), "reattach: and its first frame asks for the ticks");
         static_cast<void>(MsToLanding(view));
     }
     std::cout << "PASS W5.6 a page change in a view attached again after it was hidden or empty\n";

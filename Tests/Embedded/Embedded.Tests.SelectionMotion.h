@@ -1735,8 +1735,21 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
         require(DxUi::PageTransitionAccess::TabPagePictureBytes(*tabs) == 0u && DxUi::Detail::Work().memory.pageSnapshotBytes == made &&
                     StartsUnder(probe, *tabs, token) == 0u && StartsUnder(probe, *tabs, token, true) == 1u && tabs->GetSelectedIndex() == 1u,
                 "not shown or not painted yet: the page lands at once, with no picture");
-        if (how != How::NotPainted) // a new root asks for its own discovery tick
-            require(! asks(fade), "not shown: no tick is asked");
+        if (how == How::NotPainted) // a new root asks for its own discovery tick
+            continue;
+        require(! asks(fade), "not shown: no tick is asked");
+        // A view not shown reports no tick whatever was asked for: one asked for at the change is reported once it is shown.
+        if (how == How::Hidden)
+            tabs->SetVisible(true);
+        else if (how == How::AncestorHidden)
+            panel->SetVisible(true);
+        else if (how == How::ViewHidden)
+            view.SetVisible(true);
+        else
+            Hr(view.Prepare(fade.width, fade.height, fade.dpi), "TabControl: the view has its size again");
+        std::cout << "    shown again: asks " << asks(fade) << '\n';
+        // Under full motion the selected tab's chrome moves on its own and asks for its ticks; under Reduce it lands with the change.
+        require(! reduced || ! asks(fade), "not shown: shown again, no tick was asked");
     }
     {
         // The strip's movements land at once and its focus ring, a color in place, fades while the page fades.

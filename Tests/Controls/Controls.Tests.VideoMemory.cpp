@@ -3215,7 +3215,8 @@ void TestVideoMemoryUnseenWindowLandsTransitionPictures()
 
 // A page change made while the window shows nothing (hidden, minimized, its presentation or its redraw off, hidden only through an
 // ancestor window, or never shown) lands at once: nothing is started, held or asked, the page that left a PageHost is gone when
-// SetPage returns, and the first frame shown again is the new page at rest.
+// SetPage returns, and the first frame shown again is the new page at rest. "hide", "minimize", "presentation off" and "redraw off"
+// are guards: they passed before the window was asked itself. "redraw off, shown" is a window made visible inside its redraw block.
 void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
 {
     if (! Desktop())
@@ -3225,6 +3226,14 @@ void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
     ways.push_back({"redraw off", [](PictureScene& scene) { SendMessageW(scene.Hwnd(), WM_SETREDRAW, FALSE, 0); }, [](PictureScene& scene) {
         SendMessageW(scene.Hwnd(), WM_SETREDRAW, TRUE, 0);
     }});
+    ways.push_back({"redraw off, shown",
+                    [](PictureScene& scene)
+    {
+        SendMessageW(scene.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        ShowWindow(scene.Hwnd(), SW_SHOWNOACTIVATE);
+        Require(IsWindowVisible(scene.Hwnd()) != FALSE, "a show inside a redraw block makes the window visible");
+    },
+                    [](PictureScene& scene) { SendMessageW(scene.Hwnd(), WM_SETREDRAW, TRUE, 0); }});
     ways.push_back({"parent hidden", [](PictureScene& scene) { ShowWindow(scene.PutBelowParent(), SW_HIDE); }, [](PictureScene& scene) {
         ShowWindow(scene.Parent(), SW_SHOWNOACTIVATE);
     }});
