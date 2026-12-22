@@ -2985,7 +2985,40 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           change always invalidates); no comparison or hash of a palette exists; the token table is complete; both
           hosts get the same policy.
       - [ ] Owed: the suites on the merged tip in the three configurations, with the next round.
-    - [ ] Slices 3 to 8: not started. Slice 6 waits for the two rows glides' corrections.
+    - [ ] Slices 3 to 8.
+      - [x] The reads of the `Grid` and the `Tree`, taken by the conductor out of slice 6 so that they run beside slice
+        3 (`af5a499f4`, 22 December 2026). Their 39 direct reads of reduced motion (13 in the `Grid`, 26 in the `Tree`)
+        now ask the policy, each for one class: a fade (the selection looks, the hover fills, the sort glyph, the
+        scrollbar's hot colour), a movement (the rows' and the expansion's glides, a chevron's turn, the scroll and the
+        pan) or a loop (the placeholder pulse). Where a policy was built from the flag for the scroll core, the host's
+        policy is passed. `Tree::StateMotion` covers movements and fades at once and asks whether anything animates,
+        with a comment: to split by class when the controls follow `Reduce`.
+        - No behaviour change: a theme's policy takes the `Remove` form (the first correction above), so each class
+          answers as the flag did. The motion catalog prints the same line before and after (86 rows in three themes,
+          246 runs, 0 failed; 84 rows disabled in mid-motion, 0 failed).
+        - The scan, test first: with the 25 entries of the two sources taken out of the allow list and no code change,
+          the tooling test fails (23 of 26); after, 26 of 26 with 18 entries and 21 reads left, all outside the two
+          sources (the conductor's run on the merged tip too).
+        - One small difference: the `Grid`'s paint, the `Tree`'s paint and the collapse picture's paint build the
+          policy once, so a theme changed by a model callback inside that same paint is seen by the next paint, not by
+          the later reads of that one.
+        - The worker's runs: `Grid`, `Tree`, `Animation` and `Accessibility` whole in Debug; `Grid` and `Tree` in
+          Release; the three `Embedded` groups (control motion, unseen motion, animation request) before and after.
+          `Control` whole in Debug failed once, at `TestButtonPreparedIconTextLayoutMatchesDrawTextW` ("the hovered
+          capture, its fade landed, contains the underline pixels"), in code this change does not touch and with other
+          builds running; the test passes alone and the suite passed whole at the next run. To watch in the next round.
+        - [ ] Not done when this was written: the conductor's Release build of the merged tip (the compiler's internal
+          error may come back with these new callers of the policy), with `Grid`, `Tree`, `Animation` and `ComboBox` in
+          Release. It was running.
+        - [ ] Not run: the sanitizer, `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost`,
+          the whole `Embedded` program. With the next round.
+      - [ ] Slice 3 (the reads outside the `Grid` and the `Tree`): a worker is on it.
+      - [ ] Slice 4 (page changes cross-fade under `Reduce`): next, once slice 3 is in (the same sources). The pages
+        need the theme's real form, which `Detail::ThemeMotionPolicy` no longer gives: one function beside it gives it,
+        for the code that already follows `Reduce`. The gallery tile is taken out of this slice (its test file is being
+        corrected) and comes after.
+      - [ ] Slices 5, 7 and 8, and the rest of slice 6 (what the `Grid` and the `Tree` show under `Reduce`): not
+        started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
