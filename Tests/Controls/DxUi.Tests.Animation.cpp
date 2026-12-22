@@ -1600,8 +1600,9 @@ void TestCheckedColorsFadeWhileTheirMarksLandUnderReduce()
             // A pixel of an edge; the mark is a glyph, whose edges weigh a little more in a stronger color.
             const auto isNear  = [index](float left, float right) { return std::fabs(left - right) < (index == 2u ? 1.5f : 0.7f); };
             const bool changes = std::fabs(end.placed[index] - start.placed[index]) > 5.0f;
-            // A mark that comes shows no ink in the first frame, whose colors are still those before the change; the knob does.
-            const bool lands = isNear(middle.placed[index], end.placed[index]) && (index != 0u || isNear(first.placed[index], end.placed[index]));
+            // From the first frame, whose grounds are still those before the change: the dot and the mark that come show their ink
+            // there, in its final color, and nothing is left of those that leave.
+            const bool lands = isNear(first.placed[index], end.placed[index]) && isNear(middle.placed[index], end.placed[index]);
             const bool fades = first.color[index] == start.color[index] && middle.color[index] != start.color[index] &&
                                middle.color[index] != end.color[index] &&
                                (middle.color[index] > start.color[index]) == (end.color[index] > middle.color[index]);
@@ -1613,6 +1614,121 @@ void TestCheckedColorsFadeWhileTheirMarksLandUnderReduce()
         }
     }
     Require(failed == 0u, "under reduce a checked change fades its colors and shows the knob, the dot and the mark at their end");
+}
+
+// A mark, a dot and a dash that appear or leave under Reduce, in the default themes: the color of the ink's most covered pixel and
+// of the ground beside it at five instants of the fade, and their contrast. What appears is new ink, not a color that changes in
+// place: mixed from the color it would have on the unchecked ground, a dark mark on white became a white one on the accent, and
+// nearly vanished half way.
+void TestAMarkThatAppearsUnderReduceNeverDims()
+{
+    using namespace DxUi;
+    using ControlMotionCatalog::CatalogTheme;
+    static constexpr std::array<const char*, 3u> kThemes{"Light", "Dark", "High Contrast"};
+    static constexpr std::array<const char*, 3u> kInks{"the Checkbox's mark", "the RadioButton's dot", "the Checkbox's dash"};
+    static constexpr std::array<uint64_t, 6u> kAtMs{0u, 35u, 70u, 105u, 140u, 2'000u};
+    static constexpr uint64_t kStartMs = 1'000'000u;
+    size_t failed                      = 0u;
+    for (size_t theme = 0u; theme < kThemes.size(); ++theme)
+        for (size_t kind = 0u; kind < kInks.size(); ++kind)
+            for (const bool comes : {true, false})
+            {
+                AttachedHostWindow window{WindowHost::PresentationMode::HwndSwapChain, true};
+                WindowHost& host = window.Host();
+                host.SetTheme(ControlMotionCatalog::MakeCatalogTheme(static_cast<CatalogTheme>(theme), true, MotionMode::Reduce));
+                auto root          = std::make_unique<Panel>();
+                Checkbox* box      = nullptr;
+                RadioButton* radio = nullptr;
+                if (kind == 1u)
+                    radio = root->AddChild<RadioButton>(L"R");
+                else
+                    box = root->AddChild<Checkbox>(L"C");
+                (radio ? static_cast<Control&>(*radio) : *box).SetBounds(D2D1::RectF(10.0f, 10.0f, 210.0f, 50.0f));
+                const auto set = [&](bool on)
+                {
+                    if (radio)
+                        radio->SetChecked(on);
+                    else if (kind == 2u)
+                        box->SetIndeterminate(on);
+                    else
+                        box->SetChecked(on);
+                };
+                set(! comes);
+                host.SetRoot(std::move(root));
+                Require(TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{640, 400}), "the scene is shown off-screen without activation");
+                const auto restore = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+                host.DebugSetAnimationClockForTest(kStartMs);
+                host.DebugSetAnimationClockOwnsWakesForTest(true);
+                window.PumpMessages();
+                std::array<WindowHostBitmapCapture, 7u> frames; // before the change, then at each instant
+                Require(host.DebugCaptureBitmap(frames[0]), "the frame before the change is painted");
+                static_cast<void>(host.DebugAnimationTickForTest(kStartMs));
+                set(comes);
+                for (size_t at = 0u; at < kAtMs.size(); ++at)
+                {
+                    host.DebugSetAnimationClockForTest(kStartMs + kAtMs[at]);
+                    static_cast<void>(host.DebugAnimationTickForTest(kStartMs + kAtMs[at]));
+                    Require(host.DebugCaptureBitmap(frames[at + 1u]), "a frame of the fade is painted");
+                }
+                // The ground's pixel: inside the box or the circle, away from the ink. The ink's: the one that differs most from it
+                // in the frame that shows the ink at rest.
+                const auto pixel                      = [&](float dip) { return static_cast<size_t>(std::lround(host.DipsToPixels(dip))); };
+                const WindowHostBitmapCapture& atRest = comes ? frames.back() : frames.front();
+                const size_t groundX                  = kind == 1u ? pixel(27.0f) : pixel(25.0f);
+                const size_t groundY                  = kind == 1u ? pixel(23.0f) : pixel(23.5f);
+                size_t inkX                           = 0u;
+                size_t inkY                           = 0u;
+                float strongest                       = -1.0f;
+                const float ground                    = PaintedWashScene::PixelLevel(atRest, groundX, groundY);
+                for (size_t y = pixel(25.0f); y < pixel(35.0f); ++y)
+                    for (size_t x = pixel(20.0f); x < pixel(30.0f); ++x)
+                        if (const float ink = std::fabs(PaintedWashScene::PixelLevel(atRest, x, y) - ground); ink > strongest)
+                        {
+                            strongest = ink;
+                            inkX      = x;
+                            inkY      = y;
+                        }
+                const auto luminance = [](const WindowHostBitmapCapture& capture, size_t x, size_t y)
+                {
+                    const size_t offset = (y * capture.widthPx + x) * 4u;
+                    const auto channel  = [&](size_t index) { return static_cast<double>(capture.bgraPixels[offset + index]) / 255.0; };
+                    return Detail::RelativeLuminanceFromSrgb(channel(2u), channel(1u), channel(0u));
+                };
+                std::cout << "  " << kThemes[theme] << ", " << kInks[kind] << (comes ? " comes:" : " leaves:");
+                std::array<double, 7u> ratios{};
+                for (size_t at = 0u; at < frames.size(); ++at)
+                {
+                    const auto text = [&](size_t x, size_t y)
+                    {
+                        const size_t offset = (y * frames[at].widthPx + x) * 4u;
+                        return std::format(
+                            "{:02X}{:02X}{:02X}", frames[at].bgraPixels[offset + 2u], frames[at].bgraPixels[offset + 1u], frames[at].bgraPixels[offset]);
+                    };
+                    ratios[at] = Detail::ContrastRatioFromRelativeLuminance(luminance(frames[at], inkX, inkY), luminance(frames[at], groundX, groundY));
+                    std::cout << (at == 0u ? std::string(" before ") : std::format("; {} ms ", kAtMs[at - 1u])) << text(inkX, inkY) << " on "
+                              << text(groundX, groundY) << std::format(" {:.2f}", ratios[at]);
+                }
+                // Nothing of the ink is left once it leaves. Ink that comes has its final color at once (read at the dot, whose pixel
+                // is covered whole), so no frame has less contrast than one before and one after it.
+                bool held = true;
+                for (size_t at = 1u; at < frames.size(); ++at)
+                {
+                    const auto channels = [&](const WindowHostBitmapCapture& capture)
+                    {
+                        const size_t offset = (inkY * capture.widthPx + inkX) * 4u;
+                        return std::array{capture.bgraPixels[offset], capture.bgraPixels[offset + 1u], capture.bgraPixels[offset + 2u]};
+                    };
+                    const double highestBefore = *std::ranges::max_element(std::span(ratios).subspan(1u, at));
+                    const double highestAfter  = *std::ranges::max_element(std::span(ratios).subspan(at));
+                    held                       = held && (comes ? ratios[at] >= (std::min)(highestBefore, highestAfter) - 0.05 &&
+                                                                      (kind != 1u || channels(frames[at]) == channels(frames.back()))
+                                                                : ratios[at] == 1.0);
+                }
+                held = held && (comes ? ratios.back() : ratios.front()) > 1.5; // there is ink to read (a thin dash covers no pixel whole)
+                failed += held ? 0u : 1u;
+                std::cout << (held ? "\n" : " FAILED\n");
+            }
+    Require(failed == 0u, "ink that appears under reduce is painted in its final color and keeps its contrast, ink that leaves is gone at once");
 }
 
 // The theme turns between the forms with a checked change in flight: the token the change started on says what it moves, so
@@ -3499,6 +3615,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove);
     DXUI_RUN_TEST(TestThemeTurnsBetweenTheMotionForms);
     DXUI_RUN_TEST(TestCheckedColorsFadeWhileTheirMarksLandUnderReduce);
+    DXUI_RUN_TEST(TestAMarkThatAppearsUnderReduceNeverDims);
     DXUI_RUN_TEST(TestThemeTurnsWithAToggleCheckedChangeInFlight);
     DXUI_RUN_TEST(TestWheelScrollLandsAtOnceUnderReduce);
     DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);

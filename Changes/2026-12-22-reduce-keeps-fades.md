@@ -10,7 +10,8 @@
     `RadioButton`'s dot, a pressed `Button`'s text, the `Slider`'s thumb. It stays there when the theme turns to `Remove`
     during the fade; after a turn from full motion during a wash the next frame shows it at its end.
   - The checked colors of `Toggle`, `Checkbox` and `RadioButton` fade too, on `spring.micro`, while the knob, the dot
-    and the marks are at their end from the first frame.
+    and the marks are at their end from the first frame. A dot, a mark or a dash that appears has its final color at
+    once.
   - A child added to a `StackPanel`, `FlexPanel` or `FormPanel` whose layout transition is on fades in at its final
     place and size; the other children are at their places at once, and a removed child is gone at once.
   - Validation: the control motion catalog runs every row under `Reduce` in Light, Dark and High Contrast; the

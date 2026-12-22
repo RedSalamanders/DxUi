@@ -5825,7 +5825,12 @@ void Checkbox::Paint(ControlHost& host) const
                                     MotionRestProgress(MotionField::Press),
                                     fillProgress);
     };
-    const CheckboxVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    CheckboxVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // A mark or a dash that appears with a fade of the checked colors, at its place from the first frame, is new ink, not a color
+    // that changes in place: it has its final color, and the colors of the box fade. (Mixed from the unchecked look, a dark mark
+    // on a light box became a light one on the accent and nearly vanished half way.)
+    if (CheckedFades() && MotionRestProgress(MotionField::Checked) >= 0.5f)
+        style.check = resolveWith(hoverRest, focusRest)(false, true).check;
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 
@@ -5993,6 +5998,9 @@ void RadioButton::Paint(ControlHost& host) const
         // Of the look the change goes to: half way of a dot that still grows, the size of the look it leaves is the smaller one.
         const bool dotShown  = MotionRestProgress(MotionField::Checked) >= 0.5f;
         style.dotDiameterDip = std::lerp(sized(false, dotShown).dotDiameterDip, sized(true, dotShown).dotDiameterDip, pressSize);
+        // A dot that appears so is new ink: it has its final color, as the Checkbox's mark.
+        if (dotShown && CheckedFades())
+            style.dotFill = sized(false, true).dotFill;
     }
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
