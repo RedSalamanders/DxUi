@@ -36,8 +36,10 @@ C.
   Seen by the conductor on 22 December 2026 at 20:35: the measurement root `Z:\DxUi.Perf` was empty, written last at
   19:55 that day, by nothing the conductor ran (another root at the top of the drive was written at 20:19, and 237 GB
   of the drive were freed between 19:50 and 20:35). Nothing is lost: the first copy in the worktree (129 files with its
-  two lists) and the backup branch are whole. The copy under the measurement root is NOT restored: whether to restore
-  it is put to the developer.
+  two lists) and the backup branch are whole. Restored on 22 December 2026 at 21:34 on the developer's word ("Yes,
+  restore"), from the first copy: the 127 files and the manifest under the same folder of the measurement root, each
+  file checked again against its committed blob and its size (127 of 127), and the root's authorization note written
+  again with this history. What emptied the root is not known.
 - **Budgets, assumptions and fixtures**: `G1`–`G15`, `A1`–`A16` and `FX1`–`FX14` are those of part 1 and keep
   their definitions there. Budgets `G6`, `G7`, `G14` and `G15` get their receipts in this plan.
 
@@ -3347,20 +3349,37 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             ticked (asking for a frame releases the latch); the embedded flag at its three writes, each before any
             callback; the new early return of `SetPage`, which leaves nothing half done; the three new tests of `Tick`;
             the texts, apart from the points below.
-            - [ ] Medium, older than these commits, checked by the conductor in the code: on the path of `SetPage` that
+            - [x] Medium, older than these commits, checked by the conductor in the code: on the path of `SetPage` that
               does not animate, the arriving page is attached to the host first, then application code runs in three
               places (the detach of a page held from a transition, its destructor, the current page's detach), and
               after each only the lifetime and the roles are tested, never whether the `PageHost` is still in that
               host. A leaving page that takes the `PageHost` out of its parent and destroys or changes the window
               leaves the new page installed with the old host: a use after free when the `PageHost` is attached again,
               or a page that invalidates and schedules on the wrong window. The animated path has the test. The wider
-              `IsNotShown` sends applications with full motion through this path in more states.
-            - [ ] Low, older: `PageHost::FinishTransition` with two leaving pages detaches the second through a host
+              `IsNotShown` sends applications with full motion through this path in more states. Corrected
+              (`e90bd421b`, completed by `ff69134c9`): after each step that runs application code `SetPage` asks one
+              question (the `PageHost` alive, its pages' roles unchanged and, for an arriving page, that page alive,
+              the `PageHost` still in the host it had and the page on that host). A page the call does not install is
+              refused: detached once from its host, then destroyed, as in the call's other refusals, and the `PageHost`
+              stays as its own detach left it, at rest, with no transition, picture or context; this holds even when
+              the `PageHost` is back in the same host before the application's code returns. `SetPage` returns nothing:
+              `GetPage()` tells. A `PageHost` that leaves its host detaches the pages that only a running call holds (a
+              thread-local chain of records). Seen failing first: 17 of the 18 new tests (7 as a read of freed memory
+              under the sanitizer, 10 on a plain check; the 18th guards the order of detach and destruction). The
+              sanitizer showed the worker two more faults on the way, corrected with it: a refused page's destructor
+              read the destroyed host when the page leaving a slide was detached, and in the path that animates.
+            - [x] Low, older: `PageHost::FinishTransition` with two leaving pages detaches the second through a host
               that the first one's detach may have destroyed (checked by the conductor in the code); `PageHost::Tick`
               called directly reads its host after a page's own tick; `SetPage`'s animated path and `Tick` at the
               release of a layer hold read it after an invalidation (the review could not establish that an application
-              runs code there).
-            - [ ] Low, the states and the texts. A redraw block on an ANCESTOR window makes the window not visible, so
+              runs code there). Corrected in the same commit: `FinishTransition` holds both pages in hand while the
+              first is detached; `Tick` called directly asks after each page's tick whether the `PageHost` is still in
+              its host (four tests; the three host tests removed in turn each give a read of freed memory). Found not
+              to need one: `Tick` at the release of a layer hold (only a native window has compositor layers, and its
+              invalidation calls nothing back; a comment says so). `SetPage`'s animated path after its invalidation is
+              under the shared question, with no test (the attach has already sent the single request by then; a
+              callback that prepares a frame itself is the exception).
+            - [x] Low, the states and the texts. A redraw block on an ANCESTOR window makes the window not visible, so
               a page change made inside it now lands at once where it played before (the pattern exists: a frame that
               blocks its redraw, changes the page, then unblocks); it agrees with the rule for the window's own redraw,
               and the texts do not name it. A host with no window yet, and an embedded view before its first `Prepare`,
@@ -3369,13 +3388,27 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               time). "Minimised" is the top-level window: a minimised child window counts as shown. The specification's
               sentence on a window that becomes occluded is false for occlusion (nothing suspends the schedule there:
               the transition lands in its normal time) and its "or the page changes" is false; the `TabControl`'s
-              "nothing asked" is true of the page fade only (last point below).
-            - [ ] Low, tests that cannot fail for the clause they name: "redraw off" (the message clears the visible
+              "nothing asked" is true of the page fade only (last point below). Stated (`5091b3309`): the
+              specification, the guide, the upgrade notes, the fragment and the header name the states one by one (a
+              minimised top-level window; an ancestor window hidden, minimised at the top level or in a redraw block; a
+              minimised child window and an occluded window are shown; a host with no window yet and an embedded view
+              before its first `Prepare` are shown, and a transition begun there is held until the frames come); the
+              sentence on occlusion is corrected (the ticks go on and land the transition in its normal time); the
+              `TabControl`'s "nothing asked" is said of the page change alone. Not stated: a visible native window of
+              no size counts as shown.
+            - [x] Low, tests that cannot fail for the clause they name: "redraw off" (the message clears the visible
               style too, so the window test alone answers); `TestPageChangeAfterAReattach` (a `Prepare` rewrites the
               flag before the page change); the `TabControl`'s "no tick is asked" for a hidden view and a view of no
               size (the request always reports none there). No temporary change of the library was tried on
               `IsNativeWindowNotShown`, on the embedded flag or on the three new tests of `Tick`. The rows hide,
-              minimise and presentation off already passed before the corrections: they are guards.
+              minimise and presentation off already passed before the corrections: they are guards. Done (`771bf5a47`),
+              with temporary changes of the library, the source restored each time, each making a test fail: each of
+              the three terms of `IsNativeWindowNotShown` (the redraw term is caught by a new case alone, a show inside
+              the redraw block), each of the three writes of the embedded flag, the three host tests of `Tick`, and
+              `IsNotShown` in the `TabControl` (the test asked again after the show). Still not shown able to fail: the
+              shared question after the invalidation of the animated path; the `TabControl`'s "no tick is asked" under
+              full motion (the tab chrome asks for its own ticks, so the check after the show binds under `Reduce`
+              only).
             - [ ] Found by the review, by the specification, not changed: a `TabControl` below a hidden or minimised
               parent window lands its page change with nothing held, but its selected tab's own movement starts (a
               control under a hidden ancestor still starts its motion: W3.4), holds a request, and the host then looks
@@ -3383,9 +3416,67 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               (`Specs/Rendering/Rendering_Win32Host.md`). The window host test leaves that case out of its "asks
               nothing" check. Open, for every control and not for this one alone: whether a state change made while the
               window is not shown should land at once, as a page change now does, so that such a window sleeps whole.
-          - [ ] A second follow-up worker is on the second review's points since 22 December 2026, in three commits: a
-            page refused when its `PageHost` left its host inside a leaving page's code, with the two low lifetime
-            points; the tests made able to fail; the texts. The once-a-second look is not in its task.
+          - [x] A second follow-up worker took the second review's points in four commits (`e90bd421b`, `771bf5a47`,
+            `5091b3309`, `ff69134c9`, 22 December 2026): a page refused when its `PageHost` left its host inside a
+            leaving page's code, with the two low lifetime points; the tests made able to fail; the texts; and the
+            correction of a regression of its first commit, found by the review below. The once-a-second look was not
+            in its task. Its runs on its last commit: the attach, page transitions, control motion and unseen motion
+            groups in Debug, Release and under the sanitizer; `Animation` and `WindowHost` in Debug and Release on its
+            third commit, not repeated after the fourth (`WindowHost` in Debug needed a second run: it stopped once at
+            `TestPresentationModeComparisonOnHardware`, which passes alone and in the whole rerun). Not kept from the
+            worker rules: it passed its budget (316,000 tokens), kept no notes file, and never ran the whole `Embedded`
+            suite, which would have shown the regression.
+          - [x] Independent review of its first commit (22 December 2026, by reading): "do not integrate as is".
+            BLOCKER, new with that commit, re-read by the conductor and then SHOWN by the sanitizer on the worker's
+            code (`TestPageAttachFollowsAPageHostTakenOutOfItsHost`, "a PageHost, request 2": a read of freed memory in
+            `ControlHost::ForgetControl`): the arriving page was put in hand before its attach, so a `PageHost` taken
+            out of its host DURING that attach detached the page through the new chain while the attach went on to put
+            the page's other children on the host that was left; the attach's own correction then saw nothing to
+            correct, the page was installed with children on the old host, and destroying that host left them pointing
+            to it. Corrected (`ff69134c9`): the page is in hand only once its attach has returned, and the attach
+            follows a `PageHost` taken out during it by itself, as before. The attach test now reads the children's
+            hosts, so it fails in a plain build too (on the code before: "on its parent's host 0", then an access
+            violation; it passes with the base's file).
+          - [x] The conductor's own Debug build of the tip with the four commits (`0056c6ed9`, which also holds the
+            follow-up on the `Slider` and the checked colours), 22 December 2026: `WindowHost`, `Control`,
+            `NewControls` and `Accessibility` pass whole, `Animation` passes whole at its second run (the first stopped
+            at the time limit of one catalog test on the window host, which passes alone: recorded with the `Slider`'s
+            follow-up under W5.14); the page transitions, attach, control motion, unseen motion and animation request
+            groups of `Embedded` pass. One conflict at the pick, in the guide's `TabControl` row (the keyboard
+            reorder's sentence and this change's wording: both kept). Release and the sanitizer are owed to the round
+            on the merged tip.
+          - [ ] The review's other points, with a third worker since 22 December 2026 (its base is the four commits;
+            four commits of its own, picked onto this branch when it hands back):
+            - [ ] High, OLDER than these commits, while their comments and the specification say it is closed: the
+              chain skips a page that is partly detached. A panel clears its own host before it visits its children, so
+              when a CHILD of the leaving page takes the `PageHost` out and destroys the host (at a landing, in
+              `PageHost::FinishTransition`), its next sibling is still on the destroyed host when the walk reaches it.
+              The same hole in `PageHost::ReleaseRetiredPage`, whose page is not on the chain, and in the refusal's own
+              detach. The tests' acting page acts after the panel's walk has finished, so none sees it.
+            - [ ] Medium, NEW consequence of the refusal: in a change that lands at once, a child of the current page
+              that takes the `PageHost` out and puts it back before it returns leaves the page the `PageHost` keeps
+              half detached (the `PageHost`'s walk attaches the page and its children again, the outer detach then goes
+              on with the next sibling, and the new page is refused): that sibling's invalidations and tick requests do
+              nothing until the `PageHost` changes host again. Before, the old page was replaced there.
+            - [ ] Medium, older, its consequence only suspected: `SetPage(nullptr)` asks nothing about the host, so
+              after "out and back" inside the current page's detach the page is destroyed while attached to a live
+              host, without the rest of its detach.
+            - [ ] Low: the `PageHost` can end with no page at all (a page never painted is replaced, its destructor
+              takes the `PageHost` out, the `PageHost`'s own detach destroys the page that was leaving, the new page is
+              refused), which the sentence "keeps the page its own detach left it" hides; a page class whose
+              `PropagateHost` does not call the base is now refused, and only after the leaving pages were detached;
+              the texts name a page's detach, destructor and tick while the code also refuses when a focus, capture,
+              tooltip or invalidation callback takes the `PageHost` out (one real change: a focus or capture callback
+              that takes it out and puts it back with no transition running used to end with the page installed); the
+              guide does not say that a page can be refused nor that `GetPage()` tells.
+          - What an application observes that it did not before these commits, for a page given to `SetPage`: it is
+            refused (detached, then destroyed, never shown) when the `PageHost` left its host inside a leaving page's
+            detach or destructor in a change that lands at once (it was installed, pointing to the old host), also when
+            the `PageHost` came back before that code returned (it was installed), and in the animated path when a
+            focus, capture or tooltip callback took the `PageHost` out and back (it was installed and animated). A
+            `PageHost` destroyed during the call and a nested `SetPage` that wins refused the page already; the page is
+            now detached before it is destroyed there too. A `PageHost` that leaves during the page's own attach is not
+            refused: the page follows it.
           - [ ] Not done: the optional point above (the form read again after the early landing) was not started. A
             `TabControl` in a window never shown cannot be tested (it is not painted yet, which lands it already). "A
             window that is only occluded is shown" has no test. The worker did not run the native tests under the
@@ -3600,8 +3691,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             looked at further.
           - Not read by the review: the bodies of four changed test files, `ProgressBar::Tick` and
             `ThroughputGraph::Tick` line by line, High Contrast beyond the landing rules.
-        - [ ] The `Slider` and the checked colours (`0a78d3f08`, `9d52b8c3c`, 22 December 2026): the second correction
-          worker's two commits. The second is what the developer chose ("Yes, fade", 22 December 2026).
+        - [x] The `Slider` and the checked colours (`0a78d3f08`, `9d52b8c3c`, 22 December 2026): the second correction
+          worker's two commits. The second is what the developer chose ("Yes, fade", 22 December 2026). A follow-up
+          worker took the review's points since (`c70f830b6`, `27c740794`, `8eae8331b`; below).
           - [x] Catalog under `Reduce` (86 rows, 246 runs, 0 failed), as fade / land / loops rest / land by rule: Light
             72 / 10 / 2 / 2 (65 / 17 before the two commits, 68 / 14 after the first); Dark 68 / 10 / 2 / 0; High
             Contrast 43 / 13 / 2 / 22 (39 / 17 before; the first commit changes nothing there, where the `Slider`'s
@@ -3625,29 +3717,81 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             Automation do not read the moving sizes; under full motion a checked change takes `spring.micro` only while
             a `Reduce` fade of that field is in flight, and a landed field is never misread; each fade asks its frames
             and stops, and is reported under the token it runs on; no new read after a call into the application.
-            - [ ] Medium, new, from the narrowing to `Reduce`: the sizes step back for one frame at a turn from
-              `Reduce` to `Remove` (the point above, with the conductor's decision).
-            - [ ] Medium, tests: none reads the touch halo's size nor any size of a `Slider` press under `Reduce` (the
+            - [x] Medium, new, from the narrowing to `Reduce`: the sizes step back for one frame at a turn from
+              `Reduce` to `Remove` (the point above, with the conductor's decision). Corrected (`c70f830b6`): the four
+              conditions are back on "the policy refuses movements" (the text offset of `Button`, the knob of `Toggle`,
+              the dot of `RadioButton`, the thumb and the touch halo of `Slider`), with the reason written once, at
+              `Button::Paint`. Seen failing first (`TestThemeTurnToRemoveNeverTakesAWashSizeBackFromItsEnd`, which
+              replaces the test of the frame "as it was"): at a turn from `Reduce` the knob went 14.30, 12.68, 14.30
+              DIP, the dot 9.85, 8.12, 9.85, the thumb 20, 14.87, 20 and the touch halo 48, 24, 48. One more case found
+              by the worker and corrected with it: a `RadioButton` hovered and checked at once lost dot size at a turn
+              from full motion to `Remove` (3.76 to 3.38 DIP at 72 ms), because the size came from the look being left;
+              it comes from the look the change goes to (one line, which holds at a turn from full motion to `Reduce`
+              too; `TestThemeTurnToRemoveKeepsAGrowingDotAtLeastAsLarge`, seen failing on the new rule without that
+              line).
+            - [x] Medium, tests: none reads the touch halo's size nor any size of a `Slider` press under `Reduce` (the
               catalog reads starts, tokens, landings and ticks, never a rectangle); the scene that reads the `Slider`'s
               wash gives the accent, its hover and its pressed colour the same white, so an inner thumb whose colour
-              landed would not fail.
-            - [ ] Medium, texts not touched (with slice 8, below): the component pages of the design system and its
-              sentence on the tokens of fades.
-            - [ ] Low, to measure: under `Reduce` a `Checkbox` mark is at its full size from the first frame while its
+              landed would not fail. Done (`8eae8331b`): `TestSliderSizesLandWhileColorsFadeUnderReduce` reads the
+              thumb, the halo and the colour levels of a hover, a mouse press, a touch press and a touch release in
+              Light, Dark and High Contrast; the wash scene has three distinct accent colours and reads the inner
+              thumb; the checked scene has the dash. Two mutants (the halo on the moving level with the inner thumb's
+              colour landed and the checked places following the fade; the thumb on the moving level with High Contrast
+              fading), the source restored after: every test run against them fails.
+            - Medium, texts not touched, owed with slice 8 (in its list, below): the component pages of the design
+              system and its sentence on the tokens of fades.
+            - [x] Low, to measure: under `Reduce` a `Checkbox` mark is at its full size from the first frame while its
               colour and the box's cross (dark on white to white on the accent in a light theme), so the mark may dim
               in mid-fade. If the contrast falls, a mark, a dot or a dash that appears is painted in its final colour
-              and only what was there before fades.
+              and only what was there before fades. Measured, then corrected (`27c740794`). Before, the contrast of the
+              ink's most covered pixel against the ground beside it, at 0, 35, 70, 105 and 140 ms and at the end: in
+              the light theme the mark 9.59, 2.38, 1.70, 3.06, 3.70, 4.00 and the dash 8.19, 2.12, 1.58, 2.59, 3.00,
+              3.19 (both dim, then come back); in the dark theme the mark 10.57, 7.80, 5.68, 5.03, 4.88, 4.80. Now a
+              mark, a dash or a dot that APPEARS has its final colour from the first frame and the box's colours fade
+              under it: light, the mark 1.00, 1.69, 2.85, 3.61, 3.86, 4.00, the dash 1.00, 1.55, 2.41, 2.94, 3.12,
+              3.19, the dot 1.00, 1.77, 3.13, 4.01, 4.34, 4.51; dark, the mark 12.64, 8.56, 5.89, 5.07, 4.88, 4.80, the
+              dot 15.06 down to 5.42. What it costs, told to the developer: in the light theme a new mark is white on
+              white in its first frame and stays below 3 to 1 until between 70 and 105 ms (the dash a little longer);
+              it comes with its box's colour and never dims. Ink that leaves is gone at once in every theme. The tests'
+              High Contrast theme is the light palette with the flag set, so its figures are the light ones; the High
+              Contrast change lands these colours. Tests: `TestAMarkThatAppearsUnderReduceNeverDims` and a stricter
+              first frame in `TestCheckedColorsFadeWhileTheirMarksLandUnderReduce`, both seen failing first.
             - Low, known and kept: after a turn from `Reduce` back to full motion during a wash, the sizes go back to
               part way for the rest of that wash (the Button family did before; the `Slider` does now, its thumb from
               20 back toward 14); under `Reduce` a released touch halo is gone at once (its size is read at rest and
               the chrome disc covers its fading alpha) while a pressed one fades in; a mouse hover within the wash of a
               touch can step the thumb's colour (full motion has the same step).
-            - [ ] Low, tests: several clauses hold on the code before (the hover test under `Remove` whole, two blocks
+            - [x] Low, tests: several clauses hold on the code before (the hover test under `Remove` whole, two blocks
               of the checked change's theme turn test: guards); a mark and a dot that leave are not read in their first
-              frame; the `Checkbox` dash has no painted test under `Reduce`.
-          - [ ] A follow-up worker takes these points in three commits (the sizes' rule; the mark that appears, after
-            its measurement; the `Slider`'s tests): at work since 22 December 2026. The High Contrast change comes
-            after it (the same functions).
+              frame; the `Checkbox` dash has no painted test under `Reduce`. Done in part (`27c740794`, `8eae8331b`):
+              the first frame of a mark, a dash and a dot that leave is read, the dash has a painted test, and the
+              clauses that hold before are marked as guards.
+          - [x] A follow-up worker took these points in three commits (`c70f830b6`, `27c740794`, `8eae8331b`, 22
+            December 2026). Its runs on its last commit: `Animation`, `Control` and `NewControls` whole and the control
+            motion, unseen motion and animation request groups in Debug; `Animation` and the three groups in Release;
+            its eight new, rewritten or touched tests under the sanitizer. The catalog's counts under `Reduce` are
+            those of the base in Debug and Release (Light 72 / 10 / 2, Dark 68 / 10 / 0, High Contrast 43 / 13 / 22,
+            with 2 loops at rest in each). On its base it ran `Control` and `NewControls` from a copy of the binaries
+            (its own round had refused to go on after it started the embedded groups beside it); it kept no notes file.
+          - [x] The conductor's own Debug build of the tip that holds these three commits and the page change's four
+            (`0056c6ed9`), 22 December 2026: `Control`, `NewControls`, `Accessibility` and `WindowHost` pass whole;
+            `Animation` passes whole at its second run (248 tests): at the first,
+            `TestControlMotionCatalogOnWindowHostLight3of4` stopped at its 300 s limit before the row "Expander reveal
+            with content", nothing having failed; the same binaries ran it alone three times in 54 to 72 s, and it took
+            54 s in the second whole run. The cause is not established (each frame of that test waits on the swap
+            chain's frame latency; whether the display was on at that time is not known): to watch in the round on the
+            merged tip. The control motion (86 rows, 246 runs, 0 failed), unseen motion and animation request groups of
+            `Embedded` pass; its quick checks pass. Release and the sanitizer are owed to the round on the merged tip.
+          - [ ] Left by the follow-up, low: clauses not shown able to fail (the two new blocks of a checked change at a
+            turn to `Remove` hold on the base: guards; "ink that leaves is gone at once" had no mutant; the touch
+            halo's size in High Contrast, where the level itself lands; the High Contrast ring is read as a rectangle,
+            not from pixels; the `Slider`'s press colours are read as levels, only the hover's inner thumb from
+            pixels). The first two commits had their own and neighbouring tests run, the whole suites ran on the last.
+          - Not built, as asked: the known limit at a turn from `Reduce` back to full motion during a wash (the sizes
+            go back part way for the rest of that wash). The worker's sketch, with no new state per control: start a
+            wash made under `Reduce` on a second fade token with the parameters of `spring.micro`, which the paint
+            would read as `CheckedFades` does; it would change the catalog's expected tokens. The High Contrast change
+            comes next (the same functions).
         - [x] Two correction workers took the review's points on 22 December 2026 and both handed back: the panels'
           fades (above) and the `Slider` with the checked colours (just above). The design system's sentence, the
           fragment of the fades and the comment on `reducedMotionForm` hold the panels' clause since `373e0a34d`.
