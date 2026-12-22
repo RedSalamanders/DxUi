@@ -316,7 +316,7 @@ struct TreeResolvedRowVisuals final
 // at its target from the next frame.
 [[nodiscard]] bool TreeSelectionLooksLand(const ThemePalette& theme) noexcept
 {
-    return theme.reducedMotion || theme.highContrast || theme.rainbowMode;
+    return ! Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade) || theme.highContrast || theme.rainbowMode;
 }
 
 // W5.4: a row's look while its selection moves (`selection` from 0, its unselected look, to 1, its selected look). Every colour
@@ -2000,7 +2000,7 @@ try
         return false;
     ControlHost* const animationHost = GetHost();
     // Round 3 (finding 4): a Tree that is not shown starts no glide and makes no picture; shown again, its rows are at rest.
-    const bool animate = animationHost && ! animationHost->GetTheme().reducedMotion && IsShownInHost(*this);
+    const bool animate = animationHost && Detail::HostMotionPolicy(*animationHost).Allows(MotionClass::Spatial) && IsShownInHost(*this);
     Detail::TreeCollapsePicture picture; // adopted only when the collapse glides (M1)
     if (animate && ! expanded)
     {
@@ -2308,10 +2308,11 @@ TreeScrollbarVisualState Tree::DebugGetScrollbarVisualState(const ThemePalette& 
     const ScrollbarAnimationTargets targets =
         ResolveScrollbarAnimationTargets(state.verticalTrackHovered, state.verticalThumbHovered, state.verticalThumbDragging);
     // W5.4: the motion block's fields on the host's animation clock while they move.
+    const MotionPolicy policy = Detail::ThemeMotionPolicy(theme);
     state.verticalTrackHotProgress =
-        theme.reducedMotion ? targets.track : ShownScrollbarHot(GetHost(), _motion ? &_motion->verticalTrackHot : nullptr, targets.track);
+        ! policy.Allows(MotionClass::Fade) ? targets.track : ShownScrollbarHot(GetHost(), _motion ? &_motion->verticalTrackHot : nullptr, targets.track);
     state.verticalThumbHotProgress =
-        theme.reducedMotion ? targets.thumb : ShownScrollbarHot(GetHost(), _motion ? &_motion->verticalThumbHot : nullptr, targets.thumb);
+        ! policy.Allows(MotionClass::Fade) ? targets.thumb : ShownScrollbarHot(GetHost(), _motion ? &_motion->verticalThumbHot : nullptr, targets.thumb);
 
     const ResolvedScrollbarVisuals visuals = ResolveScrollbarVisuals(theme, targets, state.verticalTrackHotProgress, state.verticalThumbHotProgress);
     state.verticalTrackArgb                = PackColor(visuals.track);
@@ -2374,17 +2375,18 @@ void Tree::Paint(ControlHost& host) const
     // Transitions paint at the host's animation clock, the time of its latest tick.
     const uint64_t nowTickMs = host.GetAnimationTickMs();
     // Reduced motion schedules no frames, so it never paints a transition: the rows stand in their final places at once.
-    const bool animateTreeExpansion                 = ! theme.reducedMotion && HasActiveTreeExpansionAnimation() && _layoutTransition->rowCount == itemCount;
+    const MotionPolicy policy       = Detail::ThemeMotionPolicy(theme);
+    const bool animateTreeExpansion = policy.Allows(MotionClass::Spatial) && HasActiveTreeExpansionAnimation() && _layoutTransition->rowCount == itemCount;
     const std::optional<size_t> hoveredVisibleIndex = _hoveredVisibleIndex;
     // Whether this paint draws a row whose chevron still turns (W3.4): only those keep the Tree's ticks. Each slot records
     // whether this paint drew its row: a turning chevron it did not draw gets one tick at its settle (the end of this paint).
     bool paintedTurningChevron = false;
     if (_motion && ! verifierPaint)
         _motion->chevronPainted.fill(false);
-    const auto isTurning = [this, nowTickMs, &theme, verifierPaint](uint64_t itemId) noexcept
+    const auto isTurning = [this, nowTickMs, &policy, verifierPaint](uint64_t itemId) noexcept
     {
         // W5.4: a chevron turns until its spring.control field lands.
-        const Detail::AnimatedFloat* const chevron = ! theme.reducedMotion && _motion ? _motion->TurningChevron(itemId) : nullptr;
+        const Detail::AnimatedFloat* const chevron = policy.Allows(MotionClass::Spatial) && _motion ? _motion->TurningChevron(itemId) : nullptr;
         if (chevron && ! verifierPaint)
             _motion->chevronPainted[static_cast<size_t>(chevron - _motion->chevron.data())] = true;
         return chevron && Detail::AnimationClockUs(nowTickMs) < chevron->SettleUs();
@@ -2394,7 +2396,7 @@ void Tree::Paint(ControlHost& host) const
     // fill in flight is drawn through the paint's transition brushes. This paint records the row it lays each moving fill on
     // (its frames repaint that row) and whether it drew it (a selected row draws its selection), and asks the ticks of a fill
     // it shows again (W3.4).
-    const bool hoverFillsMove   = ! theme.reducedMotion && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
+    const bool hoverFillsMove   = policy.Allows(MotionClass::Fade) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
                                   std::ranges::any_of(_motion->hover, [](const Detail::AnimatedFloat& fill) noexcept { return ! fill.IsAtRest(); });
     bool hoverFillPaintedBefore = false;
     if (_motion && ! verifierPaint)
@@ -2609,10 +2611,11 @@ void Tree::Paint(ControlHost& host) const
     const uint64_t nowMs = nowTickMs;
     bool paintedPending  = false;
     uint64_t pendingLow = 0u, pendingHigh = 0u;
-    const bool showBars = _rowState && (_rowState->episode == PendingEpisode::Shown ||
-                                        (_rowState->episode == PendingEpisode::Grace && nowMs - _rowState->episodeStartMs >= kPlaceholderGraceMs));
-    const float barOpacity =
-        _rowState && _rowState->episode == PendingEpisode::Shown && ! theme.reducedMotion ? PlaceholderPulseOpacity(_rowState->episodeStartMs, nowMs) : 1.0f;
+    const bool showBars    = _rowState && (_rowState->episode == PendingEpisode::Shown ||
+                                           (_rowState->episode == PendingEpisode::Grace && nowMs - _rowState->episodeStartMs >= kPlaceholderGraceMs));
+    const float barOpacity = _rowState && _rowState->episode == PendingEpisode::Shown && policy.Allows(MotionClass::Loop)
+                                 ? PlaceholderPulseOpacity(_rowState->episodeStartMs, nowMs)
+                                 : 1.0f;
     if (availability && ! verifierPaint)
         _rowState->placeholderRowRects.clear();
     // One row at its layout place moved by `offsetDip`, drawn with `rowAlpha`; false when the model call failed or retired the
@@ -2662,7 +2665,8 @@ void Tree::Paint(ControlHost& host) const
                                    selectionOf(item.id, visibleIndex, placeholderSelected),
                                    HasFocus(),
                                    current && HasFocus() && host.IsKeyboardFocusVisible(),
-                                   theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs),
+                                   ! policy.Allows(MotionClass::Spatial) ? (item.expanded ? 1.0f : 0.0f)
+                                                                         : GetExpanderProgress(item.id, item.expanded, nowTickMs),
                                    rowAlpha,
                                    GetFlowDirection(),
                                    _appearance.neutralDecorations,
@@ -2689,13 +2693,14 @@ void Tree::Paint(ControlHost& host) const
                             surfaceStyle.fill,
                             D2D1::ColorF(0.f, 0.f, 0.f, 0.f),
                             0.0f);
-        const bool selected          = IsItemSelected(item.id);
-        const bool current           = _focusedItemId && _focusedItemId.value() == item.id;
-        const bool hovered           = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
-        const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
-        const float expanderProgress = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
-        paintedTurningChevron        = isTurning(item.id) || paintedTurningChevron;
-        const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
+        const bool selected        = IsItemSelected(item.id);
+        const bool current         = _focusedItemId && _focusedItemId.value() == item.id;
+        const bool hovered         = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
+        const bool keyboardFocused = current && HasFocus() && host.IsKeyboardFocusVisible();
+        const float expanderProgress =
+            ! policy.Allows(MotionClass::Spatial) ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
+        paintedTurningChevron = isTurning(item.id) || paintedTurningChevron;
+        const auto nominal    = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
         DrawTreeRow(host,
                     theme,
                     layout,
@@ -2865,7 +2870,7 @@ void Tree::Paint(ControlHost& host) const
             const uint64_t graceEndMs = _rowState->episodeStartMs + kPlaceholderGraceMs;
             MotionScheduleAccess::RequestAt(host, *this, graceEndMs, false, graceEndMs);
         }
-        if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && ! theme.reducedMotion)
+        if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && policy.Allows(MotionClass::Loop))
         {
             if (_rowState->pulseDueMs == 0u)
                 _rowState->pulseDueMs = _rowState->episodeStartMs + (PlaceholderPulseStep(_rowState->episodeStartMs, nowMs) + 1u) * kPlaceholderPulseStepMs;
@@ -2966,7 +2971,8 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     // W5.4: the motion block's scrollbar fields (the hot colour).
     if (_motion)
         _motion->ApplyScrollbar([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
-    if (host.GetTheme().reducedMotion)
+    // Mixed: chevrons, row glides and scroll (MotionClass::Spatial), hover fills and selection looks (MotionClass::Fade).
+    if (! Detail::HostMotionPolicy(host).ShouldAnimate())
         return;
     // W5.4: the chevrons' fields (spring.control), while the last paint drew one turning.
     if (_paintedTurningChevron && _motion)
@@ -3023,7 +3029,7 @@ void Tree::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
         else
         {
             _rowState->pulseDueMs = 0u;
-            if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
+            if (_rowState->episode == PendingEpisode::Shown && Detail::HostMotionPolicy(host).Allows(MotionClass::Loop))
                 for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
                 {
                     const AttestedInvalidation declared(&host);
@@ -3051,7 +3057,7 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
         if (lifetime.expired() || ! _scrollFeel)
             return false;
         const uint64_t nowUs = nowTickMs * 1'000u;
-        _scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+        _scrollFeel->vertical.Advance(nowUs, Detail::HostMotionPolicy(host));
         ApplyScrollMotion(host, nowUs);
         if (lifetime.expired())
             return false;
@@ -3096,7 +3102,7 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
             }
             // W5.4: the hover fills advance the same way (they land at once under reduced motion or in rainbow mode). A fill the
             // last paint drew repaints its row alone on each frame it moves and once more at its landing, then asks nothing.
-            const bool hoverLands = host.GetTheme().reducedMotion || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
+            const bool hoverLands = ! policy.Allows(MotionClass::Fade) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
             for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
             {
                 Detail::AnimatedFloat& fill = _motion->hover[slot];
@@ -3155,7 +3161,7 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
         if (lifetime.expired())
             return false;
     }
-    if (host.GetTheme().reducedMotion)
+    if (! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
     {
         ClearTreeExpansionAnimation();
         // A chevron that reduced motion landed shows its end.
@@ -3583,7 +3589,7 @@ bool Tree::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
         }
         if (! guard.ResumeAfterCallback())
             return true;
-        if (! host.GetTheme().reducedMotion)
+        if (Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
         {
             RequestMotionTicks(host);
             if (! guard.IsCurrent())
@@ -3710,7 +3716,7 @@ bool Tree::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
         }
         if (! guard.ResumeAfterCallback())
             return true;
-        if (! host.GetTheme().reducedMotion)
+        if (Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
         {
             RequestMotionTicks(host);
             if (! guard.IsCurrent())
@@ -4276,7 +4282,7 @@ bool Tree::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float wheelDelta
     if (! feel.vertical.Wheel(Detail::WheelScrollDip(wheelDelta, wheelLines, static_cast<double>(_rowHeightDip)),
                               Detail::IsFractionalWheelDelta(wheelDelta),
                               nowUs,
-                              MotionPolicy{host.GetTheme().reducedMotion}))
+                              Detail::HostMotionPolicy(host)))
     {
         return false;
     }
@@ -4446,7 +4452,7 @@ bool Tree::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
     SyncScrollMotion();
     if (lifetime.expired() || ! _scrollFeel)
         return true;
-    _scrollFeel->vertical.PanBy(-delta, details.timeUs, ! host.GetTheme().reducedMotion);
+    _scrollFeel->vertical.PanBy(-delta, details.timeUs, Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
     return true;
 }
@@ -4461,7 +4467,7 @@ int Tree::FinishScrollPan(ControlHost& host, bool lifted) noexcept
     const Detail::ScrollPan::State state = _scrollFeel->pan.state;
     _scrollFeel->pan.Reset();
     // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
-    const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
+    const MotionPolicy policy = Detail::HostMotionPolicy(host);
     const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
     _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
                                  nowUs,
@@ -4624,7 +4630,7 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
                 }
                 if (! guard.ResumeAfterCallback())
                     return true;
-                if (! host.GetTheme().reducedMotion)
+                if (Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
                 {
                     RequestMotionTicks(host);
                     if (! guard.IsCurrent())
@@ -4654,7 +4660,7 @@ bool Tree::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
                 }
                 if (! guard.ResumeAfterCallback())
                     return true;
-                if (! host.GetTheme().reducedMotion)
+                if (Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
                 {
                     RequestMotionTicks(host);
                     if (! guard.IsCurrent())
@@ -6232,6 +6238,7 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         const auto& ghost                   = *static_cast<const GhostPaint*>(context);
         const Tree& tree                    = *ghost.tree;
         const ThemePalette& theme           = paintHost.GetTheme();
+        const MotionPolicy policy           = Detail::ThemeMotionPolicy(theme);
         TreeItemData& item                  = *ghost.item;
         ID2D1DeviceContext* const pictureDc = paintHost.GetDeviceContext();
         // W10.3: a pending row as Paint drew it at this instant: no bar within the episode's grace, then the pulse's opacity.
@@ -6239,8 +6246,9 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
         const uint64_t nowMs       = paintHost.GetAnimationTickMs();
         const bool showBars        = rowState && (rowState->episode == PendingEpisode::Shown ||
                                                   (rowState->episode == PendingEpisode::Grace && nowMs - rowState->episodeStartMs >= kPlaceholderGraceMs));
-        const float barOpacity =
-            rowState && rowState->episode == PendingEpisode::Shown && ! theme.reducedMotion ? PlaceholderPulseOpacity(rowState->episodeStartMs, nowMs) : 1.0f;
+        const float barOpacity     = rowState && rowState->episode == PendingEpisode::Shown && policy.Allows(MotionClass::Loop)
+                                         ? PlaceholderPulseOpacity(rowState->episodeStartMs, nowMs)
+                                         : 1.0f;
         for (size_t at = 0u; at < ghost.rangeCount; ++at)
         {
             // M2: a range's rows stay below its segment's clip, as Paint keeps them.
@@ -6284,8 +6292,9 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                                            tree.IsItemSelected(item.id) ? 1.0f : 0.0f,
                                            tree.HasFocus(),
                                            current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
-                                           theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f)
-                                                               : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
+                                           ! policy.Allows(MotionClass::Spatial)
+                                               ? (item.expanded ? 1.0f : 0.0f)
+                                               : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
                                            opacity,
                                            tree.GetFlowDirection(),
                                            tree._appearance.neutralDecorations,
@@ -6308,8 +6317,8 @@ bool Tree::MakeCollapseGhost(ControlHost& host, size_t row, uint32_t depth, Deta
                             tree.IsItemSelected(item.id) ? 1.0f : 0.0f,
                             tree.HasFocus(),
                             current && tree.HasFocus() && paintHost.IsKeyboardFocusVisible(),
-                            theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f)
-                                                : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
+                            ! policy.Allows(MotionClass::Spatial) ? (item.expanded ? 1.0f : 0.0f)
+                                                                  : tree.GetExpanderProgress(item.id, item.expanded, paintHost.GetAnimationTickMs()),
                             opacity,
                             tree.GetFlowDirection(),
                             tree._typographyOverride,

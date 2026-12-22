@@ -354,7 +354,7 @@ void ResolveGridRowFocus(const ThemePalette& theme, bool selected, bool current,
 // colours, and a colour between two of them is none) and in rainbow mode (a rainbow row's text follows its fill), as the Tree's.
 [[nodiscard]] bool SelectionLooksLand(const ThemePalette& theme) noexcept
 {
-    return theme.reducedMotion || theme.highContrast || theme.rainbowMode;
+    return ! Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade) || theme.highContrast || theme.rainbowMode;
 }
 
 struct GridResolvedCellVisuals final
@@ -4307,8 +4307,9 @@ GridScrollbarVisualState Grid::DebugGetScrollbarVisualState(const ThemePalette& 
         ResolveScrollbarAnimationTargets(state.horizontalTrackHovered, state.horizontalThumbHovered, state.horizontalThumbDragging);
     // W5.4: the motion block's fields on the host's animation clock while they move.
     const ControlHost* const host = GetHost();
+    const MotionPolicy policy     = Detail::ThemeMotionPolicy(theme);
     const auto shown              = [&](Detail::AnimatedFloat Motion::* field, float target) noexcept
-    { return theme.reducedMotion ? target : ShownScrollbarHot(host, _motion ? &((*_motion).*field) : nullptr, target); };
+    { return ! policy.Allows(MotionClass::Fade) ? target : ShownScrollbarHot(host, _motion ? &((*_motion).*field) : nullptr, target); };
     state.verticalTrackHotProgress   = shown(&Motion::verticalTrackHot, verticalTargets.track);
     state.verticalThumbHotProgress   = shown(&Motion::verticalThumbHot, verticalTargets.thumb);
     state.horizontalTrackHotProgress = shown(&Motion::horizontalTrackHot, horizontalTargets.track);
@@ -5501,7 +5502,7 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
 float Grid::PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept
 {
     // A failed row's bars wait for nothing, and a bar shown before its episode is (a region paint past the grace) is at the origin.
-    if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || host.GetTheme().reducedMotion)
+    if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || ! Detail::HostMotionPolicy(host).Allows(MotionClass::Loop))
         return 1.0f;
     return PlaceholderPulseOpacity(_rowState->episodeStartMs, host.GetAnimationTickMs());
 }
@@ -5967,7 +5968,8 @@ void Grid::Paint(ControlHost& host) const
         // once, and on a row that is not Ready). A fill in flight is drawn through the paint's transition brushes. This paint
         // records the row it lays each moving fill on (its frames repaint that row) and whether it drew it (a selected row draws
         // its selection), and asks the ticks of a fill it shows again (W3.4).
-        const bool hoverFillsMove = ! theme.reducedMotion && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
+        const MotionPolicy policy = Detail::ThemeMotionPolicy(theme);
+        const bool hoverFillsMove = policy.Allows(MotionClass::Fade) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
                                     std::ranges::any_of(_motion->hover, [](const Detail::AnimatedFloat& fill) noexcept { return ! fill.IsAtRest(); });
         // A whole paint says afresh which fills it drew; a region paint (a hover change, a fade frame) only adds the rows it drew.
         bool hoverFillPaintedBefore = false;
@@ -6736,7 +6738,7 @@ void Grid::Paint(ControlHost& host) const
             // Slice 1b: a shown episode with pulsing bars drawn asks its next pulse step, one tick at the next 50 ms boundary from
             // the origin (never every frame); a step already asked is kept, so a paint between steps moves nothing. None under
             // reduced motion. Unseen, the request is held and wakes nothing (settle 0): the next paint asks again.
-            if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && ! host.GetTheme().reducedMotion)
+            if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && policy.Allows(MotionClass::Loop))
             {
                 if (_rowState->pulseDueMs == 0u)
                     _rowState->pulseDueMs =
@@ -7052,7 +7054,7 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
         else
         {
             _rowState->pulseDueMs = 0u;
-            if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
+            if (_rowState->episode == PendingEpisode::Shown && Detail::HostMotionPolicy(host).Allows(MotionClass::Loop))
                 for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
                 {
                     const AttestedInvalidation declared(&host);
@@ -7083,7 +7085,7 @@ void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     // W5.5: the rows' glide (spring.spatial) while rows glide.
     if (_rowGlide && _rowGlide->IsGliding())
         Detail::StateAnimatedMotion(loop, settleTickMs, _rowGlide->progress);
-    if (host.GetTheme().reducedMotion)
+    if (! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
         return;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
         settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
@@ -7102,7 +7104,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent() || ! _scrollFeel)
             return false;
         const uint64_t nowUs = nowTickMs * 1'000u;
-        _scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+        _scrollFeel->vertical.Advance(nowUs, Detail::HostMotionPolicy(host));
         ApplyScrollMotion(host, nowUs);
         if (! guard.IsCurrent())
             return false;
@@ -7135,7 +7137,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
         const MotionPolicy policy = Detail::HostMotionPolicy(host);
-        const bool hoverLands     = host.GetTheme().reducedMotion || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
+        const bool hoverLands     = ! policy.Allows(MotionClass::Fade) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
         const bool selectionLands = SelectionLooksLand(host.GetTheme());
         const auto advance        = [&](Detail::AnimatedFloat& field, bool lands, bool& painted, size_t row) noexcept
         {
@@ -7376,7 +7378,7 @@ GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& t
 {
     GridSortGlyphVisualState state{};
     const bool currentColumnMatches = _sortSpec.direction != SortDirection::None && _sortSpec.columnIndex == columnIndex;
-    if (! _motion || theme.reducedMotion)
+    if (! _motion || ! Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade))
         progress = 1.0f;
     if (progress >= 1.0f)
     {
@@ -9147,7 +9149,7 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
     if (! feel.vertical.Wheel(Detail::WheelScrollDip(wheelDelta, lines, static_cast<double>(rowHeightDip)),
                               Detail::IsFractionalWheelDelta(wheelDelta),
                               nowUs,
-                              MotionPolicy{host.GetTheme().reducedMotion}))
+                              Detail::HostMotionPolicy(host)))
     {
         return false;
     }
@@ -9332,7 +9334,7 @@ bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
     SyncScrollMotion();
     if (lifetime.expired() || ! _scrollFeel)
         return true;
-    _scrollFeel->vertical.PanBy(-delta, details.timeUs, ! host.GetTheme().reducedMotion);
+    _scrollFeel->vertical.PanBy(-delta, details.timeUs, Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
     return true;
 }
@@ -9347,7 +9349,7 @@ int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
     const Detail::ScrollPan::State state = _scrollFeel->pan.state;
     _scrollFeel->pan.Reset();
     // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
-    const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
+    const MotionPolicy policy = Detail::HostMotionPolicy(host);
     const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
     _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
                                  nowUs,
