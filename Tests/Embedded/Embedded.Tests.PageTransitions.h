@@ -1632,6 +1632,95 @@ inline void TestClearingAPageHostThatLeftItsHost(GraphicsFixture& gpu, ClearedHo
     std::cout << "PASS W5.6 clearing a PageHost that left its host (" << static_cast<int>(how) << (childActs ? ", by a child)\n" : ", by the page)\n");
 }
 
+// A page never painted is replaced while the page before it still leaves, and its destructor takes the PageHost out: that detach ends
+// the transition, which destroys the page that was leaving, and the page of the call is refused. The PageHost ends with no page. Guards what holds.
+inline void TestRefusedChangeCanLeaveNoPage(GraphicsFixture& gpu, HostThen then)
+{
+    auto view                                = std::make_unique<PageView>(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    auto other                               = std::make_unique<PageView>(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    DxUi::PageHost* const pages              = view->pages;
+    auto waiting                             = std::make_unique<ActingPage>();
+    waiting->atDestruction                   = true;
+    ActingPage* const acts                   = waiting.get();
+    const std::weak_ptr<int> leavingLifetime = DxUi::GetControlLifetimeToken(*view->firstPage);
+    pages->SetPage(std::move(waiting));
+    Check(pages->HasActiveTransition() && ! leavingLifetime.expired(), "no page left: the page before is still leaving");
+    std::unique_ptr<DxUi::Control> removed;
+    size_t runs  = 0u;
+    acts->action = [&]
+    {
+        ++runs;
+        removed = TakePageHostOut(*view, pages);
+        if (then == HostThen::Destroyed)
+            view.reset();
+        else if (then == HostThen::TakenBack)
+            ShowPageHost(*view, std::move(removed), pages);
+    };
+    auto incoming                             = std::make_unique<ActingPage>();
+    const std::weak_ptr<int> incomingLifetime = DxUi::GetControlLifetimeToken(*incoming);
+    pages->SetPage(std::move(incoming));
+    Check(runs == 1u && incomingLifetime.expired() && leavingLifetime.expired(),
+          "no page left: the page of the call and the one that was leaving are destroyed");
+    Check(! pages->GetPage() && ! pages->HasActiveTransition() && DxUi::PageTransitionAccess::SnapshotBytes(*pages) == 0u,
+          "no page left: the PageHost has none");
+    PageView& shown = then == HostThen::TakenBack ? *view : *other;
+    if (then != HostThen::TakenBack)
+        ShowPageHost(shown, std::move(removed), pages);
+    shown.Change(3u, false);
+    Check(pages->GetPage() && DxUi::AssignAccess::Host(*pages->GetPage()) == &shown.view.Controls() && ! pages->HasActiveTransition(),
+          "no page left: the next page is shown at once");
+    std::cout << "PASS W5.6 a refused page change that leaves no page (" << static_cast<int>(then) << ")\n";
+}
+
+// A focus-lost handler of the page that leaves takes the PageHost out and puts it back: the page of the call is refused as it is when
+// a detach does it, with no transition begun.
+inline void TestFocusLostTakesThePageHostOutAndBack(GraphicsFixture& gpu)
+{
+    class Loser final : public DxUi::Control
+    {
+    public:
+        Loser()
+        {
+            SetFocusable(true);
+        }
+        Loser(const Loser&)            = delete;
+        Loser& operator=(const Loser&) = delete;
+        Loser(Loser&&)                 = delete;
+        Loser& operator=(Loser&&)      = delete;
+        ~Loser() override              = default;
+        void Paint(DxUi::ControlHost& /*host*/) const override
+        {
+        }
+        void OnFocusChanged(DxUi::ControlHost& host, bool focused) override
+        {
+            DxUi::Control::OnFocusChanged(host, focused);
+            if (! focused)
+                if (const auto run = std::exchange(action, nullptr))
+                    run();
+        }
+        std::function<void()> action;
+    };
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    DxUi::PageHost* const pages = view.pages;
+    auto* const field           = view.firstPage->AddChild<Loser>();
+    field->SetBounds(D2D1::RectF(200.0f, 130.0f, 290.0f, 170.0f));
+    view.Frame();
+    view.view.Controls().SetFocusControl(field, false);
+    size_t runs   = 0u;
+    field->action = [&]
+    {
+        ++runs;
+        ShowPageHost(view, TakePageHostOut(view, pages), pages);
+    };
+    auto incoming                             = std::make_unique<ActingPage>();
+    const std::weak_ptr<int> incomingLifetime = DxUi::GetControlLifetimeToken(*incoming);
+    pages->SetPage(std::move(incoming));
+    Check(runs == 1u && incomingLifetime.expired(), "focus lost: the page of the call is refused");
+    Check(pages->GetPage() == view.firstPage && DxUi::AssignAccess::Host(*field) == &view.view.Controls() && ! pages->HasActiveTransition(),
+          "focus lost: the PageHost keeps its page, in its host and at rest");
+    std::cout << "PASS W5.6 a focus-lost handler that takes its PageHost out and back refuses the page\n";
+}
+
 // A page that runs the application's action in its tick.
 class TickingPage final : public DxUi::Panel
 {
@@ -2973,6 +3062,9 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestClearingBackInTheHostByThePage", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::BackInTheHost, false); });
     run("TestClearingLeftOutByAChild", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::LeftOut, true); });
     run("TestClearingLeftOutByThePage", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::LeftOut, false); });
+    for (const HostThen then : {HostThen::Destroyed, HostThen::Kept, HostThen::TakenBack})
+        run(std::format("TestRefusedChangeCanLeaveNoPage{}", static_cast<int>(then)), [&] { TestRefusedChangeCanLeaveNoPage(gpu, then); });
+    run("TestFocusLostTakesThePageHostOutAndBack", [&] { TestFocusLostTakesThePageHostOutAndBack(gpu); });
     run("TestPageTickTakesThePageHostOutCurrent", [&] { TestPageTickTakesThePageHostOut(gpu, false, false); });
     run("TestPageTickTakesThePageHostOutCurrentShown", [&] { TestPageTickTakesThePageHostOut(gpu, false, true); });
     run("TestPageTickTakesThePageHostOutLeaving", [&] { TestPageTickTakesThePageHostOut(gpu, true, false); });
