@@ -3079,9 +3079,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           which asks whether anything animates, not the class; `ControlHost::SetTheme` compares modes that are `Remove`
           for every reduced theme today, so a switch between the two forms is not seen as a change until the policy
           gives the real form.
-        - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`
-          (Release first, for the compiler's internal error with these further callers, then Debug, then the sanitizer)
-          was running when this was written.
+        - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`:
+          in Release the 13 suites pass (`Grid`, `Tree`, `Animation`, `ComboBox`, `Control`, `NewControls`,
+          `EditorControls`, `Tooltip`, `Accessibility`, `WindowHost`, `TextField`, `Rendering` and the whole `Embedded`
+          program), with no internal compiler error; in Debug the same 13 pass; its sanitizer part was running when
+          this was written.
       - [x] Slice 4, page changes cross-fade under `Reduce` (`683808742`, 22 December 2026; the review's corrections in
         `9b262720d`). Under `Reduce` a `PageHost` page change cross-fades the two pages in place on `curve.fade` (140
         ms, no offset, no transform, no connected flight), and a `TabControl` page change keeps its cross-fade, on
@@ -3125,15 +3127,49 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides
           once whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the
           early landing) can turn the theme to `Remove`; a transition then starts, asks one tick and is landed by it.
-        - [ ] Tests the review asks for (a worker is on them): the two branches of the early landing (a slide that
-          painted nothing; the retarget of a painted one); application code inside it that destroys the `PageHost`,
-          moves it to another host or calls `SetPage` again; a turn to `Reduce` under a compositor layer hold and under
-          the frozen seam; `PageHost` under `Reduce` in High Contrast, and the `TabControl`'s picture after one frame
-          there; under `Reduce` a hidden control, a hidden ancestor, an unseen window and the first change before any
-          paint; a page over the snapshot budget; a `TabControl` selection change between the turn and the tick; the
-          focus ring and the reorder glide landing while a page fade holds the motion block. Clauses that cannot fail
-          today: the offset counts under `Reduce` (the sampler gives 0 for that mode), and "lands the slide", which
-          only the picture comparison proves.
+          The worker that corrects the two faults below looks at it last, if its budget allows.
+        - [x] Tests the review asks for (`85f62156b`, 22 December 2026; tests only, 592 lines added in the page
+          transitions group and the control motion group of `Embedded`). Each case was run against a temporary change
+          of the library that breaks it, and its first failing line is kept as a log: the two branches of the early
+          landing and the retarget whose own page was not painted; application code inside the landing that removes the
+          `PageHost` or calls `SetPage` again (at the page's detach and in its destructor); the `TabControl` selection
+          change after the turn (its first frame, one `curve.fade` start, the landing 140 ms after the change);
+          `PageHost` under `Reduce` in High Contrast; a disabled `PageHost`; a page over the snapshot budget for both
+          controls; the passed tab of a reorder drag while a page fade holds the motion block; a frozen slide landed by
+          the tick after the turn. The two clauses that could not fail are removed (the offset counts under `Reduce`).
+          Rules the tests found and now state: a `PageHost` that is disabled, or given its second page before any
+          paint, cross-fades normally; a `PageHost` over the budget paints both pages live in place, holds 0 bytes and
+          lands at 140 ms; a `TabControl` hidden itself, disabled, not painted yet or over the budget lands at once
+          with no picture.
+          - The worker's runs: both groups and the suites `Animation` and `NewControls` in Debug; every new or changed
+            test and the control motion group under the sanitizer. The conductor's quick checks pass on `85f62156b`.
+          - [ ] Not shown able to fail: the `PageHost` destroyed at the page's detach (Debug passed with the answer of
+            `FinishTransition` ignored; not tried under the sanitizer); the `PageHost` removed at the detach (the
+            changed library was run on a binary without the test); a `PageHost` not seen and one before its first
+            paint; the focus ring's landing while a page fade holds the block; the `TabControl`'s held picture in High
+            Contrast (an older catalog check failed first). The worker that corrects the faults below takes the first
+            four.
+          - [ ] Not done: any run in Release (the next round); a turn to `Reduce` under a compositor layer hold (the
+            native composition tests cover the hold itself); no window host test was added.
+        - [ ] FAULT found by these tests, on `main` too: a use after free when a page's DESTRUCTOR destroys its
+          `PageHost`. `PageHost::FinishTransition` answers "still exists" before its two local pages are destroyed, so
+          a destructor that destroys the `PageHost` leaves the callers reading it (the sanitizer's report: a read in
+          `Control::GetHost` from `PageHost::SetPage`, freed from the page's destructor inside `FinishTransition`).
+          `PageHost::ReleaseRetiredPage` has the same shape, and `SetPage` reads its members after destroying a page in
+          two more places (by reading). A page that acts at its detach is handled. The test exists and is not
+          registered, since it fails under the sanitizer. A worker is on the correction since 22 December 2026: one
+          rule (a page's destructor is application code; after one ran, the `PageHost` is read only after its lifetime
+          token answered), a survey of every place of `PageHost` that destroys a page, and a sanitizer test for each.
+        - [ ] FAULT found by these tests: a `TabControl` below a hidden ancestor, or in an embedded view that is
+          hidden, makes and holds its page picture at a selection change (140,800 bytes in the test) and asks no tick:
+          nothing lands it until it is shown again. `TabControl::PreparePageChange` tests the control's own visibility
+          and its geometry only. Seen under `Reduce`; the full-motion path uses the same test and was not run.
+          `PageHost::SetPage` has no visibility test at all: called while hidden (itself, an ancestor, the view) it
+          holds an active transition and its leaving page until shown, then plays the transition. Decided by the
+          conductor, under every form: a page change made while the control is not shown lands at once and holds
+          nothing (what the specification says of a `PageHost` hidden during a transition). The same worker corrects
+          both, as a second commit, with the specification's two paragraphs; an independent review follows, since an
+          application sees the change.
         - [ ] Not done: the conductor's own build and the suites in the three configurations on the tip (the next
           round); the whole `Embedded` program; the gallery tile for `Reduce`.
         - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
