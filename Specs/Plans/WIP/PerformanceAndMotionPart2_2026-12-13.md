@@ -2990,8 +2990,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           (render effects, control motion, unseen motion, animation request) before the marking was added; on the final
           commit `Animation` whole in Release and the new and the mapping tests in Debug and under the sanitizer. The
           conductor's quick checks pass on the merged commit.
-          - [ ] Not done: the whole suites again after the marking, and a Release build of the merged tip with the two
-          routing changes that follow (the crash may come back near these policies): both with the next round.
+          - [x] The whole suites again after the marking, and a Release build of the merged tip with the two routing
+            changes that follow: done in the conductor's round on `f72235280` (its result is under slice 3, below). The
+            Release build ends with no internal compiler error and the 13 suites pass in Release and in Debug.
         - [x] Fault, new, corrected (`a62625a3d`): the scan allowed a function by name and never compared the number of
           its reads: the reviewer added two reads to `Grid::Tick` and got 0 findings, removed one and got 0 too. Each
           allowed function now has a count, compared exactly: more reads is a finding, fewer says that the list is
@@ -3026,6 +3027,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - Holds, by the review: the theme change detection may ignore the form (loops land under both forms and a theme
           change always invalidates); no comparison or hash of a palette exists; the token table is complete; both
           hosts get the same policy.
+      - [ ] The suites on the merged tip in the three configurations: Release and Debug pass in the conductor's round
+        on `f72235280` (under slice 3, below). Owed: `EditorControls`, `WindowHost` and `Embedded` under the sanitizer,
+        which stopped there at checks that depend on time.
       - [ ] Owed: the suites on the merged tip in the three configurations, with the next round.
     - [ ] Slices 3 to 8.
       - [x] The reads of the `Grid` and the `Tree`, taken by the conductor out of slice 6 so that they run beside slice
@@ -3054,8 +3058,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           routing's new callers of the policy. `Grid`, `Tree`, `Animation` and `ComboBox` pass whole in Release there.
           The other routing change (the reads outside the two controls) is not in yet: the same build is owed once it
           is.
-        - [ ] Not run: the sanitizer, `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost`,
-          the whole `Embedded` program. With the next round.
+        - [ ] `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost` and the whole `Embedded`
+          program pass in Release and in Debug, and `Grid` and `Tree` pass under the sanitizer, in the conductor's
+          round on `f72235280` (under slice 3, below). Owed: `WindowHost` and `Embedded` under the sanitizer, and
+          `Rendering` there.
       - [x] Slice 3, the reads outside the `Grid` and the `Tree` (`c8590f3c3`, 22 December 2026). The 17 direct reads
         of reduced motion in 14 functions of eight sources now go through the policy: a fade (the `ComboBox` list's row
         highlights, the scrollbars' hot colours, the code block's copy feedback), a movement (a `Tree` expansion asked
@@ -3079,11 +3085,17 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           which asks whether anything animates, not the class; `ControlHost::SetTheme` compares modes that are `Remove`
           for every reduced theme today, so a switch between the two forms is not seen as a change until the policy
           gives the real form.
-        - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`:
-          in Release the 13 suites pass (`Grid`, `Tree`, `Animation`, `ComboBox`, `Control`, `NewControls`,
-          `EditorControls`, `Tooltip`, `Accessibility`, `WindowHost`, `TextField`, `Rendering` and the whole `Embedded`
-          program), with no internal compiler error; in Debug the same 13 pass; its sanitizer part was running when
-          this was written.
+        - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`
+          (22 December 2026): in Release the 13 suites pass (`Grid`, `Tree`, `Animation`, `ComboBox`, `Control`,
+          `NewControls`, `EditorControls`, `Tooltip`, `Accessibility`, `WindowHost`, `TextField`, `Rendering` and the
+          whole `Embedded` program), with no internal compiler error; in Debug the same 13 pass. Under the sanitizer
+          (12 suites, without `Rendering`) 9 pass and no log holds a sanitizer report; 3 stopped at a check that
+          depends on time, while two workers were building on the machine: `EditorControls` at the 300 s limit of
+          `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (known, in "Checks owed across items"); `WindowHost` in
+          `TestPointerPacingInputToPresentOnHardware` (up to 10 pointer dispatches for one present, presents up to 2.4
+          s late); `Embedded` near its start, where a UI Automation test client did not start within its 20 s, so the
+          whole `Embedded` program did NOT run under the sanitizer on that tip. The three run again under the sanitizer
+          in the next round, on `8204e4d1d`.
       - [x] Slice 4, page changes cross-fade under `Reduce` (`683808742`, 22 December 2026; the review's corrections in
         `9b262720d`). Under `Reduce` a `PageHost` page change cross-fades the two pages in place on `curve.fade` (140
         ms, no offset, no transform, no connected flight), and a `TabControl` page change keeps its cross-fade, on
