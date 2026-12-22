@@ -1067,9 +1067,8 @@ struct ThemePalette
     // ── Reduced motion (last: a field added in the middle breaks positional initialisation) ─
     // What reducedMotion (above) selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
     // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
-    // fades, turns a page change into a cross-fade and lands every other movement. Full is read as Remove. The page changes
-    // of PageHost and TabControl follow the form; until the other controls do, every other motion shows under Reduce as it does
-    // under Remove. Set it each time the palette is rebuilt, before ControlHost::SetTheme.
+    // fades, turns a page change into a cross-fade, lands every other movement and rests every loop. Full is read as Remove. Set it each time the palette is
+    // rebuilt, before ControlHost::SetTheme.
     MotionMode reducedMotionForm = MotionMode::Remove;
 };
 

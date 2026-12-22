@@ -203,8 +203,10 @@ progress) also serves `EvaluateEasing`.
   frame, a delay or a `steps` curve needs one deadline (the delay's end, the next instant its step can change), and a
   value at its settle instant needs that frame to land. `SettleUs` names the instant a transition settles, as tagged
   unseen motion does.
-- Every start, retarget and advance consults `MotionPolicy`: under reduced motion a value lands on its target at once,
-  a loop rests, and nothing asks for a frame. Sampling and `NextWake` take no policy: a value moving when reduced motion
+- Every start, retarget and advance consults `MotionPolicy`: under `MotionMode::Remove` a value lands on its target at
+  once, a loop rests, and nothing asks for a frame; under `MotionMode::Reduce` a fade plays on its token and asks for its
+  frames, while a movement lands and a loop rests as under `Remove`. The class is that of the token unless the call names
+  the class of what it moves. Sampling and `NextWake` take no policy: a value moving when reduced motion
   turns on asks for one more frame, and the `Advance` of that frame lands it.
 - `Detail::MotionSequence` chains at most four segments inline; each starts at the instant the previous one landed, so the
   chain is the same at every frame rate. Played on a moving value, a first segment without a delay is a retarget with its

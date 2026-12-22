@@ -8,7 +8,9 @@
 //   does not depend on the frame rate;
 // - its frames allocate nothing once the row is warm (where the host's binary counts C++ allocations);
 // - once it lands, the control is ticked no more and releases its motion block;
-// - under reduced motion the change makes no start and one landing per field, and asks for no tick.
+// - under reduced motion the change makes no start and one landing per field, and asks for no tick;
+// - under the Reduce form (RunRowUnderReduce) a fade starts on its token and lands at its settle time, a movement lands at once
+//   and a loop rests, by the class of what the row moves (Row::moves).
 #include "Controls/DxUi.ControlMotion.h"
 #include "Embedded.Tests.PerformanceFixtureCatalog.h" // FX11's rates and step clock (the fixtures as the catalog includes them)
 #include "Support/Motion.h"
@@ -22,6 +24,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 
 namespace ControlMotionCatalog
 {
@@ -35,11 +38,12 @@ enum class CatalogTheme : uint8_t
     HighContrast,
 };
 
-[[nodiscard]] inline DxUi::ThemePalette MakeCatalogTheme(CatalogTheme theme, bool reducedMotion)
+[[nodiscard]] inline DxUi::ThemePalette MakeCatalogTheme(CatalogTheme theme, bool reducedMotion, DxUi::MotionMode form = DxUi::MotionMode::Remove)
 {
     DxUi::ThemePalette palette = DxUi::MakeDefaultThemePalette(theme == CatalogTheme::Dark);
     palette.highContrast       = theme == CatalogTheme::HighContrast;
     palette.reducedMotion      = reducedMotion;
+    palette.reducedMotionForm  = form;
     return palette;
 }
 
@@ -126,7 +130,23 @@ struct Row final
     // G14, the landing and the release follow: 0 for every row whose field starts first. A change that moves two fields of
     // which the row's starts second (the TabControl's page area, after its chrome) says so.
     size_t followedStart = 0u;
+    // What the change moves, where it is not the class of the row's token (the Slider's thumb size, a movement on spring.micro).
+    std::optional<DxUi::MotionClass> moves{};
+    // One of the change's starts is a TabControl page's, which under the Reduce form is a cross-fade on curve.fade.
+    bool pageCrossFades = false;
 };
+// A row whose change moves `moves`, whatever its token.
+[[nodiscard]] constexpr Row Moving(DxUi::MotionClass moves, Row row) noexcept
+{
+    row.moves = moves;
+    return row;
+}
+// A row whose change also changes a TabControl's page.
+[[nodiscard]] constexpr Row WithPageCrossFade(Row row) noexcept
+{
+    row.pageCrossFades = true;
+    return row;
+}
 
 // The `index`th start (not a landing) recorded for `control`, 0 the first; null when there are fewer.
 [[nodiscard]] inline const DxUi::Detail::MotionProbe::Start* NthStartFor(const DxUi::Detail::MotionProbe& probe,
@@ -791,35 +811,38 @@ constexpr std::array kRows{
     // W5.4 rows of Slider, ProgressBar and ThroughputGraph (the indeterminate sweep never lands: TestProgressBarSweepLoop in
     // Embedded.Tests.ControlMotionCatalog.h checks it). The slider's thumb is put under the pointer (at 50), so a press grabs it and changes
     // no value; the keyboard row moves the value alone.
-    Row{"Slider thumb hover",
-        MotionToken::SpringMicro,
-        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
-        [](Scene& scene) { As<DxUi::Slider>(scene).SetValue(50.0); },
-        Hover},
-    Row{"Slider thumb press",
-        MotionToken::SpringMicro,
-        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
-        [](Scene& scene)
+    Moving(DxUi::MotionClass::Spatial,
+           Row{"Slider thumb hover",
+               MotionToken::SpringMicro,
+               [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+               [](Scene& scene) { As<DxUi::Slider>(scene).SetValue(50.0); },
+               Hover}),
+    Moving(DxUi::MotionClass::Spatial,
+           Row{"Slider thumb press",
+               MotionToken::SpringMicro,
+               [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+               [](Scene& scene)
 {
     As<DxUi::Slider>(scene).SetValue(50.0);
     FocusAndHover(scene);
 },
-        Press},
-    Row{"Slider touch halo",
-        MotionToken::SpringMicro,
-        [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
-        [](Scene& scene)
+               Press}),
+    Moving(DxUi::MotionClass::Spatial,
+           Row{"Slider touch halo",
+               MotionToken::SpringMicro,
+               [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+               [](Scene& scene)
 {
     As<DxUi::Slider>(scene).SetValue(50.0);
     FocusAndHover(scene);
 },
-        [](Scene& scene, bool on)
+               [](Scene& scene, bool on)
 {
     DxUi::PointerEvent event{on ? DxUi::PointerAction::Down : DxUi::PointerAction::Up, scene.centre.x, scene.centre.y};
     event.pointer.device = DxUi::PointerDevice::Touch;
     event.pointer.id     = 7u;
     static_cast<void>(scene.port->DispatchPointer(event));
-}},
+}}),
     Row{"Slider keyboard value",
         MotionToken::SpringControl,
         [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
@@ -877,18 +900,18 @@ constexpr std::array kRows{
 },
         None,
         [](Scene& scene, bool on) { As<DxUi::PageIndicator>(scene).SetSelectedIndex(on ? 3u : 0u); }},
-    Row{"TabControl selected tab chrome",
-        MotionToken::SpringSpatial,
-        [](DxUi::Panel& parent) -> DxUi::Control*
+    WithPageCrossFade(Row{"TabControl selected tab chrome",
+                          MotionToken::SpringSpatial,
+                          [](DxUi::Panel& parent) -> DxUi::Control*
 {
     auto* const tabs = parent.AddChild<DxUi::TabControl>();
     static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
     static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
     return tabs;
 },
-        None,
-        [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
-        2u}, // the chrome's spring.spatial, then the page area's curve.page (the row "TabControl page change")
+                          None,
+                          [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
+                          2u}), // the chrome's spring.spatial, then the page area's curve.page (the row "TabControl page change")
     // The focus ring's opacity (spring.micro) of Slider, PageIndicator and TabControl, under keyboard modality (the plan's row
     // "Focus ring (PaintFocusRing)"). A PageIndicator is made focusable, as an application that lets it take focus does.
     Row{"Slider focus ring",
@@ -923,26 +946,26 @@ constexpr std::array kRows{
         KeyboardModality,
         Focus},
     // W5.4, the third slice: the same change cross-fades the page area under curve.page (its second start, after the chrome's).
-    Row{"TabControl page change",
-        MotionToken::CurvePage,
-        [](DxUi::Panel& parent) -> DxUi::Control*
+    WithPageCrossFade(Row{"TabControl page change",
+                          MotionToken::CurvePage,
+                          [](DxUi::Panel& parent) -> DxUi::Control*
 {
     auto* const tabs = parent.AddChild<DxUi::TabControl>();
     static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
     static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
     return tabs;
 },
-        None,
-        [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
-        2u,
-        CatalogTheme::Light,
-        0u,
-        false,
-        false,
-        0u,
-        false,
-        {},
-        1u},
+                          None,
+                          [](Scene& scene, bool on) { As<DxUi::TabControl>(scene).SetSelectedIndex(on ? 1u : 0u); },
+                          2u,
+                          CatalogTheme::Light,
+                          0u,
+                          false,
+                          false,
+                          0u,
+                          false,
+                          {},
+                          1u}),
     // W5.4, the third slice: the MenuBar's item highlight under spring.micro (it snapped before). The pointer onto the item
     // fades its highlight in (and away out); a press moves its tint from the hover fill to the pressed fill; the item whose menu
     // opens shows the highlight, which the cleared state takes away.
@@ -1195,9 +1218,9 @@ inline void FramesThatStartTheLoop(Scene& scene)
     }
 }
 
-inline void SetReducedMotion(Scene& scene, bool reduced)
+inline void SetReducedMotion(Scene& scene, bool reduced, DxUi::MotionMode form = DxUi::MotionMode::Remove)
 {
-    scene.port->Controls().SetTheme(MakeCatalogTheme(scene.theme, reduced));
+    scene.port->Controls().SetTheme(MakeCatalogTheme(scene.theme, reduced, form));
 }
 
 // The row's control on the scene's port (attached, its first frame not yet rendered), in the row's theme, at the catalog's
@@ -1216,8 +1239,97 @@ inline void BuildOnPort(Scene& scene, const Row& row)
     Settle(scene, 1'000u);
 }
 
-// One row at every FX11 rate and under reduced motion; returns whether the row held.
-inline bool RunRow(const Row& row, Scene& scene)
+// What the rows did under the Reduce form, for the catalog's report.
+struct ReduceTally final
+{
+    size_t fades      = 0u; // rows whose fade ran and landed at its settle time
+    size_t lands      = 0u; // rows whose movement landed at once
+    size_t rests      = 0u; // loops that never started
+    size_t landByRule = 0u; // rows that land at once in every mode (High Contrast)
+};
+inline ReduceTally g_reduceTally{};
+
+// One row under MotionMode::Reduce: what its change moves in place (a colour, an opacity) starts on its token and lands at its
+// settle time, ticked until then and no more; what it moves in space lands at once, one landing per field and no tick; a loop
+// never starts. Returns whether the row held.
+inline bool RunRowUnderReduce(const Row& row, Scene& scene)
+{
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+    const auto require                        = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  row \"" << row.name << "\" under Reduce: " << what << '\n';
+            held = false;
+        }
+    };
+    const DxUi::MotionClass moved = row.moves.value_or(DxUi::Detail::ClassOf(row.token));
+    const size_t fades            = row.pageCrossFades ? 1u : moved == DxUi::MotionClass::Fade ? row.starts : 0u;
+    const MotionToken token       = row.pageCrossFades ? MotionToken::CurveFade : row.token;
+    const size_t landings         = row.starts == 0u ? 1u : row.starts - fades;
+    const auto restsUnticked      = [&](const char* what)
+    {
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t step = 0u; step < 10u; ++step)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "W5.14 catalog frame at rest under Reduce");
+        }
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, what);
+    };
+
+    SetReducedMotion(scene, true, DxUi::MotionMode::Reduce);
+    Settle(scene, 1'000u);
+    probe.Clear();
+    row.apply(scene, true);
+    require(probe.CountFor(*scene.control) == fades, "a fade starts, one per field; a movement and a loop make no start");
+    if (! row.loops)
+        require(probe.CountFor(*scene.control, true) == landings, "one landing per field that moves in space");
+    if (fades == 0u)
+    {
+        restsUnticked("a movement that landed and a loop at rest ask for no tick");
+        ++(row.starts == 0u ? g_reduceTally.landByRule : row.loops ? g_reduceTally.rests : g_reduceTally.lands);
+    }
+    else
+    {
+        uint64_t settleUs = 0u;
+        for (size_t index = 0u; index < fades; ++index)
+        {
+            const DxUi::Detail::MotionProbe::Start* const start = NthStartFor(probe, *scene.control, index);
+            require(start && start->scalar && start->token == token, "the fade runs on its own token");
+            if (start && start->scalar)
+                settleUs = (std::max)(settleUs, start->scalar->SettleUs());
+        }
+        const auto moving = [&]
+        {
+            for (size_t index = 0u; index < fades; ++index)
+                if (const auto* const start = NthStartFor(probe, *scene.control, index); start && start->scalar && ! start->scalar->IsAtRest())
+                    return true;
+            return false;
+        };
+        uint64_t nowUs = 0u;
+        size_t frames  = 0u;
+        for (; moving() && frames < 200u; ++frames)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "W5.14 catalog fade frame under Reduce");
+            nowUs = DxUi::Detail::AnimationClockUs(scene.port->Controls().GetAnimationTickMs());
+        }
+        require(frames >= 2u && ! moving(), "the fade spans frames and lands");
+        require(nowUs >= settleUs && nowUs < settleUs + 17'000u, "it lands at its settle time");
+        restsUnticked("no tick once the last fade has landed");
+        ++g_reduceTally.fades;
+    }
+    row.apply(scene, false);
+    Settle(scene, 1'000u);
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
+// One row at every FX11 rate and under reduced motion that removes every motion; returns whether the row held.
+inline bool RunRowWithMotionAndRemoved(const Row& row, Scene& scene)
 {
     namespace Fx11 = PerformanceFixtures::Fx11;
     DxUi::Detail::MotionProbe probe;
@@ -1437,5 +1549,12 @@ inline bool RunRow(const Row& row, Scene& scene)
 
     DxUi::Detail::InstallMotionProbe(previous);
     return held;
+}
+
+// One row in every mode: with motion, with it removed and reduced to its fades.
+inline bool RunRow(const Row& row, Scene& scene)
+{
+    const bool held = RunRowWithMotionAndRemoved(row, scene);
+    return RunRowUnderReduce(row, scene) && held;
 }
 } // namespace ControlMotionCatalog

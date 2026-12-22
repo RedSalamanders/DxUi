@@ -7617,19 +7617,23 @@ void TestGridPlaceholderPulseShape()
     std::cout << std::format(
         "    [W10.3 1b] bar contrast: full {}, half {}, full again {}, around the wrap {} and {}\n", full, half, again, beforeWrap, afterWrap);
 
-    PendingGridWindow reduced(100u);
-    DxUi::ThemePalette theme = reduced.window.Host().GetTheme();
-    theme.reducedMotion      = true;
-    reduced.window.Host().SetTheme(theme);
-    reduced.Paint();
-    reduced.At(1'150u);
-    const int reducedFull = PlaceholderBarContrast(reduced, 0u);
-    for (const uint64_t ms : {1'650u, 2'150u, 2'650u, 3'150u})
+    for (const DxUi::MotionMode form : {DxUi::MotionMode::Remove, DxUi::MotionMode::Reduce}) // a pulse is a loop: it rests in both
     {
-        reduced.At(ms);
-        const int contrast = PlaceholderBarContrast(reduced, 0u);
-        Require(contrast == reducedFull,
-                std::format("under reduced motion the bar is full at every instant ({} against {} levels at {} ms)", contrast, reducedFull, ms).c_str());
+        PendingGridWindow reduced(100u);
+        DxUi::ThemePalette theme = reduced.window.Host().GetTheme();
+        theme.reducedMotion      = true;
+        theme.reducedMotionForm  = form;
+        reduced.window.Host().SetTheme(theme);
+        reduced.Paint();
+        reduced.At(1'150u);
+        const int reducedFull = PlaceholderBarContrast(reduced, 0u);
+        for (const uint64_t ms : {1'650u, 2'150u, 2'650u, 3'150u})
+        {
+            reduced.At(ms);
+            const int contrast = PlaceholderBarContrast(reduced, 0u);
+            Require(contrast == reducedFull,
+                    std::format("under reduced motion the bar is full at every instant ({} against {} levels at {} ms)", contrast, reducedFull, ms).c_str());
+        }
     }
 }
 

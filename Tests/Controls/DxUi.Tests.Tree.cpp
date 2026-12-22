@@ -4127,6 +4127,18 @@ void TestTreeExpansionAnimatesWhenTheDelegatePublishes()
     // Reduced motion schedules no frames: an expansion stands at once instead of starting a transition nothing advances.
     ThemePalette reduced  = host.GetTheme();
     reduced.reducedMotion = true;
+    // Under the Reduce form a glide is a movement: an expansion and a collapse land at once too, and ask for no frame.
+    reduced.reducedMotionForm = MotionMode::Reduce;
+    host.SetTheme(reduced);
+    for (const bool expand : {true, false})
+    {
+        Require(tree->RequestExpandedState(0u, expand) && model.GetVisibleItemCount() == (expand ? 4u : 2u), "the change reaches the delegate under Reduce");
+        Require(! tree->DebugGetExpansionAnimationItemId().has_value(), "the Reduce form starts no row transition");
+        Require(tree->DebugGetExpanderProgress(1u, expand, host.GetAnimationTickMs()) == (expand ? 1.0f : 0.0f), "and shows the chevron at its end");
+        Require(! tree->Tick(host, host.GetAnimationTickMs()), "and asks for no frame");
+    }
+    delegate.toggles          = 2u;
+    reduced.reducedMotionForm = MotionMode::Remove;
     host.SetTheme(reduced);
     Require(tree->RequestExpandedState(0u, true) && model.GetVisibleItemCount() == 4u, "the expansion reaches the delegate under reduced motion");
     Require(! tree->DebugGetExpansionAnimationItemId().has_value(), "reduced motion starts no row transition");

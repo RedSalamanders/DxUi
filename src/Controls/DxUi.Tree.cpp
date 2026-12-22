@@ -3162,14 +3162,9 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
         if (lifetime.expired())
             return false;
     }
+    // Where movements land the expansion lands here (the rest of the Tree's movements landed above); a fade goes on below.
     if (! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
-    {
         ClearTreeExpansionAnimation();
-        // A chevron that reduced motion landed shows its end.
-        if (chevronLanded && chevronsPainted)
-            Invalidate(host);
-        return false;
-    }
 
     // The tick at a chevron's start (the first after a pause in ticking) shows its first frame; the tick that lands it repaints
     // its end and asks for nothing more.

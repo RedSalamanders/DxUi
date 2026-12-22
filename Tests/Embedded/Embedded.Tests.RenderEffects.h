@@ -460,20 +460,28 @@ inline void TestReducedMotionLandsAtOnce(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 effects land at once under reduced motion\n";
 }
 
-// MotionMode::Reduce shows as Remove does until the controls follow it: an effect moved by a token the motion core counts as a
-// fade is at its target at once, and a control never shows between two places.
-inline void TestReduceFormLandsAtOnce(GraphicsFixture& gpu)
+// Under MotionMode::Reduce an effect is judged by what it moves, whatever token the application named: an opacity fades and
+// lands on its target, a transform and a clip are at their target at once and ask for no frame.
+inline void TestReduceFormFadesOpacityAndLandsGeometry(GraphicsFixture& gpu)
 {
+    enum class Effect
+    {
+        Opacity,
+        Transform,
+        Clip,
+    };
     struct Case
     {
         const char* name;
-        bool opacity;
+        Effect effect;
         PropertyMotion motion;
     };
-    bool landed = true;
-    for (const Case& entry : {Case{"opacity under curve.fade", true, PropertyMotion::CurveFade},
-                              Case{"transform under curve.fade", false, PropertyMotion::CurveFade},
-                              Case{"transform under spring.micro", false, PropertyMotion::SpringMicro}})
+    bool held = true;
+    for (const Case& entry : {Case{"opacity under curve.fade", Effect::Opacity, PropertyMotion::CurveFade},
+                              Case{"opacity under spring.spatial", Effect::Opacity, PropertyMotion::SpringSpatial},
+                              Case{"transform under curve.fade", Effect::Transform, PropertyMotion::CurveFade},
+                              Case{"transform under spring.micro", Effect::Transform, PropertyMotion::SpringMicro},
+                              Case{"clip under curve.fade", Effect::Clip, PropertyMotion::CurveFade}})
     {
         EffectsView view(gpu, true);
         DxUi::ThemePalette theme = view.Host().GetTheme();
@@ -481,22 +489,41 @@ inline void TestReduceFormLandsAtOnce(GraphicsFixture& gpu)
         view.Host().SetTheme(theme);
         auto* button = view.root->AddChild<DxUi::Button>(L"Reduced");
         button->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 60.0f));
+        button->SetClip(D2D1::RectF(0.0f, 0.0f, 120.0f, 40.0f));
         view.Frame();
         view.Advance(16u);
         Check(! AnimationRequested(view.view.GetAnimationRequest()), "W5.14: the view is at rest");
-        if (entry.opacity)
+        const auto shown = [&]
+        {
+            const auto sample = DxUi::RenderEffectsAccess::Current(*button);
+            return entry.effect == Effect::Opacity ? sample.opacity : entry.effect == Effect::Transform ? sample.matrix._31 : sample.clipRect.rect.left;
+        };
+        const float before = shown();
+        const float target = entry.effect == Effect::Opacity ? 0.5f : entry.effect == Effect::Transform ? 40.0f : before + 10.0f;
+        if (entry.effect == Effect::Opacity)
             button->SetOpacity(0.5f, entry.motion);
-        else
+        else if (entry.effect == Effect::Transform)
             button->SetRenderTransform(D2D1::Matrix3x2F::Translation(40.0f, 0.0f), entry.motion);
-        const auto sample    = DxUi::RenderEffectsAccess::Current(*button);
-        const float shown    = entry.opacity ? sample.opacity : sample.matrix._31;
-        const float target   = entry.opacity ? 0.5f : 40.0f;
-        const bool requested = AnimationRequested(view.view.GetAnimationRequest());
-        std::cout << "W5.14 " << entry.name << " with the reduce form: shown " << shown << ", target " << target << ", frame asked " << requested << "\n";
-        landed = landed && shown == target && ! requested;
+        else
+            button->SetClip(D2D1::RectF(10.0f, 0.0f, 120.0f, 40.0f), entry.motion);
+        const bool asked = AnimationRequested(view.view.GetAnimationRequest());
+        const float at0  = shown();
+        view.Advance(16u);
+        view.Advance(16u);
+        const float in = shown();
+        for (size_t frame = 0u; frame < 100u && AnimationRequested(view.view.GetAnimationRequest()); ++frame)
+            view.Advance(16u);
+        const bool rests = ! AnimationRequested(view.view.GetAnimationRequest());
+        std::cout << "W5.14 " << entry.name << " with the reduce form: at the change " << at0 << ", 32 ms later " << in << ", at the end " << shown() << " of "
+                  << target << ", frame asked " << asked << "\n";
+        if (entry.effect == Effect::Opacity)
+            held = held && asked && at0 == before && in < before && in > target;
+        else
+            held = held && ! asked && at0 == target;
+        held = held && rests && shown() == target;
     }
-    Check(landed, "W5.14: with the reduce form the effects land at once and nothing is requested");
-    std::cout << "PASS W5.14 effects land at once with the reduce form\n";
+    Check(held, "W5.14: with the reduce form an opacity fades to its target, a transform and a clip land at once");
+    std::cout << "PASS W5.14 the reduce form keeps the opacity's fade and lands the geometry\n";
 }
 inline void TestNoOpAssignmentMakesNoInvalidation(GraphicsFixture& gpu)
 {
@@ -1652,7 +1679,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestHitTestingAndUiaBoundsUnderRotationAndScale", &TestHitTestingAndUiaBoundsUnderRotationAndScale},
         {"TestNoOpAssignmentMakesNoInvalidation", &TestNoOpAssignmentMakesNoInvalidation},
         {"TestReducedMotionLandsAtOnce", &TestReducedMotionLandsAtOnce},
-        {"TestReduceFormLandsAtOnce", &TestReduceFormLandsAtOnce},
+        {"TestReduceFormFadesOpacityAndLandsGeometry", &TestReduceFormFadesOpacityAndLandsGeometry},
         {"TestRoundedClipGeometryIsKept", &TestRoundedClipGeometryIsKept},
         {"TestUnseenEffectsLand", &TestUnseenEffectsLand},
         {"TestFx5TenAnimatedOpacities", &TestFx5TenAnimatedOpacities},

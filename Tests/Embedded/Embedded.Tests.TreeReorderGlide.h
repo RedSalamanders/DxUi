@@ -283,10 +283,11 @@ struct TreeView
         static_cast<void>(self->root->CompactChildren());
         taken.reset();
     }
-    void SetReducedMotion(bool reduced)
+    void SetReducedMotion(bool reduced, DxUi::MotionMode form = DxUi::MotionMode::Remove)
     {
         DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
         theme.reducedMotion      = reduced;
+        theme.reducedMotionForm  = form;
         view.Controls().SetTheme(theme);
     }
     void Frame()
@@ -570,6 +571,7 @@ inline void TestTreeReorderGlideLandings(GraphicsFixture& gpu)
     using Cause = std::function<void(TreeView&)>;
     const std::vector<std::pair<const char*, Cause>> causes{
         {"reduced motion", [](TreeView& view) { view.SetReducedMotion(true); }},
+        {"the Reduce form", [](TreeView& view) { view.SetReducedMotion(true, DxUi::MotionMode::Reduce); }},
         {"hidden",
          [](TreeView& view)
     {
@@ -611,11 +613,12 @@ inline void TestTreeReorderGlideLandings(GraphicsFixture& gpu)
         if (! before || after || held != 0u || (asked && ! expansion))
             failures.push_back(std::format("{} does not land the glide at once", what));
     }
+    for (const DxUi::MotionMode form : {DxUi::MotionMode::Remove, DxUi::MotionMode::Reduce})
     {
-        // Reduced motion before the drop: nothing glides.
+        // Reduced motion before the drop, in both its forms: nothing glides.
         Model model;
         TreeView view(gpu, model);
-        view.SetReducedMotion(true);
+        view.SetReducedMotion(true, form);
         view.Frame();
         static_cast<void>(view.Drag(6u, 12u, 0.1f));
         view.Frame();

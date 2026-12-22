@@ -4726,7 +4726,14 @@ void Button::Paint(ControlHost& host) const
                                     MotionRestProgress(MotionField::Press),
                                     0.0f);
     };
-    const ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // The text's offset is a movement: where those land and the wash still fades (MotionMode::Reduce), it is at its end.
+    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
+    {
+        const ButtonVisualStyle ended = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, false);
+        style.textOffsetXDip          = ended.textOffsetXDip;
+        style.textOffsetYDip          = ended.textOffsetYDip;
+    }
     // The hover and focus blends in flight are in-between colors (TransitionBrushScope): those that differ from the style at
     // their targets.
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
@@ -5543,8 +5550,14 @@ void Toggle::Paint(ControlHost& host) const
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     // Knob diameter by state, 12 rest, 14 hover, 10 pressed (spec §3.5), continuous with the hover and press progress (W5.4).
+    // A size is a movement: where those land and the wash still fades (MotionMode::Reduce), it is at its end.
     if (IsEnabled())
-        style.knobDiameter = std::lerp(12.0f + 2.0f * hoverProgress, 10.0f, Detail::ClampProgress(pressProgress));
+    {
+        const bool sizeMoves  = Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
+        const float hoverSize = sizeMoves ? hoverProgress : MotionRestProgress(MotionField::Hover);
+        const float pressSize = sizeMoves ? pressProgress : MotionRestProgress(MotionField::Press);
+        style.knobDiameter    = std::lerp(12.0f + 2.0f * hoverSize, 10.0f, Detail::ClampProgress(pressSize));
+    }
     const ToggleLayoutMetrics metrics = GetLayoutMetrics();
     if (style.showRowFill)
     {
@@ -5942,7 +5955,10 @@ void RadioButton::Paint(ControlHost& host) const
                                     MotionRestProgress(MotionField::Press),
                                     checkedProgress);
     };
-    const RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // The dot's size is a movement: where those land and the wash still fades (MotionMode::Reduce), it is at its end.
+    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
+        style.dotDiameterDip = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, checkedProgress >= 0.5f).dotDiameterDip;
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 

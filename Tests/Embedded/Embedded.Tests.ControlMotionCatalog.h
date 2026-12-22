@@ -1319,6 +1319,8 @@ inline void TestControlMotionCatalog(GraphicsFixture& gpu)
     size_t frozen = 0u;
     size_t runs   = 0u;
     for (const CatalogTheme theme : {CatalogTheme::Light, CatalogTheme::Dark, CatalogTheme::HighContrast})
+    {
+        g_reduceTally = {};
         for (const Row& row : kRows)
         {
             Row themed = row;
@@ -1333,11 +1335,14 @@ inline void TestControlMotionCatalog(GraphicsFixture& gpu)
             if (themed.starts > 0u && ! themed.loops)
                 frozen += FrozenPicturesFollow(themed, gpu) ? 0u : 1u;
         }
+        std::cout << "W5.14 catalog under Reduce, theme " << static_cast<int>(theme) << ": " << g_reduceTally.fades << " rows fade, " << g_reduceTally.lands
+                  << " land, " << g_reduceTally.rests << " loops rest, " << g_reduceTally.landByRule << " land by rule\n";
+    }
     std::cout << "W5.4 control motion catalog: " << kRows.size() << " rows in three themes (" << runs << " runs), " << failed
               << " failed, frozen pictures failed in " << frozen << '\n';
     Check(failed == 0u,
           "W5.4: every catalog row makes one start, follows its token at every rate, allocates nothing, rests "
-          "untouched and lands at once under reduced motion");
+          "untouched, lands at once under reduced motion and, under its Reduce form, keeps its fades alone");
     Check(frozen == 0u, "W5.4 M3: every moving row's pictures frozen at 0, 0.5 and 1 follow its fields");
     std::cout << "PASS the control motion catalog\n";
 }

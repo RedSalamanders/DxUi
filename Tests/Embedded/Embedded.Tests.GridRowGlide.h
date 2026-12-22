@@ -165,10 +165,11 @@ struct GridView
     {
         view.Controls().SetRoot({});
     }
-    void SetReducedMotion(bool reduced)
+    void SetReducedMotion(bool reduced, DxUi::MotionMode form = DxUi::MotionMode::Remove)
     {
         DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
         theme.reducedMotion      = reduced;
+        theme.reducedMotionForm  = form;
         view.Controls().SetTheme(theme);
     }
     void Frame()
@@ -456,6 +457,7 @@ inline void TestGridGlideLandings(GraphicsFixture& gpu)
     using Cause     = std::function<void(GridView&)>;
     const std::vector<std::pair<const char*, Cause>> causes{
         {"reduced motion", [](GridView& view) { view.SetReducedMotion(true); }},
+        {"the Reduce form", [](GridView& view) { view.SetReducedMotion(true, DxUi::MotionMode::Reduce); }},
         {"hidden",
          [](GridView& view)
     {
@@ -1009,6 +1011,9 @@ inline void TestGridGlideLandingsLetTheApplicationRetireTheGrid(GraphicsFixture&
         {"disabled", {}, [](GridView& view) { view.grid->SetEnabled(false); }},
         {"new model", {}, [](GridView& view) { view.grid->SetModel(&view.model); }},
         {"a data change in reduced motion", [](GridView& view) { view.SetReducedMotion(true); }, [](GridView& view) { view.grid->NotifyDataChanged(); }},
+        {"a data change under the Reduce form",
+         [](GridView& view) { view.SetReducedMotion(true, DxUi::MotionMode::Reduce); },
+         [](GridView& view) { view.grid->NotifyDataChanged(); }},
         {"the host's reset, the Grid captured",
          [pointer](GridView& view) { pointer(view, DxUi::PointerAction::Down); },
          [](GridView& view) { view.view.Controls().ResetInteractionState(); }},
